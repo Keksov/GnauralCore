@@ -39,10 +39,30 @@
               <th class="point-inspector-panel__col-chk"></th>
               <th class="point-inspector-panel__col-num point-inspector-panel__col-idx">#</th>
               <th class="point-inspector-panel__col-num">{{ t('audio.gtrackPointTime') }}</th>
-              <th class="point-inspector-panel__col-num">{{ t('audio.gtrackPointBase') }}</th>
-              <th class="point-inspector-panel__col-num">{{ t('audio.gtrackPointBeat') }}</th>
-              <th class="point-inspector-panel__col-num">{{ t('audio.gtrackPointVolL') }}</th>
-              <th class="point-inspector-panel__col-num">{{ t('audio.gtrackPointVolR') }}</th>
+              <!-- PGS-D6: group-step spinners only on the editable value columns (not time). -->
+              <th v-for="col in valueColumns" :key="col.field" class="point-inspector-panel__col-num">
+                <div class="point-inspector-panel__col-head">
+                  <span>{{ t(col.label) }}</span>
+                  <span class="point-inspector-panel__stepper">
+                    <q-btn
+                      flat dense size="xs" padding="0" icon="keyboard_arrow_up"
+                      class="point-inspector-panel__step-btn" :disable="!anyChecked"
+                      :aria-label="t('audio.gtrackGroupStepUp')"
+                      @click="stepColumn(col.field, 1, $event)"
+                    >
+                      <app-tooltip>{{ t('audio.gtrackGroupStepUp') }} · {{ t('audio.gtrackGroupStepHint') }}</app-tooltip>
+                    </q-btn>
+                    <q-btn
+                      flat dense size="xs" padding="0" icon="keyboard_arrow_down"
+                      class="point-inspector-panel__step-btn" :disable="!anyChecked"
+                      :aria-label="t('audio.gtrackGroupStepDown')"
+                      @click="stepColumn(col.field, -1, $event)"
+                    >
+                      <app-tooltip>{{ t('audio.gtrackGroupStepDown') }} · {{ t('audio.gtrackGroupStepHint') }}</app-tooltip>
+                    </q-btn>
+                  </span>
+                </div>
+              </th>
             </tr>
           </thead>
           <tbody>
@@ -183,7 +203,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppTooltip from '@tooltip/AppTooltip.vue'
-import { ctrlStepValue } from '../composables/gtrack-render'
+import { ctrlStepValue, stepFieldValue } from '../composables/gtrack-render'
 import type { PointFormValues, PointInspectorAction, PointInspectorSnapshot, PointRowValues } from '../composables/point-inspector-model'
 
 const props = defineProps<{ snapshot: PointInspectorSnapshot }>()
@@ -298,6 +318,36 @@ function applyAllRows(): void {
 }
 function removeChecked(): void {
   emit('action', { kind: 'remove-checked', refs: rows.value.filter((r) => r.checked).map((r) => ({ voiceId: r.voiceId, pointIndex: r.pointIndex })) })
+}
+
+// ---- group step: header ▲/▼ spinners (PGS-D1..D6) ----------------------------------------------
+// A header arrow nudges ITS column across the CHECKED rows by the field's fine step (Alt → ±1, the
+// GT10.22 big step), like a normal number field's spinner. Under autosave it commits the affected
+// rows via the existing apply-all-rows action (setMultiplePointValues = ONE undo per click, GT3.16);
+// with autosave off it only stages into the buffer and the «Apply» button commits — exactly like the
+// per-row inputs. No new action/store/bridge surface, so the detached child window (PI-D8) works too.
+type ValueField = 'baseFreq' | 'beatFreq' | 'volL' | 'volR'
+const valueColumns: ReadonlyArray<{ readonly field: ValueField; readonly label: string }> = [
+  { field: 'baseFreq', label: 'audio.gtrackPointBase' },
+  { field: 'beatFreq', label: 'audio.gtrackPointBeat' },
+  { field: 'volL', label: 'audio.gtrackPointVolL' },
+  { field: 'volR', label: 'audio.gtrackPointVolR' },
+]
+const anyChecked = computed<boolean>(() => rows.value.some((r) => r.checked))
+function stepColumn(field: ValueField, direction: 1 | -1, ev: Event): void {
+  const big = (ev as MouseEvent).altKey === true || altBigStep.value
+  const affected = rows.value.filter((r) => r.checked)
+  if (affected.length === 0) return
+  for (const row of affected) {
+    const rec = row as unknown as Record<string, number>
+    rec[field] = stepFieldValue(Number(rec[field]), field, direction, big)
+  }
+  if (props.snapshot.autosave) {
+    emit('action', {
+      kind: 'apply-all-rows',
+      rows: affected.map((r) => ({ voiceId: r.voiceId, pointIndex: r.pointIndex, values: rowValues(r) })),
+    })
+  }
 }
 
 // ---- Alt+Arrow big-step (GT10.22) --------------------------------------------------------------
@@ -427,5 +477,32 @@ onBeforeUnmount(() => {
 }
 .point-inspector-panel__group-row:hover td {
   background: rgba(148, 163, 184, 0.2);
+}
+
+/* PGS2.1: column header = label + a compact vertical ▲/▼ group-step spinner (right-aligned). */
+.point-inspector-panel__col-head {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  white-space: nowrap;
+}
+.point-inspector-panel__stepper {
+  display: inline-flex;
+  flex-direction: column;
+  line-height: 0;
+}
+.point-inspector-panel__step-btn {
+  min-height: 0;
+  opacity: 0.75;
+}
+.point-inspector-panel__step-btn:hover {
+  opacity: 1;
+}
+.point-inspector-panel__step-btn :deep(.q-btn__content) {
+  line-height: 0;
+}
+.point-inspector-panel__step-btn :deep(.q-icon) {
+  font-size: 15px;
 }
 </style>
