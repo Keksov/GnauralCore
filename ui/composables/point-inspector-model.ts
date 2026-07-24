@@ -74,3 +74,61 @@ export type PointInspectorAction =
   | { readonly kind: 'apply-row'; readonly voiceId: number; readonly pointIndex: number; readonly values: PointRowValues }
   | { readonly kind: 'apply-all-rows'; readonly rows: readonly { readonly voiceId: number; readonly pointIndex: number; readonly values: PointRowValues }[] }
   | { readonly kind: 'remove-checked'; readonly refs: readonly { readonly voiceId: number; readonly pointIndex: number }[] }
+
+// ---- table-mode buffer reconciliation (PI: undo refreshes the open form) ----------------------
+// The multi-select table keeps a LOCAL editable buffer per row (the user's in-progress values +
+// checked state). It must survive unrelated snapshot recomputes (mid-typing not clobbered) yet pick
+// up MODEL changes — a committed edit or, crucially, an undo/redo done while the form is open. The
+// discriminator is `seedSig`: a row's model value signature. It is stable while the user types
+// (typing touches only the buffer, not the model → snapshot unchanged), and changes when the model
+// changes — exactly when the buffer should re-seed.
+
+/** Editable buffer for one multi-select table row. */
+export interface TableRowBuf {
+  voiceId: number
+  pointIndex: number
+  timeSec: number
+  baseFreq: number
+  beatFreq: number
+  volL: number
+  volR: number
+  checked: boolean
+  /** Model value signature the buffer was last seeded from (see reconcileTableRows). */
+  seedSig: string
+}
+
+/** A row's MODEL value signature — changes only when the underlying point values change. */
+export function rowModelSig(r: PointTableRow): string {
+  return `${r.timeSec},${r.baseFreq},${r.beatFreq},${r.volL},${r.volR}`
+}
+
+/**
+ * Reconcile the previous row buffers against the current snapshot groups. Per row key:
+ *   - absent before                → seed from the snapshot (checked);
+ *   - present, model UNCHANGED     → keep the buffer (mid-edit typing survives);
+ *   - present, model CHANGED       → re-seed from the snapshot (undo/redo/committed edit shows up),
+ *                                    preserving the checked state.
+ * Deselected keys drop (not carried over). Pure — unit-testable without a mounted component.
+ */
+export function reconcileTableRows(
+  prev: readonly TableRowBuf[],
+  groups: readonly PointTableGroup[],
+): TableRowBuf[] {
+  const existing = new Map(prev.map((r) => [`${r.voiceId}:${r.pointIndex}`, r]))
+  const next: TableRowBuf[] = []
+  for (const g of groups) {
+    for (const r of g.rows) {
+      const buf = existing.get(`${r.voiceId}:${r.pointIndex}`)
+      const sig = rowModelSig(r)
+      if (buf !== undefined && buf.seedSig === sig) next.push(buf)
+      else {
+        next.push({
+          voiceId: r.voiceId, pointIndex: r.pointIndex, timeSec: r.timeSec,
+          baseFreq: r.baseFreq, beatFreq: r.beatFreq, volL: r.volL, volR: r.volR,
+          checked: buf?.checked ?? true, seedSig: sig,
+        })
+      }
+    }
+  }
+  return next
+}

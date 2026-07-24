@@ -64,8 +64,9 @@
                 </div>
               </th>
             </tr>
-            <!-- PGS5.1: sticky bulk-SET row — an absolute value typed here is written to every CHECKED
-                 point (Autosave: on blur / input-timeout; otherwise on Enter). Not on # or time. -->
+            <!-- PGS5.1/PGS9.1: sticky bulk-SET row — an absolute value typed here is written to every
+                 CHECKED point on Enter or on blur (like every other field); autosave commits at once,
+                 otherwise «Применить» commits. Not on # or time. -->
             <tr class="point-inspector-panel__bulk-row">
               <th class="point-inspector-panel__col-chk"></th>
               <th colspan="2" class="point-inspector-panel__col-num point-inspector-panel__bulk-label text-grey">
@@ -79,9 +80,8 @@
                   v-model="bulkInput[col.field]" dense outlined type="text" inputmode="decimal"
                   input-class="text-right" :disable="!anyChecked"
                   class="point-inspector-panel__bulk-input"
-                  @update:model-value="onBulkInput(col.field)"
-                  @blur="onBulkBlur(col.field)"
-                  @keyup.enter="onBulkEnter(col.field)"
+                  @blur="onBulkCommit(col.field)"
+                  @keyup.enter="onBulkCommit(col.field)"
                 />
               </th>
             </tr>
@@ -227,7 +227,8 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppTooltip from '@tooltip/AppTooltip.vue'
 import { clampFieldValue, ctrlStepValue, stepFieldValue } from '../composables/gtrack-render'
-import type { PointFormValues, PointInspectorAction, PointInspectorSnapshot, PointRowValues } from '../composables/point-inspector-model'
+import type { PointFormValues, PointInspectorAction, PointInspectorSnapshot, PointRowValues, TableRowBuf } from '../composables/point-inspector-model'
+import { reconcileTableRows } from '../composables/point-inspector-model'
 
 const props = defineProps<{ snapshot: PointInspectorSnapshot }>()
 const emit = defineEmits<{ action: [action: PointInspectorAction] }>()
@@ -290,25 +291,14 @@ function autosaveForm(): void {
 }
 
 // ---- multi-select table buffer -----------------------------------------------------------------
-interface TableRowBuf { voiceId: number; pointIndex: number; timeSec: number; baseFreq: number; beatFreq: number; volL: number; volR: number; checked: boolean }
 const rows = ref<TableRowBuf[]>([])
 const collapsed = ref<Set<number>>(new Set())
-// Reconcile like GT3.16 review #5: a row whose key is still selected KEEPS its (possibly mid-edit)
-// values + checked state; newly-selected keys seed from the snapshot; deselected keys drop. Driven by
-// the selection KEY set, so pure value changes to still-selected rows don't discard uncommitted typing.
-const rowKeySet = computed<string>(() =>
-  props.snapshot.groups.flatMap((g) => g.rows.map((r) => `${r.voiceId}:${r.pointIndex}`)).join(','),
-)
-watch(rowKeySet, () => {
-  const existing = new Map(rows.value.map((r) => [`${r.voiceId}:${r.pointIndex}`, r]))
-  const next: TableRowBuf[] = []
-  for (const g of props.snapshot.groups) {
-    for (const r of g.rows) {
-      const key = `${r.voiceId}:${r.pointIndex}`
-      next.push(existing.get(key) ?? { ...r, checked: true })
-    }
-  }
-  rows.value = next
+// Reconcile the local buffers against every snapshot recompute (reconcileTableRows, PI-model): keeps
+// mid-edit typing while the model is unchanged, and RE-SEEDS a row when its model values change — so an
+// undo/redo done while the form is open updates the rows too, not only the graph. Mirrors single-mode's
+// formKey watch. The computed returns a fresh groups array each recompute, so the watch fires on undo.
+watch(() => props.snapshot.groups, (groups) => {
+  rows.value = reconcileTableRows(rows.value, groups)
 }, { immediate: true })
 
 const displayGroups = computed(() => {
@@ -376,22 +366,14 @@ function stepColumn(field: ValueField, direction: 1 | -1, ev: Event): void {
   }
 }
 
-// ---- group SET: sticky bulk-input row (PGS5.1 / PGS6.1) ----------------------------------------
+// ---- group SET: sticky bulk-input row (PGS5.1 / PGS6.1 / PGS9.1) --------------------------------
 // An absolute value typed in a column's bulk cell is written into the CHECKED rows' BUFFER (visible in
 // the cells) and the cell clears. When Autosave is ON the write is also committed to the model at once
 // (one undo). When OFF it only stages into the buffer — the «Применить» button commits it, exactly like
 // the per-row inputs (PGS6.1 fix: «Применить» now flushes pending bulk cells first, so it — not only
-// Enter — applies the value). Trigger by Autosave (PGS-D9): ON → blur / input-timeout; OFF → Enter.
-const BULK_DEBOUNCE_MS = 700
+// Enter — applies the value). PGS9.1 (owner): NO input-timeout autosave — the value is applied only on
+// Enter or on blur (losing focus), exactly like every other input field. Same handler for both.
 const bulkInput = reactive<Record<ValueField, string>>({ baseFreq: '', beatFreq: '', volL: '', volR: '' })
-const bulkTimers: Partial<Record<ValueField, ReturnType<typeof setTimeout>>> = {}
-function clearBulkTimer(field: ValueField): void {
-  const tmr = bulkTimers[field]
-  if (tmr !== undefined) {
-    clearTimeout(tmr)
-    bulkTimers[field] = undefined
-  }
-}
 // Write the typed bulk value into every checked row's buffer and clear the cell. Returns the affected
 // rows (for an autosave commit) or null when there is nothing valid to write.
 function writeBulkToBuffer(field: ValueField): TableRowBuf[] | null {
@@ -414,26 +396,11 @@ function commitRows(affected: readonly TableRowBuf[]): void {
     rows: affected.map((r) => ({ voiceId: r.voiceId, pointIndex: r.pointIndex, values: rowValues(r) })),
   })
 }
-function onBulkInput(field: ValueField): void {
-  // Autosave ON → auto-commit after a typing pause; OFF → stage on Enter, «Применить» commits.
-  clearBulkTimer(field)
-  if (!props.snapshot.autosave) return
-  bulkTimers[field] = setTimeout(() => {
-    const affected = writeBulkToBuffer(field)
-    if (affected !== null) commitRows(affected)
-  }, BULK_DEBOUNCE_MS)
-}
-function onBulkBlur(field: ValueField): void {
-  clearBulkTimer(field)
-  if (!props.snapshot.autosave) return
-  const affected = writeBulkToBuffer(field)
-  if (affected !== null) commitRows(affected)
-}
-function onBulkEnter(field: ValueField): void {
-  clearBulkTimer(field)
+// Enter OR blur applies the value: stage into the buffer, and commit at once when autosave is on
+// (otherwise «Применить» commits). Identical to the per-row inputs' blur/enter behaviour.
+function onBulkCommit(field: ValueField): void {
   const affected = writeBulkToBuffer(field)
   if (affected !== null && props.snapshot.autosave) commitRows(affected)
-  // Autosave OFF: staged into the cells; «Применить» commits (applyAllRows flushes any pending bulk).
 }
 
 // ---- Alt+Arrow big-step (GT10.22) --------------------------------------------------------------
@@ -476,7 +443,6 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onWindowKeyDown)
   window.removeEventListener('keyup', onWindowKeyUp)
   window.removeEventListener('blur', resetAltBigStep)
-  for (const f of Object.keys(bulkTimers) as ValueField[]) clearBulkTimer(f)
 })
 </script>
 
