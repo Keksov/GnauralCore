@@ -73,11 +73,12 @@
                 <app-tooltip>{{ t('audio.gtrackGroupSetAllHint') }}</app-tooltip>
               </th>
               <th v-for="col in valueColumns" :key="`bulk-${col.field}`" class="point-inspector-panel__col-num">
+                <!-- PGS8.1: an outlined text field (visible box, no spinner arrows, no «—» placeholder)
+                     so it reads as an editable field; numeric entry via inputmode, clamped on commit. -->
                 <q-input
-                  v-model="bulkInput[col.field]" dense borderless type="number" input-class="text-right"
-                  :step="fieldStep(col.field === 'volL' || col.field === 'volR' ? '0.01' : '0.1')"
-                  min="0" :max="col.field === 'volL' || col.field === 'volR' ? 1 : undefined"
-                  placeholder="—" :disable="!anyChecked"
+                  v-model="bulkInput[col.field]" dense outlined type="text" inputmode="decimal"
+                  input-class="text-right" :disable="!anyChecked"
+                  class="point-inspector-panel__bulk-input"
                   @update:model-value="onBulkInput(col.field)"
                   @blur="onBulkBlur(col.field)"
                   @keyup.enter="onBulkEnter(col.field)"
@@ -614,10 +615,22 @@ onBeforeUnmount(() => {
   background: var(--q-dark, #1d1d1d);
 }
 .point-inspector-panel__bulk-row th {
-  padding-top: 0;
-  padding-bottom: 2px;
+  padding: 2px 6px 5px;
+  vertical-align: middle;
 }
 .point-inspector-panel__bulk-label {
   font-weight: 400;
+}
+/* PGS8.1: the «Задать всем» inputs read as editable boxes — compact outlined field, no spinner. */
+.point-inspector-panel__bulk-input :deep(.q-field__control) {
+  height: 26px;
+  min-height: 26px;
+}
+.point-inspector-panel__bulk-input :deep(.q-field__control)::before {
+  border-color: rgba(255, 255, 255, 0.35);
+}
+.point-inspector-panel__bulk-input :deep(.q-field__native) {
+  padding: 0;
+  min-height: 26px;
 }
 </style>
