@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 
 import type { GTrackPoint, GTrackVoice } from './gtrack-model'
-import { GTRACK_MODES, axisWithRange, balanceEdgeToBalance, ctrlStepValue, gtrackAxis, pointValue, unitToValue, valuePatchForMode, valueToUnit, type GTrackAxis } from './gtrack-render'
+import { GTRACK_MODES, axisWithRange, balanceEdgeToBalance, ctrlStepValue, gtrackAxis, pointValue, stepFieldValue, unitToValue, valuePatchForMode, valueToUnit, type GTrackAxis } from './gtrack-render'
 
 function pt(over: Partial<GTrackPoint>): GTrackPoint {
   return { timeSec: 0, baseFreq: 200, beatFreqHalf: 5, volL: 0.5, volR: 0.5, ...over }
@@ -81,6 +81,27 @@ describe('gtrackAxis (GT2.1)', () => {
     expect(ctrlStepValue(0.3, 'volR', -1)).toBe(0) // never negative
     expect(ctrlStepValue(0.5, 'timeSec', -1)).toBe(0) // time never negative
     expect(ctrlStepValue(Number.NaN, 'beatFreq', 1)).toBe(1) // non-finite -> from 0
+  })
+
+  test('stepFieldValue: fine step per field, Alt=±1, clamped + rounded (PGS-D5)', () => {
+    // fine step: freqs 0.1, volumes 0.01
+    expect(stepFieldValue(100, 'baseFreq', 1, false)).toBe(100.1)
+    expect(stepFieldValue(100, 'beatFreq', -1, false)).toBe(99.9)
+    expect(stepFieldValue(0.5, 'volL', 1, false)).toBe(0.51)
+    expect(stepFieldValue(0.5, 'volR', -1, false)).toBe(0.49)
+    // rounding kills float dust: 0.1 + 0.2 would be 0.30000000000000004
+    expect(stepFieldValue(0.2, 'baseFreq', 1, false)).toBe(0.3)
+    // big step = ±1 regardless of field, and matches ctrlStepValue
+    expect(stepFieldValue(100, 'baseFreq', 1, true)).toBe(101)
+    expect(stepFieldValue(0.3, 'volL', 1, true)).toBe(ctrlStepValue(0.3, 'volL', 1))
+    // clamping: never negative, volume capped at 1
+    expect(stepFieldValue(0.005, 'volR', -1, false)).toBe(0) // 0.005 - 0.01 -> clamp 0
+    expect(stepFieldValue(0.995, 'volL', 1, false)).toBe(1) // 0.995 + 0.01 -> clamp 1
+    expect(stepFieldValue(0.05, 'timeSec', -1, false)).toBe(0.04) // time fine step 0.01
+    // non-finite -> from 0
+    expect(stepFieldValue(Number.NaN, 'beatFreq', 1, false)).toBe(0.1)
+    // unknown field -> fine step falls back to 1
+    expect(stepFieldValue(5, 'mystery', 1, false)).toBe(6)
   })
 
   test('beat stays linear-auto with padding', () => {

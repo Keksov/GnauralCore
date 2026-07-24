@@ -200,17 +200,39 @@ export function unitToValue(unit: number, axis: GTrackAxis): number {
  * inside the data's own corridor. A (near-)flat curve gets a wider span so it's editable at all
  * (e.g. wakeup.gnaural, whose voice is 36 points all at 100 Hz). View mode is unchanged (data-fit).
  */
+/** GT10.40: the fine (unmodified) spinner step per numeric field — freqs 0.1, volumes/time 0.01. */
+const FIELD_FINE_STEP: Readonly<Record<string, number>> = {
+  timeSec: 0.01,
+  baseFreq: 0.1,
+  beatFreq: 0.1,
+  volL: 0.01,
+  volR: 0.01,
+}
+
 /**
- * GT10.6/GT10.22 (owner req. 50/71): the value after a Ctrl+Arrow "big step" (±1) on a numeric
- * field, clamped to the field's sane range (freqs/time/volume never negative; volume capped at 1).
- * Pure so it is unit-testable; the panel handler just assigns the result.
+ * PGS-D5 (point-inspector-group-step): the value after ONE spinner step on a numeric field. `big`
+ * (Alt) steps by ±1 — the GT10.22 "big step"; otherwise by the field's fine step (FIELD_FINE_STEP,
+ * unknown field → 1). Clamped to the field's sane range (freqs/time/volume never negative; volume
+ * capped at 1) and rounded to 3 decimals so repeated fine steps don't accrue float dust. Pure so it
+ * is unit-testable; callers (single form, table row Alt+Arrow, table header group step) just assign
+ * the result.
  */
-export function ctrlStepValue(current: number, field: string, direction: 1 | -1): number {
+export function stepFieldValue(current: number, field: string, direction: 1 | -1, big: boolean): number {
   const base = Number.isFinite(current) ? current : 0
-  let next = base + direction
+  const step = big ? 1 : (FIELD_FINE_STEP[field] ?? 1)
+  let next = Math.round((base + direction * step) * 1000) / 1000
   next = Math.max(0, next)
   if (field === 'volL' || field === 'volR') next = Math.min(1, next)
   return next
+}
+
+/**
+ * GT10.6/GT10.22 (owner req. 50/71): the value after a Ctrl+Arrow "big step" (±1) on a numeric
+ * field, clamped to the field's sane range (freqs/time/volume never negative; volume capped at 1).
+ * Thin alias for the big-step variant of stepFieldValue so clamping lives in one place.
+ */
+export function ctrlStepValue(current: number, field: string, direction: 1 | -1): number {
+  return stepFieldValue(current, field, direction, true)
 }
 
 /**
