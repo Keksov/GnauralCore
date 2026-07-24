@@ -107,15 +107,15 @@
             </template>
           </tbody>
         </q-markup-table>
+      </div>
+      <q-separator />
+      <!-- PGS4.1: footer — Autosave (far left) · Apply (when off) · «Удалить выбранные» pinned far right. -->
+      <div class="point-inspector-panel__actions">
         <q-checkbox
           :model-value="snapshot.autosave" dense
           :label="t('audio.gtrackAutosave')"
           @update:model-value="(v) => emit('action', { kind: 'set-autosave', on: v === true })"
         />
-      </div>
-      <q-separator />
-      <div class="point-inspector-panel__actions">
-        <q-btn dense flat no-caps color="negative" icon="delete" :label="t('audio.gtrackDeleteSelected')" :disable="!rows.some((r) => r.checked)" @click="removeChecked" />
         <q-space />
         <q-btn
           v-if="!snapshot.autosave"
@@ -123,6 +123,7 @@
           :label="t('audio.spectrogramZoomApply')"
           @click="applyAllRows"
         />
+        <q-btn dense flat no-caps color="negative" icon="delete" :label="t('audio.gtrackDeleteSelected')" :disable="!rows.some((r) => r.checked)" @click="removeChecked" />
       </div>
     </template>
 
