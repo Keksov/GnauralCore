@@ -488,6 +488,55 @@ export function describeStepChangeCount(step: GTrackUndoStep): number {
   return n
 }
 
+/** PGS-D10 (point-inspector-group-step, owner 2026-07-24, problem 3): fields a step set to the SAME
+ *  value across every point that changed them — i.e. a uniform group SET. For each such field: `after`
+ *  is the common new value; `before` is the common previous value, or null when the previous values
+ *  differed (so the journal can still show «Было→Стало» when there is a single Было, or «— → Стало»
+ *  otherwise). A step whose points changed a field to DIFFERENT values (group drag, relative step) yields
+ *  no entry for that field. Pure — same iteration/pairing as describeStepChanges. */
+export interface GTrackStepUniformFieldChange {
+  readonly field: GTrackPointField
+  readonly before: number | null
+  readonly after: number
+}
+
+export function describeUniformFieldChanges(step: GTrackUndoStep): GTrackStepUniformFieldChange[] {
+  const agg = new Map<GTrackPointField, { before: number; after: number; beforeUniform: boolean; afterUniform: boolean }>()
+  const note = (field: GTrackPointField, before: number, after: number): void => {
+    const cur = agg.get(field)
+    if (cur === undefined) {
+      agg.set(field, { before, after, beforeUniform: true, afterUniform: true })
+      return
+    }
+    if (cur.before !== before) cur.beforeUniform = false
+    if (cur.after !== after) cur.afterUniform = false
+  }
+  for (const d of step.voices) {
+    if (isPointsDelta(d)) {
+      for (const pd of d.points) {
+        if (pd.before === null || pd.after === null) continue
+        for (const f of POINT_FIELDS) {
+          if (pd.before[f] !== pd.after[f]) note(f, pd.before[f], pd.after[f])
+        }
+      }
+      continue
+    }
+    const b = d.before.points
+    const a = d.after.points
+    if (b.length !== a.length) continue // add/remove: no field-level SET to report
+    for (let i = 0; i < a.length; i += 1) {
+      for (const f of POINT_FIELDS) {
+        if (b[i]![f] !== a[i]![f]) note(f, b[i]![f], a[i]![f])
+      }
+    }
+  }
+  const out: GTrackStepUniformFieldChange[] = []
+  for (const [field, v] of agg) {
+    if (v.afterUniform) out.push({ field, before: v.beforeUniform ? v.before : null, after: v.after })
+  }
+  return out
+}
+
 /** UG4.1 (req 5): bound a journal by age and byte size by dropping the OLDEST steps (steps are
  *  chronological, so trimming from the front keeps the chain contiguous). cursor/baseCursor shift
  *  accordingly; the base marker is dropped once its position leaves the window. Pure — `nowMs`

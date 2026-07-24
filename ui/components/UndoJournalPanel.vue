@@ -228,6 +228,11 @@
           <div v-if="item.row.pointCount > 1" class="undo-journal-panel__tip-head">
             {{ t('audio.undoTipGroupPoints', { n: item.row.pointCount }) }}
           </div>
+          <!-- PGS-D10 (problem 3): a uniform group SET also shows «Поле: Было → Стало». -->
+          <div
+            v-for="u in (item.row.pointCount > 1 ? item.row.uniformFields : [])"
+            :key="`u-${u.field}`" class="undo-journal-panel__tip-uniform"
+          >{{ uniformLine(u) }}</div>
           <div v-for="(c, ci) in (item.row.pointCount > 1 ? [] : item.row.changes)" :key="ci" class="undo-journal-panel__tip-change">
             <div class="undo-journal-panel__tip-head">{{ tipHead(c) }}</div>
             <table v-if="c.change === 'changed'" class="undo-journal-panel__tip-table">
@@ -359,6 +364,10 @@
                 <div v-if="row.pointCount > 1" class="undo-journal-panel__tip-head">
                   {{ t('audio.undoTipGroupPoints', { n: row.pointCount }) }}
                 </div>
+                <div
+                  v-for="u in (row.pointCount > 1 ? row.uniformFields : [])"
+                  :key="`u-${u.field}`" class="undo-journal-panel__tip-uniform"
+                >{{ uniformLine(u) }}</div>
                 <div v-for="(c, ci) in (row.pointCount > 1 ? [] : row.changes)" :key="ci" class="undo-journal-panel__tip-change">
                   <div class="undo-journal-panel__tip-head">{{ tipHead(c) }}</div>
                 </div>
@@ -409,6 +418,10 @@
           <div v-if="rowActionsPointCount > 1" class="undo-journal-panel__tip-head">
             {{ t('audio.undoTipGroupPoints', { n: rowActionsPointCount }) }}
           </div>
+          <div
+            v-for="u in (rowActionsPointCount > 1 ? rowActionsUniformFields : [])"
+            :key="`u-${u.field}`" class="undo-journal-panel__tip-uniform"
+          >{{ uniformLine(u) }}</div>
           <div v-for="(c, ci) in (rowActionsPointCount > 1 ? [] : rowActionsChanges)" :key="ci" class="undo-journal-panel__tip-change">
             <div class="undo-journal-panel__tip-head">{{ tipHead(c) }}</div>
             <table v-if="c.change === 'changed'" class="undo-journal-panel__tip-table">
@@ -610,7 +623,7 @@ import AppTooltip from '@tooltip/AppTooltip.vue'
 
 import type { ProjectUndoLogBranch } from '@protocol'
 import { useSharedGtrackLanes } from '../composables/use-gtrack-lanes'
-import { describeStepChanges, describeStepChangeCount, type GTrackPoint, type GTrackStepPointChange, type GTrackUndoStep } from '../composables/gtrack-model'
+import { describeStepChanges, describeStepChangeCount, describeUniformFieldChanges, type GTrackPoint, type GTrackStepPointChange, type GTrackStepUniformFieldChange, type GTrackUndoStep } from '../composables/gtrack-model'
 import { mergeConflictKey, type MergeChoice, type MergeConflict, type PlannedBranchMerge } from '../composables/undo-branch-merge'
 import { perfLog, perfNow } from '../composables/perf-log'
 
@@ -630,7 +643,14 @@ const KIND_ICONS: Record<string, string> = {
   'meta': 'archive',
 }
 
-function kindLabel(kind: string): string {
+function kindLabel(kind: string, plural = false): string {
+  // PGS-D11 (problem 4): a step touching >1 point reads «Правка точек» (plural) when a plural variant
+  // exists; otherwise fall back to the singular label, then to the generic «Правка».
+  if (plural) {
+    const pkey = `audio.undoKind_${kind}_plural`
+    const plabel = t(pkey)
+    if (plabel !== pkey) return plabel
+  }
   const key = `audio.undoKind_${kind}`
   const label = t(key)
   return label === key ? t('audio.undoKind_edit') : label // unknown kind -> generic «Правка»
@@ -653,6 +673,7 @@ interface JournalRow {
   atMs: number // OB-D7: raw commit time — the inline branch blocks interleave by it (0 = initial)
   changes: GTrackStepPointChange[] // UG3.2b (req 12): the structured hover diff per point
   pointCount: number // MSR-D7 (req 4): TOTAL points the step touched (uncapped); >1 => show a count summary
+  uniformFields: GTrackStepUniformFieldChange[] // PGS-D10 (problem 3): fields set to a uniform value (Было→Стало)
   doomed: boolean // UG4.1b (req 13): will NOT survive closing the file under the current settings
   tags: string[] // VL-D9: names of the tags pinned to this row's commit
 }
@@ -676,6 +697,13 @@ function tipHead(c: GTrackStepPointChange): string {
     ? 'audio.undoTipPointAdded'
     : c.change === 'removed' ? 'audio.undoTipPointRemoved' : 'audio.undoTipPointChanged'
   return t(key, { n: c.index + 1, time: fmt(c.point.timeSec) })
+}
+
+// PGS-D10 (problem 3): a uniform group SET rendered as «Поле: Было → Стало» (Было = «—» when the
+// previous values differed, so only «Стало» is certain). beat shown as the full beat (fmtField).
+function uniformLine(u: GTrackStepUniformFieldChange): string {
+  const before = u.before === null ? '—' : String(fmtField(u.field, u.before))
+  return `${fieldShort(u.field)}: ${before} → ${fmtField(u.field, u.after)}`
 }
 
 function pointRows(p: GTrackPoint): Array<[string, number]> {
@@ -730,6 +758,7 @@ const rows = computed<JournalRow[]>(() => {
     atMs: 0,
     changes: [],
     pointCount: 0,
+    uniformFields: [],
     doomed: false,
     tags: initialCid === null ? EMPTY_TAGS : byCid.get(initialCid) ?? EMPTY_TAGS,
   }]
@@ -747,17 +776,19 @@ const rows = computed<JournalRow[]>(() => {
       return
     }
     cacheMisses += 1
+    const pc = describeStepChangeCount(step)
     const row: JournalRow = {
       key: step.id,
       cursor,
       deepCid: null,
       icon: KIND_ICONS[step.kind] ?? 'edit',
-      title: kindLabel(step.kind),
+      title: kindLabel(step.kind, pc > 1),
       subtitle: step.label,
       time: formatTime(step.atMs),
       atMs: step.atMs,
       changes: describeStepChanges(step, 8),
-      pointCount: describeStepChangeCount(step),
+      pointCount: pc,
+      uniformFields: pc > 1 ? describeUniformFieldChanges(step) : [],
       doomed,
       tags,
     }
@@ -776,22 +807,26 @@ const rows = computed<JournalRow[]>(() => {
 // chronological build below). Snapshot/meta rows have their own labels and no diff tooltip.
 const deepRows = computed<JournalRow[]>(() => {
   const byCid = tagsByCid.value
-  return [...gtracks.deepUndoRows.value].reverse().map((row) => ({
-    key: `deep-${row.cid}`,
-    cursor: -1,
-    deepCid: row.cid,
-    icon: KIND_ICONS[row.kind] ?? KIND_ICONS[row.type] ?? 'edit',
-    title: row.type === 'snapshot'
-      ? t('audio.undoJournalSnapshot')
-      : row.type === 'meta' ? t('audio.undoJournalImported') : kindLabel(row.kind),
-    subtitle: row.label,
-    time: formatTime(row.atMs),
-    atMs: row.atMs,
-    changes: row.step === null ? [] : describeStepChanges(row.step, 8),
-    pointCount: row.step === null ? 0 : describeStepChangeCount(row.step),
-    doomed: false,
-    tags: byCid.get(row.cid) ?? [],
-  }))
+  return [...gtracks.deepUndoRows.value].reverse().map((row) => {
+    const pc = row.step === null ? 0 : describeStepChangeCount(row.step)
+    return {
+      key: `deep-${row.cid}`,
+      cursor: -1,
+      deepCid: row.cid,
+      icon: KIND_ICONS[row.kind] ?? KIND_ICONS[row.type] ?? 'edit',
+      title: row.type === 'snapshot'
+        ? t('audio.undoJournalSnapshot')
+        : row.type === 'meta' ? t('audio.undoJournalImported') : kindLabel(row.kind, pc > 1),
+      subtitle: row.label,
+      time: formatTime(row.atMs),
+      atMs: row.atMs,
+      changes: row.step === null ? [] : describeStepChanges(row.step, 8),
+      pointCount: pc,
+      uniformFields: row.step !== null && pc > 1 ? describeUniformFieldChanges(row.step) : [],
+      doomed: false,
+      tags: byCid.get(row.cid) ?? [],
+    }
+  })
 })
 
 // undo-journal-earlier-history-gate EH1.2 (owner 2026-07-24): the «Ранняя история…» pager shows
@@ -988,6 +1023,8 @@ const rowActionsCanTag = computed<boolean>(() => selectedCid.value !== null)
 const rowActionsChanges = computed<readonly GTrackStepPointChange[]>(() => rowActionsRow.value?.changes ?? [])
 // MSR-D7 (req 4): the subform, like the tooltips, collapses a >1-point step to a single count.
 const rowActionsPointCount = computed<number>(() => rowActionsRow.value?.pointCount ?? 0)
+// PGS-D10 (problem 3): + the uniform «Было→Стало» field lines for a group SET.
+const rowActionsUniformFields = computed<readonly GTrackStepUniformFieldChange[]>(() => rowActionsRow.value?.uniformFields ?? [])
 
 async function rowActionsApply(): Promise<void> {
   rowActionsOpen.value = false
@@ -1069,22 +1106,26 @@ const branchGroups = computed<BranchGroup[]>(() => {
     return {
       branch,
       // newest-first, as fetched: the tip on top — how far the branch went before it was left.
-      rows: loaded === undefined ? null : loaded.map((row) => ({
-        key: `branch-${row.cid}`,
-        cursor: -1,
-        deepCid: row.cid,
-        icon: KIND_ICONS[row.kind] ?? KIND_ICONS[row.type] ?? 'edit',
-        title: row.type === 'snapshot'
-          ? t('audio.undoJournalSnapshot')
-          : row.type === 'meta' ? t('audio.undoJournalImported') : kindLabel(row.kind),
-        subtitle: row.label,
-        time: formatTime(row.atMs),
-        atMs: row.atMs,
-        changes: row.step === null ? [] : describeStepChanges(row.step, 8),
-        pointCount: row.step === null ? 0 : describeStepChangeCount(row.step),
-        doomed: false,
-        tags: byCid.get(row.cid) ?? [],
-      })),
+      rows: loaded === undefined ? null : loaded.map((row) => {
+        const pc = row.step === null ? 0 : describeStepChangeCount(row.step)
+        return {
+          key: `branch-${row.cid}`,
+          cursor: -1,
+          deepCid: row.cid,
+          icon: KIND_ICONS[row.kind] ?? KIND_ICONS[row.type] ?? 'edit',
+          title: row.type === 'snapshot'
+            ? t('audio.undoJournalSnapshot')
+            : row.type === 'meta' ? t('audio.undoJournalImported') : kindLabel(row.kind, pc > 1),
+          subtitle: row.label,
+          time: formatTime(row.atMs),
+          atMs: row.atMs,
+          changes: row.step === null ? [] : describeStepChanges(row.step, 8),
+          pointCount: pc,
+          uniformFields: row.step !== null && pc > 1 ? describeUniformFieldChanges(row.step) : [],
+          doomed: false,
+          tags: byCid.get(row.cid) ?? [],
+        }
+      }),
     }
   })
 })
@@ -1472,6 +1513,13 @@ function clearBeforeSelection(): void {
 
 .undo-journal-panel__tip-head {
   font-weight: 600;
+  margin-bottom: 2px;
+  white-space: nowrap;
+}
+
+/* PGS-D10 (problem 3): the «Поле: Было → Стало» summary line for a uniform group SET. */
+.undo-journal-panel__tip-uniform {
+  font-variant-numeric: tabular-nums;
   margin-bottom: 2px;
   white-space: nowrap;
 }

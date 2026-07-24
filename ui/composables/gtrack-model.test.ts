@@ -7,6 +7,7 @@ import {
   clampPointTime,
   createGTrackHistory,
   describeStepChanges,
+  describeUniformFieldChanges,
   editableToSchedule,
   pointBalance,
   pointBeatFreq,
@@ -619,6 +620,28 @@ describe('external history container (undo-global-journal UG2.1, UG-D1)', () => 
     expect(gone.length).toBe(1)
     expect(gone[0]!.change).toBe('removed')
     expect(gone[0]!.point.timeSec).toBe(10)
+  })
+
+  test('describeUniformFieldChanges: uniform SET / mixed befores / non-uniform after (PGS-D10)', () => {
+    const lastStep = (m: GTrackModel) => {
+      const steps = m.exportUndoJournal().steps
+      return steps[steps.length - 1]!
+    }
+    // uniform before (both 200) AND after (both 100): «Было→Стало» = 200→100
+    const m1 = new GTrackModel(fixture([entry(0, 10), entry(10, 20)]))
+    m1.edit(() => { m1.setPointFields(7, 0, { baseFreq: 100 }); m1.setPointFields(7, 1, { baseFreq: 100 }) })
+    expect(describeUniformFieldChanges(lastStep(m1))).toEqual([{ field: 'baseFreq', before: 200, after: 100 }])
+
+    // mixed befores (10 vs 200), uniform after 100 → before is null (no single «Было»)
+    const m2 = new GTrackModel(fixture([entry(0, 10), entry(10, 20)]))
+    m2.edit(() => m2.setPointFields(7, 0, { baseFreq: 10 }))
+    m2.edit(() => { m2.setPointFields(7, 0, { baseFreq: 100 }); m2.setPointFields(7, 1, { baseFreq: 100 }) })
+    expect(describeUniformFieldChanges(lastStep(m2))).toEqual([{ field: 'baseFreq', before: null, after: 100 }])
+
+    // non-uniform after (a relative step: 200→201 and 200→202) → no uniform field
+    const m3 = new GTrackModel(fixture([entry(0, 10), entry(10, 20)]))
+    m3.edit(() => { m3.setPointFields(7, 0, { baseFreq: 201 }); m3.setPointFields(7, 1, { baseFreq: 202 }) })
+    expect(describeUniformFieldChanges(lastStep(m3))).toEqual([])
   })
 
   test('trimUndoJournal bounds by age and size, adjusting cursor/base (UG4.1, req 5)', () => {
