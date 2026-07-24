@@ -129,20 +129,21 @@
         </q-markup-table>
       </div>
       <q-separator />
-      <!-- PGS4.1: footer — Autosave (far left) · Apply (when off) · «Удалить выбранные» pinned far right. -->
+      <!-- PGS6.1: footer — Autosave + Apply together on the left (Apply only when autosave off),
+           then a spacer, «Удалить выбранные» pinned far right. -->
       <div class="point-inspector-panel__actions">
         <q-checkbox
           :model-value="snapshot.autosave" dense
           :label="t('audio.gtrackAutosave')"
           @update:model-value="(v) => emit('action', { kind: 'set-autosave', on: v === true })"
         />
-        <q-space />
         <q-btn
           v-if="!snapshot.autosave"
           dense unelevated no-caps color="primary"
           :label="t('audio.spectrogramZoomApply')"
           @click="applyAllRows"
         />
+        <q-space />
         <q-btn dense flat no-caps color="negative" icon="delete" :label="t('audio.gtrackDeleteSelected')" :disable="!rows.some((r) => r.checked)" @click="removeChecked" />
       </div>
     </template>
@@ -335,6 +336,9 @@ function autosaveRow(row: TableRowBuf): void {
   if (props.snapshot.autosave) emit('action', { kind: 'apply-row', voiceId: row.voiceId, pointIndex: row.pointIndex, values: rowValues(row) })
 }
 function applyAllRows(): void {
+  // PGS6.1: flush any value still sitting in a bulk-SET cell into the buffer, so «Применить» — not just
+  // Enter — applies it. writeBulkToBuffer/valueColumns are declared below (hoisted / referenced at call time).
+  for (const col of valueColumns) writeBulkToBuffer(col.field)
   emit('action', { kind: 'apply-all-rows', rows: rows.value.map((r) => ({ voiceId: r.voiceId, pointIndex: r.pointIndex, values: rowValues(r) })) })
 }
 function removeChecked(): void {
@@ -371,11 +375,12 @@ function stepColumn(field: ValueField, direction: 1 | -1, ev: Event): void {
   }
 }
 
-// ---- group SET: sticky bulk-input row (PGS5.1) -------------------------------------------------
-// An absolute value typed in a column's bulk cell is written into every CHECKED row. Trigger depends
-// on Autosave (PGS-D9): ON → commit on blur or after an input-timeout (debounce); OFF → commit on
-// Enter. Either way it commits through apply-all-rows (setMultiplePointValues = ONE undo, GT3.16). The
-// cell clears on a successful write, so a later blur can't re-commit the same value as a second undo.
+// ---- group SET: sticky bulk-input row (PGS5.1 / PGS6.1) ----------------------------------------
+// An absolute value typed in a column's bulk cell is written into the CHECKED rows' BUFFER (visible in
+// the cells) and the cell clears. When Autosave is ON the write is also committed to the model at once
+// (one undo). When OFF it only stages into the buffer — the «Применить» button commits it, exactly like
+// the per-row inputs (PGS6.1 fix: «Применить» now flushes pending bulk cells first, so it — not only
+// Enter — applies the value). Trigger by Autosave (PGS-D9): ON → blur / input-timeout; OFF → Enter.
 const BULK_DEBOUNCE_MS = 700
 const bulkInput = reactive<Record<ValueField, string>>({ baseFreq: '', beatFreq: '', volL: '', volR: '' })
 const bulkTimers: Partial<Record<ValueField, ReturnType<typeof setTimeout>>> = {}
@@ -386,36 +391,48 @@ function clearBulkTimer(field: ValueField): void {
     bulkTimers[field] = undefined
   }
 }
-function commitBulk(field: ValueField): void {
-  clearBulkTimer(field)
+// Write the typed bulk value into every checked row's buffer and clear the cell. Returns the affected
+// rows (for an autosave commit) or null when there is nothing valid to write.
+function writeBulkToBuffer(field: ValueField): TableRowBuf[] | null {
   const raw = String(bulkInput[field] ?? '').trim()
-  if (raw === '') return
+  if (raw === '') return null
   const parsed = Number(raw)
-  if (!Number.isFinite(parsed)) return
+  if (!Number.isFinite(parsed)) return null
   const affected = rows.value.filter((r) => r.checked)
-  if (affected.length === 0) return
+  if (affected.length === 0) return null
   const value = clampFieldValue(field, parsed)
   for (const row of affected) {
     ;(row as unknown as Record<string, number>)[field] = value
   }
+  bulkInput[field] = ''
+  return affected
+}
+function commitRows(affected: readonly TableRowBuf[]): void {
   emit('action', {
     kind: 'apply-all-rows',
     rows: affected.map((r) => ({ voiceId: r.voiceId, pointIndex: r.pointIndex, values: rowValues(r) })),
   })
-  bulkInput[field] = ''
 }
 function onBulkInput(field: ValueField): void {
-  // Autosave ON → auto-commit after a typing pause; OFF → wait for Enter.
+  // Autosave ON → auto-commit after a typing pause; OFF → stage on Enter, «Применить» commits.
   clearBulkTimer(field)
   if (!props.snapshot.autosave) return
-  bulkTimers[field] = setTimeout(() => commitBulk(field), BULK_DEBOUNCE_MS)
+  bulkTimers[field] = setTimeout(() => {
+    const affected = writeBulkToBuffer(field)
+    if (affected !== null) commitRows(affected)
+  }, BULK_DEBOUNCE_MS)
 }
 function onBulkBlur(field: ValueField): void {
   clearBulkTimer(field)
-  if (props.snapshot.autosave) commitBulk(field)
+  if (!props.snapshot.autosave) return
+  const affected = writeBulkToBuffer(field)
+  if (affected !== null) commitRows(affected)
 }
 function onBulkEnter(field: ValueField): void {
-  commitBulk(field)
+  clearBulkTimer(field)
+  const affected = writeBulkToBuffer(field)
+  if (affected !== null && props.snapshot.autosave) commitRows(affected)
+  // Autosave OFF: staged into the cells; «Применить» commits (applyAllRows flushes any pending bulk).
 }
 
 // ---- Alt+Arrow big-step (GT10.22) --------------------------------------------------------------
