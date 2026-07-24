@@ -140,6 +140,8 @@
     "gtrackGroupStepUp": "Increase for selected",
     "gtrackGroupStepDown": "Decrease for selected",
     "gtrackGroupStepHint": "Alt — step 1",
+    "gtrackGroupSetAll": "Set all:",
+    "gtrackGroupSetAllHint": "The value is written into every checked point: with Autosave on — on blur or a typing pause, otherwise on Enter.",
     "gtrackAddPointRight": "Add node →",
     "gtrackAddLane": "gtrack lane",
     "gtrackSave": "Save changes (Ctrl+S)",

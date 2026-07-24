@@ -140,6 +140,8 @@
     "gtrackGroupStepUp": "Увеличить у выбранных",
     "gtrackGroupStepDown": "Уменьшить у выбранных",
     "gtrackGroupStepHint": "Alt — шаг 1",
+    "gtrackGroupSetAll": "Задать всем:",
+    "gtrackGroupSetAllHint": "Значение записывается во все отмеченные точки: при включённом Autosave — по потере фокуса или паузе ввода, иначе — по Enter.",
     "gtrackAddPointRight": "Добавить узел →",
     "gtrackAddLane": "gtrack-дорожка",
     "gtrackSave": "Сохранить изменения (Ctrl+S)",

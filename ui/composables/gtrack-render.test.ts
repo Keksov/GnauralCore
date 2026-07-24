@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 
 import type { GTrackPoint, GTrackVoice } from './gtrack-model'
-import { GTRACK_MODES, axisWithRange, balanceEdgeToBalance, ctrlStepValue, gtrackAxis, pointValue, stepFieldValue, unitToValue, valuePatchForMode, valueToUnit, type GTrackAxis } from './gtrack-render'
+import { GTRACK_MODES, axisWithRange, balanceEdgeToBalance, clampFieldValue, ctrlStepValue, gtrackAxis, pointValue, stepFieldValue, unitToValue, valuePatchForMode, valueToUnit, type GTrackAxis } from './gtrack-render'
 
 function pt(over: Partial<GTrackPoint>): GTrackPoint {
   return { timeSec: 0, baseFreq: 200, beatFreqHalf: 5, volL: 0.5, volR: 0.5, ...over }
@@ -102,6 +102,15 @@ describe('gtrackAxis (GT2.1)', () => {
     expect(stepFieldValue(Number.NaN, 'beatFreq', 1, false)).toBe(0.1)
     // unknown field -> fine step falls back to 1
     expect(stepFieldValue(5, 'mystery', 1, false)).toBe(6)
+  })
+
+  test('clampFieldValue: range per field, rounded, non-finite -> 0 (PGS-D8)', () => {
+    expect(clampFieldValue('baseFreq', 123.4567)).toBe(123.457) // rounded to 3 decimals
+    expect(clampFieldValue('baseFreq', -5)).toBe(0) // never negative
+    expect(clampFieldValue('volL', 1.5)).toBe(1) // volume capped at 1
+    expect(clampFieldValue('volR', 0.5)).toBe(0.5)
+    expect(clampFieldValue('timeSec', -1)).toBe(0)
+    expect(clampFieldValue('beatFreq', Number.NaN)).toBe(0) // non-finite -> 0
   })
 
   test('beat stays linear-auto with padding', () => {

@@ -32,7 +32,7 @@
 
     <!-- Table mode: value fields across every multi-selected vertex (not time — GT10.40) + bulk delete. -->
     <template v-else-if="snapshot.mode === 'table'">
-      <div class="point-inspector-panel__body">
+      <div class="point-inspector-panel__body point-inspector-panel__body--table">
         <q-markup-table dense flat dark class="point-inspector-panel__multi-table">
           <thead>
             <tr>
@@ -62,6 +62,26 @@
                     </q-btn>
                   </span>
                 </div>
+              </th>
+            </tr>
+            <!-- PGS5.1: sticky bulk-SET row — an absolute value typed here is written to every CHECKED
+                 point (Autosave: on blur / input-timeout; otherwise on Enter). Not on # or time. -->
+            <tr class="point-inspector-panel__bulk-row">
+              <th class="point-inspector-panel__col-chk"></th>
+              <th colspan="2" class="point-inspector-panel__col-num point-inspector-panel__bulk-label text-grey">
+                {{ t('audio.gtrackGroupSetAll') }}
+                <app-tooltip>{{ t('audio.gtrackGroupSetAllHint') }}</app-tooltip>
+              </th>
+              <th v-for="col in valueColumns" :key="`bulk-${col.field}`" class="point-inspector-panel__col-num">
+                <q-input
+                  v-model="bulkInput[col.field]" dense borderless type="number" input-class="text-right"
+                  :step="fieldStep(col.field === 'volL' || col.field === 'volR' ? '0.01' : '0.1')"
+                  min="0" :max="col.field === 'volL' || col.field === 'volR' ? 1 : undefined"
+                  placeholder="—" :disable="!anyChecked"
+                  @update:model-value="onBulkInput(col.field)"
+                  @blur="onBulkBlur(col.field)"
+                  @keyup.enter="onBulkEnter(col.field)"
+                />
               </th>
             </tr>
           </thead>
@@ -204,7 +224,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppTooltip from '@tooltip/AppTooltip.vue'
-import { ctrlStepValue, stepFieldValue } from '../composables/gtrack-render'
+import { clampFieldValue, ctrlStepValue, stepFieldValue } from '../composables/gtrack-render'
 import type { PointFormValues, PointInspectorAction, PointInspectorSnapshot, PointRowValues } from '../composables/point-inspector-model'
 
 const props = defineProps<{ snapshot: PointInspectorSnapshot }>()
@@ -351,6 +371,53 @@ function stepColumn(field: ValueField, direction: 1 | -1, ev: Event): void {
   }
 }
 
+// ---- group SET: sticky bulk-input row (PGS5.1) -------------------------------------------------
+// An absolute value typed in a column's bulk cell is written into every CHECKED row. Trigger depends
+// on Autosave (PGS-D9): ON → commit on blur or after an input-timeout (debounce); OFF → commit on
+// Enter. Either way it commits through apply-all-rows (setMultiplePointValues = ONE undo, GT3.16). The
+// cell clears on a successful write, so a later blur can't re-commit the same value as a second undo.
+const BULK_DEBOUNCE_MS = 700
+const bulkInput = reactive<Record<ValueField, string>>({ baseFreq: '', beatFreq: '', volL: '', volR: '' })
+const bulkTimers: Partial<Record<ValueField, ReturnType<typeof setTimeout>>> = {}
+function clearBulkTimer(field: ValueField): void {
+  const tmr = bulkTimers[field]
+  if (tmr !== undefined) {
+    clearTimeout(tmr)
+    bulkTimers[field] = undefined
+  }
+}
+function commitBulk(field: ValueField): void {
+  clearBulkTimer(field)
+  const raw = String(bulkInput[field] ?? '').trim()
+  if (raw === '') return
+  const parsed = Number(raw)
+  if (!Number.isFinite(parsed)) return
+  const affected = rows.value.filter((r) => r.checked)
+  if (affected.length === 0) return
+  const value = clampFieldValue(field, parsed)
+  for (const row of affected) {
+    ;(row as unknown as Record<string, number>)[field] = value
+  }
+  emit('action', {
+    kind: 'apply-all-rows',
+    rows: affected.map((r) => ({ voiceId: r.voiceId, pointIndex: r.pointIndex, values: rowValues(r) })),
+  })
+  bulkInput[field] = ''
+}
+function onBulkInput(field: ValueField): void {
+  // Autosave ON → auto-commit after a typing pause; OFF → wait for Enter.
+  clearBulkTimer(field)
+  if (!props.snapshot.autosave) return
+  bulkTimers[field] = setTimeout(() => commitBulk(field), BULK_DEBOUNCE_MS)
+}
+function onBulkBlur(field: ValueField): void {
+  clearBulkTimer(field)
+  if (props.snapshot.autosave) commitBulk(field)
+}
+function onBulkEnter(field: ValueField): void {
+  commitBulk(field)
+}
+
 // ---- Alt+Arrow big-step (GT10.22) --------------------------------------------------------------
 // A window keydown carries the modifier reliably even while a QInput field is focused (the QInput
 // @keydown didn't). Handled HERE so it works in both the main and the detached child window (PI-D8).
@@ -391,6 +458,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onWindowKeyDown)
   window.removeEventListener('keyup', onWindowKeyUp)
   window.removeEventListener('blur', resetAltBigStep)
+  for (const f of Object.keys(bulkTimers) as ValueField[]) clearBulkTimer(f)
 })
 </script>
 
@@ -505,5 +573,34 @@ onBeforeUnmount(() => {
 }
 .point-inspector-panel__step-btn :deep(.q-icon) {
   font-size: 15px;
+}
+
+/* PGS5.1: in table mode the markup table itself is the vertical scroller (already overflow:auto),
+   so <thead> — the label/stepper row AND the bulk-set row — can be sticky while the data rows scroll. */
+.point-inspector-panel__body--table {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+.point-inspector-panel__body--table .point-inspector-panel__multi-table {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.point-inspector-panel__multi-table thead {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+/* Opaque cells (= the dark table background) so scrolling rows don't show through the stuck header. */
+.point-inspector-panel__multi-table thead th {
+  background: var(--q-dark, #1d1d1d);
+}
+.point-inspector-panel__bulk-row th {
+  padding-top: 0;
+  padding-bottom: 2px;
+}
+.point-inspector-panel__bulk-label {
+  font-weight: 400;
 }
 </style>
