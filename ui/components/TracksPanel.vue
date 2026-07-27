@@ -227,7 +227,7 @@
                 :style="{ opacity: lane.soloWaveOpacity }"
                 :scale="lane.soloWaveScale"
                 :file-path="audio.displayFilePath"
-                :reload-key="spectrogramReloadKey"
+                :reload-key="reloadKeyFor(lane.voiceIds)"
                 :solo-voice-ids="lane.voiceIds"
                 :analysis="laneSpectrogramAnalysis(lane.id)"
                 :color="lane.soloWaveColor"
@@ -240,7 +240,7 @@
                 v-else-if="mi === 0 && (laneInlineKind(lane) === 'spectrum' || laneInlineKind(lane) === 'overlay')"
                 class="tracks-panel__gtrack-underlay"
                 :file-path="audio.displayFilePath"
-                :reload-key="spectrogramReloadKey"
+                :reload-key="reloadKeyFor(lane.voiceIds)"
                 :solo-voice-ids="lane.voiceIds"
                 :analysis="laneSpectrogramAnalysis(lane.id)"
                 :render="laneSpectrogramRender(lane.id)"
@@ -313,7 +313,7 @@
             <div v-if="laneWaveSublane(lane) && !lane.folded && !lane.soloWaveHidden" class="tracks-panel__sublane" :style="sublaneAccentStyle(lane)">
               <waveform-view
                 :file-path="audio.displayFilePath"
-                :reload-key="spectrogramReloadKey"
+                :reload-key="reloadKeyFor(lane.voiceIds)"
                 :solo-voice-ids="lane.voiceIds"
                 :analysis="laneSpectrogramAnalysis(lane.id)"
                 :color="lane.soloWaveColor"
@@ -343,7 +343,7 @@
             <div v-if="laneSpectrumSublane(lane) && !lane.folded && !lane.soloSpectrumHidden" class="tracks-panel__sublane" :style="sublaneAccentStyle(lane)">
               <spectrogram-view
                 :file-path="audio.displayFilePath"
-                :reload-key="spectrogramReloadKey"
+                :reload-key="reloadKeyFor(lane.voiceIds)"
                 :solo-voice-ids="lane.voiceIds"
                 :analysis="laneSpectrogramAnalysis(lane.id)"
                 :render="laneSpectrogramRender(lane.id)"
@@ -449,7 +449,7 @@
             <waveform-view
               :ref="(el) => setPrimaryWaveformRef(el, wIndex)"
               :file-path="audio.displayFilePath"
-                :reload-key="spectrogramReloadKey"
+              :reload-key="reloadKeyFor(gtracks.mixVoiceIds.value)"
               :solo-voice-ids="gtracks.mixVoiceIds.value"
               :analysis="spectrogramAnalysisForChannel(wtrack.channel)"
               :channel="wtrack.channel"
@@ -562,7 +562,7 @@
           <spectrogram-view
             :ref="(el) => setPrimarySpectrogramRef(el, index)"
             :file-path="audio.displayFilePath"
-                :reload-key="spectrogramReloadKey"
+            :reload-key="reloadKeyFor(gtracks.mixVoiceIds.value)"
             :solo-voice-ids="gtracks.mixVoiceIds.value"
             :analysis="track.analysis"
             :render="overallSpectrumRender(track.channel)"
@@ -933,7 +933,7 @@
             <spectrogram-minimap
               :duration-sec="spectrogramDuration"
               :file-path="audio.displayFilePath"
-              :reload-key="spectrogramReloadKey"
+              :reload-key="reloadKeyFor()"
               :analysis="spectrogramTracks[0]?.analysis"
               :render="overallSpectrumRender(spectrogramTracks[0]?.channel ?? 0)"
               :mode="minimapMode"
@@ -1025,7 +1025,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch, ty
 import { useQuasar } from 'quasar'
 import { useI18n } from 'vue-i18n'
 
-import type { SpectrogramAnalysisParams } from '@protocol'
+import type { GnauralScheduleData, SpectrogramAnalysisParams } from '@protocol'
 
 import SpectrogramMinimap from './SpectrogramMinimap.vue'
 import SpectrogramView from './SpectrogramView.vue'
@@ -1292,7 +1292,26 @@ const metaSpec = useSpectrogram({ refetchDebounceMs: 400 })
 const backendAnalysis = computed(() => metaSpec.analysis.value)
 // GT7.4-R2 (owner 2026-07-13): bumped after a Save to force the spectrogram/waveform tracks to
 // re-open (fresh render) so they reflect the just-saved edit.
-const spectrogramReloadKey = ref(0)
+// incremental-resynth IR1.2 (IR-D3): the bump is no longer global. A view's reload key is now
+// reloadKeyFor(its voice set) — it only advances when a voice that view actually renders has
+// changed, so editing one voice stops re-opening (re-rendering, re-decoding, re-STFT-ing) the solo
+// lanes of every other voice. The counters below are the state behind that function.
+const scheduleChangeSeq = ref(0)
+// Seq of the last change to each voice's own content, and of the last change that affects EVERY view
+// (a non-voice field like loops/overall volume, or a change in the set of voices).
+const voiceChangeSeq = ref<ReadonlyMap<number, number>>(new Map())
+const structuralChangeSeq = ref(0)
+/**
+ * The reload key for a view rendering `aVoiceIds`. An empty/absent set means the full mix (see
+ * mixVoiceIds), which every content change affects; otherwise only the voices in the set count.
+ */
+function reloadKeyFor(aVoiceIds?: readonly number[]): number {
+  if (aVoiceIds === undefined || aVoiceIds.length === 0) return scheduleChangeSeq.value
+  let seq = structuralChangeSeq.value
+  const seqByVoice = voiceChangeSeq.value
+  for (const voiceId of aVoiceIds) seq = Math.max(seq, seqByVoice.get(voiceId) ?? 0)
+  return seq
+}
 // The backend render+analysis that gates the overall graphs (hasSpectrogramData) is in flight. True
 // for exactly the metaSpec.open() span and cleared on BOTH success and failure (finally) so it can
 // never spin forever. Drives the loading-placeholder track shown under the curve lanes while a big
@@ -1324,15 +1343,40 @@ let lastSchedulePath: string | null = audio.displayFilePath
 // The two cases this watch exists for (a Save, a voice mute) both change the content, so they still
 // fire; a replay does not.
 const scheduleSignature = (aSchedule: unknown): string => (aSchedule == null ? '' : JSON.stringify(aSchedule))
+// IR1.2: the same content comparison, split per voice. `voices` holds each voice's own signature;
+// `structural` holds everything else (title/loops/overall volume/stereo swap/... plus the ORDER and
+// SET of voice ids) — a change there can move any view's audio, so it bumps them all.
+interface ScheduleParts { readonly structural: string; readonly voices: ReadonlyMap<number, string> }
+const scheduleParts = (aSchedule: GnauralScheduleData | null): ScheduleParts => {
+  if (aSchedule == null) return { structural: '', voices: new Map() }
+  const { voices, ...rest } = aSchedule
+  const byVoice = new Map<number, string>()
+  for (const voice of voices) byVoice.set(voice.id, JSON.stringify(voice))
+  return { structural: JSON.stringify({ ...rest, voiceIds: voices.map((v) => v.id) }), voices: byVoice }
+}
 let lastScheduleSignature = scheduleSignature(audio.gnauralSchedule)
+let lastScheduleParts = scheduleParts(audio.gnauralSchedule)
 watch(() => audio.gnauralSchedule, (schedule) => {
   const path = audio.displayFilePath
   const signature = scheduleSignature(schedule)
   const contentChanged = signature !== lastScheduleSignature
   lastScheduleSignature = signature
+  const parts = scheduleParts(schedule)
+  const previousParts = lastScheduleParts
+  lastScheduleParts = parts
 
   if (contentChanged && path !== null && path === lastSchedulePath) {
-    spectrogramReloadKey.value += 1
+    const seq = scheduleChangeSeq.value + 1
+    scheduleChangeSeq.value = seq
+    if (parts.structural !== previousParts.structural) {
+      structuralChangeSeq.value = seq
+    }
+    const nextByVoice = new Map(voiceChangeSeq.value)
+    for (const [voiceId, voiceSignature] of parts.voices) {
+      if (voiceSignature !== previousParts.voices.get(voiceId)) nextByVoice.set(voiceId, seq)
+    }
+    voiceChangeSeq.value = nextByVoice
+    // The meta analysis is the full mix — every content change moves it.
     void openMetaAnalysis(path)
   }
   lastSchedulePath = path
