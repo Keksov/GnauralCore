@@ -200,6 +200,80 @@ describe("SpectrogramAudioSource + persistent disk cache (wave-spectrum-cache WC
   })
 })
 
+describe("audible-scope cache identity (incremental-resynth IR1.1 / IR-D2)", () => {
+  // The point of IR1.1: after a Save, a lane whose voices were not touched must NOT re-render.
+  const laneVoice = (aId: number, aBaseFreq: number): string =>
+    `<voice><id>${aId}</id><type>0</type><voice_mute>0</voice_mute><entries>` +
+    `<entry duration="60" volume_left="0.5" volume_right="0.5" beatfreq="10" basefreq="${aBaseFreq}"/>` +
+    `</entries></voice>`
+  const twoVoices = (aBase0: number, aBase1: number): string =>
+    `<gnaural><loops>1</loops>${laneVoice(0, aBase0)}${laneVoice(1, aBase1)}</gnaural>`
+
+  test.skipIf(!fixtureExists)("editing voice 1 leaves voice 0's solo render and tile identity untouched", async () => {
+    const renders = { count: 0 }
+    const store = new Map<string, string>()
+    const dirs: string[] = []
+    const wavCache: SpectrogramWavCacheFn = async ({ fingerprint, discriminator, render }) => {
+      const key = `${fingerprint}:${discriminator}`
+      const hit = store.get(key)
+      if (hit !== undefined) return hit
+      const dir = await mkdtemp(join(tmpdir(), "ir11-cache-"))
+      dirs.push(dir)
+      const out = join(dir, "cached.wav")
+      await render(out)
+      store.set(key, out)
+      return out
+    }
+    const source = new SpectrogramAudioSource({ renderGnaural: copyFixtureAsRender(renders), wavCache })
+    const dir = await mkdtemp(join(tmpdir(), "ir11-src-"))
+    const path = join(dir, "s.gnaural")
+    try {
+      await writeFile(path, twoVoices(200, 300))
+      const solo0Before = await source.acquire(path, "gnaural", [0])
+      const solo1Before = await source.acquire(path, "gnaural", [1])
+      await solo0Before.release()
+      await solo1Before.release()
+      expect(renders.count).toBe(2)
+
+      // Save: voice 1 edited, voice 0 untouched.
+      await writeFile(path, twoVoices(200, 999))
+      const solo0After = await source.acquire(path, "gnaural", [0])
+      const solo1After = await source.acquire(path, "gnaural", [1])
+      try {
+        // Voice 0's lane: same audio -> same tile identity, and the WAV came from the cache.
+        expect(solo0After.contentHash).toBe(solo0Before.contentHash)
+        expect(solo0After.wavPath).toBe(solo0Before.wavPath)
+        // Voice 1's lane: genuinely different audio -> new identity, one new render.
+        expect(solo1After.contentHash).not.toBe(solo1Before.contentHash)
+        expect(renders.count).toBe(3)
+      } finally {
+        await solo0After.release()
+        await solo1After.release()
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true }).catch(() => undefined)
+      await Promise.all(dirs.map((d) => rm(d, { recursive: true, force: true }).catch(() => undefined)))
+    }
+  })
+
+  test.skipIf(!fixtureExists)("the full mix still re-renders when any audible voice changes", async () => {
+    const source = new SpectrogramAudioSource({ renderGnaural: copyFixtureAsRender() })
+    const dir = await mkdtemp(join(tmpdir(), "ir11-mix-"))
+    const path = join(dir, "s.gnaural")
+    try {
+      await writeFile(path, twoVoices(200, 300))
+      const before = await source.acquire(path, "gnaural")
+      await before.release()
+      await writeFile(path, twoVoices(200, 999))
+      const after = await source.acquire(path, "gnaural")
+      await after.release()
+      expect(after.contentHash).not.toBe(before.contentHash)
+    } finally {
+      await rm(dir, { recursive: true, force: true }).catch(() => undefined)
+    }
+  })
+})
+
 describe("content-hash invalidation (wave-spectrum-cache WC3.2)", () => {
   test.skipIf(!fixtureExists)("handle.contentHash is stable across a touch and changes on an edit / solo change", async () => {
     const source = new SpectrogramAudioSource({ renderGnaural: copyFixtureAsRender() })

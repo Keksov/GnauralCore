@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 
+import { gnauralAudibleFingerprint } from "./gnaural-audible-scope"
 import { resolveGnauralExecutablePath } from "./gnaural-path"
 import { muteNonSoloVoices } from "./gnaural-solo-render"
 import type { AudioFileKind } from "./protocol"
@@ -170,10 +171,17 @@ export class SpectrogramAudioSource {
     // wave-spectrum-cache WC2.3: content-address identity for the tile disk cache. A .gnaural hashes
     // its schedule content (+ solo), so a touch reuses tiles but an edit/solo change does not; a
     // pass-through wav/flac hashes kind+path+mtime (mtime is the only edit signal for a raw file).
-    const contentHash =
+    // incremental-resynth IR1.1 (IR-D2): "its schedule content" is now the AUDIBLE scope of the
+    // render input (solo applied, provably-inaudible voices reduced to id+duration), so editing one
+    // voice no longer invalidates the WAV + tiles of every OTHER voice's solo lane.
+    const audibleFingerprint =
       aFileKind === "gnaural"
+        ? gnauralAudibleFingerprint(await this.readRenderInput(resolvedPath, solo))
+        : null
+    const contentHash =
+      audibleFingerprint !== null
         ? createHash("sha1")
-            .update(await readFile(resolvedPath, "utf8"))
+            .update(audibleFingerprint)
             .update("|solo:")
             .update(solo.join(","))
             .digest("hex")
@@ -181,7 +189,7 @@ export class SpectrogramAudioSource {
 
     let entry = this.cache.get(key)
     if (entry === undefined) {
-      entry = await this.createEntry(resolvedPath, aFileKind, solo)
+      entry = await this.createEntry(resolvedPath, aFileKind, solo, audibleFingerprint)
       this.cache.set(key, entry)
     }
     entry.refs += 1
@@ -212,10 +220,24 @@ export class SpectrogramAudioSource {
     }
   }
 
+  /**
+   * The exact XML Gnaural will be handed for this acquisition: the source, with the non-solo voices
+   * muted when a solo set is given. IR-D2 requires the fingerprint to describe the render INPUT
+   * ("muted in the render about to happen"), not the file as it sits on disk.
+   */
+  private async readRenderInput(
+    aResolvedPath: string,
+    aSoloVoiceIds: readonly number[],
+  ): Promise<string> {
+    const sourceXml = await readFile(aResolvedPath, "utf8")
+    return aSoloVoiceIds.length > 0 ? muteNonSoloVoices(sourceXml, aSoloVoiceIds) : sourceXml
+  }
+
   private async createEntry(
     aResolvedPath: string,
     aFileKind: AudioFileKind,
     aSoloVoiceIds: readonly number[],
+    aAudibleFingerprint: string | null = null,
   ): Promise<CacheEntry> {
     // wav + flac (and any other worker-decodable audio) pass straight to the worker.
     if (aFileKind === "wav" || aFileKind === "flac") {
@@ -228,8 +250,13 @@ export class SpectrogramAudioSource {
       // null -> never deleted here). The single-loop key namespace matches the HTTP render path, so
       // an unchanged full-mix schedule shares one WAV with the audio player/export.
       if (this.wavCache !== undefined) {
-        const sourceXml = await readFile(aResolvedPath, "utf8")
-        const fingerprint = createHash("sha1").update(sourceXml).digest("hex")
+        // IR1.1 (IR-D2): audible-scope fingerprint of the render input. The solo set stays in the
+        // discriminator as well — folding it into the fingerprint alone would let two solo sets with
+        // an identical audible scope share one WAV, which is correct but buys nothing here and would
+        // widen the blast radius of a bug in the reduction.
+        const fingerprint =
+          aAudibleFingerprint ??
+          gnauralAudibleFingerprint(await this.readRenderInput(aResolvedPath, aSoloVoiceIds))
         const discriminator =
           aSoloVoiceIds.length > 0 ? `single-loop|solo:${aSoloVoiceIds.join(",")}` : "single-loop"
         const wavPath = await this.wavCache({
