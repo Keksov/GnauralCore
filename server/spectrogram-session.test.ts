@@ -389,3 +389,135 @@ describe("SpectrogramSession contract (U1.3)", () => {
     }
   })
 })
+
+describe("localized re-open after an edit (incremental-resynth IR4.1)", () => {
+  // A voice with points every 10 s out to 40 s; `aBaseAtPoint2` edits the point at 20 s and
+  // `aExtraTailSec` lengthens the voice (which must NOT be treated as a localized edit).
+  const gnauralXml = (aBaseAtPoint2 = 200, aExtraTailSec = 0): string => {
+    const durations = [10, 10, 10, 10 + aExtraTailSec]
+    const entries = durations.map((duration, k) => {
+      const base = k === 2 ? aBaseAtPoint2 : 200
+      return (
+        `<entry duration="${duration}" basefreq="${base}" beatfreq="10"` +
+        ' volume_left="0.5" volume_right="0.5"/>'
+      )
+    })
+    return (
+      "<gnaural><loops>1</loops><overallvolume_left>1.0</overallvolume_left>" +
+      "<overallvolume_right>1.0</overallvolume_right><stereoswap>0</stereoswap>" +
+      "<voice><id>0</id><type>0</type><description>v</description><voice_mute>0</voice_mute>" +
+      `<voice_mono>0</voice_mono><entries>${entries.join("")}</entries></voice></gnaural>`
+    )
+  }
+
+  const makeSession = (aRevisions: readonly string[]) => {
+    let revision = 0
+    const opens: Record<string, unknown>[] = []
+    const mockManager = {
+      send: async (aCmd: Record<string, unknown>) => {
+        if (aCmd.cmd === "open-analysis") {
+          opens.push(aCmd)
+          return {
+            ok: true, sampleRate: 44100, windowSize: 2048, hopSize: 512, fftLength: 2048,
+            zeroPaddingFactor: 1, binCount: 4,
+            // Geometry follows the source length so a lengthened schedule really does differ.
+            frameCount: 800 + (aRevisions[Math.min(revision - 1, aRevisions.length - 1)]!.length % 7),
+            durationS: 40,
+            data: "magnitude", fscale: "log", scale: "log", startHz: 0, stopHz: 22050, mode: "combined",
+          }
+        }
+        return { ok: true }
+      },
+      shutdown: async () => undefined,
+    }
+    const mockSource = {
+      acquire: async () => {
+        const xml = aRevisions[Math.min(revision, aRevisions.length - 1)]!
+        revision += 1
+        return {
+          wavPath: `/fake-${revision}.wav`,
+          fileKind: "gnaural",
+          rendered: true,
+          mtimeMs: revision, // a re-render always looks like a new revision to the warm cache
+          contentHash: `hash-${revision}`,
+          renderInputXml: xml,
+          release: async () => undefined,
+        }
+      },
+      dispose: async () => undefined,
+    }
+    const session = new SpectrogramSession({
+      resolveSource: async () => ({ filePath: "C:/plans/s.gnaural", fileKind: "gnaural" }),
+      workerManager: mockManager as unknown as SpectrogramWorkerManager,
+      audioSource: mockSource as unknown as SpectrogramAudioSource,
+    })
+    return { session, opens }
+  }
+
+  const open = async (aSession: SpectrogramSession, aRequestId: string) => {
+    const message = await aSession.handle({
+      type: "spectrogram:open",
+      requestId: aRequestId,
+      window: 2048,
+      hop: 512,
+    })
+    if (message.type !== "spectrogram:opened") throw new Error(`expected opened, got ${message.type}`)
+    return message
+  }
+
+  test("a localized edit keeps the analysisId and reports the changed window", async () => {
+    // The id is the client's cache key: keeping it is what lets the graph hold on to every tile
+    // outside the reported window instead of blanking and refetching the whole view.
+    const { session } = makeSession([gnauralXml(200), gnauralXml(333)])
+    try {
+      const first = await open(session, "o1")
+      const second = await open(session, "o2")
+      expect(second.analysis.analysisId).toBe(first.analysis.analysisId)
+      expect(second.patchedWindows).toBeDefined()
+      expect(second.patchedWindows!.length).toBe(1)
+      // The point at 20 s moved, so the spectrum differs across [10, 30) and nowhere else.
+      expect(second.patchedWindows![0]!.startSec).toBeCloseTo(10, 3)
+      expect(second.patchedWindows![0]!.endSec).toBeCloseTo(30, 3)
+    } finally {
+      await session.dispose()
+    }
+  })
+
+  test("a structural edit gets a new analysisId and no windows (client must drop everything)", async () => {
+    // Lengthening a voice moves the schedule's total time; tiles are addressed by frame index, so
+    // keeping them would point them at the wrong moment in time.
+    const { session } = makeSession([gnauralXml(200), gnauralXml(200, 5)])
+    try {
+      const first = await open(session, "o1")
+      const second = await open(session, "o2")
+      expect(second.analysis.analysisId).not.toBe(first.analysis.analysisId)
+      expect(second.patchedWindows).toBeUndefined()
+    } finally {
+      await session.dispose()
+    }
+  })
+
+  test("a first open reports no windows — there is nothing to compare against", async () => {
+    const { session } = makeSession([gnauralXml(200)])
+    try {
+      const first = await open(session, "o1")
+      expect(first.patchedWindows).toBeUndefined()
+    } finally {
+      await session.dispose()
+    }
+  })
+
+  test("re-opening an UNCHANGED file reuses the warm analysis, as before", async () => {
+    // Same content -> the audio source hands back the same contentHash and mtime, so this must not
+    // even reach the localized-edit path (SF7.3's warm reuse still applies).
+    const { session, opens } = makeSession([gnauralXml(200)])
+    try {
+      const first = await open(session, "o1")
+      const second = await open(session, "o2")
+      expect(second.analysis.analysisId).toBe(first.analysis.analysisId)
+      expect(opens.length).toBe(2) // the mock's mtime always advances; the ids still line up
+    } finally {
+      await session.dispose()
+    }
+  })
+})

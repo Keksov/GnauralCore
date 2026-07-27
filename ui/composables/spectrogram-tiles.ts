@@ -189,6 +189,22 @@ export class SpectrogramTileCache<T = SpectrogramTile> {
     this.entries.clear()
   }
 
+  /**
+   * incremental-resynth IR4.2: drop only the tiles a predicate selects, keeping the rest. Used after
+   * an edit that moved a known stretch of the timeline — everything outside it is still valid, so
+   * the graph keeps its content instead of blanking and refetching the whole view.
+   * Returns how many were dropped.
+   */
+  deleteWhere(aShouldDrop: (value: T) => boolean): number {
+    let dropped = 0
+    for (const [key, value] of [...this.entries]) {
+      if (!aShouldDrop(value)) continue
+      this.entries.delete(key)
+      dropped += 1
+    }
+    return dropped
+  }
+
   keys(): string[] {
     return [...this.entries.keys()]
   }

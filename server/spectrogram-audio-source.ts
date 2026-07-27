@@ -72,6 +72,12 @@ export interface SpectrogramWavHandle {
    * not. For a pass-through wav/flac it is sha1(kind + path + mtime).
    */
   readonly contentHash: string
+  /**
+   * incremental-resynth IR4.1: the exact .gnaural text this render was produced from (solo already
+   * applied), for a gnaural source only. The session keeps it so that the NEXT open of the same
+   * file can diff the two versions and tell the client which part of the timeline actually moved.
+   */
+  readonly renderInputXml?: string
   /** Release this acquisition; deletes the temp render when the last holder releases. */
   release(): Promise<void>
 }
@@ -174,10 +180,10 @@ export class SpectrogramAudioSource {
     // incremental-resynth IR1.1 (IR-D2): "its schedule content" is now the AUDIBLE scope of the
     // render input (solo applied, provably-inaudible voices reduced to id+duration), so editing one
     // voice no longer invalidates the WAV + tiles of every OTHER voice's solo lane.
+    const renderInputXml =
+      aFileKind === "gnaural" ? await this.readRenderInput(resolvedPath, solo) : undefined
     const audibleFingerprint =
-      aFileKind === "gnaural"
-        ? gnauralAudibleFingerprint(await this.readRenderInput(resolvedPath, solo))
-        : null
+      renderInputXml === undefined ? null : gnauralAudibleFingerprint(renderInputXml)
     const contentHash =
       audibleFingerprint !== null
         ? createHash("sha1")
@@ -216,6 +222,7 @@ export class SpectrogramAudioSource {
       rendered: acquired.tempDir !== null,
       mtimeMs,
       contentHash,
+      ...(renderInputXml === undefined ? {} : { renderInputXml }),
       release,
     }
   }

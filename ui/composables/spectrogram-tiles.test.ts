@@ -191,4 +191,19 @@ describe('SpectrogramTileCache.findBest (SF11.9 cross-zoom covering fallback)', 
       t.frameStart <= 100 && t.frameStart + t.frameCount >= 200 ? -t.frameCount : null
     expect(cache.findBest(covers)).toEqual({ frameStart: 0, frameCount: 500 })
   })
+
+  test('IR4.2: deleteWhere drops only the overlapping tiles, keeping the rest', () => {
+    // The behaviour a Save relies on: an edit confined to frames [400,600) must leave the tiles
+    // covering the rest of the timeline in place, so the graph keeps its content.
+    const cache = new SpectrogramTileCache<{ frameStart: number; frameCount: number }>(8)
+    cache.set('a', { frameStart: 0, frameCount: 200 })
+    cache.set('b', { frameStart: 300, frameCount: 200 })   // touches [400,600) at 500
+    cache.set('c', { frameStart: 700, frameCount: 200 })
+    const overlaps = (t: { frameStart: number; frameCount: number }): boolean =>
+      t.frameStart < 600 && t.frameStart + t.frameCount > 400
+    expect(cache.deleteWhere(overlaps)).toBe(1)
+    expect(cache.has('a')).toBe(true)
+    expect(cache.has('b')).toBe(false)
+    expect(cache.has('c')).toBe(true)
+  })
 })

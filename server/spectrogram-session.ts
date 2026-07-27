@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
 
+import { computeChangedRange, frameToSec } from "./gnaural-changed-range"
 import { SpectrogramAudioSource, type SpectrogramWavHandle } from "./spectrogram-audio-source"
 import { SpectrogramWorkerManager, type WorkerResponse } from "./spectrogram-bridge"
 import type {
@@ -7,6 +8,7 @@ import type {
   SpectrogramAnalysisInfo,
   SpectrogramAnalysisParams,
   SpectrogramAreaResult,
+  SpectrogramChangedWindow,
   SpectrogramChannelMode,
   SpectrogramClientMessage,
   SpectrogramDataMode,
@@ -226,6 +228,8 @@ interface CachedAnalysis {
   lastUse: number
   /** SF11.2: per-analysis computed-tile cache (insertion-order LRU). */
   tiles: Map<string, SpectrogramTile>
+  /** IR4.1: the .gnaural text this analysis was rendered from, to diff against the next revision. */
+  renderInputXml?: string
 }
 
 export class SpectrogramSession {
@@ -394,9 +398,20 @@ export class SpectrogramSession {
       return { type: "spectrogram:opened", requestId: aMessage.requestId, analysis: cached.info }
     }
 
+    // incremental-resynth IR4.1: is this the SAME source re-rendered after a localized edit? If so,
+    // re-open under the PREVIOUS analysisId and tell the client which windows moved, so it can keep
+    // every cached tile outside them instead of starting from an empty cache. Everything else about
+    // the open is unchanged — this decides an id and a hint, not how the analysis is built.
+    const superseded = this.findSupersededVersion(source.filePath, source.fileKind, params, solo)
+    const patchedWindows = this.localizedEditWindows(superseded, wavHandle)
+
     // Concurrent analyses allowed (e.g. stereo L/R). Each open holds its own source
     // handle so per-analysis close/release is independent.
-    const analysisId = randomUUID()
+    const analysisId = patchedWindows === null ? randomUUID() : superseded!.analysisId
+    if (patchedWindows !== null) {
+      // Free the worker's old analysis (and its render) before reusing the id for the new one.
+      await this.closeAnalysis(analysisId)
+    }
     try {
       const response = this.requireOk(
         await this.manager.send({
@@ -422,13 +437,83 @@ export class SpectrogramSession {
         sampleBytes: this.estimateSampleBytes(info),
         lastUse: ++this.useSeq,
         tiles: new Map(),
+        ...(wavHandle.renderInputXml === undefined
+          ? {}
+          : { renderInputXml: wavHandle.renderInputXml }),
       })
       await this.evictLru(analysisId)
-      return { type: "spectrogram:opened", requestId: aMessage.requestId, analysis: info }
+      // The id is only worth reusing if the geometry survived: a client keeps tiles addressed by
+      // frame index, so a different frameCount/duration would make them point at the wrong time.
+      const geometryHeld =
+        patchedWindows !== null &&
+        superseded !== undefined &&
+        info.frameCount === superseded.info.frameCount &&
+        info.durationSec === superseded.info.durationSec &&
+        info.binCount === superseded.info.binCount
+      return {
+        type: "spectrogram:opened",
+        requestId: aMessage.requestId,
+        analysis: info,
+        ...(geometryHeld ? { patchedWindows: patchedWindows! } : {}),
+      }
     } catch (error) {
       await wavHandle.release().catch(() => undefined)
       throw error
     }
+  }
+
+  /**
+   * A warm analysis of the SAME source and settings but an older revision of the file — i.e. the one
+   * this open is about to replace. (Same path/kind/params/solo, different mtime: the cache key only
+   * differs in that field.)
+   */
+  private findSupersededVersion(
+    aFilePath: string,
+    aFileKind: string,
+    aParams: SpectrogramAnalysisParams,
+    aSoloVoiceIds: readonly number[],
+  ): CachedAnalysis | undefined {
+    const solo = aSoloVoiceIds.join(",")
+    const paramsKey = JSON.stringify(aParams)
+    let newest: CachedAnalysis | undefined
+    for (const entry of this.analyses.values()) {
+      if (
+        entry.filePath === aFilePath &&
+        entry.fileKind === aFileKind &&
+        entry.soloVoiceIds.join(",") === solo &&
+        JSON.stringify(entry.params) === paramsKey &&
+        (newest === undefined || entry.lastUse > newest.lastUse)
+      ) {
+        newest = entry
+      }
+    }
+    return newest
+  }
+
+  /**
+   * The windows a client must drop, or null when it must drop everything. Null covers every case
+   * this cannot prove local: a non-gnaural source, a first open, an edit that changed the schedule's
+   * shape (IR-D11), or one whose effect is not confined to part of the timeline.
+   *
+   * Note this uses the GRAPH range, not the audio one (IR-D14): a frequency edit shifts the phase of
+   * every later sample, but a constant phase offset leaves |STFT| — and therefore every tile — alone.
+   */
+  private localizedEditWindows(
+    aSuperseded: CachedAnalysis | undefined,
+    aHandle: SpectrogramWavHandle,
+  ): readonly SpectrogramChangedWindow[] | null {
+    const previousXml = aSuperseded?.renderInputXml
+    const currentXml = aHandle.renderInputXml
+    if (aSuperseded === undefined || previousXml === undefined || currentXml === undefined) {
+      return null
+    }
+    const changed = computeChangedRange(previousXml, currentXml)
+    if (changed.kind === "none") return []
+    if (changed.kind !== "range") return null
+    return changed.graphIntervals.map((interval) => ({
+      startSec: frameToSec(interval.startFrame),
+      endSec: frameToSec(interval.endFrame),
+    }))
   }
 
   private async onReconfigure(aMessage: SpectrogramReconfigureRequest): Promise<SpectrogramServerMessage> {

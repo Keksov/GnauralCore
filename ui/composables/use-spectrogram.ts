@@ -3,6 +3,7 @@ import type {
   SpectrogramAnalysisInfo,
   SpectrogramAnalysisParams,
   SpectrogramAreaResult,
+  SpectrogramChangedWindow,
   SpectrogramPointResult,
   SpectrogramServerMessage,
   SpectrogramTile,
@@ -146,6 +147,9 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
   const debounceMs = aOptions.refetchDebounceMs ?? 80
 
   let analysisId: string | null = null
+  // IR4.2: the analysis this instance had open before the last close(). The cached tiles still
+  // belong to it, so a re-open that returns the same id can keep them (see open()).
+  let closedAnalysisId: string | null = null
   let currentView: SpectrogramView | null = null
   let viewSeq = 0
   // True while the worker is opening/reconfiguring the analysis (the slow prepare
@@ -262,6 +266,30 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
     })
   }
 
+  /**
+   * IR4.2 (IR-D9): drop the cached tiles that overlap the edited windows, keep the rest.
+   *
+   * The windows arrive in SOURCE time and describe where the audio changed. An STFT frame is built
+   * from a whole analysis window, so a frame whose window merely TOUCHES an edited sample is already
+   * stale — hence widening by half a window plus a hop before converting to frames. Without that,
+   * the seam shows up as a stripe of stale columns.
+   */
+  function dropTilesOverlapping(
+    aWindows: readonly SpectrogramChangedWindow[],
+    aInfo: SpectrogramAnalysisInfo,
+  ): void {
+    if (aWindows.length === 0) return // nothing the synth reads changed
+    const secPerFrame = aInfo.durationSec / Math.max(1, aInfo.frameCount)
+    const smearSec = (aInfo.windowSize / 2 + aInfo.hopSize) / Math.max(1, aInfo.sampleRate)
+    const ranges = aWindows.map((w) => ({
+      from: (w.startSec - smearSec) / secPerFrame,
+      to: (w.endSec + smearSec) / secPerFrame,
+    }))
+    cache.deleteWhere((tile) =>
+      ranges.some((r) => tile.frameStart < r.to && tile.frameStart + tile.frameCount > r.from),
+    )
+  }
+
   async function open(
     aParams: SpectrogramAnalysisParams & { readonly filePath?: string; readonly soloVoiceIds?: readonly number[] },
   ): Promise<SpectrogramAnalysisInfo> {
@@ -280,7 +308,17 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
     if (resp.type === 'spectrogram:opened') {
       analysis.value = resp.analysis
       analysisId = resp.analysis.analysisId
-      cache.clear()
+      // IR4.2: a Save re-opens the SAME analysis id when the backend could prove the edit was
+      // confined to `patchedWindows` — then only the tiles overlapping those windows are stale and
+      // the rest of the graph keeps its content. Any other outcome (a different id, no windows) is
+      // a fresh analysis and everything goes.
+      const patched = resp.patchedWindows
+      if (patched !== undefined && analysisId === closedAnalysisId) {
+        dropTilesOverlapping(patched, resp.analysis)
+      } else {
+        cache.clear()
+      }
+      closedAnalysisId = null
       pendingTiles.clear()
       tiles.value = []
       if (currentView !== null) scheduleRefetch()
@@ -490,7 +528,12 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
     analysisId = null
     analysis.value = null
     tiles.value = []
-    cache.clear()
+    // IR4.2: the tile cache is deliberately NOT cleared here. A Save closes and re-opens this
+    // analysis, and when the backend answers with the SAME analysisId (a localized edit) the tiles
+    // outside the edited windows are still exactly right — open() below decides what to keep. Tiles
+    // are keyed by analysisId, so anything left over from a different analysis can never be served;
+    // open() clears them wholesale as soon as the id turns out to be a new one.
+    closedAnalysisId = id
     try {
       await sendControl({ type: 'spectrogram:close', requestId, analysisId: id }, requestId)
     } catch {
