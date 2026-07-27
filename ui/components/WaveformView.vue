@@ -573,7 +573,12 @@ watch(() => (props.soloVoiceIds ?? []).join(','), () => { void openForFile(props
 // GT7.4-R2 (owner 2026-07-13): a Save rewrote the file (same path) -> re-open for the fresh render.
 watch(() => props.reloadKey, () => { void openForFile(props.filePath, true) })
 // SF24.1 fix: track the spectrogram track's params so we keep reusing its (reconfigured) analysis.
-watch(() => props.analysis, () => { void openForFile(props.filePath) }, { deep: true })
+// IR5.4: keyed on the SERIALIZED params, not the object reference — the parent binds :analysis to a
+// function-call result that is a fresh object every render, so the old reference watch re-opened
+// (and blanked) this track on every re-render, a Save among them. SpectrogramView was fixed this way
+// on 2026-07-16; this one and the minimap were missed.
+const analysisKey = computed(() => JSON.stringify(props.analysis ?? null))
+watch(analysisKey, () => { void openForFile(props.filePath, true) })
 
 onMounted(() => {
   if (typeof ResizeObserver !== 'undefined' && canvasEl.value !== null) {

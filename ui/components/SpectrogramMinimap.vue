@@ -277,14 +277,16 @@ watch(() => props.reloadKey, () => {
 // re-OPEN with the new params: findByKey reuses the track's reconfigured analysis. A
 // slightly longer debounce than the track (150ms) lets the track reconfigure first so the
 // re-open reuses it rather than creating a duplicate.
+// IR5.4: content-keyed, not reference-keyed — see the same note in WaveformView.
 let reopenTimer: ReturnType<typeof setTimeout> | null = null
-watch(() => props.analysis, () => {
+const analysisKey = computed(() => JSON.stringify(props.analysis ?? null))
+watch(analysisKey, () => {
   if (reopenTimer !== null) clearTimeout(reopenTimer)
   reopenTimer = setTimeout(() => {
     reopenTimer = null
-    void openForPath(props.filePath)
+    void openForPath(props.filePath, true)
   }, 300)
-}, { deep: true })
+})
 
 watch([spec.tiles, spec.analysis], () => scheduleDraw())
 watch(() => props.render, () => scheduleDraw(), { deep: true })

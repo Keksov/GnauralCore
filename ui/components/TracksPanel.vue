@@ -1318,9 +1318,19 @@ function reloadKeyFor(aVoiceIds?: readonly number[]): number {
 // plan renders (the overall stacks below can't mount until backendAnalysis gives channel count +
 // duration; SpectrogramView's own isPreparing hourglass is unreachable until then).
 const metaRendering = ref(false)
-async function openMetaAnalysis(path: string | null): Promise<void> {
+/**
+ * IR5.4: `aKeepFrame` for a RELOAD of the same path (a Save). This analysis is headless — it exists
+ * only to publish channel count + duration — but `hasSpectrogramData` gates the overall wave and
+ * spectrum stacks and the minimap with `v-if`, so nulling it here UNMOUNTED all of them for the
+ * whole render+decode+STFT span and destroyed every tile cache with them. That is what made the
+ * graphs go blank on Save regardless of everything IR4.2/IR4.3/IR5.2 do further down: those caches
+ * no longer existed. Keeping the frame keeps the stacks mounted; each view still re-opens itself on
+ * its own reloadKey. A file switch must NOT keep it — that metadata belongs to a different file.
+ */
+async function openMetaAnalysis(path: string | null, aKeepFrame = false): Promise<void> {
   metaRendering.value = path !== null && path !== ''
-  await metaSpec.close()
+  const keep = aKeepFrame && path !== null && path !== ''
+  await metaSpec.close(keep ? { keepFrame: true } : undefined)
   if (path === null || path === '') return
   try {
     await metaSpec.open({ filePath: path, ...spectrogramStore.analysisParams, channel: 0 })
@@ -1376,8 +1386,9 @@ watch(() => audio.gnauralSchedule, (schedule) => {
       if (voiceSignature !== previousParts.voices.get(voiceId)) nextByVoice.set(voiceId, seq)
     }
     voiceChangeSeq.value = nextByVoice
-    // The meta analysis is the full mix — every content change moves it.
-    void openMetaAnalysis(path)
+    // The meta analysis is the full mix — every content change moves it. Same path, so the stacks
+    // stay mounted while it re-opens (IR5.4).
+    void openMetaAnalysis(path, true)
   }
   lastSchedulePath = path
 })
