@@ -75,6 +75,12 @@ import { resynthDiag } from '../composables/resynth-diag'
 import { amplitudeToDb, type AudioPeak } from '../composables/audio-model'
 import { peaksToColumns, WAVEFORM_DB_FLOOR, type WaveformScale } from '../composables/waveform-render'
 import {
+  createStaleTicker,
+  drawStaleBands,
+  mergeBands,
+  type StaleBand,
+} from '../composables/spectrogram-stale'
+import {
   formatTimeSec,
   timeAxisTicksWithMinor,
 } from '../composables/spectrogram-axes'
@@ -306,8 +312,35 @@ function draw(): void {
     ctx.stroke()
   }
 
+  // IR7.1: the stretch a Save is still recomputing. The wave has no tiles — it refetches the whole
+  // visible window's peaks in one request — so the range comes from the composable instead of from a
+  // per-tile flag, and the drawn envelope for that stretch is the PREVIOUS revision until the new
+  // peaks land. Blurring a line plot reads as a rendering fault, so here it is grain only.
+  const staleBands = staleWindowBands(plotX, plotW, win)
+  if (staleBands.length > 0) {
+    ctx.save()
+    ctx.beginPath()
+    ctx.rect(plotX, plotY, plotW, plotH)
+    ctx.clip()
+    drawStaleBands(ctx, staleBands, { y: plotY, height: plotH }, staleTick)
+    ctx.restore()
+  }
+
   // Playhead is drawn on the overlay canvas (drawPlayhead), not here.
   drawAxes(ctx, plotX, plotY, plotW, plotH)
+}
+
+/** Visible x-bands for the windows the backend reported as changed (empty when nothing is stale). */
+function staleWindowBands(aPlotX: number, aPlotW: number, aWin: TimeWindow): StaleBand[] {
+  const windows = spec.staleWindows.value
+  if (windows.length === 0) return []
+  const bands: StaleBand[] = []
+  for (const w of windows) {
+    const x0 = aPlotX + Math.max(0, Math.min(1, timeToFraction(w.startSec, aWin))) * aPlotW
+    const x1 = aPlotX + Math.max(0, Math.min(1, timeToFraction(w.endSec, aWin))) * aPlotW
+    if (x1 > x0) bands.push({ x: x0, width: x1 - x0 })
+  }
+  return mergeBands(bands)
 }
 
 // The playhead, on its own transparent canvas above the body. Redrawn on playback / view / resize
@@ -551,7 +584,11 @@ async function openForFile(aFilePath: string | null, aKeepFrame = false): Promis
   if (durationSec.value > 0 && (shared === null || shared.view.value === null)) {
     view.value = fullWindow(durationSec.value)
   }
-  void fetchColumns().then(() => scheduleDraw())
+  // IR7.1: the new peaks have landed -> the stretch is no longer stale, so the grain comes off.
+  void fetchColumns().then(() => {
+    spec.clearStaleWindows()
+    scheduleDraw()
+  })
 }
 
 // Initialise the shared view + fetch when the analysis becomes ready.
@@ -584,6 +621,24 @@ watch(analysisKey, () => {
   void openForFile(props.filePath, true)
 })
 
+// IR7.1: animate the grain only while a stretch is actually being recomputed. The wave body is a
+// line plot, so redrawing it at the ticker's rate is cheap — no separate overlay pass needed.
+let staleTick = 0
+const staleTicker = createStaleTicker((tick) => {
+  staleTick = tick
+  scheduleDraw()
+})
+watch(
+  () => spec.staleWindows.value.length > 0,
+  (hasStale) => {
+    if (hasStale) staleTicker.start()
+    else {
+      staleTicker.stop()
+      scheduleDraw()
+    }
+  },
+)
+
 onMounted(() => {
   if (typeof ResizeObserver !== 'undefined' && canvasEl.value !== null) {
     resizeObserver = new ResizeObserver(() => { scheduleFetch(); scheduleDraw(); scheduleDrawPlayhead() })
@@ -597,6 +652,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   resynthDiag(spec.diagId, 'UNMOUNT', { ch: props.channel, solo: (props.soloVoiceIds ?? []).join(',') || 'mix' })
+  staleTicker.stop()
   if (renderFrameId !== 0) cancelAnimationFrame(renderFrameId)
   if (overlayFrameId !== 0) cancelAnimationFrame(overlayFrameId)
   if (fetchTimer !== null) clearTimeout(fetchTimer)

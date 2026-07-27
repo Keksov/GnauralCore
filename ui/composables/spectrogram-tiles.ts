@@ -205,6 +205,23 @@ export class SpectrogramTileCache<T = SpectrogramTile> {
     return dropped
   }
 
+  /**
+   * IR7.1: replace the entries a predicate selects, KEEPING their position in the LRU order. This is
+   * how a tile is marked stale after an edit: its pixels stay on screen (blurred + noisy, see
+   * SpectrogramView.draw) until the recomputed one replaces it, instead of leaving a hole. Rewriting
+   * via set() would reorder the LRU and could evict the neighbours we are trying to preserve.
+   * Returns how many were replaced.
+   */
+  mapWhere(aShouldMap: (value: T) => boolean, aMap: (value: T) => T): number {
+    let mapped = 0
+    for (const [key, value] of this.entries) {
+      if (!aShouldMap(value)) continue
+      this.entries.set(key, aMap(value))
+      mapped += 1
+    }
+    return mapped
+  }
+
   keys(): string[] {
     return [...this.entries.keys()]
   }

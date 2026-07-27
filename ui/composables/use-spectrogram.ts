@@ -100,9 +100,19 @@ export interface SpectrogramView {
   readonly windowOverride?: number
 }
 
+/**
+ * IR7.1: a cached tile plus whether it is known to be OUT OF DATE — its time range was edited and
+ * the recomputed pixels have been requested but have not arrived yet. Such a tile is still the best
+ * picture available for that stretch, so it keeps being drawn, marked (blurred + noisy) so the user
+ * can see which part of the graph is still being recomputed. It sharpens when the fresh tile lands.
+ */
+export interface RenderedTile extends SpectrogramTile {
+  readonly stale?: boolean
+}
+
 export interface UseSpectrogram {
   readonly analysis: Ref<SpectrogramAnalysisInfo | null>
-  readonly tiles: Ref<readonly SpectrogramTile[]>
+  readonly tiles: Ref<readonly RenderedTile[]>
   readonly loading: Ref<boolean>
   /** SF19.3: initial prepare (nothing rendered yet) — drives the full overlay. */
   readonly preparing: Ref<boolean>
@@ -128,6 +138,14 @@ export interface UseSpectrogram {
    */
   close(aOptions?: { readonly keepFrame?: boolean }): Promise<void>
   dispose(): void
+  /**
+   * IR7.1: the time windows a Save reported as changed, for consumers with no tiles of their own —
+   * the waveform refetches its peaks for the WHOLE visible window in one request, so it cannot mark
+   * staleness per tile and needs the range itself. Set on a localized re-open, cleared by the
+   * consumer once its own refetch has landed.
+   */
+  readonly staleWindows: Ref<readonly SpectrogramChangedWindow[]>
+  clearStaleWindows(): void
   /** IR6.1: this instance's name in the diagnostic trail, so a component's lines line up with it. */
   readonly diagId: string
 }
@@ -143,7 +161,7 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
   const diagId = nextDiagId(aOptions.diagLabel ?? 'spec') // IR6.1: identity in the diagnostic trail
 
   const analysis = shallowRef<SpectrogramAnalysisInfo | null>(null)
-  const tiles = shallowRef<readonly SpectrogramTile[]>([])
+  const tiles = shallowRef<readonly RenderedTile[]>([])
   const loading = ref(false)
   // SF19.3: split the loading signal so the UI can distinguish the initial prepare (full
   // overlay) from a view-change refetch (background swap + tiny corner spinner).
@@ -153,7 +171,12 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
   const fetchingTiles = ref(false)
   const error = ref<string | null>(null)
 
-  const cache = new SpectrogramTileCache<SpectrogramTile>(aOptions.cacheSize ?? DEFAULT_TILE_CACHE_SIZE)
+  const staleWindows = shallowRef<readonly SpectrogramChangedWindow[]>([])
+  const clearStaleWindows = (): void => {
+    if (staleWindows.value.length > 0) staleWindows.value = []
+  }
+
+  const cache = new SpectrogramTileCache<RenderedTile>(aOptions.cacheSize ?? DEFAULT_TILE_CACHE_SIZE)
   const tileFrames = aOptions.tileFrames ?? DEFAULT_TILE_FRAMES
   const debounceMs = aOptions.refetchDebounceMs ?? 80
 
@@ -310,9 +333,15 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
       from: (w.startSec - smearSec) / secPerFrame,
       to: (w.endSec + smearSec) / secPerFrame,
     }))
-    cache.deleteWhere((tile) =>
-      ranges.some((r) => tile.frameStart < r.to && tile.frameStart + tile.frameCount > r.from),
+    // IR7.1: MARK, don't delete. Deleting left a hole where the edit was, with no hint that anything
+    // was happening; the stale pixels are still the best picture of that stretch until the new ones
+    // arrive, and drawing them blurred + noisy says "this part is being recomputed" without moving
+    // the graph. refetch() re-requests exactly these.
+    const marked = cache.mapWhere(
+      (tile) => ranges.some((r) => tile.frameStart < r.to && tile.frameStart + tile.frameCount > r.from),
+      (tile) => ({ ...tile, stale: true }),
     )
+    resynthDiag(diagId, 'tiles marked stale', { marked, cached: cache.size })
   }
 
   /** Drop whatever is on screen. Used when an open fails, so a frame kept for a reload isn't left up. */
@@ -364,6 +393,7 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
         cached: cache.size,
       })
       if (localized) {
+        staleWindows.value = patched!
         dropTilesOverlapping(patched!, resp.analysis)
         // IR5.2: keep the frame that close({keepFrame}) left up. The surviving tiles belong to this
         // same analysisId, so the next assemble re-uses them and only the dropped window refetches
@@ -371,6 +401,7 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
       } else {
         cache.clear()
         tiles.value = []
+        clearStaleWindows()
       }
       closedAnalysisId = null
       pendingTiles.clear()
@@ -447,8 +478,12 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
     // SF24: hand the sends to the shared round-robin scheduler (interleaves L/R). pendingTiles
     // (loading state) is set at DISPATCH time so a queue replaced by a newer view leaks nothing.
     const items: QueuedTile[] = []
+    let stale = 0
     for (const r of reqs) {
-      if (cache.has(r.key)) continue
+      // IR7.1: a stale tile is still IN the cache (so it keeps being drawn) but must be re-requested.
+      const cached = cache.get(r.key)
+      if (cached !== undefined && cached.stale !== true) continue
+      if (cached !== undefined) stale += 1
       const requestId = nextRequestId()
       items.push({
         requestId,
@@ -475,6 +510,7 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
     resynthDiag(diagId, 'refetch', {
       plan: reqs.length,
       fetch: items.length,
+      stale, // of `fetch`, how many are being REPLACED (drawn blurred meanwhile) vs never seen
       have: tiles.value.length,
       cached: cache.size,
     })
@@ -626,5 +662,5 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
 
   onScopeDispose(dispose)
 
-  return { analysis, tiles, loading, preparing, fetchingTiles, error, open, reconfigure, setView, pointQuery, areaQuery, getPeaks, close, dispose, diagId }
+  return { analysis, tiles, loading, preparing, fetchingTiles, error, open, reconfigure, setView, pointQuery, areaQuery, getPeaks, close, dispose, staleWindows, clearStaleWindows, diagId }
 }

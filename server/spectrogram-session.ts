@@ -57,6 +57,13 @@ export interface SpectrogramSessionOptions {
    * disables the cache. Injected by the host (MindWaveCore) so the location honours user settings.
    */
   readonly tileCacheDir?: string
+  /**
+   * IR7.2: one line per open, for the diagnostic trail the client already writes to. Where the time
+   * of a Save actually goes is a question about the SERVER (render vs decode vs queue wait), and the
+   * client can only see the total. Injected by the host so this repo keeps no opinion about where
+   * logs live; absent = no logging at all.
+   */
+  readonly diag?: (aLine: string) => void
 }
 
 const numberOf = (aValue: unknown): number => (typeof aValue === "number" ? aValue : Number.NaN)
@@ -261,6 +268,7 @@ export class SpectrogramSession {
   private readonly audioSource: SpectrogramAudioSource
   private readonly ownsDependencies: boolean
   private readonly tileCacheDir: string
+  private readonly diag: (aLine: string) => void
   // Multiple concurrent analyses per session (e.g. stereo L/R = one analysis per
   // channel), keyed by the worker analysisId, kept warm as an LRU cache (SF7.3):
   // spectrogram:close keeps the entry alive; eviction happens on open past the caps.
@@ -278,6 +286,7 @@ export class SpectrogramSession {
     this.audioSource = aOptions.audioSource ?? new SpectrogramAudioSource()
     this.ownsDependencies = aOptions.ownsDependencies ?? aOptions.workerManager === undefined
     this.tileCacheDir = aOptions.tileCacheDir ?? ""
+    this.diag = aOptions.diag ?? ((): void => undefined)
   }
 
   /** Route one client message; never rejects — failures become an error message. */
@@ -438,14 +447,18 @@ export class SpectrogramSession {
     // GT7.4-R2: acquire the source FIRST (render is mtime-keyed + refcounted; cheap when the file is
     // unchanged) so the warm-cache key can include the mtime. A file edited+saved in place (same path
     // + params) then MISSES the warm cache and re-renders instead of returning the stale analysis.
+    const acquireStart = Date.now()
     const wavHandle = await this.audioSource.acquire(source.filePath, source.fileKind, solo)
+    const acquireMs = Date.now() - acquireStart
     const key = this.cacheKey(source.filePath, source.fileKind, params, solo, wavHandle.mtimeMs)
 
     // SF7.3: reuse a warm analysis for the same file+params(+mtime) -> skip the worker re-open. Release
     // the extra acquisition we just took; the warm analysis already holds its own source ref.
+    const solote = solo.length === 0 ? "mix" : solo.join(",")
     const cached = this.findByKey(key)
     if (cached !== undefined) {
       cached.lastUse = ++this.useSeq
+      this.diag(`open solo=${solote} acquireMs=${acquireMs} analysis=warm total=${acquireMs}`)
       await wavHandle.release().catch(() => undefined)
       return {
         type: "spectrogram:opened",
@@ -473,6 +486,7 @@ export class SpectrogramSession {
       // Free the worker's old analysis (and its render) before reusing the id for the new one.
       await this.closeAnalysis(analysisId)
     }
+    const openStart = Date.now()
     try {
       const response = this.requireOk(
         await this.manager.send({
@@ -484,6 +498,15 @@ export class SpectrogramSession {
           ...toWorkerParams(params),
         }, OPEN_ANALYSIS_TIMEOUT_MS),
         "open-analysis",
+      )
+      const analysisMs = Date.now() - openStart
+      // IR7.2: acquire = render the WAV (Gnaural.exe, or a cache hit); analysis = decode + set up
+      // the lazy STFT. Splitting them is the whole point — the client only ever sees the sum, and
+      // the two call for completely different fixes.
+      // acquireMs near zero = the render cache answered; seconds = Gnaural.exe actually ran.
+      this.diag(
+        `open solo=${solote} acquireMs=${acquireMs} analysisMs=${analysisMs} ` +
+        `localized=${patchedWindows === null ? 0 : 1} total=${acquireMs + analysisMs}`,
       )
       const info = toAnalysisInfo(analysisId, response)
       // The id is only worth reusing if the geometry survived: a client keeps tiles addressed by

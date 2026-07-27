@@ -23,6 +23,7 @@ import type { SpectrogramAnalysisParams } from '@protocol'
 import { useSpectrogram } from '../composables/use-spectrogram'
 import { resynthDiag } from '../composables/resynth-diag'
 import { tileToImage, type SpectrogramRenderOptions } from '../composables/spectrogram-render'
+import { STALE_BLUR_PX } from '../composables/spectrogram-stale'
 import { peaksToColumns } from '../composables/waveform-render'
 import type { AudioPeak } from '../composables/audio-model'
 import { formatTimeSec, timeAxisTicks } from '../composables/spectrogram-axes'
@@ -138,6 +139,9 @@ function draw(): void {
     for (const tile of tiles) {
       const image = tileToImage(tile, props.render)
       if (image.width === 0 || image.height === 0) continue
+      // IR7.1: same "still being recomputed" treatment as the tracks. The thumbnail is small and has
+      // no overlay canvas of its own, so it gets the blur only — no animated grain.
+      ctx.filter = tile.stale === true ? `blur(${STALE_BLUR_PX}px)` : 'none'
       const off = getOffscreen(image.width, image.height)
       const offCtx = off.getContext('2d')
       if (offCtx === null) continue
@@ -146,6 +150,7 @@ function draw(): void {
       const w = ((tile.frameCount * secPerFrame) / d) * plotWidth(canvas)
       ctx.drawImage(off, 0, 0, image.width, image.height, x, thumbTop, Math.ceil(w) + 1, thumbH)
     }
+    ctx.filter = 'none'
     ctx.restore()
   } else {
     ctx.fillStyle = '#1e293b'

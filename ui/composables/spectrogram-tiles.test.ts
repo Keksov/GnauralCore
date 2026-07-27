@@ -192,6 +192,34 @@ describe('SpectrogramTileCache.findBest (SF11.9 cross-zoom covering fallback)', 
     expect(cache.findBest(covers)).toEqual({ frameStart: 0, frameCount: 500 })
   })
 
+  test('IR7.1: mapWhere marks the overlapping tiles without dropping or reordering them', () => {
+    // What a Save relies on now: the edited stretch keeps its last-known pixels (drawn blurred +
+    // noisy) instead of leaving a hole, so mapWhere must REPLACE in place. Reordering would be a bug
+    // in itself — set() moves an entry to most-recently-used, which would make the neighbours we are
+    // trying to preserve the next eviction candidates.
+    interface Tile { readonly frameStart: number; readonly frameCount: number; readonly stale?: boolean }
+    const cache = new SpectrogramTileCache<Tile>(3)
+    cache.set('a', { frameStart: 0, frameCount: 200 })
+    cache.set('b', { frameStart: 300, frameCount: 200 }) // touches [400,600) at 500
+    cache.set('c', { frameStart: 700, frameCount: 200 })
+    const overlaps = (t: Tile): boolean => t.frameStart < 600 && t.frameStart + t.frameCount > 400
+    expect(cache.mapWhere(overlaps, (t) => ({ ...t, stale: true }))).toBe(1)
+    expect(cache.size).toBe(3) // nothing dropped
+    expect(cache.get('b')?.stale).toBe(true)
+    expect(cache.get('a')?.stale).toBeUndefined()
+    expect(cache.get('c')?.stale).toBeUndefined()
+    // 'b' must NOT have become most-recently-used: adding a fourth tile still evicts 'a', the
+    // genuinely oldest, exactly as it would have without the marking.
+    const fresh = new SpectrogramTileCache<Tile>(3)
+    fresh.set('a', { frameStart: 0, frameCount: 200 })
+    fresh.set('b', { frameStart: 300, frameCount: 200 })
+    fresh.set('c', { frameStart: 700, frameCount: 200 })
+    fresh.mapWhere(overlaps, (t) => ({ ...t, stale: true }))
+    fresh.set('d', { frameStart: 900, frameCount: 200 })
+    expect(fresh.has('a')).toBe(false)
+    expect(fresh.has('b')).toBe(true)
+  })
+
   test('IR4.2: deleteWhere drops only the overlapping tiles, keeping the rest', () => {
     // The behaviour a Save relies on: an edit confined to frames [400,600) must leave the tiles
     // covering the rest of the timeline in place, so the graph keeps its content.
