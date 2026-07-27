@@ -27,6 +27,10 @@ private
     FlastProgressPos        : Double;
     FprogressIntervalSec    : Double;
     FoutputFileName         : string;
+    // IR2.1 (incremental-resynth): -o renders only [FrangeStartSec, FrangeEndSec) when FrangeMode.
+    FrangeMode              : Boolean;
+    FrangeStartSec          : Double;
+    FrangeEndSec            : Double;
 
     procedure   clearLoadedSchedule;
     procedure   dumpSchedule;
@@ -199,6 +203,9 @@ begin
     FlastProgressPos := -1;
     FprogressIntervalSec := PROGRESS_MAX_INTERVAL_SEC;
     FoutputFileName := '';
+    FrangeMode := False;
+    FrangeStartSec := 0;
+    FrangeEndSec := 0;
 end;
 
 destructor TGnauralApp.Destroy;
@@ -339,6 +346,10 @@ begin
     WriteLn;
     WriteLn('Options:');
     WriteLn('  -o <file.wav|file.flac>  Render to WAV or FLAC (offline, no audio device needed)');
+    WriteLn('  --range <startSec> <endSec>  With -o <file.wav>: render ONLY that time window,');
+    WriteLn('                 byte-identical to the same slice of a full render (for splicing).');
+    WriteLn('                 Prints the actual window: "Range: firstFrame=N frameCount=M".');
+    WriteLn('                 Exit code 2 = this schedule does not support ranged rendering.');
     WriteLn('  --convert-audio <input> <output>  Convert a source audio file to WAV or FLAC');
     WriteLn('  --dump-schedule <file.gnaural>  Dump calibrated schedule JSON to stdout');
     WriteLn('  --server       Start persistent Bun-controlled server mode');
@@ -595,7 +606,9 @@ var
     fileName: string;
     convertMode: Boolean;
     serverMode: Boolean;
+    rangeFormat: TFormatSettings;
     dumpScheduleMode: Boolean;
+    rangeFirstFrame, rangeFrameCount: Int64;
     convertSourceFileName: string;
     convertTargetFileName: string;
 begin
@@ -604,7 +617,11 @@ begin
     convertMode := False;
     serverMode := False;
     FoutputFileName := '';
+    FrangeMode := False;
     dumpScheduleMode := False;
+    // --range takes seconds with a '.' decimal separator regardless of the machine's locale.
+    rangeFormat := DefaultFormatSettings;
+    rangeFormat.DecimalSeparator := '.';
     convertSourceFileName := '';
     convertTargetFileName := '';
 
@@ -628,6 +645,36 @@ begin
             end;
             Inc(i);
             FoutputFileName := ParamStr(i);
+        end
+        else if arg = '--range' then
+        begin
+            if i + 2 > ParamCount then
+            begin
+                WriteLn(ErrOutput, 'ERROR: --range requires start and end times in seconds');
+                Result := 1;
+                Exit;
+            end;
+            Inc(i);
+            if not TryStrToFloat(ParamStr(i), FrangeStartSec, rangeFormat) then
+            begin
+                WriteLn(ErrOutput, 'ERROR: --range start is not a number: ', ParamStr(i));
+                Result := 1;
+                Exit;
+            end;
+            Inc(i);
+            if not TryStrToFloat(ParamStr(i), FrangeEndSec, rangeFormat) then
+            begin
+                WriteLn(ErrOutput, 'ERROR: --range end is not a number: ', ParamStr(i));
+                Result := 1;
+                Exit;
+            end;
+            if FrangeEndSec <= FrangeStartSec then
+            begin
+                WriteLn(ErrOutput, 'ERROR: --range end must be greater than start');
+                Result := 1;
+                Exit;
+            end;
+            FrangeMode := True;
         end
         else if arg = '--convert-audio' then
         begin
@@ -784,7 +831,40 @@ begin
 
     printInfo;
 
-    if FoutputFileName <> '' then
+    if FrangeMode and (FoutputFileName = '') then
+    begin
+        WriteLn(ErrOutput, 'ERROR: --range requires -o <file.wav>');
+        Result := 1;
+        Exit;
+    end;
+
+    if FrangeMode then
+    begin
+        WriteLn('Rendering range to audio file: ', FoutputFileName);
+        try
+            if not renderSynthToWavRange(Fsynth, FoutputFileName, FrangeStartSec, FrangeEndSec,
+                rangeFirstFrame, rangeFrameCount) then
+            begin
+                // Not an error: the schedule does not qualify (multi-loop, or a voice whose state
+                // cannot be seeded — see IR-D6). The caller re-runs without --range.
+                WriteLn(ErrOutput, 'ERROR: --range is not supported for this schedule');
+                Result := 2;
+                Exit;
+            end;
+        except
+            on E: Exception do
+            begin
+                WriteLn(ErrOutput, 'ERROR: ', E.Message);
+                Result := 1;
+                Exit;
+            end;
+        end;
+        // The window is snapped to the update-tick grid and may be extended, so the caller must
+        // splice by THESE numbers, not by what it asked for.
+        WriteLn('Range: firstFrame=', rangeFirstFrame, ' frameCount=', rangeFrameCount);
+        WriteLn('Done. ', FoutputFileName);
+    end
+    else if FoutputFileName <> '' then
     begin
         WriteLn('Rendering to audio file: ', FoutputFileName);
         try

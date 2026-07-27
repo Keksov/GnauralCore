@@ -26,7 +26,20 @@ public
     destructor  Destroy; override;
 
     procedure   renderToFile(const aFileName: string);
+
+    // IR2.1 (incremental-resynth): write a WAV holding ONLY frames [aStartFrame, aEndFrame) of the
+    // render — byte-identical to that slice of renderToFile's output, so it can be spliced into a
+    // cached full render. aFirstFrame / aFrameCount report the window actually produced (the bounds
+    // are snapped to the update-tick grid and a window touching the tail runs to the end). False =
+    // the schedule does not qualify for the ranged path; the caller must render in full.
+    function    renderRangeToFile(const aFileName: string;
+                    aStartFrame, aEndFrame: Int64;
+                    out aFirstFrame, aFrameCount: Int64): Boolean;
     end;
+
+// Worker count for the offline render: auto (cores-1), overridable via GNAURAL_RENDER_THREADS
+// (1 = force the sequential path). Shared by the full and the ranged render (PS3.1 / IR2.1).
+function resolveRenderThreads: Integer;
 
 implementation
 
@@ -37,6 +50,20 @@ const
     WAV_BLOCK_ALIGN         = WAV_CHANNELS * (WAV_BITS_PER_SAMPLE div 8); // 4
     WAV_BYTE_RATE           = WAV_SAMPLE_RATE * WAV_BLOCK_ALIGN;          // 176400
     RENDER_FRAMES           = 4096;
+
+{*******************************************************************************
+* resolveRenderThreads
+*******************************************************************************}
+function resolveRenderThreads: Integer;
+begin
+    Result := StrToIntDef(GetEnvironmentVariable('GNAURAL_RENDER_THREADS'), 0);
+    if Result <= 0 then
+    begin
+        Result := Integer(TThread.ProcessorCount) - 1;
+        if Result < 1 then
+            Result := 1;
+    end;
+end;
 
 { TWavWriter }
 
@@ -103,13 +130,7 @@ begin
         // overrides (1 = force the sequential path). WAV only — the FLAC export path stays
         // sequential (PS-D9: libsndfile writes via its own handle, not a TStream, and export is
         // not the latency pain the spectrogram render is).
-        threads := StrToIntDef(GetEnvironmentVariable('GNAURAL_RENDER_THREADS'), 0);
-        if threads <= 0 then
-        begin
-            threads := Integer(TThread.ProcessorCount) - 1;
-            if threads < 1 then
-                threads := 1;
-        end;
+        threads := resolveRenderThreads;
         if Fsynth.renderOfflineData(fs, threads) then
             dataSize := Cardinal(fs.Position - 44)
         else
@@ -125,6 +146,40 @@ begin
         end;
 
         // Patch header with actual data size
+        fs.Position := 0;
+        writeHeader(fs, dataSize);
+    finally
+        fs.Free;
+    end;
+end;
+
+{*******************************************************************************
+* renderRangeToFile (IR2.1)
+*******************************************************************************}
+function TWavWriter.renderRangeToFile(const aFileName: string;
+    aStartFrame, aEndFrame: Int64;
+    out aFirstFrame, aFrameCount: Int64): Boolean;
+var
+    fs: TFileStream;
+    dataSize: Cardinal;
+    threads: Integer;
+begin
+    aFirstFrame := 0;
+    aFrameCount := 0;
+    threads := resolveRenderThreads;
+    // The ranged path IS the parallel path (it seeds the same per-voice state parRenderVoice
+    // consumes), so a forced-sequential override or an unqualified schedule means "no range".
+    if threads <= 1 then
+        Exit(False);
+
+    fs := TFileStream.Create(aFileName, fmCreate);
+    try
+        writeHeader(fs, 0);
+        Result := Fsynth.renderOfflineRange(fs, threads, aStartFrame, aEndFrame,
+            aFirstFrame, aFrameCount);
+        if not Result then
+            Exit;
+        dataSize := Cardinal(fs.Position - 44);
         fs.Position := 0;
         writeHeader(fs, dataSize);
     finally

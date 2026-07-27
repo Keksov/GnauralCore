@@ -10,6 +10,12 @@ uses
 
 procedure renderSynthToAudioFile(aSynth: TGnauralSynth;
     const aFileName: string);
+// IR2.1 (incremental-resynth): render only [aStartSec, aEndSec) into a WAV, byte-identical to that
+// slice of a full render. WAV only — the splice target is the cached WAV; FLAC export stays whole.
+// False = this schedule does not qualify for the ranged path (caller renders in full).
+function renderSynthToWavRange(aSynth: TGnauralSynth;
+    const aFileName: string; aStartSec, aEndSec: Double;
+    out aFirstFrame, aFrameCount: Int64): Boolean;
 procedure convertAudioFile(const aSourceFileName: string;
     const aTargetFileName: string);
 
@@ -172,6 +178,30 @@ begin
     end;
 
     writeSynthToSndfile(aSynth, aFileName, format);
+end;
+
+function renderSynthToWavRange(aSynth: TGnauralSynth;
+    const aFileName: string; aStartSec, aEndSec: Double;
+    out aFirstFrame, aFrameCount: Int64): Boolean;
+var
+    format: Integer;
+    wavWriter: TWavWriter;
+    startFrame, endFrame: Int64;
+begin
+    format := getAudioOutputFormat(aFileName);
+    if (format and SF_FORMAT_TYPEMASK) <> SF_FORMAT_WAV then
+        raise Exception.Create('--range renders WAV only');
+    startFrame := Round(aStartSec * AUDIO_SAMPLE_RATE);
+    endFrame := Round(aEndSec * AUDIO_SAMPLE_RATE);
+    wavWriter := TWavWriter.Create(aSynth);
+    try
+        Result := wavWriter.renderRangeToFile(aFileName, startFrame, endFrame,
+            aFirstFrame, aFrameCount);
+    finally
+        FreeAndNil(wavWriter);
+    end;
+    if not Result then
+        DeleteFile(aFileName);
 end;
 
 procedure convertAudioFile(const aSourceFileName: string;
