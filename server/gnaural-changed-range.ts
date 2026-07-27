@@ -1,0 +1,345 @@
+// incremental-resynth IR3.1 (IR-D4): given the previous and the current .gnaural, work out WHICH
+// stretch of the timeline the edit can have changed — so the renderer can resynthesize that stretch
+// instead of the whole schedule.
+//
+// The premise (owner's, verified in IR0.1): a point edit moves only the two segments touching that
+// point. In the file the points are entries with DURATIONS, so the reasoning has to be done on
+// absolute times:
+//
+//   - Entry k of a voice covers [sum of durations before k, + its own duration). Dragging a point in
+//     time changes two adjacent durations but not their SUM, so every entry after them keeps its
+//     absolute position — which is why the change stays local instead of shifting the rest.
+//   - calibrateVoice makes entry j interpolate toward entry j+1's start values, so a changed entry j
+//     also changes the sound of entry j-1. Every changed entry therefore drags its PREDECESSOR into
+//     the range.
+//   - That interpolation is CYCLIC: the last entry wraps back to the first (GnauralSchedule.pas,
+//     `if j + 1 >= n then e := 0`). So changing the FIRST entry also changes the voice's very last
+//     one, and the result is two intervals rather than one.
+//
+// Anything this cannot prove local returns 'full' with a reason (IR-D11): a different voice set, a
+// changed voice total duration (the render would change length), a change outside the entries
+// (mute, type, the PCM file, the global loops/volume/stereo tags), or a touched preparse voice,
+// whose real entries only exist after the generator has run.
+//
+// THE PHASE CARRY (IR-D14, measured — the naive reading of the premise is wrong for the samples).
+// A binaural voice's phase is an ACCUMULATOR (`FsinPosL := FsinPosL + factor` per sample). Change a
+// frequency, or change WHEN a frequency applies, and the phase at the end of the edited stretch is
+// offset by some delta — and every sample after it keeps that offset for the rest of the file. So
+// the SAMPLES differ all the way to the end, and splicing only the local window would leave an
+// audible click at the seam of a WAV the player and the exporter also use.
+//
+// What does NOT carry: volumes (applied per sample from the control values, never accumulated) and
+// PCM position (set from the absolute frame index at every tick). A volume-only edit, or any edit to
+// a PCM voice, really is local in the samples too.
+//
+// The GRAPHS are a different question and keep the local answer: a constant phase offset multiplies
+// every STFT frame by e^(j*phi), so the magnitude a spectrogram tile shows is unchanged, and the
+// min/max envelope a waveform column shows is unchanged for anything but extreme zoom. Hence the two
+// ranges returned below — `audioIntervals` (what to re-synthesize) and `graphIntervals` (what to
+// invalidate in the tile/peak caches).
+//
+// Pure string transform + parse, no DOM — same constraints as gnaural-solo-render.ts.
+
+// Gnaural's fixed sample rate, and the period of its control update: the per-voice interpolation is
+// recomputed once every BB_UPDATE_PERIOD frames and then holds for all 16 of them. An entry boundary
+// that falls mid-tick therefore keeps sounding with the PREVIOUS entry's values until the tick ends,
+// which is why every interval below is snapped OUTWARD to the tick grid — measured, not assumed: an
+// unsnapped range left 8 differing frames outside itself.
+const SAMPLE_RATE = 44100
+const UPDATE_TICK = 16
+
+/** Frame bounds, half-open [startFrame, endFrame), always aligned to the 16-frame tick grid. */
+export interface ChangedInterval {
+  readonly startFrame: number
+  readonly endFrame: number
+}
+
+export const frameToSec = (aFrame: number): number => aFrame / SAMPLE_RATE
+
+const tickFloor = (aFrame: number): number => Math.floor(aFrame / UPDATE_TICK) * UPDATE_TICK
+const tickCeil = (aFrame: number): number => Math.ceil(aFrame / UPDATE_TICK) * UPDATE_TICK
+// Matches Round(totalDur * GNAURAL_SAMPLE_RATE) in calibrateVoice.
+const secToFrame = (aSec: number): number => Math.round(aSec * SAMPLE_RATE)
+
+const interval = (aStartSec: number, aEndSec: number): ChangedInterval => ({
+  startFrame: tickFloor(secToFrame(aStartSec)),
+  endFrame: tickCeil(secToFrame(aEndSec)),
+})
+
+export type GnauralChangedRange =
+  | { readonly kind: "none" }
+  | { readonly kind: "full"; readonly reason: string }
+  | {
+      readonly kind: "range"
+      /** Voices whose entries actually changed. */
+      readonly voiceIds: readonly number[]
+      /**
+       * Frames whose SAMPLES differ and therefore have to be re-synthesized. Reaches the end of the
+       * schedule whenever a phase-carrying voice had a frequency or timing change — see the phase
+       * carry note above. Disjoint and ascending, in seconds.
+       */
+      readonly audioIntervals: readonly ChangedInterval[]
+      /**
+       * Frames whose SPECTRUM / ENVELOPE differ — always the local edit, never extended by the phase
+       * carry, because a constant phase offset multiplies every STFT frame by e^(j*phi) and leaves
+       * |X[k]| untouched. This is the range the tile and peak caches need to drop. Always a subset
+       * of audioIntervals.
+       */
+      readonly graphIntervals: readonly ChangedInterval[]
+    }
+
+interface ParsedEntry {
+  readonly duration: number
+  readonly basefreq: number
+  readonly beatfreq: number
+  readonly volumeLeft: number
+  readonly volumeRight: number
+}
+
+interface ParsedVoice {
+  readonly id: number
+  /** Everything in the voice block except the <entries> body — mute, type, description, colour… */
+  readonly shell: string
+  readonly entries: readonly ParsedEntry[] | null // null = preparse (entries unknown before render)
+  readonly rawEntries: string
+  /** Voice types whose per-sample phase accumulates, so a frequency change carries forward. */
+  readonly carriesPhase: boolean
+}
+
+interface ParsedSchedule {
+  /** The file with every voice block removed — global tags, order preserved. */
+  readonly globals: string
+  readonly voices: readonly ParsedVoice[]
+}
+
+const VOICE_BLOCK = /<voice\b[^>]*>[\s\S]*?<\/voice>/g
+const VOICE_ID = /<id>\s*(-?\d+)\s*<\/id>/
+const VOICE_TYPE = /<type>\s*(-?\d+)\s*<\/type>/
+// TVoiceType: 0 binaural, 2 PCM, 3/4 isochronic. Binaural and isochronic drive a sine from an
+// accumulated phase; PCM (and the noise/water types, which never reach here) do not.
+const PHASE_CARRYING_TYPES = new Set([0, 3, 4])
+const ENTRIES_BODY = /<entries\b[^>]*>([\s\S]*?)<\/entries>/
+const ENTRIES_ANY = /<entries\b[^>]*>[\s\S]*?<\/entries>|<entries\b[^>]*\/>/
+const ENTRY_TAG = /<entry\b[^>]*>/g
+const PREPARSE_ENTRY = /<entry\b[^>]*\btype\s*=\s*["']preparse["']/
+
+const attr = (aEntry: string, aName: string): number => {
+  const match = new RegExp(`\\b${aName}\\s*=\\s*["']([^"']*)["']`).exec(aEntry)
+  if (match === null) return Number.NaN
+  return Number(match[1])
+}
+
+function parseEntries(aVoiceBlock: string): readonly ParsedEntry[] | null {
+  if (PREPARSE_ENTRY.test(aVoiceBlock)) return null
+  const body = ENTRIES_BODY.exec(aVoiceBlock)
+  if (body === null) return []
+  const out: ParsedEntry[] = []
+  for (const tag of body[1]!.match(ENTRY_TAG) ?? []) {
+    const entry: ParsedEntry = {
+      duration: attr(tag, "duration"),
+      basefreq: attr(tag, "basefreq"),
+      beatfreq: attr(tag, "beatfreq"),
+      volumeLeft: attr(tag, "volume_left"),
+      volumeRight: attr(tag, "volume_right"),
+    }
+    // A duration we cannot read makes every absolute time after it meaningless -> give up.
+    if (!Number.isFinite(entry.duration)) return null
+    out.push(entry)
+  }
+  return out
+}
+
+function parseSchedule(aXml: string): ParsedSchedule {
+  const voices: ParsedVoice[] = []
+  const globals = aXml.replace(VOICE_BLOCK, (block) => {
+    const idMatch = VOICE_ID.exec(block)
+    const typeMatch = VOICE_TYPE.exec(block)
+    const body = ENTRIES_BODY.exec(block)
+    voices.push({
+      id: idMatch === null ? Number.NaN : Number(idMatch[1]),
+      // An unreadable type is assumed to carry phase — the conservative direction.
+      carriesPhase: typeMatch === null || PHASE_CARRYING_TYPES.has(Number(typeMatch[1])),
+      // Compare the voice's non-entry settings verbatim: a mute/type/PCM-path change is not a
+      // localized edit, and normalizing it away would hide that.
+      shell: block.replace(ENTRIES_ANY, "<entries/>"),
+      entries: parseEntries(block),
+      rawEntries: body === null ? "" : body[1]!,
+    })
+    return ""
+  })
+  return { globals, voices }
+}
+
+// NaN === NaN is false, so an unreadable attribute counts as "changed" — the safe direction.
+const sameStartValues = (aLeft: ParsedEntry, aRight: ParsedEntry): boolean =>
+  aLeft.basefreq === aRight.basefreq &&
+  aLeft.beatfreq === aRight.beatfreq &&
+  aLeft.volumeLeft === aRight.volumeLeft &&
+  aLeft.volumeRight === aRight.volumeRight
+
+const sameEntry = (aLeft: ParsedEntry, aRight: ParsedEntry): boolean =>
+  aLeft.duration === aRight.duration && sameStartValues(aLeft, aRight)
+
+const totalDuration = (aEntries: readonly ParsedEntry[]): number =>
+  aEntries.reduce((sum, entry) => sum + entry.duration, 0)
+
+/** Absolute start time of every entry, plus the voice end as the last element (length n+1). */
+function entryBounds(aEntries: readonly ParsedEntry[]): number[] {
+  const bounds = [0]
+  let time = 0
+  for (const entry of aEntries) {
+    time += entry.duration
+    bounds.push(time)
+  }
+  return bounds
+}
+
+function mergeIntervals(aIntervals: readonly ChangedInterval[]): ChangedInterval[] {
+  const sorted = [...aIntervals].sort((a, b) => a.startFrame - b.startFrame)
+  const merged: ChangedInterval[] = []
+  for (const next of sorted) {
+    const last = merged[merged.length - 1]
+    if (last !== undefined && next.startFrame <= last.endFrame) {
+      merged[merged.length - 1] = {
+        startFrame: last.startFrame,
+        endFrame: Math.max(last.endFrame, next.endFrame),
+      }
+      continue
+    }
+    merged.push(next)
+  }
+  return merged
+}
+
+/**
+ * The stretch of the timeline an edit can have changed, or a reason why the whole schedule has to be
+ * re-rendered. Identical input returns 'none'.
+ */
+export function computeChangedRange(aPreviousXml: string, aCurrentXml: string): GnauralChangedRange {
+  if (aPreviousXml === aCurrentXml) return { kind: "none" }
+
+  const previous = parseSchedule(aPreviousXml)
+  const current = parseSchedule(aCurrentXml)
+
+  if (previous.globals !== current.globals) {
+    return { kind: "full", reason: "schedule-level tags changed" }
+  }
+  if (previous.voices.length !== current.voices.length) {
+    return { kind: "full", reason: "the set of voices changed" }
+  }
+
+  const previousById = new Map(previous.voices.map((voice) => [voice.id, voice]))
+  const voiceIds: number[] = []
+  const graphIntervals: ChangedInterval[] = []
+  const audioIntervals: ChangedInterval[] = []
+  // The render runs to the longest voice, and a phase carry runs with it.
+  const scheduleEndSec = current.voices.reduce(
+    (longest, voice) => (voice.entries === null ? longest : Math.max(longest, totalDuration(voice.entries))),
+    0,
+  )
+
+  for (const voice of current.voices) {
+    const before = previousById.get(voice.id)
+    if (before === undefined) {
+      return { kind: "full", reason: "the set of voices changed" }
+    }
+    if (before.shell !== voice.shell) {
+      return { kind: "full", reason: `voice ${voice.id}: settings outside the entries changed` }
+    }
+    if (voice.entries === null || before.entries === null) {
+      // A preparse voice: its real entries are produced by the generator at parse time, so nothing
+      // here can locate them. Unchanged text still means unchanged sound, which is enough.
+      if (before.rawEntries !== voice.rawEntries) {
+        return { kind: "full", reason: `voice ${voice.id}: generated entries changed` }
+      }
+      continue
+    }
+
+    const now = voice.entries
+    const then = before.entries
+    // Compare from both ends: an inserted or deleted point shifts the indices in between, and the
+    // common prefix/suffix is exactly the part that kept its absolute position.
+    let prefix = 0
+    while (prefix < now.length && prefix < then.length && sameEntry(now[prefix]!, then[prefix]!)) {
+      prefix += 1
+    }
+    if (prefix === now.length && now.length === then.length) continue // this voice is untouched
+
+    if (totalDuration(now) !== totalDuration(then)) {
+      // The voice got longer or shorter: the schedule's total time (max over voices) and every
+      // absolute position after the edit may move. Not a local change (IR-D11).
+      return { kind: "full", reason: `voice ${voice.id}: total duration changed` }
+    }
+
+    let suffix = 0
+    while (
+      suffix < now.length - prefix &&
+      suffix < then.length - prefix &&
+      sameEntry(now[now.length - 1 - suffix]!, then[then.length - 1 - suffix]!)
+    ) {
+      suffix += 1
+    }
+
+    const bounds = entryBounds(now)
+    const lastChanged = now.length - 1 - suffix
+    // A changed entry drags its PREDECESSOR in, because entry j-1 interpolates toward entry j's
+    // START VALUES. When only the duration moved (a point dragged sideways, a point inserted or
+    // deleted) those values are untouched and the predecessor still sounds exactly as before — so
+    // the reach-back is conditional, not automatic. Getting this wrong in the other direction would
+    // be the dangerous one, hence the explicit "unknown -> reach back" cases.
+    const currentAtPrefix = now[prefix]
+    const previousAtPrefix = then[prefix]
+    const startValuesChanged =
+      currentAtPrefix === undefined ||
+      previousAtPrefix === undefined ||
+      !sameStartValues(currentAtPrefix, previousAtPrefix)
+    const firstChanged = startValuesChanged ? prefix - 1 : prefix
+    const local: ChangedInterval[] = []
+    if (firstChanged < 0) {
+      // The first entry's START VALUES changed, and the interpolation is cyclic — the LAST entry
+      // aims at them, so the voice's tail changed too. Two intervals, not one.
+      local.push(interval(0, bounds[lastChanged + 1]!))
+      local.push(interval(bounds[now.length - 1]!, bounds[now.length]!))
+    } else {
+      local.push(interval(bounds[firstChanged]!, bounds[lastChanged + 1]!))
+    }
+    graphIntervals.push(...local)
+
+    // Does this edit move the phase? Only a frequency or a timing change does; a volume-only edit
+    // leaves the accumulator alone. Compare every entry index that differs, not just the first.
+    const changedCount = Math.max(now.length, then.length)
+    let phaseMoved = now.length !== then.length // an inserted/deleted point re-times what follows
+    for (let index = prefix; !phaseMoved && index <= changedCount - 1 - suffix; index += 1) {
+      const currentEntry = now[index]
+      const previousEntry = then[index]
+      if (currentEntry === undefined || previousEntry === undefined) {
+        phaseMoved = true
+        break
+      }
+      phaseMoved =
+        currentEntry.duration !== previousEntry.duration ||
+        currentEntry.basefreq !== previousEntry.basefreq ||
+        currentEntry.beatfreq !== previousEntry.beatfreq
+    }
+    if (voice.carriesPhase && phaseMoved) {
+      audioIntervals.push({
+        startFrame: Math.min(...local.map((each) => each.startFrame)),
+        endFrame: tickCeil(secToFrame(Math.max(scheduleEndSec, bounds[now.length]!))),
+      })
+    } else {
+      audioIntervals.push(...local)
+    }
+    voiceIds.push(voice.id)
+  }
+
+  if (voiceIds.length === 0) {
+    // The text differs but nothing the synth reads does (whitespace, a comment, attribute order).
+    return { kind: "none" }
+  }
+  return {
+    kind: "range",
+    voiceIds,
+    audioIntervals: mergeIntervals(audioIntervals),
+    graphIntervals: mergeIntervals(graphIntervals),
+  }
+}

@@ -1,0 +1,292 @@
+// incremental-resynth IR3.1: which stretch of the timeline an edit can have changed.
+//
+// Two properties matter, and they are not symmetric. Reporting a range that is too WIDE only costs
+// some wasted synthesis; reporting one that is too NARROW leaves stale audio in the cached WAV that
+// the player and the exporter then hand out. So every test that pins a boundary also states why the
+// boundary sits where it does, and the ambiguous cases are expected to answer 'full'.
+
+import { describe, expect, test } from "bun:test"
+
+import { computeChangedRange } from "./gnaural-changed-range"
+
+interface Point {
+  readonly timeSec: number
+  readonly base: number
+  readonly beat: number
+  readonly vol: number
+}
+
+// Intervals come back in FRAMES snapped outward to Gnaural's 16-frame control tick — an entry
+// boundary that falls mid-tick keeps sounding with the previous entry's values until the tick ends.
+// These helpers let the tests keep talking in seconds.
+const SAMPLE_RATE = 44100
+const UPDATE_TICK = 16
+const atSec = (aSec: number): number => Math.round(aSec * SAMPLE_RATE)
+const frames = (aStartSec: number, aEndSec: number): { startFrame: number; endFrame: number } => ({
+  startFrame: Math.floor(atSec(aStartSec) / UPDATE_TICK) * UPDATE_TICK,
+  endFrame: Math.ceil(atSec(aEndSec) / UPDATE_TICK) * UPDATE_TICK,
+})
+
+const point = (aTimeSec: number, aBase = 200, aBeat = 10, aVol = 0.5): Point => ({
+  timeSec: aTimeSec,
+  base: aBase,
+  beat: aBeat,
+  vol: aVol,
+})
+
+/** M+1 points -> M entries, exactly like the editor's serializeVoiceEntries. */
+function voice(aId: number, aPoints: readonly Point[], aType = 0, aMute = "0"): string {
+  const entries = aPoints.slice(0, -1).map((p, k) => {
+    const duration = aPoints[k + 1]!.timeSec - p.timeSec
+    return (
+      `<entry duration="${duration}" basefreq="${p.base}" beatfreq="${p.beat}"` +
+      ` volume_left="${p.vol}" volume_right="${p.vol}"/>`
+    )
+  })
+  return (
+    `<voice><id>${aId}</id><type>${aType}</type><description>v${aId}</description>` +
+    `<voice_mute>${aMute}</voice_mute><voice_mono>0</voice_mono>` +
+    `<entries>${entries.join("")}</entries></voice>`
+  )
+}
+
+const schedule = (aVoices: readonly string[], aLoops = 1): string =>
+  `<gnaural><title>T</title><loops>${aLoops}</loops>` +
+  "<overallvolume_left>1.0</overallvolume_left><overallvolume_right>1.0</overallvolume_right>" +
+  `<stereoswap>0</stereoswap>${aVoices.join("")}</gnaural>`
+
+// A 5-point voice: points at 0/10/20/30/40 s -> four 10 s entries.
+const BASE_POINTS = [point(0), point(10), point(20), point(30), point(40)]
+const withPointAt = (aIndex: number, aPatch: Partial<Point>): Point[] =>
+  BASE_POINTS.map((p, i) => (i === aIndex ? { ...p, ...aPatch } : p))
+
+describe("computeChangedRange (incremental-resynth IR3.1)", () => {
+  test("identical schedules change nothing", () => {
+    const xml = schedule([voice(0, BASE_POINTS)])
+    expect(computeChangedRange(xml, xml)).toEqual({ kind: "none" })
+  })
+
+  test("editing a middle point's value covers that point and both neighbours", () => {
+    // Point 2 sits at 20 s. Entry 2 ([20,30)) starts from it, and entry 1 ([10,20)) interpolates
+    // TOWARD it — so the SPECTRUM differs across [10, 30), and not a second outside.
+    // The samples are another matter: this is a frequency edit on a binaural voice, so the phase
+    // accumulator comes out of [10,30) offset and stays offset — audio differs to the end (IR-D14).
+    const before = schedule([voice(0, BASE_POINTS)])
+    const after = schedule([voice(0, withPointAt(2, { base: 333 }))])
+    expect(computeChangedRange(before, after)).toEqual({
+      kind: "range",
+      voiceIds: [0],
+      audioIntervals: [frames(10, 40)],
+      graphIntervals: [frames(10, 30)],
+    })
+  })
+
+  test("dragging a point in TIME keeps the change local (the neighbouring durations trade)", () => {
+    // 0/10/20/30/40 -> 0/10/24/30/40: entries 1 and 2 change duration, their sum does not, so every
+    // entry after them keeps its absolute position. Re-timing WHEN a frequency applies moves the
+    // phase just as changing the frequency does, so the audio again runs to the end.
+    const moved = BASE_POINTS.map((p, i) => (i === 2 ? { ...p, timeSec: 24 } : p))
+    const result = computeChangedRange(schedule([voice(0, BASE_POINTS)]), schedule([voice(0, moved)]))
+    expect(result).toEqual({
+      kind: "range",
+      voiceIds: [0],
+      audioIntervals: [frames(10, 40)],
+      graphIntervals: [frames(10, 30)],
+    })
+  })
+
+  test("a VOLUME-only edit is local in the samples too — volume is not accumulated", () => {
+    const after = schedule([voice(0, withPointAt(2, { vol: 0.9 }))])
+    expect(computeChangedRange(schedule([voice(0, BASE_POINTS)]), after)).toEqual({
+      kind: "range",
+      voiceIds: [0],
+      audioIntervals: [frames(10, 30)],
+      graphIntervals: [frames(10, 30)],
+    })
+  })
+
+  test("a PCM voice carries no phase, so even a frequency edit stays local in the samples", () => {
+    // Type 2 reads its samples from a file at a position derived from the absolute frame index.
+    const before = schedule([voice(0, BASE_POINTS, 2)])
+    const after = schedule([voice(0, withPointAt(2, { base: 333 }), 2)])
+    expect(computeChangedRange(before, after)).toEqual({
+      kind: "range",
+      voiceIds: [0],
+      audioIntervals: [frames(10, 30)],
+      graphIntervals: [frames(10, 30)],
+    })
+  })
+
+  test("editing the FIRST point also reports the tail — the interpolation is cyclic", () => {
+    // calibrateVoice wraps the last entry back to the first (`if j + 1 >= n then e := 0`), so the
+    // last entry aims at point 0. Missing this would leave a stale patch at the end of the file.
+    const after = schedule([voice(0, withPointAt(0, { base: 111 }))])
+    expect(computeChangedRange(schedule([voice(0, BASE_POINTS)]), after)).toEqual({
+      kind: "range",
+      voiceIds: [0],
+      audioIntervals: [frames(0, 40)],
+      graphIntervals: [
+        frames(0, 10),
+        frames(30, 40),
+      ],
+    })
+  })
+
+  test("editing the last VALUE-carrying point does not wrap forward", () => {
+    // The wrap runs last -> first, not the other way, so nothing at the start is affected.
+    // Point 3 is the last one whose values reach the file (see the test below).
+    const after = schedule([voice(0, withPointAt(3, { base: 111 }))])
+    expect(computeChangedRange(schedule([voice(0, BASE_POINTS)]), after)).toEqual({
+      kind: "range",
+      voiceIds: [0],
+      audioIntervals: [frames(20, 40)],
+      graphIntervals: [frames(20, 40)],
+    })
+  })
+
+  test("the trailing point's values never reach the file, so editing them changes nothing", () => {
+    // M+1 points serialize to M entries: the last point supplies only the previous entry's
+    // duration, never any values (serializeVoiceEntries). Worth pinning — a range computed from a
+    // point index would otherwise look one segment too wide here.
+    const after = schedule([voice(0, withPointAt(4, { base: 111, vol: 0.9 }))])
+    expect(computeChangedRange(schedule([voice(0, BASE_POINTS)]), after)).toEqual({ kind: "none" })
+  })
+
+  test("inserting a point reports a range that CONTAINS the split segment", () => {
+    const inserted = [...BASE_POINTS.slice(0, 3), point(25, 210), ...BASE_POINTS.slice(3)]
+    const result = computeChangedRange(
+      schedule([voice(0, BASE_POINTS)]),
+      schedule([voice(0, inserted)]),
+    )
+    expect(result.kind).toBe("range")
+    if (result.kind !== "range") return
+    // The split segment is [20,30); a wider answer is safe, a narrower one is not.
+    expect(result.graphIntervals).toHaveLength(1)
+    expect(result.graphIntervals[0]!.startFrame).toBeLessThanOrEqual(atSec(20))
+    expect(result.graphIntervals[0]!.endFrame).toBeGreaterThanOrEqual(atSec(30))
+  })
+
+  test("deleting a point reports a range that CONTAINS the merged segment", () => {
+    const deleted = BASE_POINTS.filter((_p, i) => i !== 2)
+    const result = computeChangedRange(
+      schedule([voice(0, BASE_POINTS)]),
+      schedule([voice(0, deleted)]),
+    )
+    expect(result.kind).toBe("range")
+    if (result.kind !== "range") return
+    expect(result.graphIntervals[0]!.startFrame).toBeLessThanOrEqual(atSec(10))
+    expect(result.graphIntervals[0]!.endFrame).toBeGreaterThanOrEqual(atSec(30))
+  })
+
+  test("edits in two voices are reported as the union, with both voice ids", () => {
+    // Points every 10 s out to 60 s, so the two edits land far enough apart to stay separate.
+    const long = [0, 10, 20, 30, 40, 50, 60].map((t) => point(t))
+    const editedAt = (aIndex: number, aBase: number): Point[] =>
+      long.map((p, i) => (i === aIndex ? { ...p, base: aBase } : p))
+    const before = schedule([voice(0, long), voice(1, long)])
+    const after = schedule([voice(0, editedAt(1, 150)), voice(1, editedAt(5, 150))])
+    expect(computeChangedRange(before, after)).toEqual({
+      kind: "range",
+      voiceIds: [0, 1],
+      // Both are frequency edits on binaural voices, so each carries to the end and they merge.
+      audioIntervals: [frames(0, 60)],
+      graphIntervals: [
+        frames(0, 20),
+        frames(40, 60),
+      ],
+    })
+  })
+
+  test("adjacent intervals from different voices are merged", () => {
+    const before = schedule([voice(0, BASE_POINTS), voice(1, BASE_POINTS)])
+    const after = schedule([
+      voice(0, withPointAt(2, { base: 150 })), // [10,30)
+      voice(1, withPointAt(3, { base: 150 })), // [20,40)
+    ])
+    expect(computeChangedRange(before, after)).toEqual({
+      kind: "range",
+      voiceIds: [0, 1],
+      audioIntervals: [frames(10, 40)],
+      graphIntervals: [frames(10, 40)],
+    })
+  })
+
+  test("an untouched voice contributes nothing", () => {
+    const before = schedule([voice(0, BASE_POINTS), voice(1, BASE_POINTS)])
+    const after = schedule([voice(0, withPointAt(2, { base: 150 })), voice(1, BASE_POINTS)])
+    const result = computeChangedRange(before, after)
+    expect(result.kind === "range" && result.voiceIds).toEqual([0])
+  })
+
+  describe("cases that must fall back to a full render (IR-D11)", () => {
+    test("a voice's total duration changed", () => {
+      // The schedule's total time is the max over voices, so the render can change length.
+      const longer = [...BASE_POINTS.slice(0, 4), point(55)]
+      const result = computeChangedRange(
+        schedule([voice(0, BASE_POINTS)]),
+        schedule([voice(0, longer)]),
+      )
+      expect(result.kind).toBe("full")
+    })
+
+    test("a voice was added or removed", () => {
+      const result = computeChangedRange(
+        schedule([voice(0, BASE_POINTS)]),
+        schedule([voice(0, BASE_POINTS), voice(1, BASE_POINTS)]),
+      )
+      expect(result.kind).toBe("full")
+    })
+
+    test("a schedule-level tag changed", () => {
+      const result = computeChangedRange(
+        schedule([voice(0, BASE_POINTS)], 1),
+        schedule([voice(0, BASE_POINTS)], 3),
+      )
+      expect(result.kind).toBe("full")
+    })
+
+    test("a voice setting outside the entries changed (mute)", () => {
+      const result = computeChangedRange(
+        schedule([voice(0, BASE_POINTS, 0, "0")]),
+        schedule([voice(0, BASE_POINTS, 0, "1")]),
+      )
+      expect(result.kind).toBe("full")
+    })
+
+    test("a preparse voice's generator arguments changed", () => {
+      // Its real entries only exist once the generator has run, so their times are unknowable here.
+      const gen = (aSteps: number): string =>
+        `<voice><id>0</id><type>0</type><description>v0</description><voice_mute>0</voice_mute>` +
+        `<voice_mono>0</voice_mono><entries>` +
+        `<entry type="preparse" generator="circle.exe" steps="${aSteps}" duration="60"/>` +
+        `</entries></voice>`
+      const result = computeChangedRange(schedule([gen(60)]), schedule([gen(90)]))
+      expect(result.kind).toBe("full")
+    })
+  })
+
+  test("an untouched preparse voice does not force a full render", () => {
+    // Same text -> same generated entries -> nothing to resynthesize for it.
+    const gen =
+      `<voice><id>1</id><type>0</type><description>v1</description><voice_mute>0</voice_mute>` +
+      `<voice_mono>0</voice_mono><entries>` +
+      `<entry type="preparse" generator="circle.exe" steps="60" duration="40"/>` +
+      `</entries></voice>`
+    const result = computeChangedRange(
+      schedule([voice(0, BASE_POINTS), gen]),
+      schedule([voice(0, withPointAt(2, { base: 150 })), gen]),
+    )
+    expect(result).toEqual({
+      kind: "range",
+      voiceIds: [0],
+      audioIntervals: [frames(10, 40)],
+      graphIntervals: [frames(10, 30)],
+    })
+  })
+
+  test("a change the synth cannot see (formatting) is not a change", () => {
+    const before = schedule([voice(0, BASE_POINTS)])
+    const after = before.replace("<entries>", "<entries>\n      ")
+    expect(computeChangedRange(before, after)).toEqual({ kind: "none" })
+  })
+})

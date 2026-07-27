@@ -14,6 +14,7 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { afterAll, describe, expect, test } from "bun:test"
 
+import { computeChangedRange } from "./gnaural-changed-range"
 import { resolveGnauralExecutablePath } from "./gnaural-path"
 
 const WAV_HEADER_BYTES = 44
@@ -37,7 +38,7 @@ async function workDir(): Promise<string> {
 interface RenderResult {
   readonly exitCode: number
   readonly stdout: string
-  readonly data: Uint8Array
+  readonly data: Buffer
   /** Parsed from the CLI's "Range: firstFrame=N frameCount=M" line (ranged renders only). */
   readonly firstFrame: number
   readonly frameCount: number
@@ -58,7 +59,7 @@ async function render(
   ])
   const text = `${stdout}\n${stderr}`
   const match = /Range: firstFrame=(\d+) frameCount=(\d+)/.exec(text)
-  const data = existsSync(aOutPath) ? new Uint8Array(await readFile(aOutPath)) : new Uint8Array()
+  const data = existsSync(aOutPath) ? await readFile(aOutPath) : Buffer.alloc(0)
   return {
     exitCode,
     stdout: text,
@@ -69,10 +70,115 @@ async function render(
 }
 
 /** PCM payload of a WAV produced by the renderer (its header is a fixed 44 bytes). */
-const pcm = (aWav: Uint8Array): Uint8Array => aWav.subarray(WAV_HEADER_BYTES)
+const pcm = (aWav: Buffer): Buffer => aWav.subarray(WAV_HEADER_BYTES)
 
-const sliceOfFull = (aFull: Uint8Array, aFirstFrame: number, aFrameCount: number): Uint8Array =>
+const sliceOfFull = (aFull: Buffer, aFirstFrame: number, aFrameCount: number): Buffer =>
   pcm(aFull).subarray(aFirstFrame * BYTES_PER_FRAME, (aFirstFrame + aFrameCount) * BYTES_PER_FRAME)
+
+/**
+ * Byte equality for multi-megabyte PCM. Compared with Buffer.equals rather than expect().toEqual:
+ * a structural diff of a 10 MB buffer is unusable, so on failure report the first differing frame
+ * instead — that number is what actually tells you where the render went wrong.
+ */
+function expectSameBytes(aActual: Buffer, aExpected: Buffer): void {
+  expect(aActual.length).toBe(aExpected.length)
+  if (aActual.equals(aExpected)) return
+  let byte = 0
+  while (byte < aActual.length && aActual[byte] === aExpected[byte]) byte += 1
+  throw new Error(
+    `PCM differs from frame ${Math.floor(byte / BYTES_PER_FRAME)} (byte ${byte} of ${aActual.length})`,
+  )
+}
+
+/**
+ * A one-voice schedule with points at 0/10/20/30/40 s, optionally patched at the point at 20 s.
+ * `voiceType` 0 = binaural (accumulates phase), 2 = PCM (does not). `pcmFile` names the audio file
+ * for a PCM voice; `moveTo` re-times that point, trading duration with its neighbour.
+ */
+function buildDiffFixture(aPatch: {
+  base?: number
+  volume?: number
+  moveTo?: number
+  voiceType?: number
+  pcmFile?: string
+}): string {
+  const points = [0, 10, aPatch.moveTo ?? 20, 30, 40]
+  const type = aPatch.voiceType ?? 0
+  const entries = points.slice(0, -1).map((t, k) => {
+    const base = k === 2 ? (aPatch.base ?? 200) : 200
+    const volume = k === 2 ? (aPatch.volume ?? 0.5) : 0.5
+    return (
+      `<entry duration="${points[k + 1]! - t}" basefreq="${base}" beatfreq="10"` +
+      ` volume_left="${volume}" volume_right="${volume}"/>`
+    )
+  })
+  return (
+    '<?xml version="1.0" encoding="UTF-8"?>\n<gnaural><title>diff</title><loops>1</loops>' +
+    "<overallvolume_left>1.0</overallvolume_left><overallvolume_right>1.0</overallvolume_right>" +
+    `<stereoswap>0</stereoswap><voice><id>0</id><type>${type}</type>` +
+    `<description>${aPatch.pcmFile ?? "v"}</description>` +
+    `<voice_mute>0</voice_mute><voice_mono>0</voice_mono><entries>${entries.join("")}</entries>` +
+    "</voice></gnaural>\n"
+  )
+}
+
+/**
+ * Render both schedules in full and count the frames that actually differ, inside and outside the
+ * audio range computeChangedRange reported. `differingOutside > 0` means the range was too narrow —
+ * the one failure mode that would ship stale audio.
+ */
+async function measureCoverage(
+  aDir: string,
+  aTag: string,
+  aBeforeXml: string,
+  aAfterXml: string,
+): Promise<{
+  readonly differingInside: number
+  readonly differingOutside: number
+  readonly audioEndFrame: number
+  readonly graphEndFrame: number
+}> {
+  const beforePath = join(aDir, `${aTag}-before.gnaural`)
+  const afterPath = join(aDir, `${aTag}-after.gnaural`)
+  await writeFile(beforePath, aBeforeXml)
+  await writeFile(afterPath, aAfterXml)
+  const before = await render(join(aDir, `${aTag}-before.wav`), undefined, beforePath)
+  const after = await render(join(aDir, `${aTag}-after.wav`), undefined, afterPath)
+  if (before.exitCode !== 0 || after.exitCode !== 0) {
+    throw new Error(`render failed: ${before.stdout}\n${after.stdout}`)
+  }
+  const range = computeChangedRange(aBeforeXml, aAfterXml)
+  if (range.kind !== "range") throw new Error(`expected a range, got ${range.kind}`)
+
+  const a = pcm(before.data)
+  const b = pcm(after.data)
+  if (a.length !== b.length) throw new Error("the two renders differ in length")
+  const covered = (aFrame: number): boolean =>
+    range.audioIntervals.some(
+      (i) => aFrame >= i.startFrame && aFrame < i.endFrame,
+    )
+  let differingInside = 0
+  let differingOutside = 0
+  for (let frame = 0; frame * BYTES_PER_FRAME < a.length; frame += 1) {
+    const at = frame * BYTES_PER_FRAME
+    let same = true
+    for (let byte = 0; byte < BYTES_PER_FRAME; byte += 1) {
+      if (a[at + byte] !== b[at + byte]) {
+        same = false
+        break
+      }
+    }
+    if (same) continue
+    if (covered(frame)) differingInside += 1
+    else differingOutside += 1
+  }
+  return {
+    differingInside,
+    differingOutside,
+    audioEndFrame: Math.max(...range.audioIntervals.map((i) => i.endFrame)),
+    graphEndFrame: Math.max(...range.graphIntervals.map((i) => i.endFrame)),
+  }
+}
 
 describe.skipIf(!canRun)("Gnaural --range (incremental-resynth IR2.1)", () => {
   test("a mid-file window is byte-identical to that slice of the full render", async () => {
@@ -84,7 +190,7 @@ describe.skipIf(!canRun)("Gnaural --range (incremental-resynth IR2.1)", () => {
     expect(ranged.exitCode).toBe(0)
     expect(ranged.firstFrame).toBe(20 * 44100)
     expect(ranged.frameCount).toBe(20 * 44100)
-    expect(pcm(ranged.data)).toEqual(sliceOfFull(full.data, ranged.firstFrame, ranged.frameCount))
+    expectSameBytes(pcm(ranged.data), sliceOfFull(full.data, ranged.firstFrame, ranged.frameCount))
   }, 120_000)
 
   test("consecutive windows reassemble the full render exactly (incl. the completion tail)", async () => {
@@ -94,7 +200,7 @@ describe.skipIf(!canRun)("Gnaural --range (incremental-resynth IR2.1)", () => {
     const full = await render(join(dir, "full.wav"))
     expect(full.exitCode).toBe(0)
 
-    const parts: Uint8Array[] = []
+    const parts: Buffer[] = []
     let nextFrame = 0
     for (let i = 0; i < 5; i += 1) {
       const ranged = await render(join(dir, `part${i}.wav`), [i * 12, (i + 1) * 12])
@@ -103,14 +209,7 @@ describe.skipIf(!canRun)("Gnaural --range (incremental-resynth IR2.1)", () => {
       nextFrame = ranged.firstFrame + ranged.frameCount
       parts.push(pcm(ranged.data))
     }
-    const total = parts.reduce((sum, part) => sum + part.length, 0)
-    const joined = new Uint8Array(total)
-    let offset = 0
-    for (const part of parts) {
-      joined.set(part, offset)
-      offset += part.length
-    }
-    expect(joined).toEqual(pcm(full.data))
+    expectSameBytes(Buffer.concat(parts), pcm(full.data))
   }, 240_000)
 
   test("bounds are snapped to the 16-frame update-tick grid, not to the request", async () => {
@@ -124,7 +223,7 @@ describe.skipIf(!canRun)("Gnaural --range (incremental-resynth IR2.1)", () => {
     expect(ranged.frameCount % 16).toBe(0)
     expect(ranged.firstFrame).toBeLessThanOrEqual(Math.round(20.0001 * 44100))
     expect(ranged.firstFrame + ranged.frameCount).toBeGreaterThanOrEqual(Math.round(40.0001 * 44100))
-    expect(pcm(ranged.data)).toEqual(sliceOfFull(full.data, ranged.firstFrame, ranged.frameCount))
+    expectSameBytes(pcm(ranged.data), sliceOfFull(full.data, ranged.firstFrame, ranged.frameCount))
   }, 120_000)
 
   test("PCM voices need no seeding — a window of a binaural+PCM mix is still exact (IR-D12)", async () => {
@@ -166,8 +265,69 @@ describe.skipIf(!canRun)("Gnaural --range (incremental-resynth IR2.1)", () => {
     for (const window of [[10, 25], [50, 65]] as const) {
       const ranged = await render(join(dir, `pcm-${window[0]}.wav`), window, schedule)
       expect(ranged.exitCode).toBe(0)
-      expect(pcm(ranged.data)).toEqual(sliceOfFull(full.data, ranged.firstFrame, ranged.frameCount))
+      expectSameBytes(pcm(ranged.data), sliceOfFull(full.data, ranged.firstFrame, ranged.frameCount))
     }
+  }, 240_000)
+
+  test("computeChangedRange covers every sample an edit actually moved (IR3.1 x IR2.1)", async () => {
+    // The two halves of the feature, checked against each other on the real renderer: the range the
+    // diff reports must CONTAIN every frame where the audio really differs. A range that is too wide
+    // only wastes synthesis; one that is too narrow leaves stale audio in the cached WAV, which is
+    // the failure this test exists to make impossible.
+    const dir = await workDir()
+    const beforeXml = buildDiffFixture({})
+    const afterXml = buildDiffFixture({ base: 260 }) // the point at 20 s changes base frequency
+    const beforePath = join(dir, "before.gnaural")
+    const afterPath = join(dir, "after.gnaural")
+    await writeFile(beforePath, beforeXml)
+    await writeFile(afterPath, afterXml)
+
+    const before = await render(join(dir, "before.wav"), undefined, beforePath)
+    const after = await render(join(dir, "after.wav"), undefined, afterPath)
+    expect(before.exitCode).toBe(0)
+    expect(after.exitCode).toBe(0)
+
+    const measured = await measureCoverage(dir, "freq", beforeXml, afterXml)
+    expect(measured.differingOutside).toBe(0) // nothing changed outside the reported audio range
+    expect(measured.differingInside).toBeGreaterThan(0) // and the range is not vacuous
+
+    // The phase carry in numbers: this is a frequency edit on a binaural voice, so the samples
+    // differ from the edit to the end of the file even though the spectrum only differs locally.
+    // The audio range must therefore be strictly wider than the graph range — the measurement that
+    // made IR-D14 necessary in the first place (an earlier version reported only the local window
+    // and left 6100 differing frames outside it).
+    expect(measured.audioEndFrame).toBeGreaterThan(measured.graphEndFrame)
+  }, 240_000)
+
+  test("a volume-only edit is local in the SAMPLES too, and measurably so", async () => {
+    const dir = await workDir()
+    const measured = await measureCoverage(
+      dir,
+      "vol",
+      buildDiffFixture({}),
+      buildDiffFixture({ volume: 0.9 }),
+    )
+    expect(measured.differingOutside).toBe(0)
+    expect(measured.differingInside).toBeGreaterThan(0)
+    expect(measured.audioEndFrame).toBe(measured.graphEndFrame) // no phase carry -> no extension
+  }, 240_000)
+
+  test("a PCM voice re-timed by a point drag stays local in the samples (IR-D14)", async () => {
+    // The shape that dominates ForestMeditation. A PCM voice's read position is derived from the
+    // absolute frame index at every tick, so re-timing one segment re-aligns only that segment and
+    // its neighbour — nothing accumulates past them.
+    const dir = await workDir()
+    const sample = await render(join(dir, "sample.wav")) // circle, as the PCM source
+    expect(sample.exitCode).toBe(0)
+    const measured = await measureCoverage(
+      dir,
+      "pcm",
+      buildDiffFixture({ voiceType: 2, pcmFile: "sample.wav" }),
+      buildDiffFixture({ voiceType: 2, pcmFile: "sample.wav", moveTo: 24 }),
+    )
+    expect(measured.differingOutside).toBe(0)
+    expect(measured.differingInside).toBeGreaterThan(0)
+    expect(measured.audioEndFrame).toBe(measured.graphEndFrame)
   }, 240_000)
 
   test("a schedule outside the supported voice set is refused, not approximated (IR-D6)", async () => {
