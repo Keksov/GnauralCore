@@ -1046,6 +1046,7 @@ import { useOverallGraphs } from '../composables/use-overall-graphs'
 import { useLaneSpectrumPanelState, useLaneSpectrumTarget } from '../stores/lane-spectrum-panel'
 import { toAnalysisParams, toRenderOptions } from '../composables/spectrogram-settings'
 import { useSpectrogram } from '../composables/use-spectrogram'
+import { resynthDiag, resynthDiagMark } from '../composables/resynth-diag'
 import { bindProjectViewState } from '../composables/use-project-view-state'
 import { readProjectSectionFor, writeProjectSectionFor } from '../composables/use-project'
 import { useSharedGtrackLanes, type GTrackAddPoint, type GTrackBalanceDragMove, type GTrackBeatDragMove, type GTrackDragMove, type GTrackPointDragMode, type GTrackPointRef, type GTrackSoloMode } from '../composables/use-gtrack-lanes'
@@ -1288,7 +1289,7 @@ function voiceDotColor(v: GTrackVoice, index: number): string {
 // spectrogram buffer is missing (e.g. AndromedaHell renders a 868 MB WAV from 4900 loops that the
 // GT7.2/GT7.4 (thin client): spectrogram metadata (channel count, duration, ready gate) comes from
 // the BACKEND analysis — the client WAV decode is gone (GT7.3 moved the wave overlay to getPeaks).
-const metaSpec = useSpectrogram({ refetchDebounceMs: 400 })
+const metaSpec = useSpectrogram({ refetchDebounceMs: 400, diagLabel: 'meta' })
 const backendAnalysis = computed(() => metaSpec.analysis.value)
 // GT7.4-R2 (owner 2026-07-13): bumped after a Save to force the spectrogram/waveform tracks to
 // re-open (fresh render) so they reflect the just-saved edit.
@@ -1388,12 +1389,28 @@ watch(() => audio.gnauralSchedule, (schedule) => {
     voiceChangeSeq.value = nextByVoice
     // The meta analysis is the full mix — every content change moves it. Same path, so the stacks
     // stay mounted while it re-opens (IR5.4).
+    // IR6.1: this is the start of a Save-triggered reload — everything after it in the trail, up to
+    // the last `refetch`, is one repro.
+    resynthDiagMark(`===== SAVE / schedule change (seq ${seq}) =====`)
+    resynthDiag('panel', 'reload keys', {
+      schedule: seq,
+      structural: structuralChangeSeq.value,
+      voicesChanged: [...parts.voices.keys()]
+        .filter((id) => parts.voices.get(id) !== previousParts.voices.get(id))
+        .join(',') || 'none',
+    })
     void openMetaAnalysis(path, true)
   }
   lastSchedulePath = path
 })
 // Backend analysis is available -> render the stack.
 const hasSpectrogramData = computed(() => backendAnalysis.value !== null)
+// IR6.1: THE gate that decides whether the overall stacks and the minimap exist at all. A `false`
+// here is a mass unmount — every UNMOUNT line that follows is its consequence, not an independent
+// event, and every tile cache under it is gone (IR-D20).
+watch(hasSpectrogramData, (has) => {
+  resynthDiag('panel', has ? 'gate hasSpectrogramData -> TRUE (stacks mount)' : 'gate hasSpectrogramData -> FALSE (stacks UNMOUNT)')
+})
 // The backend render/analysis that gates the overall stacks is in flight and nothing is on screen yet
 // (no analysis, no error): show the per-graph loading placeholders. Uses metaRendering (cleared in a
 // finally on success AND failure) rather than metaSpec.preparing, which stays true forever because

@@ -1,0 +1,85 @@
+// IR6.1 (owner 2026-07-27): «не могу поймать последовательность, при которой волна и спектр гаснут и
+// показывают часы, а при других действиях гаснет часть графика без часов и потом рисуется
+// обновлённый фрагмент». The two behaviours differ only in WHICH of several reload paths ran, and
+// they resolve faster than they can be watched. This traces every one of those paths with a
+// timestamp and a component identity, mirrored to the console AND shipped to the server so the whole
+// sequence can be read back from server/var/ui-diag.log instead of caught by eye.
+//
+// PURE instrumentation: it must never change behaviour and never throw into the app.
+//
+// Flip OFF once the investigation closes — same discipline as PERF_LOG_ENABLED, and for the same
+// reason (see AGENTS.md «Perf diagnostics»): a live probe costs real time in daily use.
+export const RESYNTH_DIAG_ENABLED = true
+
+const TAG = '[resynth]'
+const ENDPOINT = '/api/ui-diag'
+// One POST per batch; a Save produces a burst of events across many components, so coalesce them
+// into a single request instead of one per line (which would itself perturb what is being measured).
+const FLUSH_DEBOUNCE_MS = 250
+
+const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now()
+const now = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0
+
+let buffer: string[] = []
+let flushTimer: ReturnType<typeof setTimeout> | null = null
+let resetPending = true // the first POST of a session truncates the file
+
+function flush(): void {
+  flushTimer = null
+  if (buffer.length === 0 && !resetPending) return
+  const lines = buffer
+  buffer = []
+  const reset = resetPending
+  resetPending = false
+  try {
+    void fetch(ENDPOINT, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ lines, ...(reset ? { reset: true } : {}) }),
+      keepalive: true,
+    }).catch(() => undefined)
+  } catch {
+    // diagnostics must never throw into the app
+  }
+}
+
+/**
+ * One traced event. `aWho` identifies the component INSTANCE (e.g. "spectrum lane#3"), `aWhat` the
+ * step ("close keepFrame", "opened"), `aFields` whatever numbers make the two behaviours
+ * distinguishable — above all `tiles` and `preparing`, since "hourglass" IS preparing=1 and that in
+ * turn is "busy with nothing on screen".
+ */
+export function resynthDiag(
+  aWho: string,
+  aWhat: string,
+  aFields?: Readonly<Record<string, number | string | boolean | null | undefined>>,
+): void {
+  if (!RESYNTH_DIAG_ENABLED) return
+  const ctx =
+    aFields === undefined
+      ? ''
+      : ' ' +
+        Object.entries(aFields)
+          .filter(([, v]) => v !== undefined)
+          .map(([k, v]) => `${k}=${typeof v === 'boolean' ? (v ? 1 : 0) : v}`)
+          .join(' ')
+  const line = `${now().toFixed(0).padStart(7)}ms ${aWho} | ${aWhat}${ctx}`
+  try {
+    console.info(`${TAG} ${line}`)
+  } catch {
+    // ignore
+  }
+  buffer.push(line)
+  if (flushTimer === null) flushTimer = setTimeout(flush, FLUSH_DEBOUNCE_MS)
+}
+
+/** A visible separator so one repro (one Save) is one readable block in the log. */
+export function resynthDiagMark(aLabel: string): void {
+  if (!RESYNTH_DIAG_ENABLED) return
+  resynthDiag('---', aLabel)
+}
+
+// Per-instance labels: the same component is mounted many times (a lane each, L/R, the minimap), and
+// a trace that cannot tell them apart cannot explain why ONE of them blanked.
+let instanceSeq = 0
+export const nextDiagId = (aKind: string): string => `${aKind}#${++instanceSeq}`

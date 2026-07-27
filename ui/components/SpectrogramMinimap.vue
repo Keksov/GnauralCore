@@ -21,6 +21,7 @@ import { useI18n } from 'vue-i18n'
 import type { SpectrogramAnalysisParams } from '@protocol'
 
 import { useSpectrogram } from '../composables/use-spectrogram'
+import { resynthDiag } from '../composables/resynth-diag'
 import { tileToImage, type SpectrogramRenderOptions } from '../composables/spectrogram-render'
 import { peaksToColumns } from '../composables/waveform-render'
 import type { AudioPeak } from '../composables/audio-model'
@@ -59,7 +60,7 @@ const props = defineProps<Props>()
 const emit = defineEmits<{ (event: 'update:view', view: TimeWindow): void }>()
 
 const { t } = useI18n()
-const spec = useSpectrogram()
+const spec = useSpectrogram({ diagLabel: 'minimap' })
 const canvasEl = ref<HTMLCanvasElement | null>(null)
 let resizeObserver: ResizeObserver | null = null
 let renderFrameId = 0
@@ -263,10 +264,12 @@ async function openForPath(aFilePath: string | null | undefined, aKeepFrame = fa
 }
 
 watch(() => props.filePath, (value) => {
+  resynthDiag(spec.diagId, 'trigger: filePath changed')
   void openForPath(value)
 })
 // GT7.4-R2 (owner 2026-07-13): a Save rewrote the file (same path) -> re-open for the fresh render.
 watch(() => props.reloadKey, () => {
+  resynthDiag(spec.diagId, 'trigger: reloadKey (Save)', { key: props.reloadKey ?? -1 })
   void openForPath(props.filePath, true)
 })
 
@@ -284,6 +287,7 @@ watch(analysisKey, () => {
   if (reopenTimer !== null) clearTimeout(reopenTimer)
   reopenTimer = setTimeout(() => {
     reopenTimer = null
+    resynthDiag(spec.diagId, 'trigger: analysis params changed')
     void openForPath(props.filePath, true)
   }, 300)
 })
@@ -383,11 +387,13 @@ onMounted(() => {
     })
     resizeObserver.observe(canvasEl.value)
   }
+  resynthDiag(spec.diagId, 'MOUNT')
   void openForPath(props.filePath)
   scheduleDraw()
 })
 
 onBeforeUnmount(() => {
+  resynthDiag(spec.diagId, 'UNMOUNT')
   if (renderFrameId !== 0) cancelAnimationFrame(renderFrameId)
   if (reopenTimer !== null) {
     clearTimeout(reopenTimer)

@@ -71,6 +71,7 @@ import type { SpectrogramAnalysisParams } from '@protocol'
 import AppTooltip from '@tooltip/AppTooltip.vue'
 
 import { useSpectrogram } from '../composables/use-spectrogram'
+import { resynthDiag } from '../composables/resynth-diag'
 import { amplitudeToDb, type AudioPeak } from '../composables/audio-model'
 import { peaksToColumns, WAVEFORM_DB_FLOOR, type WaveformScale } from '../composables/waveform-render'
 import {
@@ -150,7 +151,7 @@ const canvasEl = ref<HTMLCanvasElement | null>(null)
 const overlayEl = ref<HTMLCanvasElement | null>(null)
 // SF24.1: the waveform opens its own (lazy) backend analysis just to pull peaks; the decode is
 // shared with the spectrogram's analysis (SF11.7), so this only adds a peak query, not a decode.
-const spec = useSpectrogram({ refetchDebounceMs: 200 })
+const spec = useSpectrogram({ refetchDebounceMs: 200, diagLabel: 'wave' })
 
 const AXIS_MARGIN = { left: 46, right: 8 }
 const AXIS_TIME_MARGIN = 18
@@ -567,30 +568,35 @@ watch(() => props.channel, () => { void openForFile(props.filePath) })
 // it changes so including/excluding a voice redraws. (The solo sub-lanes pass a static set — no-op.)
 watch(() => (props.soloVoiceIds ?? []).join(','), () => { void openForFile(props.filePath) })
 watch(() => props.playheadSec, () => scheduleDrawPlayhead())
-watch(() => props.filePath, (v) => { void openForFile(v) })
+watch(() => props.filePath, (v) => { resynthDiag(spec.diagId, 'trigger: filePath changed'); void openForFile(v) })
 // GT4.1/GT4.3: changing the solo voice set switches the source render -> re-open on the same path.
-watch(() => (props.soloVoiceIds ?? []).join(','), () => { void openForFile(props.filePath) })
+watch(() => (props.soloVoiceIds ?? []).join(','), () => { resynthDiag(spec.diagId, 'trigger: solo set changed'); void openForFile(props.filePath) })
 // GT7.4-R2 (owner 2026-07-13): a Save rewrote the file (same path) -> re-open for the fresh render.
-watch(() => props.reloadKey, () => { void openForFile(props.filePath, true) })
+watch(() => props.reloadKey, () => { resynthDiag(spec.diagId, 'trigger: reloadKey (Save)', { key: props.reloadKey ?? -1 }); void openForFile(props.filePath, true) })
 // SF24.1 fix: track the spectrogram track's params so we keep reusing its (reconfigured) analysis.
 // IR5.4: keyed on the SERIALIZED params, not the object reference — the parent binds :analysis to a
 // function-call result that is a fresh object every render, so the old reference watch re-opened
 // (and blanked) this track on every re-render, a Save among them. SpectrogramView was fixed this way
 // on 2026-07-16; this one and the minimap were missed.
 const analysisKey = computed(() => JSON.stringify(props.analysis ?? null))
-watch(analysisKey, () => { void openForFile(props.filePath, true) })
+watch(analysisKey, () => {
+  resynthDiag(spec.diagId, 'trigger: analysis params changed')
+  void openForFile(props.filePath, true)
+})
 
 onMounted(() => {
   if (typeof ResizeObserver !== 'undefined' && canvasEl.value !== null) {
     resizeObserver = new ResizeObserver(() => { scheduleFetch(); scheduleDraw(); scheduleDrawPlayhead() })
     resizeObserver.observe(canvasEl.value)
   }
+  resynthDiag(spec.diagId, 'MOUNT', { ch: props.channel, solo: (props.soloVoiceIds ?? []).join(',') || 'mix' })
   void openForFile(props.filePath)
   scheduleDraw()
   scheduleDrawPlayhead()
 })
 
 onBeforeUnmount(() => {
+  resynthDiag(spec.diagId, 'UNMOUNT', { ch: props.channel, solo: (props.soloVoiceIds ?? []).join(',') || 'mix' })
   if (renderFrameId !== 0) cancelAnimationFrame(renderFrameId)
   if (overlayFrameId !== 0) cancelAnimationFrame(overlayFrameId)
   if (fetchTimer !== null) clearTimeout(fetchTimer)

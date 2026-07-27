@@ -151,6 +151,7 @@ import type { SpectrogramAnalysisParams, SpectrogramAreaResult } from '@protocol
 import AppTooltip from '@tooltip/AppTooltip.vue'
 
 import { useSpectrogram } from '../composables/use-spectrogram'
+import { resynthDiag } from '../composables/resynth-diag'
 import { amplitudeToDb, type AudioPeak } from '../composables/audio-model'
 import { peaksToColumns, type WaveformScale } from '../composables/waveform-render'
 import { tileToImage, type SpectrogramRenderOptions } from '../composables/spectrogram-render'
@@ -262,7 +263,7 @@ const overlayEl = ref<HTMLCanvasElement | null>(null)
 // SF19.2: longer idle debounce so a fast scroll/zoom burst coalesces to the settled view
 // (intermediate frames the user scrolls past are never fetched); the SF11.9 cross-zoom
 // fallback keeps the plot responsive meanwhile.
-const spec = useSpectrogram({ refetchDebounceMs: 200 })
+const spec = useSpectrogram({ refetchDebounceMs: 200, diagLabel: 'spectrum' })
 
 // GT7.3 (owner 2026-07-13): the optional waveform overlay comes from the BACKEND worker peaks
 // (spec.getPeaks — the same source WaveformView uses), NOT a client-decoded AudioBuffer. The channel
@@ -984,16 +985,19 @@ async function reconfigureAnalysis(): Promise<void> {
 }
 
 watch(() => props.filePath, (value) => {
+  resynthDiag(spec.diagId, 'trigger: filePath changed')
   void openForPath(value)
 })
 // GT7.4-R2 (owner 2026-07-13): a Save rewrote the file (same path) -> re-open so the server renders
 // the fresh mtime and the spectrogram reflects the edit.
 watch(() => props.reloadKey, () => {
+  resynthDiag(spec.diagId, 'trigger: reloadKey (Save)', { key: props.reloadKey ?? -1 })
   void openForPath(props.filePath, true)
 })
 
 // GT4.3: changing the solo voice set switches the source render -> re-open on the same path.
 watch(() => (props.soloVoiceIds ?? []).join(','), () => {
+  resynthDiag(spec.diagId, 'trigger: solo set changed')
   void openForPath(props.filePath)
 })
 
@@ -1070,6 +1074,7 @@ watch(analysisKey, () => {
   if (reconfigureTimer !== null) clearTimeout(reconfigureTimer)
   reconfigureTimer = setTimeout(() => {
     reconfigureTimer = null
+    resynthDiag(spec.diagId, 'trigger: analysis params changed -> reconfigure')
     void reconfigureAnalysis()
   }, 150)
 })
@@ -1083,11 +1088,16 @@ onMounted(() => {
     })
     resizeObserver.observe(canvasEl.value)
   }
+  resynthDiag(spec.diagId, 'MOUNT', { solo: (props.soloVoiceIds ?? []).join(',') || 'mix' })
   void openForPath(props.filePath)
   scheduleDrawPlayhead()
 })
 
 onBeforeUnmount(() => {
+  // IR6.1: an unmount here means an ANCESTOR v-if dropped this track — the tile cache dies with it
+  // and no keepFrame further down can help (IR-D20). Telling that apart from a plain re-open is the
+  // whole point of the trail.
+  resynthDiag(spec.diagId, 'UNMOUNT', { solo: (props.soloVoiceIds ?? []).join(',') || 'mix' })
   if (renderFrameId !== 0) cancelAnimationFrame(renderFrameId)
   if (overlayFrameId !== 0) cancelAnimationFrame(overlayFrameId)
   if (wfFetchTimer !== null) { clearTimeout(wfFetchTimer); wfFetchTimer = null }

@@ -10,6 +10,7 @@ import type {
 } from '@protocol'
 
 import type { AudioPeak } from './audio-model'
+import { nextDiagId, resynthDiag } from './resynth-diag'
 import { useWsService } from './use-ws'
 import {
   DEFAULT_TILE_CACHE_SIZE,
@@ -86,6 +87,8 @@ export interface UseSpectrogramOptions {
   readonly tileFrames?: number
   readonly cacheSize?: number
   readonly refetchDebounceMs?: number
+  /** IR6.1: what this instance is called in the diagnostic trail (e.g. 'spectrum', 'wave', 'meta'). */
+  readonly diagLabel?: string
 }
 
 export interface SpectrogramView {
@@ -125,6 +128,8 @@ export interface UseSpectrogram {
    */
   close(aOptions?: { readonly keepFrame?: boolean }): Promise<void>
   dispose(): void
+  /** IR6.1: this instance's name in the diagnostic trail, so a component's lines line up with it. */
+  readonly diagId: string
 }
 
 interface PendingTile {
@@ -135,6 +140,7 @@ interface PendingTile {
 export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectrogram {
   const ws = useWsService()
   const instanceId = ++gInstanceSeq // SF24: identity in the shared interleaving scheduler
+  const diagId = nextDiagId(aOptions.diagLabel ?? 'spec') // IR6.1: identity in the diagnostic trail
 
   const analysis = shallowRef<SpectrogramAnalysisInfo | null>(null)
   const tiles = shallowRef<readonly SpectrogramTile[]>([])
@@ -174,8 +180,22 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
     const hasFrame = tiles.value.length > 0
     // Nothing on screen yet + busy => initial prepare (full overlay); otherwise a
     // background refetch of a view already showing a frame (fallback) => tiny spinner.
-    preparing.value = busy && !hasFrame
-    fetchingTiles.value = busy && hasFrame
+    const nextPreparing = busy && !hasFrame
+    const nextFetching = busy && hasFrame
+    // IR6.1: the hourglass IS preparing — "busy with nothing on screen". Logging only the CHANGES
+    // keeps the trail readable while still pinning the exact moment a track goes to the hourglass
+    // instead of the quiet corner spinner, which is precisely the difference the owner is chasing.
+    if (nextPreparing !== preparing.value || nextFetching !== fetchingTiles.value) {
+      resynthDiag(diagId, 'loading', {
+        preparing: nextPreparing,
+        fetching: nextFetching,
+        tiles: tiles.value.length,
+        pending: active,
+        opening,
+      })
+    }
+    preparing.value = nextPreparing
+    fetchingTiles.value = nextFetching
     loading.value = busy
   }
 
@@ -297,6 +317,7 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
 
   /** Drop whatever is on screen. Used when an open fails, so a frame kept for a reload isn't left up. */
   function blankFrame(): void {
+    resynthDiag(diagId, 'blank frame (open failed)', { tiles: tiles.value.length })
     analysis.value = null
     tiles.value = []
   }
@@ -306,6 +327,12 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
   ): Promise<SpectrogramAnalysisInfo> {
     error.value = null
     opening = true
+    const openStartMs = Date.now()
+    resynthDiag(diagId, 'open ->', {
+      solo: (aParams.soloVoiceIds ?? []).join(',') || 'mix',
+      tiles: tiles.value.length,
+      cached: cache.size,
+    })
     updateLoading()
     const requestId = nextRequestId()
     let resp: SpectrogramServerMessage
@@ -325,8 +352,19 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
       // the rest of the graph keeps its content. Any other outcome (a different id, no windows) is
       // a fresh analysis and everything goes.
       const patched = resp.patchedWindows
-      if (patched !== undefined && analysisId === closedAnalysisId) {
-        dropTilesOverlapping(patched, resp.analysis)
+      const localized = patched !== undefined && analysisId === closedAnalysisId
+      resynthDiag(diagId, localized ? 'opened LOCALIZED (tiles kept)' : 'opened FULL (cache cleared)', {
+        ms: Date.now() - openStartMs,
+        sameId: analysisId === closedAnalysisId,
+        windows: patched === undefined ? 'none' : patched.length,
+        span:
+          patched === undefined || patched.length === 0
+            ? '-'
+            : patched.map((w) => `${w.startSec.toFixed(1)}..${w.endSec.toFixed(1)}`).join(';'),
+        cached: cache.size,
+      })
+      if (localized) {
+        dropTilesOverlapping(patched!, resp.analysis)
         // IR5.2: keep the frame that close({keepFrame}) left up. The surviving tiles belong to this
         // same analysisId, so the next assemble re-uses them and only the dropped window refetches
         // — that hole is the ONLY part of the graph that visibly redraws.
@@ -368,6 +406,7 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
       analysis.value = resp.analysis
       analysisId = resp.analysis.analysisId
       // re-analysis invalidates every cached tile
+      resynthDiag(diagId, 'reconfigured (cache cleared)', { cached: cache.size })
       cache.clear()
       pendingTiles.clear()
       tiles.value = []
@@ -431,6 +470,14 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
     }
     tileScheduleInstance(instanceId, items)
     assembleVisibleTiles()
+    // IR6.1: `fetch` vs `have` is the whole story of a partial redraw — a Save that only refetches a
+    // few tiles out of many is the good path; fetch == plan means nothing was kept.
+    resynthDiag(diagId, 'refetch', {
+      plan: reqs.length,
+      fetch: items.length,
+      have: tiles.value.length,
+      cached: cache.size,
+    })
     updateLoading()
   }
 
@@ -545,6 +592,10 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
     // IR5.2: on a reload the previous frame stays up while the server re-renders. Nothing
     // re-assembles it in the meantime (analysisId is null, so no tile can arrive for it), and the
     // following open() either patches it or replaces it wholesale.
+    resynthDiag(diagId, aOptions?.keepFrame === true ? 'close KEEPING frame' : 'close BLANKING frame', {
+      tiles: tiles.value.length,
+      cached: cache.size,
+    })
     if (aOptions?.keepFrame !== true) {
       analysis.value = null
       tiles.value = []
@@ -575,5 +626,5 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
 
   onScopeDispose(dispose)
 
-  return { analysis, tiles, loading, preparing, fetchingTiles, error, open, reconfigure, setView, pointQuery, areaQuery, getPeaks, close, dispose }
+  return { analysis, tiles, loading, preparing, fetchingTiles, error, open, reconfigure, setView, pointQuery, areaQuery, getPeaks, close, dispose, diagId }
 }
