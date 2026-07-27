@@ -1047,6 +1047,7 @@ import { useLaneSpectrumPanelState, useLaneSpectrumTarget } from '../stores/lane
 import { toAnalysisParams, toRenderOptions } from '../composables/spectrogram-settings'
 import { useSpectrogram } from '../composables/use-spectrogram'
 import { resynthDiag, resynthDiagMark } from '../composables/resynth-diag'
+import { editHintWindows, type EditHintWindow } from '../composables/edit-hint-windows'
 import { bindProjectViewState } from '../composables/use-project-view-state'
 import { readProjectSectionFor, writeProjectSectionFor } from '../composables/use-project'
 import { useSharedGtrackLanes, type GTrackAddPoint, type GTrackBalanceDragMove, type GTrackBeatDragMove, type GTrackDragMove, type GTrackPointDragMode, type GTrackPointRef, type GTrackSoloMode } from '../composables/use-gtrack-lanes'
@@ -1367,6 +1368,9 @@ const scheduleParts = (aSchedule: GnauralScheduleData | null): ScheduleParts => 
 }
 let lastScheduleSignature = scheduleSignature(audio.gnauralSchedule)
 let lastScheduleParts = scheduleParts(audio.gnauralSchedule)
+// IR7.4: the previous schedule OBJECT (not just its signature) — the optimistic edit hint needs the
+// entries' absolute times, which a signature has thrown away.
+let lastScheduleData: GnauralScheduleData | null = audio.gnauralSchedule ?? null
 watch(() => audio.gnauralSchedule, (schedule) => {
   const path = audio.displayFilePath
   const signature = scheduleSignature(schedule)
@@ -1375,6 +1379,8 @@ watch(() => audio.gnauralSchedule, (schedule) => {
   const parts = scheduleParts(schedule)
   const previousParts = lastScheduleParts
   lastScheduleParts = parts
+  const previousData = lastScheduleData
+  lastScheduleData = schedule ?? null
 
   if (contentChanged && path !== null && path === lastSchedulePath) {
     const seq = scheduleChangeSeq.value + 1
@@ -1392,6 +1398,16 @@ watch(() => audio.gnauralSchedule, (schedule) => {
     // IR6.1: this is the start of a Save-triggered reload — everything after it in the trail, up to
     // the last `refetch`, is one repro.
     resynthDiagMark(`===== SAVE / schedule change (seq ${seq}) =====`)
+    // IR7.4: publish the estimate BEFORE the reload keys bump, so every view already has it when its
+    // own watcher fires and can blur the edited stretch in the same tick as the Save.
+    spectrogramShared.editWindows.value = editHintWindows(previousData, schedule ?? null)
+    resynthDiag('panel', 'edit hint', {
+      windows: spectrogramShared.editWindows.value.length,
+      span:
+        spectrogramShared.editWindows.value
+          .map((w) => `${w.startSec.toFixed(1)}..${w.endSec.toFixed(1)}`)
+          .join(';') || '-',
+    })
     resynthDiag('panel', 'reload keys', {
       schedule: seq,
       structural: structuralChangeSeq.value,
@@ -1428,6 +1444,13 @@ const spectrogramShared = {
   view: ref<TimeWindow | null>(null),
   selection: ref<SpectrogramSelection | null>(null),
   commitSeq: ref(0),
+  /**
+   * IR7.4: the stretches the LAST schedule change touched, as the client's own optimistic estimate.
+   * Every graph blurs these the moment Save happens instead of waiting ~6 s for the server's
+   * authoritative windows, which arrive with the open response — practically together with the fresh
+   * tiles they were supposed to announce.
+   */
+  editWindows: ref<readonly EditHintWindow[]>([]),
   // SF15.1: shared frequency window (bin-axis fractions) so stacked tracks freq-zoom together.
   freqView: ref<{ lo: number; hi: number } | null>(null),
 }

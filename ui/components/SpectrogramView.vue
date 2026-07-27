@@ -259,6 +259,8 @@ interface SpectrogramSharedState {
   readonly selection: import('vue').Ref<SpectrogramSelection | null>
   readonly commitSeq: import('vue').Ref<number>
   readonly freqView?: import('vue').Ref<FreqWindow | null>
+  /** IR7.4: the stretches the last Save touched, as the panel's optimistic estimate. */
+  readonly editWindows?: import('vue').Ref<readonly { startSec: number; endSec: number }[]>
 }
 const shared = inject<SpectrogramSharedState | null>('spectrogramShared', null)
 const { t } = useI18n()
@@ -1046,6 +1048,9 @@ watch(() => props.filePath, (value) => {
 // the fresh mtime and the spectrogram reflects the edit.
 watch(() => props.reloadKey, () => {
   resynthDiag(spec.diagId, 'trigger: reloadKey (Save)', { key: props.reloadKey ?? -1 })
+  // IR7.4: blur the edited stretch NOW, in the same tick as the Save. The server's authoritative
+  // windows arrive with the open response — after the whole re-render — and replace this estimate.
+  spec.markStale(shared?.editWindows?.value ?? [])
   void openForPath(props.filePath, true)
 })
 

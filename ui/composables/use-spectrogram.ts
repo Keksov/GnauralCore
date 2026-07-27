@@ -146,6 +146,13 @@ export interface UseSpectrogram {
    */
   readonly staleWindows: Ref<readonly SpectrogramChangedWindow[]>
   clearStaleWindows(): void
+  /**
+   * IR7.4: mark a stretch as being recomputed RIGHT NOW, before the server has answered. The server's
+   * windows arrive only with the open response — after the whole re-render — so waiting for them made
+   * the indication appear a fraction of a second before the fresh tiles did. This takes the client's
+   * own optimistic estimate (see edit-hint-windows) and is superseded by the authoritative answer.
+   */
+  markStale(aWindows: readonly SpectrogramChangedWindow[]): void
   /** IR6.1: this instance's name in the diagnostic trail, so a component's lines line up with it. */
   readonly diagId: string
 }
@@ -337,11 +344,33 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
     // was happening; the stale pixels are still the best picture of that stretch until the new ones
     // arrive, and drawing them blurred + noisy says "this part is being recomputed" without moving
     // the graph. refetch() re-requests exactly these.
-    const marked = cache.mapWhere(
-      (tile) => ranges.some((r) => tile.frameStart < r.to && tile.frameStart + tile.frameCount > r.from),
-      (tile) => ({ ...tile, stale: true }),
+    //
+    // IR7.4: this runs AFTER an optimistic markStale() has already blurred the client's own estimate,
+    // so it must set the flag EXACTLY — anything the estimate over-marked has to sharpen back up now
+    // that the authoritative answer is in, or a too-wide guess would stay blurred until those tiles
+    // were refetched for nothing.
+    const overlaps = (tile: RenderedTile): boolean =>
+      ranges.some((r) => tile.frameStart < r.to && tile.frameStart + tile.frameCount > r.from)
+    let marked = 0
+    cache.mapWhere(
+      (tile) => overlaps(tile) !== (tile.stale === true),
+      (tile) => {
+        const stale = overlaps(tile)
+        if (stale) marked += 1
+        return stale ? { ...tile, stale: true } : { ...tile, stale: false }
+      },
     )
-    resynthDiag(diagId, 'tiles marked stale', { marked, cached: cache.size })
+    resynthDiag(diagId, 'tiles marked stale (authoritative)', { marked, cached: cache.size })
+  }
+
+  /** IR7.4: the optimistic pre-answer marking. Same geometry as above, but the client's own windows. */
+  function markStale(aWindows: readonly SpectrogramChangedWindow[]): void {
+    const info = analysis.value
+    if (info === null || aWindows.length === 0) return
+    staleWindows.value = aWindows
+    dropTilesOverlapping(aWindows, info)
+    // The flags live on cached objects; re-assemble so the drawn array carries them immediately.
+    assembleVisibleTiles()
   }
 
   /** Drop whatever is on screen. Used when an open fails, so a frame kept for a reload isn't left up. */
@@ -662,5 +691,5 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
 
   onScopeDispose(dispose)
 
-  return { analysis, tiles, loading, preparing, fetchingTiles, error, open, reconfigure, setView, pointQuery, areaQuery, getPeaks, close, dispose, staleWindows, clearStaleWindows, diagId }
+  return { analysis, tiles, loading, preparing, fetchingTiles, error, open, reconfigure, setView, pointQuery, areaQuery, getPeaks, close, dispose, staleWindows, clearStaleWindows, markStale, diagId }
 }

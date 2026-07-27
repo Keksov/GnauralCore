@@ -149,6 +149,8 @@ interface SpectrogramSharedState {
   readonly view: import('vue').Ref<TimeWindow | null>
   readonly selection: import('vue').Ref<SpectrogramSelection | null>
   readonly commitSeq: import('vue').Ref<number>
+  /** IR7.4: the stretches the last Save touched, as the panel's optimistic estimate. */
+  readonly editWindows?: import('vue').Ref<readonly { startSec: number; endSec: number }[]>
 }
 const shared = inject<SpectrogramSharedState | null>('spectrogramShared', null)
 const { t } = useI18n()
@@ -609,7 +611,11 @@ watch(() => props.filePath, (v) => { resynthDiag(spec.diagId, 'trigger: filePath
 // GT4.1/GT4.3: changing the solo voice set switches the source render -> re-open on the same path.
 watch(() => (props.soloVoiceIds ?? []).join(','), () => { resynthDiag(spec.diagId, 'trigger: solo set changed'); void openForFile(props.filePath) })
 // GT7.4-R2 (owner 2026-07-13): a Save rewrote the file (same path) -> re-open for the fresh render.
-watch(() => props.reloadKey, () => { resynthDiag(spec.diagId, 'trigger: reloadKey (Save)', { key: props.reloadKey ?? -1 }); void openForFile(props.filePath, true) })
+watch(() => props.reloadKey, () => {
+  resynthDiag(spec.diagId, 'trigger: reloadKey (Save)', { key: props.reloadKey ?? -1 })
+  spec.markStale(shared?.editWindows?.value ?? []) // IR7.4: grain now, not when the server answers
+  void openForFile(props.filePath, true)
+})
 // SF24.1 fix: track the spectrogram track's params so we keep reusing its (reconfigured) analysis.
 // IR5.4: keyed on the SERIALIZED params, not the object reference — the parent binds :analysis to a
 // function-call result that is a fresh object every render, so the old reference watch re-opened
