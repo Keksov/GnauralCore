@@ -284,6 +284,26 @@ describe("computeChangedRange (incremental-resynth IR3.1)", () => {
     })
   })
 
+  test("IR6.2: inserting a point does not read as a length change (float summation noise)", () => {
+    // MEASURED on the owner's own save history: a 73-point voice totalling 181.042 s came out as
+    // 181.04199999999997 before an insert and 181.04200000000000 after — 2.8e-14 s, i.e. 1.3e-9 of
+    // ONE sample, purely because the sum has one more term. A strict !== called that a length change
+    // and sent the WHOLE graph through a full rebuild, which is exactly why adding or deleting a
+    // point blanked everything while dragging one patched in place. These times reproduce the same
+    // rounding (the sum differs by 3.6e-15); the question must be asked in frames.
+    const times = [0, 5.627, 13.778, 15.459, 15.837, 18.108]
+    const inserted = [...times.slice(0, 5), 16.973, times[5]!]
+    const asPoints = (aTimes: readonly number[]): Point[] => aTimes.map((t) => point(t))
+    const before = schedule([voice(0, asPoints(times))])
+    const after = schedule([voice(0, asPoints(inserted))])
+    const result = computeChangedRange(before, after)
+    expect(result.kind).toBe("range")
+    // The split segment and nothing else: the entries before it keep their absolute positions, and
+    // the new point is the last one, so there is no untouched tail after it.
+    if (result.kind !== "range") throw new Error("unreachable")
+    expect(result.graphIntervals).toEqual([frames(15.837, 18.108)])
+  })
+
   test("a change the synth cannot see (formatting) is not a change", () => {
     const before = schedule([voice(0, BASE_POINTS)])
     const after = before.replace("<entries>", "<entries>\n      ")

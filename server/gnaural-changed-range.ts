@@ -183,6 +183,21 @@ const sameEntry = (aLeft: ParsedEntry, aRight: ParsedEntry): boolean =>
 const totalDuration = (aEntries: readonly ParsedEntry[]): number =>
   aEntries.reduce((sum, entry) => sum + entry.duration, 0)
 
+/**
+ * IR6.2 (MEASURED on the owner's own save history, 2026-07-27): "did this voice get longer or
+ * shorter" must be asked in FRAMES, not in exact float seconds. Inserting a point adds a term to the
+ * sum above, so the same 181.042 s total comes out as 181.04199999999997 before and
+ * 181.04200000000000 after — a difference of 2.8e-14 s, i.e. 1.3e-9 of ONE sample. A strict !==
+ * called that a length change and sent the whole graph through a full rebuild, which is why ADDING
+ * or DELETING a point blanked everything while MOVING one patched in place.
+ *
+ * Frames are also the honest unit: the render length is round(seconds * rate), so two totals that
+ * round to the same frame count produce a render of exactly the same length — nothing downstream can
+ * tell them apart, and the geometry the client's tiles are addressed by is unchanged.
+ */
+const sameRenderLength = (aA: number, aB: number): boolean =>
+  Math.round(aA * SAMPLE_RATE) === Math.round(aB * SAMPLE_RATE)
+
 /** Absolute start time of every entry, plus the voice end as the last element (length n+1). */
 function entryBounds(aEntries: readonly ParsedEntry[]): number[] {
   const bounds = [0]
@@ -265,7 +280,7 @@ export function computeChangedRange(aPreviousXml: string, aCurrentXml: string): 
     }
     if (prefix === now.length && now.length === then.length) continue // this voice is untouched
 
-    if (totalDuration(now) !== totalDuration(then)) {
+    if (!sameRenderLength(totalDuration(now), totalDuration(then))) {
       // The voice got longer or shorter: the schedule's total time (max over voices) and every
       // absolute position after the edit may move. Not a local change (IR-D11).
       return { kind: "full", reason: `voice ${voice.id}: total duration changed` }
@@ -282,6 +297,17 @@ export function computeChangedRange(aPreviousXml: string, aCurrentXml: string): 
 
     const bounds = entryBounds(now)
     const lastChanged = now.length - 1 - suffix
+    // The claim being made is that everything after `lastChanged` is not merely the same TEXT but
+    // sits at the same FRAME. calibrateVoice sets each boundary as Round(running sum * rate), so two
+    // revisions whose totals differ only by summation noise land on the same frame — unless a sum
+    // happens to sit within that noise of a .5 boundary, where Round can tip the other way. Checking
+    // the first untouched boundary directly costs nothing and removes the need to reason about it.
+    if (
+      suffix > 0 &&
+      secToFrame(entryBounds(then)[then.length - suffix]!) !== secToFrame(bounds[now.length - suffix]!)
+    ) {
+      return { kind: "full", reason: `voice ${voice.id}: the unchanged tail moved by a frame` }
+    }
     // A changed entry drags its PREDECESSOR in, because entry j-1 interpolates toward entry j's
     // START VALUES. When only the duration moved (a point dragged sideways, a point inserted or
     // deleted) those values are untouched and the predecessor still sounds exactly as before — so
