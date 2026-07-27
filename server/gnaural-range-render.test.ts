@@ -9,7 +9,7 @@
 // single loop -> qualifies for the ranged path). Skipped when the exe or the fixture is absent.
 
 import { existsSync } from "node:fs"
-import { mkdtemp, readFile, rm } from "node:fs/promises"
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { afterAll, describe, expect, test } from "bun:test"
@@ -43,8 +43,12 @@ interface RenderResult {
   readonly frameCount: number
 }
 
-async function render(aOutPath: string, aRange?: readonly [number, number]): Promise<RenderResult> {
-  const args = [gnauralExePath, FIXTURE, "-o", aOutPath]
+async function render(
+  aOutPath: string,
+  aRange?: readonly [number, number],
+  aSchedulePath: string = FIXTURE,
+): Promise<RenderResult> {
+  const args = [gnauralExePath, aSchedulePath, "-o", aOutPath]
   if (aRange !== undefined) args.push("--range", String(aRange[0]), String(aRange[1]))
   const child = Bun.spawn(args, { cwd: gnauralCwd, stdout: "pipe", stderr: "pipe" })
   const [stdout, stderr, exitCode] = await Promise.all([
@@ -122,6 +126,49 @@ describe.skipIf(!canRun)("Gnaural --range (incremental-resynth IR2.1)", () => {
     expect(ranged.firstFrame + ranged.frameCount).toBeGreaterThanOrEqual(Math.round(40.0001 * 44100))
     expect(pcm(ranged.data)).toEqual(sliceOfFull(full.data, ranged.firstFrame, ranged.frameCount))
   }, 120_000)
+
+  test("PCM voices need no seeding — a window of a binaural+PCM mix is still exact (IR-D12)", async () => {
+    // The claim seedVoicePhasesAt rests on: a PCM voice's position is set from the ABSOLUTE frame
+    // index at every 16-frame tick (pcmPos = csc - entry.absoluteStart), so it carries nothing
+    // across the skipped audio and costs nothing to seed. This is the shape that matters in
+    // practice — ForestMeditation is one binaural voice plus thirty PCM ones.
+    const dir = await workDir()
+    const sample = join(dir, "sample.wav")
+    const sampleRender = await render(sample) // circle, rendered to serve as the PCM source
+    expect(sampleRender.exitCode).toBe(0)
+
+    const ENTRY_COUNT = 12
+    const ENTRY_SEC = 7.5
+    const entries = (aBase: number, aBeat: number): string =>
+      Array.from({ length: ENTRY_COUNT }, (_unused, k) =>
+        `<entry duration="${ENTRY_SEC}" volume_left="0.4" volume_right="0.4"` +
+        ` beatfreq="${(aBeat + Math.sin(k / 3)).toFixed(4)}"` +
+        ` basefreq="${(aBase + 20 * Math.sin(k / 4)).toFixed(4)}"/>`,
+      ).join("")
+    const voice = (aId: number, aType: number, aDescription: string, aEntries: string): string =>
+      `<voice><id>${aId}</id><type>${aType}</type><description>${aDescription}</description>` +
+      `<voice_mute>0</voice_mute><voice_mono>0</voice_mono><entries>${aEntries}</entries></voice>`
+    // A PCM voice names its audio file in <description>, resolved next to the schedule.
+    const schedule = join(dir, "pcmmix.gnaural")
+    await writeFile(
+      schedule,
+      '<?xml version="1.0" encoding="UTF-8"?>\n<gnaural><title>PCM mix</title><author>test</author>' +
+        "<schedule_description>IR-D12 fixture</schedule_description><loops>1</loops>" +
+        "<overallvolume_left>1.0</overallvolume_left><overallvolume_right>1.0</overallvolume_right>" +
+        "<stereoswap>0</stereoswap>" +
+        voice(0, 0, "Binaural lead", entries(180, 5)) +
+        voice(1, 2, "sample.wav", entries(0, 0)) +
+        voice(2, 2, "sample.wav", entries(0, 0)) +
+        "</gnaural>\n",
+    )
+    const full = await render(join(dir, "pcm-full.wav"), undefined, schedule)
+    expect(full.exitCode).toBe(0)
+    for (const window of [[10, 25], [50, 65]] as const) {
+      const ranged = await render(join(dir, `pcm-${window[0]}.wav`), window, schedule)
+      expect(ranged.exitCode).toBe(0)
+      expect(pcm(ranged.data)).toEqual(sliceOfFull(full.data, ranged.firstFrame, ranged.frameCount))
+    }
+  }, 240_000)
 
   test("a schedule outside the supported voice set is refused, not approximated (IR-D6)", async () => {
     // hypnosis carries a pink-noise voice: its state is a GLOBAL RNG whose consumption order cannot
