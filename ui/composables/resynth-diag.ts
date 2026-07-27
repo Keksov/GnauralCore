@@ -9,7 +9,13 @@
 //
 // Flip OFF once the investigation closes — same discipline as PERF_LOG_ENABLED, and for the same
 // reason (see AGENTS.md «Perf diagnostics»): a live probe costs real time in daily use.
-export const RESYNTH_DIAG_ENABLED = true
+//
+// OFF since 2026-07-28 (IR6.3): the two questions it was written for are answered and their findings
+// are in the code and in MindWaveCore/docs/incremental-resynth/ — the first Save of a session going
+// through a full rebuild was an insert misread as a length change (IR-D22), and the delay before the
+// blur was the marking waiting for the server's answer (IR-D25). Flip back to true and reload to get
+// the trail again; the /api/ui-diag sink stays wired.
+export const RESYNTH_DIAG_ENABLED = false
 
 const TAG = '[resynth]'
 const ENDPOINT = '/api/ui-diag'
