@@ -942,8 +942,12 @@ function onClick(aEvent: MouseEvent): void {
   emit('seek', Math.max(0, Math.min(duration.value, sec)))
 }
 
-async function openForPath(aFilePath: string | null): Promise<void> {
-  await spec.close()
+// IR5.2: `aKeepFrame` is for a RELOAD of the same path (a Save) — the picture stays up while the
+// server re-renders, instead of the track going blank for the whole round-trip. A path change must
+// never keep it: that frame shows a different file.
+async function openForPath(aFilePath: string | null, aKeepFrame = false): Promise<void> {
+  const keep = aKeepFrame && aFilePath !== null && aFilePath !== '' // nothing to reload onto otherwise
+  await spec.close(keep ? { keepFrame: true } : undefined)
   if (aFilePath === null || aFilePath === '') {
     scheduleDraw()
     return
@@ -985,7 +989,7 @@ watch(() => props.filePath, (value) => {
 // GT7.4-R2 (owner 2026-07-13): a Save rewrote the file (same path) -> re-open so the server renders
 // the fresh mtime and the spectrogram reflects the edit.
 watch(() => props.reloadKey, () => {
-  void openForPath(props.filePath)
+  void openForPath(props.filePath, true)
 })
 
 // GT4.3: changing the solo voice set switches the source render -> re-open on the same path.

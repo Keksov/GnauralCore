@@ -228,9 +228,32 @@ interface CachedAnalysis {
   lastUse: number
   /** SF11.2: per-analysis computed-tile cache (insertion-order LRU). */
   tiles: Map<string, SpectrogramTile>
-  /** IR4.1: the .gnaural text this analysis was rendered from, to diff against the next revision. */
-  renderInputXml?: string
+  /**
+   * IR5.1: the windows this open reported as changed, replayed to every LATER client that shares
+   * this analysis. Sibling views (a lane's inline graph and its sub-lane, the mix spectrogram and
+   * its waveform) all open the same key; only the first one misses the warm cache, and without
+   * this the others were told nothing and dropped their whole tile cache.
+   */
+  patchedWindows?: readonly SpectrogramChangedWindow[]
 }
+
+/**
+ * IR5.1: what a later open needs to know about the PREVIOUS revision of a source — its id, the text
+ * it was rendered from, and its geometry. Deliberately separate from `analyses`: the worker analysis
+ * is heavy and gets evicted, this is a few KB and must outlive it. Keeping them together meant a
+ * Save on a file with more lanes than ANALYSIS_CACHE_MAX evicted the entry the next lane was about
+ * to compare against, and the miss cascaded through every remaining lane.
+ */
+interface SupersededRevision {
+  readonly analysisId: string
+  readonly renderInputXml: string
+  readonly info: SpectrogramAnalysisInfo
+  lastUse: number
+}
+
+// One entry per (file, params, solo set) — i.e. per graph on screen — so this only has to outlast a
+// single Save. Bounded anyway: the payload is a schedule's XML, not its samples.
+const REVISION_INDEX_MAX = 64
 
 export class SpectrogramSession {
   private readonly resolveSource: SpectrogramSourceResolver
@@ -242,6 +265,9 @@ export class SpectrogramSession {
   // channel), keyed by the worker analysisId, kept warm as an LRU cache (SF7.3):
   // spectrogram:close keeps the entry alive; eviction happens on open past the caps.
   private readonly analyses = new Map<string, CachedAnalysis>()
+  // IR5.1: previous-revision index, keyed WITHOUT mtime (see revisionKey) so the entry a Save is
+  // about to supersede is found by the open that replaces it. Survives analysis eviction.
+  private readonly revisions = new Map<string, SupersededRevision>()
   private useSeq = 0
   private queue: Promise<unknown> = Promise.resolve()
   private disposed = false
@@ -337,6 +363,32 @@ export class SpectrogramSession {
     return `${aFilePath} ${aFileKind} solo=${aSoloVoiceIds.join(",")} mtime=${aMtimeMs} ${JSON.stringify(aParams)}`
   }
 
+  /** IR5.1: cacheKey minus the mtime — the identity of a GRAPH, stable across revisions of its file. */
+  private revisionKey(
+    aFilePath: string,
+    aFileKind: string,
+    aParams: SpectrogramAnalysisParams,
+    aSoloVoiceIds: readonly number[],
+  ): string {
+    return `${aFilePath} ${aFileKind} solo=${aSoloVoiceIds.join(",")} ${JSON.stringify(aParams)}`
+  }
+
+  private rememberRevision(aKey: string, aRevision: SupersededRevision): void {
+    this.revisions.set(aKey, aRevision)
+    while (this.revisions.size > REVISION_INDEX_MAX) {
+      let oldestKey: string | undefined
+      let oldestUse = Number.POSITIVE_INFINITY
+      for (const [key, entry] of this.revisions) {
+        if (entry.lastUse < oldestUse) {
+          oldestUse = entry.lastUse
+          oldestKey = key
+        }
+      }
+      if (oldestKey === undefined) break
+      this.revisions.delete(oldestKey)
+    }
+  }
+
   private findByKey(aKey: string): CachedAnalysis | undefined {
     for (const entry of this.analyses.values()) {
       if (entry.key === aKey) {
@@ -395,14 +447,23 @@ export class SpectrogramSession {
     if (cached !== undefined) {
       cached.lastUse = ++this.useSeq
       await wavHandle.release().catch(() => undefined)
-      return { type: "spectrogram:opened", requestId: aMessage.requestId, analysis: cached.info }
+      return {
+        type: "spectrogram:opened",
+        requestId: aMessage.requestId,
+        analysis: cached.info,
+        // IR5.1: replay the windows the FIRST opener of this analysis was told about. A client only
+        // acts on them when the id matches the one it just closed, so a view that never held these
+        // tiles ignores them; a sibling view that did keeps everything outside the edit.
+        ...(cached.patchedWindows === undefined ? {} : { patchedWindows: cached.patchedWindows }),
+      }
     }
 
     // incremental-resynth IR4.1: is this the SAME source re-rendered after a localized edit? If so,
     // re-open under the PREVIOUS analysisId and tell the client which windows moved, so it can keep
     // every cached tile outside them instead of starting from an empty cache. Everything else about
     // the open is unchanged — this decides an id and a hint, not how the analysis is built.
-    const superseded = this.findSupersededVersion(source.filePath, source.fileKind, params, solo)
+    const revKey = this.revisionKey(source.filePath, source.fileKind, params, solo)
+    const superseded = this.revisions.get(revKey)
     const patchedWindows = this.localizedEditWindows(superseded, wavHandle)
 
     // Concurrent analyses allowed (e.g. stereo L/R). Each open holds its own source
@@ -425,6 +486,15 @@ export class SpectrogramSession {
         "open-analysis",
       )
       const info = toAnalysisInfo(analysisId, response)
+      // The id is only worth reusing if the geometry survived: a client keeps tiles addressed by
+      // frame index, so a different frameCount/duration would make them point at the wrong time.
+      const geometryHeld =
+        patchedWindows !== null &&
+        superseded !== undefined &&
+        info.frameCount === superseded.info.frameCount &&
+        info.durationSec === superseded.info.durationSec &&
+        info.binCount === superseded.info.binCount
+      const reported = geometryHeld ? patchedWindows! : undefined
       this.analyses.set(analysisId, {
         analysisId,
         key,
@@ -437,57 +507,29 @@ export class SpectrogramSession {
         sampleBytes: this.estimateSampleBytes(info),
         lastUse: ++this.useSeq,
         tiles: new Map(),
-        ...(wavHandle.renderInputXml === undefined
-          ? {}
-          : { renderInputXml: wavHandle.renderInputXml }),
+        ...(reported === undefined ? {} : { patchedWindows: reported }),
       })
+      // IR5.1: record THIS revision for the next Save before evicting anything — the index is what
+      // the next open compares against, and it must not depend on the analysis surviving the LRU.
+      if (wavHandle.renderInputXml !== undefined) {
+        this.rememberRevision(revKey, {
+          analysisId,
+          renderInputXml: wavHandle.renderInputXml,
+          info,
+          lastUse: this.useSeq,
+        })
+      }
       await this.evictLru(analysisId)
-      // The id is only worth reusing if the geometry survived: a client keeps tiles addressed by
-      // frame index, so a different frameCount/duration would make them point at the wrong time.
-      const geometryHeld =
-        patchedWindows !== null &&
-        superseded !== undefined &&
-        info.frameCount === superseded.info.frameCount &&
-        info.durationSec === superseded.info.durationSec &&
-        info.binCount === superseded.info.binCount
       return {
         type: "spectrogram:opened",
         requestId: aMessage.requestId,
         analysis: info,
-        ...(geometryHeld ? { patchedWindows: patchedWindows! } : {}),
+        ...(reported === undefined ? {} : { patchedWindows: reported }),
       }
     } catch (error) {
       await wavHandle.release().catch(() => undefined)
       throw error
     }
-  }
-
-  /**
-   * A warm analysis of the SAME source and settings but an older revision of the file — i.e. the one
-   * this open is about to replace. (Same path/kind/params/solo, different mtime: the cache key only
-   * differs in that field.)
-   */
-  private findSupersededVersion(
-    aFilePath: string,
-    aFileKind: string,
-    aParams: SpectrogramAnalysisParams,
-    aSoloVoiceIds: readonly number[],
-  ): CachedAnalysis | undefined {
-    const solo = aSoloVoiceIds.join(",")
-    const paramsKey = JSON.stringify(aParams)
-    let newest: CachedAnalysis | undefined
-    for (const entry of this.analyses.values()) {
-      if (
-        entry.filePath === aFilePath &&
-        entry.fileKind === aFileKind &&
-        entry.soloVoiceIds.join(",") === solo &&
-        JSON.stringify(entry.params) === paramsKey &&
-        (newest === undefined || entry.lastUse > newest.lastUse)
-      ) {
-        newest = entry
-      }
-    }
-    return newest
   }
 
   /**
@@ -499,14 +541,14 @@ export class SpectrogramSession {
    * every later sample, but a constant phase offset leaves |STFT| — and therefore every tile — alone.
    */
   private localizedEditWindows(
-    aSuperseded: CachedAnalysis | undefined,
+    aSuperseded: SupersededRevision | undefined,
     aHandle: SpectrogramWavHandle,
   ): readonly SpectrogramChangedWindow[] | null {
-    const previousXml = aSuperseded?.renderInputXml
     const currentXml = aHandle.renderInputXml
-    if (aSuperseded === undefined || previousXml === undefined || currentXml === undefined) {
+    if (aSuperseded === undefined || currentXml === undefined) {
       return null
     }
+    const previousXml = aSuperseded.renderInputXml
     const changed = computeChangedRange(previousXml, currentXml)
     if (changed.kind === "none") return []
     if (changed.kind !== "range") return null
@@ -709,6 +751,7 @@ export class SpectrogramSession {
     for (const analysisId of [...this.analyses.keys()]) {
       await this.closeAnalysis(analysisId)
     }
+    this.revisions.clear()
     if (this.ownsDependencies) {
       await this.manager.shutdown().catch(() => undefined)
       await this.audioSource.dispose().catch(() => undefined)

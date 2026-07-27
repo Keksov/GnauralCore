@@ -521,3 +521,132 @@ describe("localized re-open after an edit (incremental-resynth IR4.1)", () => {
     }
   })
 })
+
+// IR5.1 (owner 2026-07-27: "no speedup at all"): the tests above drive ONE graph. The app drives
+// many — a lane's inline graph and its sub-lane share an analysis, and every lane, the mix and the
+// minimap have one of their own. Both of those broke the localized re-open, and neither was visible
+// with a single view.
+describe("localized re-open with the graph set the app actually opens (IR5.1)", () => {
+  const VOICES = 8
+  const gnauralXml = (aBaseAtPoint2: number): string => {
+    const entries = [10, 10, 10, 10]
+      .map((duration, k) =>
+        `<entry duration="${duration}" basefreq="${k === 2 ? aBaseAtPoint2 : 200}" beatfreq="10"` +
+        ' volume_left="0.5" volume_right="0.5"/>',
+      )
+      .join("")
+    const voice = (id: number): string =>
+      `<voice><id>${id}</id><type>0</type><description>v${id}</description><voice_mute>0</voice_mute>` +
+      `<voice_mono>0</voice_mono><entries>${entries}</entries></voice>`
+    return (
+      "<gnaural><loops>1</loops><overallvolume_left>1.0</overallvolume_left>" +
+      "<overallvolume_right>1.0</overallvolume_right><stereoswap>0</stereoswap>" +
+      Array.from({ length: VOICES }, (_, id) => voice(id)).join("") +
+      "</gnaural>"
+    )
+  }
+
+  // One revision counter for the WHOLE session: every graph acquiring during the same revision sees
+  // one mtime, exactly like one file on disk. (The single-view mock advances per acquire, which
+  // hides both defects.)
+  const makeSession = () => {
+    const state = { revision: 1, xml: gnauralXml(200) }
+    const mockManager = {
+      send: async (aCmd: Record<string, unknown>) =>
+        aCmd.cmd === "open-analysis"
+          ? {
+              ok: true, sampleRate: 44100, windowSize: 2048, hopSize: 512, fftLength: 2048,
+              zeroPaddingFactor: 1, binCount: 4, frameCount: 800, durationS: 40,
+              data: "magnitude", fscale: "log", scale: "log", startHz: 0, stopHz: 22050,
+              mode: "combined",
+            }
+          : { ok: true },
+      shutdown: async () => undefined,
+    }
+    const mockSource = {
+      acquire: async () => ({
+        wavPath: `/fake-${state.revision}.wav`,
+        fileKind: "gnaural",
+        rendered: true,
+        mtimeMs: state.revision,
+        contentHash: `hash-${state.revision}`,
+        renderInputXml: state.xml,
+        release: async () => undefined,
+      }),
+      dispose: async () => undefined,
+    }
+    const session = new SpectrogramSession({
+      resolveSource: async () => ({ filePath: "C:/plans/s.gnaural", fileKind: "gnaural" }),
+      workerManager: mockManager as unknown as SpectrogramWorkerManager,
+      audioSource: mockSource as unknown as SpectrogramAudioSource,
+    })
+    const save = (): void => {
+      state.revision += 1
+      state.xml = gnauralXml(333)
+    }
+    return { session, save }
+  }
+
+  const open = async (aSession: SpectrogramSession, aRequestId: string, aSolo?: readonly number[]) => {
+    const message = await aSession.handle({
+      type: "spectrogram:open",
+      requestId: aRequestId,
+      window: 2048,
+      hop: 512,
+      ...(aSolo === undefined ? {} : { soloVoiceIds: [...aSolo] }),
+    })
+    if (message.type !== "spectrogram:opened") throw new Error(`expected opened, got ${message.type}`)
+    return message
+  }
+
+  const close = async (aSession: SpectrogramSession, aAnalysisId: string): Promise<void> => {
+    await aSession.handle({ type: "spectrogram:close", requestId: `c-${aAnalysisId}`, analysisId: aAnalysisId })
+  }
+
+  test("a sibling view sharing one analysis is told the same windows", async () => {
+    // A lane's inline graph and its sub-lane open the same key: the second hits the warm cache. That
+    // path used to answer without any windows, so the sibling dropped its whole tile cache and the
+    // sub-lane blanked on every Save while the inline graph above it did not.
+    const { session, save } = makeSession()
+    try {
+      const a1 = await open(session, "a1", [0])
+      const b1 = await open(session, "b1", [0])
+      expect(b1.analysis.analysisId).toBe(a1.analysis.analysisId) // one warm analysis, two views
+
+      await close(session, a1.analysis.analysisId)
+      await close(session, b1.analysis.analysisId)
+      save()
+
+      const a2 = await open(session, "a2", [0])
+      const b2 = await open(session, "b2", [0])
+      expect(a2.patchedWindows).toBeDefined()
+      expect(b2.patchedWindows).toEqual(a2.patchedWindows!)
+    } finally {
+      await session.dispose()
+    }
+  })
+
+  test("more graphs than the analysis cache holds — every one still gets its windows", async () => {
+    // The previous-revision lookup used to read the warm-analysis LRU. With more lanes than
+    // ANALYSIS_CACHE_MAX, opening lane N evicted the entry lane N+1 was about to compare against, so
+    // one miss cascaded and NONE of the lanes kept a tile. The revision index must outlive eviction.
+    const { session, save } = makeSession()
+    const lanes = Array.from({ length: VOICES }, (_, id) => [id])
+    try {
+      const ids: string[] = []
+      for (const [i, solo] of lanes.entries()) {
+        ids.push((await open(session, `o1-${i}`, solo)).analysis.analysisId)
+      }
+      for (const id of ids) await close(session, id)
+      save()
+
+      for (const [i, solo] of lanes.entries()) {
+        const reopened = await open(session, `o2-${i}`, solo)
+        expect(reopened.patchedWindows).toBeDefined()
+        expect(reopened.analysis.analysisId).toBe(ids[i]!)
+      }
+    } finally {
+      await session.dispose()
+    }
+  })
+})

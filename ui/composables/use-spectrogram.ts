@@ -118,7 +118,12 @@ export interface UseSpectrogram {
     aFreqStartHz: number,
     aFreqEndHz: number,
   ): Promise<SpectrogramAreaResult | null>
-  close(): Promise<void>
+  /**
+   * IR5.2: `keepFrame` closes the analysis WITHOUT blanking what is on screen — for a re-open of
+   * the same file after a Save, where the server takes seconds and the old frame is still the best
+   * available picture. The frame is replaced (or dropped) by the following open(), not by this.
+   */
+  close(aOptions?: { readonly keepFrame?: boolean }): Promise<void>
   dispose(): void
 }
 
@@ -290,6 +295,12 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
     )
   }
 
+  /** Drop whatever is on screen. Used when an open fails, so a frame kept for a reload isn't left up. */
+  function blankFrame(): void {
+    analysis.value = null
+    tiles.value = []
+  }
+
   async function open(
     aParams: SpectrogramAnalysisParams & { readonly filePath?: string; readonly soloVoiceIds?: readonly number[] },
   ): Promise<SpectrogramAnalysisInfo> {
@@ -302,6 +313,7 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
       resp = await sendControl({ type: 'spectrogram:open', requestId, ...aParams }, requestId)
     } catch (aError) {
       opening = false
+      blankFrame() // IR5.2: a kept frame belongs to an analysis that is now closed — don't keep showing it
       updateLoading()
       throw aError
     }
@@ -315,16 +327,20 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
       const patched = resp.patchedWindows
       if (patched !== undefined && analysisId === closedAnalysisId) {
         dropTilesOverlapping(patched, resp.analysis)
+        // IR5.2: keep the frame that close({keepFrame}) left up. The surviving tiles belong to this
+        // same analysisId, so the next assemble re-uses them and only the dropped window refetches
+        // — that hole is the ONLY part of the graph that visibly redraws.
       } else {
         cache.clear()
+        tiles.value = []
       }
       closedAnalysisId = null
       pendingTiles.clear()
-      tiles.value = []
       if (currentView !== null) scheduleRefetch()
       return resp.analysis
     }
     opening = false
+    blankFrame()
     updateLoading()
     const message = resp.type === 'spectrogram:error' ? resp.error : 'spectrogram: open failed'
     error.value = message
@@ -511,7 +527,7 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
     return out
   }
 
-  async function close(): Promise<void> {
+  async function close(aOptions?: { readonly keepFrame?: boolean }): Promise<void> {
     if (debounceTimer !== null) {
       clearTimeout(debounceTimer)
       debounceTimer = null
@@ -526,8 +542,13 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
     const requestId = nextRequestId()
     const id = analysisId
     analysisId = null
-    analysis.value = null
-    tiles.value = []
+    // IR5.2: on a reload the previous frame stays up while the server re-renders. Nothing
+    // re-assembles it in the meantime (analysisId is null, so no tile can arrive for it), and the
+    // following open() either patches it or replaces it wholesale.
+    if (aOptions?.keepFrame !== true) {
+      analysis.value = null
+      tiles.value = []
+    }
     // IR4.2: the tile cache is deliberately NOT cleared here. A Save closes and re-opens this
     // analysis, and when the backend answers with the SAME analysisId (a localized edit) the tiles
     // outside the edited windows are still exactly right — open() below decides what to keep. Tiles

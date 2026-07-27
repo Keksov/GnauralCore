@@ -525,11 +525,17 @@ function onPointerLeave(): void {
 }
 
 // SF24.1: (re)open the backend analysis for this file+channel to pull peaks.
-async function openForFile(aFilePath: string | null): Promise<void> {
-  await spec.close()
+// IR5.2: `aKeepFrame` is for a RELOAD of the same path (a Save). The drawn peaks stay while the
+// server re-renders — only `cacheSig` is invalidated, so the refetch below still happens and the
+// wave swaps to the new revision in one step instead of blanking for the whole round-trip.
+async function openForFile(aFilePath: string | null, aKeepFrame = false): Promise<void> {
+  const keep = aKeepFrame && aFilePath !== null && aFilePath !== ''
+  await spec.close(keep ? { keepFrame: true } : undefined)
   cacheSig = ''
-  cacheRaw = []
-  cacheColumns = []
+  if (!keep) {
+    cacheRaw = []
+    cacheColumns = []
+  }
   if (aFilePath === null || aFilePath === '') {
     scheduleDraw()
     return
@@ -565,7 +571,7 @@ watch(() => props.filePath, (v) => { void openForFile(v) })
 // GT4.1/GT4.3: changing the solo voice set switches the source render -> re-open on the same path.
 watch(() => (props.soloVoiceIds ?? []).join(','), () => { void openForFile(props.filePath) })
 // GT7.4-R2 (owner 2026-07-13): a Save rewrote the file (same path) -> re-open for the fresh render.
-watch(() => props.reloadKey, () => { void openForFile(props.filePath) })
+watch(() => props.reloadKey, () => { void openForFile(props.filePath, true) })
 // SF24.1 fix: track the spectrogram track's params so we keep reusing its (reconfigured) analysis.
 watch(() => props.analysis, () => { void openForFile(props.filePath) }, { deep: true })
 

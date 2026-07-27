@@ -245,8 +245,10 @@ function applyMinimapView(): void {
   })
 }
 
-async function openForPath(aFilePath: string | null | undefined): Promise<void> {
-  await spec.close()
+// IR5.2: keep the thumbnail up across a Save (aKeepFrame) — see SpectrogramView.openForPath.
+async function openForPath(aFilePath: string | null | undefined, aKeepFrame = false): Promise<void> {
+  const keep = aKeepFrame && aFilePath !== null && aFilePath !== undefined && aFilePath !== ''
+  await spec.close(keep ? { keepFrame: true } : undefined)
   if (aFilePath === null || aFilePath === undefined || aFilePath === '') {
     scheduleDraw()
     return
@@ -265,7 +267,7 @@ watch(() => props.filePath, (value) => {
 })
 // GT7.4-R2 (owner 2026-07-13): a Save rewrote the file (same path) -> re-open for the fresh render.
 watch(() => props.reloadKey, () => {
-  void openForPath(props.filePath)
+  void openForPath(props.filePath, true)
 })
 
 // The minimap REUSES the primary track's analysis (same analysisId via the server's
