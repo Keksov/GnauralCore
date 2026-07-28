@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
-import { mkdtemp, rm, stat } from "node:fs/promises"
+import { copyFile, mkdir, mkdtemp, readdir, rename, rm, stat, utimes } from "node:fs/promises"
+import { existsSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 
@@ -64,6 +65,12 @@ export interface SpectrogramSessionOptions {
    * disables the cache. Injected by the host (MindWaveCore) so the location honours user settings.
    */
   readonly tileCacheDir?: string
+  /**
+   * IR9.4: directory for the persistent cache of synthesized edit chunks. Empty (the default) keeps
+   * them in memory only, for the session's lifetime. Injected by the host so this repo keeps no
+   * opinion about where caches live.
+   */
+  readonly chunkCacheDir?: string
   /**
    * IR7.2: one line per open, for the diagnostic trail the client already writes to. Where the time
    * of a Save actually goes is a question about the SERVER (render vs decode vs queue wait), and the
@@ -280,6 +287,7 @@ export class SpectrogramSession {
   private readonly audioSource: SpectrogramAudioSource
   private readonly ownsDependencies: boolean
   private readonly tileCacheDir: string
+  private readonly chunkCacheDir: string
   private readonly diag: (aLine: string) => void
   // Multiple concurrent analyses per session (e.g. stereo L/R = one analysis per
   // channel), keyed by the worker analysisId, kept warm as an LRU cache (SF7.3):
@@ -311,6 +319,7 @@ export class SpectrogramSession {
     this.audioSource = aOptions.audioSource ?? new SpectrogramAudioSource()
     this.ownsDependencies = aOptions.ownsDependencies ?? aOptions.workerManager === undefined
     this.tileCacheDir = aOptions.tileCacheDir ?? ""
+    this.chunkCacheDir = aOptions.chunkCacheDir ?? ""
     this.diag = aOptions.diag ?? ((): void => undefined)
   }
 
@@ -613,6 +622,14 @@ export class SpectrogramSession {
     }
     const chunkStart = Date.now()
     const pending = (async () => {
+      // IR9.4: the same chunk may already be on disk from an earlier session — an undo, a redo, or
+      // simply re-entering a value that was tried before. Chunk identity is content, not history, so
+      // a hit is exact.
+      const cached = await this.findCachedChunk(aContentHash, aInterval)
+      if (cached !== null) {
+        this.diag(`chunk disk-hit ${aInterval.startFrame}-${aInterval.endFrame}`)
+        return cached
+      }
       const dir = await mkdtemp(join(tmpdir(), "ir82-patch-"))
       this.chunkDirs.add(dir)
       const path = join(dir, `chunk-${aIndex}.wav`)
@@ -623,7 +640,8 @@ export class SpectrogramSession {
         frameToSec(aInterval.endFrame),
         path,
       )
-      return { path, window }
+      if (window === null) return { path, window } // a refusal is cheap to re-derive; never stored
+      return { path: await this.storeCachedChunk(aContentHash, aInterval, path, window), window }
     })()
     this.chunkRenders.set(key, pending)
     try {
@@ -635,6 +653,74 @@ export class SpectrogramSession {
       this.chunkRenders.delete(key) // a failed render must not be handed to the next caller
       throw error
     }
+  }
+
+  /**
+   * IR9.4: the disk cache's file name IS its metadata.
+   *
+   * A cached chunk is useless without the window the renderer actually used — it snaps outward to the
+   * control-tick grid and may extend to the tail, and the splice must go by that, not by what was
+   * asked for. Re-deriving the snapping in TypeScript would duplicate FPC logic and invite exactly
+   * the drift this codebase keeps getting bitten by, and a sidecar file can go missing independently
+   * of the WAV. Encoding it in the name keeps the two inseparable.
+   */
+  private chunkCachePrefix(
+    aContentHash: string,
+    aInterval: { readonly startFrame: number; readonly endFrame: number },
+  ): string {
+    return `${aContentHash}_${aInterval.startFrame}-${aInterval.endFrame}__`
+  }
+
+  private async findCachedChunk(
+    aContentHash: string,
+    aInterval: { readonly startFrame: number; readonly endFrame: number },
+  ): Promise<{
+    readonly path: string
+    readonly window: { readonly firstFrame: number; readonly frameCount: number }
+  } | null> {
+    if (this.chunkCacheDir === "") return null
+    const prefix = this.chunkCachePrefix(aContentHash, aInterval)
+    try {
+      for (const name of await readdir(this.chunkCacheDir)) {
+        if (!name.startsWith(prefix) || !name.endsWith(".wav")) continue
+        const match = /__(\d+)-(\d+)\.wav$/.exec(name)
+        if (match === null) continue
+        const path = join(this.chunkCacheDir, name)
+        // Touch it so the host's oldest-first pruning treats a reused chunk as recent.
+        await utimes(path, new Date(), new Date()).catch(() => undefined)
+        return { path, window: { firstFrame: Number(match[1]), frameCount: Number(match[2]) } }
+      }
+    } catch {
+      // No cache directory yet, or it is unreadable — fall through to rendering.
+    }
+    return null
+  }
+
+  private async storeCachedChunk(
+    aContentHash: string,
+    aInterval: { readonly startFrame: number; readonly endFrame: number },
+    aRenderedPath: string,
+    aWindow: { readonly firstFrame: number; readonly frameCount: number },
+  ): Promise<string> {
+    if (this.chunkCacheDir === "") return aRenderedPath
+    try {
+      await mkdir(this.chunkCacheDir, { recursive: true })
+      const finalPath = join(
+        this.chunkCacheDir,
+        `${this.chunkCachePrefix(aContentHash, aInterval)}${aWindow.firstFrame}-${aWindow.frameCount}.wav`,
+      )
+      // Publish through a rename so a crash mid-copy cannot leave a truncated file wearing a name
+      // that says it is complete. Another session may have won the race — its file is identical.
+      const stagePath = `${finalPath}.${randomUUID()}.part`
+      await copyFile(aRenderedPath, stagePath)
+      await rename(stagePath, finalPath).catch(async () => {
+        await rm(stagePath, { force: true }).catch(() => undefined)
+      })
+      if (existsSync(finalPath)) return finalPath
+    } catch {
+      // Caching is an optimization; a failure here must not fail the patch.
+    }
+    return aRenderedPath
   }
 
   /**

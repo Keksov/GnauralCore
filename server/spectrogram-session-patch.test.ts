@@ -195,4 +195,47 @@ describe.skipIf(!canRun)("a Save patches the live analysis instead of re-renderi
       await session.dispose()
     }
   }, 180_000)
+
+  test("IR9.4: a chunk synthesized in one session is reused by the next", async () => {
+    // What an undo, a redo, or re-entering a value that was tried before should cost: nothing. The
+    // chunk's identity is its CONTENT (audible fingerprint + window), not the history that produced
+    // it, so a hit across sessions is exact rather than a guess.
+    const dir = await mkdtemp(join(tmpdir(), "ir94-disk-"))
+    dirs.push(dir)
+    const schedulePath = join(dir, "plan.gnaural")
+    const chunkCacheDir = join(dir, "chunks")
+    await writeFile(schedulePath, schedule(), "utf8")
+
+    const runSession = async (aDiag: string[]): Promise<void> => {
+      const session = new SpectrogramSession({
+        resolveSource: async () => ({ filePath: schedulePath, fileKind: "gnaural" }),
+        chunkCacheDir,
+        diag: (line) => aDiag.push(line),
+      })
+      try {
+        const open = async (aRequestId: string) => {
+          const message = await session.handle({ type: "spectrogram:open", requestId: aRequestId, ...PARAMS })
+          if (message.type !== "spectrogram:opened") throw new Error(`expected opened, got ${message.type}`)
+          return message
+        }
+        await open("o1")
+        await writeFile(schedulePath, schedule(0.95), "utf8")
+        const second = await open("o2")
+        expect(second.patchedWindows).toBeDefined()
+      } finally {
+        await session.dispose()
+      }
+    }
+
+    const first: string[] = []
+    await runSession(first)
+    expect(first.filter((line) => line.startsWith("chunk render ")).length).toBe(1)
+    expect(first.filter((line) => line.startsWith("chunk disk-hit ")).length).toBe(0)
+
+    // Same edit again, fresh session (and a fresh in-memory cache): the synthesis must not repeat.
+    await writeFile(schedulePath, schedule(), "utf8")
+    const second: string[] = []
+    await runSession(second)
+    expect(second.filter((line) => line.startsWith("chunk disk-hit ")).length).toBeGreaterThan(0)
+  }, 180_000)
 })
