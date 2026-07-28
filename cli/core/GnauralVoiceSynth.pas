@@ -85,6 +85,10 @@ procedure bbSeedRand(aI1, aI2: LongWord);
 // Return a random signed integer in full range
 function  bbRand: LongInt;
 
+// IR9.1: advance the shared RNG by aCount draws in O(log n), bit-identical to calling bbRand that
+// many times. Lets a ranged render start mid-stream without replaying the whole file's draws.
+procedure bbRandJump(aCount: QWord);
+
 // Low-pass filter: returns filtered value, updating aState in-place
 function  bbLoPass(var aState: Integer; aValue: Integer): Integer;
 
@@ -131,6 +135,100 @@ begin
     gMcgn := 69069 * gMcgn;
     r1 := gMcgn xor gSrgn;
     Result := LongInt(r1);
+end;
+
+{*******************************************************************************
+* IR9.1 (incremental-resynth) — advance the generator by aCount draws in O(log n).
+*
+* Rendering only the edited stretch of a schedule means starting mid-stream, and a pink-noise voice
+* reads this GLOBAL generator twice per sample. Replaying every draw from the beginning would cost
+* the whole file; both halves are jumpable in closed form instead:
+*
+*   gMcgn is a pure multiplicative congruential step, so n steps are 69069^n mod 2^32 — modular
+*   exponentiation by squaring.
+*
+*   gSrgn's step is XOR and SHIFT only, i.e. LINEAR over GF(2): the 32-bit word is a vector and the
+*   step is a 32x32 binary matrix. n steps are that matrix to the n-th power, and a matrix is applied
+*   to a vector by XOR-ing the columns its set bits select. The matrix is built by stepping the 32
+*   unit vectors through the same code the scalar step uses, so it cannot drift from it.
+*
+* Exact, not approximate: the result is bit-identical to calling bbRand aCount times.
+*******************************************************************************}
+procedure bbSrgnStepColumns(out aColumns: array of LongWord);
+var
+    bit: Integer;
+    x, r0, r1: LongWord;
+begin
+    for bit := 0 to 31 do
+    begin
+        x := LongWord(1) shl bit;
+        r0 := x shr 15;
+        r1 := x xor r0;
+        r0 := r1 shl 17;
+        aColumns[bit] := r0 xor r1;
+    end;
+end;
+
+function bbSrgnApply(const aColumns: array of LongWord; aValue: LongWord): LongWord;
+var
+    bit: Integer;
+begin
+    Result := 0;
+    for bit := 0 to 31 do
+        if (aValue and (LongWord(1) shl bit)) <> 0 then
+            Result := Result xor aColumns[bit];
+end;
+
+procedure bbSrgnCompose(const aLeft, aRight: array of LongWord; out aOut: array of LongWord);
+var
+    bit: Integer;
+begin
+    { (L*R) applied to e_bit = L(R(e_bit)) — column bit of the product. }
+    for bit := 0 to 31 do
+        aOut[bit] := bbSrgnApply(aLeft, aRight[bit]);
+end;
+
+procedure bbRandJump(aCount: QWord);
+var
+    baseCols, accCols, tmpCols: array[0..31] of LongWord;
+    bit: Integer;
+    remaining: QWord;
+    mulBase, mulAcc: LongWord;
+begin
+    if aCount = 0 then
+        Exit;
+
+    { gSrgn: identity matrix, then square-and-multiply over the step matrix. }
+    for bit := 0 to 31 do
+        accCols[bit] := LongWord(1) shl bit;
+    bbSrgnStepColumns(baseCols);
+
+    { gMcgn: 69069^aCount by the same square-and-multiply, in plain modular arithmetic. }
+    mulAcc := 1;
+    mulBase := 69069;
+
+    remaining := aCount;
+    while remaining > 0 do
+    begin
+        if (remaining and 1) <> 0 then
+        begin
+            bbSrgnCompose(baseCols, accCols, tmpCols);
+            for bit := 0 to 31 do
+                accCols[bit] := tmpCols[bit];
+            mulAcc := mulAcc * mulBase;
+        end;
+        remaining := remaining shr 1;
+        if remaining > 0 then
+        begin
+            bbSrgnCompose(baseCols, baseCols, tmpCols);
+            for bit := 0 to 31 do
+                baseCols[bit] := tmpCols[bit];
+            mulBase := mulBase * mulBase;
+        end;
+    end;
+
+    gSrgn := bbSrgnApply(accCols, gSrgn);
+    gMcgn := mulAcc * gMcgn;
 end;
 
 function bbLoPass(var aState: Integer; aValue: Integer): Integer;

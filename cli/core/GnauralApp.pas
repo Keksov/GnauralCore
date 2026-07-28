@@ -42,6 +42,8 @@ private
     procedure   printUsage;
     procedure   rebuildSynth;
     procedure   runServer;
+    // IR9.1: --selftest-rand-jump — bbRandJump must equal stepping the generator.
+    function    runRandJumpSelfTest: Integer;
     procedure   startAudioOutput;
     procedure   stopPlayback(aResetToStart: Boolean = False);
 
@@ -58,6 +60,7 @@ uses
     Windows,
     LogCore,
     JsonLogWriter,
+    GnauralVoiceSynth,
     GnauralControlProtocol;
 
 const
@@ -599,6 +602,47 @@ begin
     end;
 end;
 
+{*******************************************************************************
+* IR9.1 — prove bbRandJump equals stepping the generator.
+*
+* The claim is exactness, and exactness is cheap to check: seed, draw n values one at a time, then
+* seed again, jump by n, and compare the next draw. Lives in the exe because that is where the
+* generator lives — a reimplementation in the test language would only ever test the reimplementation.
+* Prints one line per case and returns non-zero on the first mismatch.
+*******************************************************************************}
+function TGnauralApp.runRandJumpSelfTest: Integer;
+const
+    cases: array[0..7] of QWord = (0, 1, 2, 3, 17, 1000, 44100 * 2, 1500 * 44100 * 2);
+var
+    c, i: Integer;
+    stepped, jumped: LongInt;
+    n: QWord;
+begin
+    Result := 0;
+    for c := 0 to High(cases) do
+    begin
+        n := cases[c];
+        bbSeedRand(3677, 127);
+        for i := 1 to n do
+            bbRand;
+        stepped := bbRand;
+
+        bbSeedRand(3677, 127);
+        bbRandJump(n);
+        jumped := bbRand;
+
+        if stepped = jumped then
+            WriteLn('rand-jump n=', n, ' OK')
+        else
+        begin
+            WriteLn(ErrOutput, 'rand-jump n=', n, ' MISMATCH stepped=', stepped, ' jumped=', jumped);
+            Result := 1;
+            Exit;
+        end;
+    end;
+    WriteLn('rand-jump: all cases match');
+end;
+
 function TGnauralApp.run: Integer;
 var
     i: Integer;
@@ -689,6 +733,11 @@ begin
             convertSourceFileName := ParamStr(i);
             Inc(i);
             convertTargetFileName := ParamStr(i);
+        end
+        else if arg = '--selftest-rand-jump' then
+        begin
+            Result := runRandJumpSelfTest;
+            Exit;
         end
         else if arg = '--dump-schedule' then
             dumpScheduleMode := True
