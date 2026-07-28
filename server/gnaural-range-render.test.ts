@@ -330,14 +330,48 @@ describe.skipIf(!canRun)("Gnaural --range (incremental-resynth IR2.1)", () => {
     expect(measured.audioEndFrame).toBe(measured.graphEndFrame)
   }, 240_000)
 
-  test("a schedule outside the supported voice set is refused, not approximated (IR-D6)", async () => {
-    // hypnosis carries a pink-noise voice: its state is a GLOBAL RNG whose consumption order cannot
-    // be reconstructed per voice, so there is no exact seed -> the caller must render in full.
+  test("IR9.2: a PINK-NOISE schedule is now ranged too, and still byte-identical", async () => {
+    // This case used to assert a REFUSAL: a pink voice reads a single global RNG, so there was no
+    // way to start mid-stream. IR9.1 made the generator seekable in closed form and IR9.2 seeds the
+    // filters by a short warm-up, so the answer changed — which matters, because schedules with a
+    // noise voice are the common case in the owner's library, and every one of them used to fall
+    // back to a full render.
+    //
+    // hypnosis is the real thing: a preparse generator AND a pink voice.
     const noiseFixture = resolve(import.meta.dir, "../examples/hypnosis/hypnosis.gnaural")
     if (!existsSync(noiseFixture)) return
     const dir = await workDir()
+    const fullPath = join(dir, "hyp-full.wav")
+    const rangePath = join(dir, "hyp-range.wav")
+    const full = await render(fullPath, undefined, noiseFixture)
+    expect(full.exitCode).toBe(0)
+    const ranged = await render(rangePath, [30, 60], noiseFixture)
+    expect(ranged.exitCode).toBe(0)
+    expect(ranged.frameCount).toBeGreaterThan(0)
+    expectSameBytes(pcm(ranged.data), sliceOfFull(full.data, ranged.firstFrame, ranged.frameCount))
+  }, 240_000)
+
+  test("IR9.2: a WATER voice is still refused — its draw count is not a closed form", async () => {
+    // The line has moved, not disappeared. Water and rain consume the shared generator a
+    // data-dependent number of times, so the position in the stream at an arbitrary frame cannot be
+    // computed; isochronic voices carry a pulse counter, a half-period flag and an envelope driven
+    // by a period that moves with beatfreq. Both still take the full path.
+    const dir = await workDir()
+    const fixture = join(dir, "water.gnaural")
+    await writeFile(
+      fixture,
+      '<?xml version="1.0" encoding="UTF-8"?>\n<gnaural><title>water</title><loops>1</loops>' +
+        "<overallvolume_left>1.0</overallvolume_left><overallvolume_right>1.0</overallvolume_right>" +
+        "<stereoswap>0</stereoswap>" +
+        "<voice><id>0</id><type>5</type><description>drops</description><voice_mute>0</voice_mute>" +
+        "<voice_mono>0</voice_mono><entries>" +
+        '<entry duration="20" basefreq="0" beatfreq="2" volume_left="0.5" volume_right="0.5"/>' +
+        '<entry duration="20" basefreq="0" beatfreq="2" volume_left="0.5" volume_right="0.5"/>' +
+        "</entries></voice></gnaural>",
+      "utf8",
+    )
     const out = join(dir, "refused.wav")
-    const child = Bun.spawn([gnauralExePath, noiseFixture, "-o", out, "--range", "10", "20"], {
+    const child = Bun.spawn([gnauralExePath, fixture, "-o", out, "--range", "10", "20"], {
       cwd: gnauralCwd,
       stdout: "pipe",
       stderr: "pipe",

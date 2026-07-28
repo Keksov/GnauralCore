@@ -37,6 +37,8 @@ private
     procedure   initVoiceStates;
     procedure   resetAllVoiceEntries;
     procedure   seedVoicePhasesAt(aStartFrame: Int64);
+    // IR9.2: position the shared noise generator + each pink voice's low-pass at aStartFrame.
+    procedure   seedNoiseStateAt(aStartFrame: Int64);
     function    renderOfflineWindow(aStream: TStream; aThreads: Integer;
                     aStartFrame, aEndFrame: Int64;
                     out aFirstFrame, aFrameCount: Int64): Boolean;
@@ -72,6 +74,9 @@ public
     // whole 16-bit stereo stream: the all-normal BULK via a voice-parallel path (aThreads workers),
     // the completion/wrap TAIL via the unchanged fillBuffer — bit-identical to the sequential render.
     function    canRenderParallel: Boolean;
+    // IR9.2: which schedules can be rendered BY RANGE — a different question from canRenderParallel
+    // (see the implementation). Adds pink noise, which cannot be voice-parallel but can be sought.
+    function    canRenderRange: Boolean;
     function    renderOfflineData(aStream: TStream; aThreads: Integer): Boolean;
 
     // IR2.1 (incremental-resynth): render ONLY the frames a schedule edit can have changed, instead
@@ -86,6 +91,11 @@ public
     // aFrameCount report what was actually written. False = the ranged path does not apply (caller
     // renders in full).
     function    renderOfflineRange(aStream: TStream; aThreads: Integer;
+                    aStartFrame, aEndFrame: Int64;
+                    out aFirstFrame, aFrameCount: Int64): Boolean;
+    // IR9.2: the ranged path for schedules the voice-parallel renderer cannot take (pink noise).
+    // Byte-identical to the SEQUENTIAL full render, which is what those schedules produce.
+    function    renderSequentialWindow(aStream: TStream;
                     aStartFrame, aEndFrame: Int64;
                     out aFirstFrame, aFrameCount: Int64): Boolean;
     end;
@@ -301,6 +311,63 @@ begin
         end;
         FvoiceStates[v].FcurEntry := ce;
     end;
+end;
+
+{*******************************************************************************
+* IR9.2 — put the shared noise generator and every pink voice's low-pass filter into exactly the
+* state a full render reaches at aStartFrame.
+*
+* Two facts make this exact rather than approximate:
+*
+*   The generator is consumed at a FIXED rate. Only pink voices read it (canRenderRange refuses
+*   water/rain, whose consumption is data-dependent), each takes two draws per sample, and a muted
+*   voice is skipped whole — so the draw count before a frame is a plain product. bbRandJump then
+*   positions the stream in O(log n) instead of replaying the file.
+*
+*   The low-pass FORGETS its past. It is `state := (state*31 + value) shr 5` in integers, so the gap
+*   between two trajectories fed the same values shrinks by 31/32 per sample and, being an integer,
+*   reaches exactly 0 within a few hundred samples. Replaying a short warm-up therefore yields the
+*   true state, not a close one. The warm-up replays the draws in the same voice order the per-sample
+*   loop uses, because the voices share one stream and the order decides who gets which value.
+*******************************************************************************}
+procedure TGnauralSynth.seedNoiseStateAt(aStartFrame: Int64);
+const
+    { (31/32)^k drops an initial state below 1 after ~350 samples; this is two orders of margin. }
+    WARMUP_FRAMES = 4096;
+var
+    v, s: Integer;
+    pink: array of Integer;
+    pinkCount: Integer;
+    warmup, jumpFrames: Int64;
+begin
+    SetLength(pink, FvoiceCount);
+    pinkCount := 0;
+    for v := 0 to FvoiceCount - 1 do
+    begin
+        if FvoiceStates[v].Fmuted then
+            Continue;
+        if Fschedule.getVoice(v).VoiceType <> vtPinkNoise then
+            Continue;
+        pink[pinkCount] := v;
+        Inc(pinkCount);
+    end;
+    if pinkCount = 0 then
+        Exit;
+
+    warmup := WARMUP_FRAMES;
+    if warmup > aStartFrame then
+        warmup := aStartFrame;
+    jumpFrames := aStartFrame - warmup;
+
+    { Two draws per sample per live pink voice, in voice order. }
+    bbRandJump(QWord(jumpFrames) * QWord(pinkCount) * 2);
+
+    for s := 1 to warmup do
+        for v := 0 to pinkCount - 1 do
+        begin
+            bbLoPass(FvoiceStates[pink[v]].FnoiseL, SarLongInt(bbRand, 15));
+            bbLoPass(FvoiceStates[pink[v]].FnoiseR, SarLongInt(bbRand, 15));
+        end;
 end;
 
 {*******************************************************************************
@@ -1070,12 +1137,118 @@ end;
 {*******************************************************************************
 * renderOfflineRange (IR2.1) — the ranged entry point; see the interface comment.
 *******************************************************************************}
+{*******************************************************************************
+* IR9.2 — which schedules can be rendered BY RANGE. Deliberately a different question from
+* canRenderParallel, which asks whether voices can be synthesized CONCURRENTLY.
+*
+* Pink noise fails the parallel test for a reason that has nothing to do with seeking: the voices
+* share one global generator, so running them in threads would make the draw order — and therefore
+* the output — depend on scheduling. It passes the ranged test, because a ranged render can walk the
+* voices in the same order the sequential renderer does, and IR9.1/IR9.2 can put the generator and
+* the filters exactly where that walk expects them.
+*
+* Still refused: water/rain (draws depend on the data, so the position in the stream is not a
+* closed form), isochronic (a pulse counter, a half-period flag and an envelope, all driven by a
+* period that changes with beatfreq), and external stdin.
+*******************************************************************************}
+function TGnauralSynth.canRenderRange: Boolean;
+var
+    v: Integer;
+    vt: TVoiceType;
+begin
+    Result := False;
+    if Fschedule = nil then Exit;
+    if Fschedule.LoopCount <> 1 then Exit;
+    for v := 0 to FvoiceCount - 1 do
+    begin
+        if Fschedule.getVoice(v).IsExternalStdin then Exit;
+        vt := Fschedule.getVoice(v).VoiceType;
+        if (vt <> vtBinaural) and (vt <> vtPCM) and (vt <> vtPinkNoise) then Exit;
+    end;
+    Result := True;
+end;
+
 function TGnauralSynth.renderOfflineRange(aStream: TStream; aThreads: Integer;
     aStartFrame, aEndFrame: Int64;
     out aFirstFrame, aFrameCount: Int64): Boolean;
 begin
-    Result := renderOfflineWindow(aStream, aThreads, aStartFrame, aEndFrame,
-        aFirstFrame, aFrameCount);
+    { The voice-parallel path stays the preferred one — it is what makes a full render fast — but it
+      cannot carry pink noise (see canRenderRange). Such schedules take the sequential window. }
+    if canRenderParallel then
+        Result := renderOfflineWindow(aStream, aThreads, aStartFrame, aEndFrame,
+            aFirstFrame, aFrameCount)
+    else
+        Result := renderSequentialWindow(aStream, aStartFrame, aEndFrame,
+            aFirstFrame, aFrameCount);
+end;
+
+{*******************************************************************************
+* IR9.2 — the ranged render for schedules the parallel path cannot take (today: pink noise).
+*
+* Byte-identity is against the SEQUENTIAL full render, because that is what those schedules produce:
+* the writer falls back to fillBuffer when canRenderParallel is false. So this seeds the state at the
+* window start and then runs fillBuffer itself — the same routine, over the same frames, in the same
+* order. Nothing about how a frame is computed changes; only where the loop begins.
+*
+* The window snaps outward to the update-tick grid for the same reason the parallel one does: control
+* values are recomputed once per tick and then held.
+*******************************************************************************}
+function TGnauralSynth.renderSequentialWindow(aStream: TStream;
+    aStartFrame, aEndFrame: Int64;
+    out aFirstFrame, aFrameCount: Int64): Boolean;
+const
+    CHUNK = 4096;
+var
+    buf: array of SmallInt;
+    winStart, winEnd, pos: Int64;
+    take: Integer;
+begin
+    Result := False;
+    aFirstFrame := 0;
+    aFrameCount := 0;
+    if not canRenderRange then Exit;
+
+    winStart := aStartFrame;
+    if winStart < 0 then winStart := 0;
+    winStart := (winStart div BB_UPDATE_PERIOD) * BB_UPDATE_PERIOD;
+
+    if aEndFrame < 0 then
+        winEnd := FtotalSamples
+    else
+    begin
+        winEnd := ((aEndFrame + BB_UPDATE_PERIOD - 1) div BB_UPDATE_PERIOD) * BB_UPDATE_PERIOD;
+        if winEnd > FtotalSamples then winEnd := FtotalSamples;
+    end;
+    if winEnd <= winStart then Exit;
+
+    { The generator is global and never re-seeded during a normal render — it runs from the unit's
+      initial gMcgn/gSrgn. Setting them explicitly to those same values is what makes this window
+      start where a full render would have, independently of anything drawn earlier in the process. }
+    bbSeedRand(3677, 127);
+    resetAllVoiceEntries;
+    seedVoicePhasesAt(winStart);
+    seedNoiseStateAt(winStart);
+    FcurrentSampleCount := Cardinal(winStart);
+    { fillBuffer decrements this BEFORE testing it for zero, so 1 — the constructor's value — is what
+      makes the window's first sample open a control tick, exactly as frame 0 does in a full render.
+      Setting it to 0 instead underflows the counter and the tick never fires. }
+    FupdatePeriod := 1;
+
+    SetLength(buf, CHUNK * 2);
+    pos := winStart;
+    while pos < winEnd do
+    begin
+        take := CHUNK;
+        if pos + take > winEnd then
+            take := Integer(winEnd - pos);
+        fillBuffer(@buf[0], take);
+        aStream.WriteBuffer(buf[0], take * 2 * SizeOf(SmallInt));
+        Inc(pos, take);
+    end;
+
+    aFirstFrame := winStart;
+    aFrameCount := winEnd - winStart;
+    Result := True;
 end;
 
 {*******************************************************************************
