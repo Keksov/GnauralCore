@@ -212,6 +212,8 @@ const toArea = (aAnalysisId: string, aResponse: WorkerResponse): SpectrogramArea
 // (open-analysis) and wide overview tiles (get-tile) can take tens of seconds.
 // Give them generous budgets so a large file doesn't time out and loop-restart.
 const OPEN_ANALYSIS_TIMEOUT_MS = 120_000
+// IR8.8: how long the session must be idle before a background full render is allowed to start.
+const BACKGROUND_RENDER_QUIET_MS = 1500
 const GET_TILE_TIMEOUT_MS = 60_000
 
 // SF7.3: keep recently-used analyses warm (LRU) so switching back to a file reuses
@@ -285,6 +287,18 @@ export class SpectrogramSession {
   private readonly revisions = new Map<string, SupersededRevision>()
   // IR8.7: graphs with a background full render in flight -> whether a newer edit wants another one.
   private readonly backgroundRenders = new Map<string, boolean>()
+  // IR8.8: edited stretches already synthesized for the CURRENT revision, shared across analyses.
+  private readonly chunkRenders = new Map<
+    string,
+    Promise<{
+      readonly path: string
+      readonly window: { readonly firstFrame: number; readonly frameCount: number } | null
+    }>
+  >()
+  private readonly chunkDirs = new Set<string>()
+  private chunkGeneration = ""
+  // IR8.8: when the session last handled a message — the background render waits for quiet.
+  private lastActivity = Date.now()
   private useSeq = 0
   private queue: Promise<unknown> = Promise.resolve()
   private disposed = false
@@ -312,6 +326,7 @@ export class SpectrogramSession {
   }
 
   private async dispatch(aMessage: SpectrogramClientMessage): Promise<SpectrogramServerMessage> {
+    this.lastActivity = Date.now()
     try {
       if (this.disposed) {
         throw new Error("session is disposed")
@@ -477,7 +492,6 @@ export class SpectrogramSession {
 
     const started = Date.now()
     const solote = aSolo.length === 0 ? "mix" : aSolo.join(",")
-    let tempDir: string | null = null
     try {
       const currentXml = await this.audioSource.peekRenderInput(aSource.filePath, aSolo)
       if (currentXml === superseded.renderInputXml) return null // nothing changed; let the warm path answer
@@ -489,16 +503,19 @@ export class SpectrogramSession {
         return null
       }
 
-      tempDir = await mkdtemp(join(tmpdir(), "ir82-patch-"))
+      const contentHash = gnauralTileContentHash(currentXml, aSolo)
       const patchedRanges: string[] = []
       for (const [index, interval] of changed.audioIntervals.entries()) {
-        const chunkPath = join(tempDir, `chunk-${index}.wav`)
-        const window = await this.audioSource.renderRangeToWav(
+        // IR8.8: the SAME chunk is wanted by every analysis of this audio — a lane's inline graph and
+        // its sub-lane, the mix's L and R. They differ only in analysis PARAMS, which do not change a
+        // single sample, yet each used to synthesize the stretch again: the owner's trace showed one
+        // 412 s range rendered twice for `solo=mix` alone, ~6 s of pure duplication per Save.
+        const { path: chunkPath, window } = await this.renderChunkOnce(
           aSource.filePath,
           aSolo,
-          frameToSec(interval.startFrame),
-          frameToSec(interval.endFrame),
-          chunkPath,
+          contentHash,
+          interval,
+          index,
         )
         if (window === null) {
           this.diag(`patch solo=${solote} declined: schedule does not support ranged rendering`)
@@ -511,7 +528,7 @@ export class SpectrogramSession {
             analysisId: live.analysisId,
             input: chunkPath,
             startSample: window.firstFrame,
-            tileContentHash: gnauralTileContentHash(currentXml, aSolo),
+            tileContentHash: contentHash,
           }, OPEN_ANALYSIS_TIMEOUT_MS),
           "patch-analysis",
         )
@@ -551,9 +568,73 @@ export class SpectrogramSession {
       // Any failure at all falls back to the full path; the graph must never be left half-patched.
       this.diag(`patch solo=${solote} FAILED: ${error instanceof Error ? error.message : String(error)}`)
       return null
-    } finally {
-      if (tempDir !== null) await rm(tempDir, { recursive: true, force: true }).catch(() => undefined)
     }
+  }
+
+  /**
+   * IR8.8: synthesize one edited stretch, or hand back the one already synthesized for it.
+   *
+   * Chunks are keyed by the CONTENT being rendered (audible fingerprint + solo) and the frame window,
+   * never by the requesting analysis — several analyses of the same audio differ only in STFT params,
+   * which change no samples at all. Concurrent callers share one render rather than starting two: the
+   * promise goes into the map before the first await.
+   *
+   * Chunks of older revisions are dropped as soon as a new one appears, so at most one Save's worth
+   * of temp WAVs is on disk (a 412 s stereo chunk is ~72 MB — worth reusing, not worth hoarding).
+   */
+  private async renderChunkOnce(
+    aFilePath: string,
+    aSolo: readonly number[],
+    aContentHash: string,
+    aInterval: { readonly startFrame: number; readonly endFrame: number },
+    aIndex: number,
+  ): Promise<{
+    readonly path: string
+    readonly window: { readonly firstFrame: number; readonly frameCount: number } | null
+  }> {
+    const key = `${aContentHash}|${aInterval.startFrame}-${aInterval.endFrame}`
+    const existing = this.chunkRenders.get(key)
+    if (existing !== undefined) {
+      this.diag(`chunk reuse ${aInterval.startFrame}-${aInterval.endFrame}`)
+      return existing
+    }
+    if (this.chunkGeneration !== aContentHash) {
+      // A newer revision supersedes everything cached for the previous one. Safe to delete outright:
+      // patches are serialized by the session queue, so no in-flight one is still reading these.
+      this.chunkGeneration = aContentHash
+      await this.dropChunkRenders()
+    }
+    const chunkStart = Date.now()
+    const pending = (async () => {
+      const dir = await mkdtemp(join(tmpdir(), "ir82-patch-"))
+      this.chunkDirs.add(dir)
+      const path = join(dir, `chunk-${aIndex}.wav`)
+      const window = await this.audioSource.renderRangeToWav(
+        aFilePath,
+        aSolo,
+        frameToSec(aInterval.startFrame),
+        frameToSec(aInterval.endFrame),
+        path,
+      )
+      return { path, window }
+    })()
+    this.chunkRenders.set(key, pending)
+    try {
+      const result = await pending
+      this.diag(`chunk render ${aInterval.startFrame}-${aInterval.endFrame} ms=${Date.now() - chunkStart}`)
+      return result
+    } catch (error) {
+      this.chunkRenders.delete(key) // a failed render must not be handed to the next caller
+      throw error
+    }
+  }
+
+  /** Delete every cached chunk and its temp WAV. */
+  private async dropChunkRenders(): Promise<void> {
+    this.chunkRenders.clear()
+    const dirs = [...this.chunkDirs]
+    this.chunkDirs.clear()
+    await Promise.all(dirs.map((dir) => rm(dir, { recursive: true, force: true }).catch(() => undefined)))
   }
 
   /**
@@ -566,6 +647,19 @@ export class SpectrogramSession {
    * ranged render this whole path exists to make fast. A newer edit arriving mid-render just sets a
    * flag, and one more render runs afterwards, reading the file as it is by then.
    */
+  /**
+   * IR8.8: resolve once the session has been idle for aQuietMs — no message handled in that span.
+   * Every open/tile bumps `lastActivity`, so a burst of Saves keeps pushing this back and the heavy
+   * background render only starts when the user has stopped editing.
+   */
+  private async waitQuiet(aQuietMs: number): Promise<void> {
+    for (;;) {
+      const idleFor = Date.now() - this.lastActivity
+      if (idleFor >= aQuietMs || this.disposed) return
+      await new Promise((resolve) => setTimeout(resolve, aQuietMs - idleFor))
+    }
+  }
+
   private scheduleBackgroundRender(
     aRevKey: string,
     aSource: SpectrogramResolvedSource,
@@ -578,6 +672,13 @@ export class SpectrogramSession {
     this.backgroundRenders.set(aRevKey, false)
     const run = async (): Promise<void> => {
       for (;;) {
+        if (this.disposed) return
+        // IR8.8: let the edit settle first. MEASURED on the owner's trace: three of these, 16 threads
+        // each, were running while the ranged renders they are supposed to be subordinate to were
+        // still going — one `acquire` waited 5.6 s behind them. Nothing needs this WAV until the user
+        // plays or exports, and both of those render on demand anyway, so waiting costs nothing and
+        // keeps the machine for the work the user is watching.
+        await this.waitQuiet(BACKGROUND_RENDER_QUIET_MS)
         if (this.disposed) return
         const started = Date.now()
         try {
@@ -944,6 +1045,7 @@ export class SpectrogramSession {
       await this.closeAnalysis(analysisId)
     }
     this.revisions.clear()
+    await this.dropChunkRenders()
     if (this.ownsDependencies) {
       await this.manager.shutdown().catch(() => undefined)
       await this.audioSource.dispose().catch(() => undefined)

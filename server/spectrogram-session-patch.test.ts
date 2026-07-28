@@ -149,4 +149,47 @@ describe.skipIf(!canRun)("a Save patches the live analysis instead of re-renderi
       await session.dispose()
     }
   }, 180_000)
+
+  test("IR8.8: two analyses of the same audio synthesize the edited stretch ONCE", async () => {
+    // A lane's inline graph and its sub-lane, or the mix's L and R, differ only in STFT params —
+    // which change no samples at all. The owner's trace showed one 412 s stretch rendered twice for
+    // the same solo set inside a single Save, about six seconds of pure duplication.
+    const dir = await mkdtemp(join(tmpdir(), "ir88-share-"))
+    dirs.push(dir)
+    const schedulePath = join(dir, "plan.gnaural")
+    await writeFile(schedulePath, schedule(), "utf8")
+
+    const diag: string[] = []
+    const session = new SpectrogramSession({
+      resolveSource: async () => ({ filePath: schedulePath, fileKind: "gnaural" }),
+      diag: (line) => diag.push(line),
+    })
+    try {
+      const open = async (aRequestId: string, aExtra: Record<string, unknown>) => {
+        const message = await session.handle({
+          type: "spectrogram:open",
+          requestId: aRequestId,
+          ...PARAMS,
+          ...aExtra,
+        } as never)
+        if (message.type !== "spectrogram:opened") throw new Error(`expected opened, got ${message.type}`)
+        return message
+      }
+      // Same audio, different analysis params -> two separate analyses over identical samples.
+      await open("a1", { channel: 0 })
+      await open("b1", { channel: 1 })
+
+      await writeFile(schedulePath, schedule(0.95), "utf8")
+      const a2 = await open("a2", { channel: 0 })
+      const b2 = await open("b2", { channel: 1 })
+      expect(a2.patchedWindows).toBeDefined()
+      expect(b2.patchedWindows).toBeDefined()
+
+      const rendered = diag.filter((line) => line.startsWith("chunk render ")).length
+      const reused = diag.filter((line) => line.startsWith("chunk reuse ")).length
+      expect(`rendered=${rendered} reused=${reused}`).toBe("rendered=1 reused=1")
+    } finally {
+      await session.dispose()
+    }
+  }, 180_000)
 })
