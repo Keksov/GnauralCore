@@ -1055,7 +1055,7 @@ import type { GTrackDiagnostic } from '../composables/gtrack-lint'
 import type { GTrackVoice } from '../composables/gtrack-model'
 import { GTRACK_MODES, type GTrackMode } from '../composables/gtrack-render'
 import { usePointInspector } from '../composables/use-point-inspector'
-import { classifyHotkeyTarget, isHotkeyAllowedOnTarget, type HotkeyTarget } from '../composables/editor-hotkeys'
+import { classifyHotkeyTarget, findHotkeyCommand, letterKey, namedKey, type HotkeyCommand } from '../composables/editor-hotkeys'
 import {
   fullWindow,
   isFullWindow,
@@ -2476,7 +2476,8 @@ function setPrimaryWaveformRef(el: unknown, index: number): void {
   if (index === 0) waveformNavRef.value = (el as SpectrogramNavHandle | null) ?? null
 }
 const trackEditorNav = computed(() => spectrogramNavRef.value ?? waveformNavRef.value)
-const SPECTROGRAM_NAV_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'Home', 'End'])
+// AH1.3: the nav keys moved into TRACKS_HOTKEYS (the 'trackEditorNav' command) — the old
+// SPECTROGRAM_NAV_KEYS set matched by event.key alone, ignoring modifiers.
 
 // GT3.4 (GT-D3/D4/D5): save the in-memory gtrack edits back to the .gnaural file.
 //  1. fetch the CURRENT source XML (fresh mtime for optimistic concurrency + latest bytes),
@@ -2551,97 +2552,102 @@ function onToggleLaneInMix(aLane: { voices: readonly { id: number }[] }): void {
   for (const v of aLane.voices) gtracks.setVoiceInMix(v.id, next)
 }
 
-// UG2.2b (undo-global-journal, owner 2026-07-20): the hotkeys must fire in ANY keyboard layout —
-// with the russian layout the Z key yields event.key='я', so the letter match alone goes dead.
-// Match the PHYSICAL key (event.code 'KeyZ' is layout-independent) alongside the letter (which
-// keeps the semantic position on layouts like AZERTY where the letter moves).
-function isHotkeyLetter(event: KeyboardEvent, letter: string): boolean {
-  return event.key.toLowerCase() === letter || event.code === `Key${letter.toUpperCase()}`
-}
+// AH1.3 (audacity-hotkeys, AH-D7): the editor's hotkeys as a TABLE instead of a chain of ifs. Order
+// is priority order; the first command whose guard survives the focus target, whose keys match and
+// whose `when` holds, runs. Matching, guards and layout-independence live in editor-hotkeys.ts —
+// including UG2.2b's rule (with the russian layout the Z key yields event.key='я', so letters are
+// matched by PHYSICAL code as well). The Ctrl+/ help panel (AH-D12) will read this same table.
+const TRACKS_HOTKEYS: readonly HotkeyCommand<null>[] = [
+  // GT3.9 / GT9.2 / GT3.16: Escape closes the overlays, voice panel first, then problems, then the
+  // point inspector. Distinct commands so the priority stays visible.
+  {
+    id: 'closeTracksListPanel',
+    keys: [namedKey('Escape')],
+    guard: 'always',
+    when: () => tracksListPanel.open,
+    run: () => { tracksListPanel.open = false },
+  },
+  {
+    id: 'closeDiagnostics',
+    keys: [namedKey('Escape')],
+    guard: 'always',
+    when: () => diagnosticsOpen.value,
+    run: () => { diagnosticsOpen.value = false },
+  },
+  {
+    id: 'closeInspector',
+    keys: [namedKey('Escape')],
+    guard: 'always',
+    when: () => inspectorMode.value !== 'none',
+    run: () => closeInspector(),
+  },
+  // GT3.4: Ctrl/Cmd+S saves the gtrack edits. 'always' so it also fires while an inspector field is
+  // focused, and so the browser's Save-page dialog stays suppressed.
+  {
+    id: 'saveEdits',
+    keys: [letterKey('s', { ctrl: true })],
+    guard: 'always',
+    run: () => { void saveGtrackEdits() },
+  },
+  // GT3.2/GT10.24 (owner req. 73): undo/redo the gtrack edits. 'always' so Ctrl+Z undoes a
+  // just-added node even when focus landed on a button (a lane gear, the eye) or an inspector field.
+  // Model undo is the editor's primary undo (field edits autosave into the same history).
+  {
+    id: 'undo',
+    keys: [letterKey('z', { ctrl: true })],
+    guard: 'always',
+    run: () => undoWithFocus(),
+  },
+  {
+    id: 'redo',
+    keys: [letterKey('z', { ctrl: true, shift: true }), letterKey('y', { ctrl: true })],
+    guard: 'always',
+    run: () => redoWithFocus(),
+  },
+  // GT10.22: Alt+Arrow big-step lives in PointInspectorView (its own window listener) so it works in
+  // the detached child too (PI3.2); the host does not handle inspector-field steps.
+
+  // GT3.6/GT3.16 (review #3): Delete removes the multi-selection when the table is active, otherwise
+  // the single selected vertex (the min-2-points guard lives in the model). With neither, `when`
+  // fails and the key falls through — same as the old chain, which did not return in that case.
+  {
+    id: 'removePoints',
+    keys: [namedKey('Delete'), namedKey('Backspace')],
+    when: () => inspectorMode.value === 'table' || gtracks.selection.value !== null,
+    run: () => {
+      if (inspectorMode.value === 'table') gtracks.removeMultiSelection()
+      else gtracks.removeSelectedPoint()
+    },
+  },
+  // SF21: route navigation keys to the primary track editor even if the canvas isn't focused.
+  // SF23.1: preventDefault runs FIRST (see the caller) so Alt+Left/Right don't trigger the browser's
+  // history back/forward (hash router) before the pan runs.
+  {
+    id: 'trackEditorNav',
+    keys: [
+      namedKey('ArrowLeft'), namedKey('ArrowLeft', { shift: true }), namedKey('ArrowLeft', { alt: true }),
+      namedKey('ArrowRight'), namedKey('ArrowRight', { shift: true }), namedKey('ArrowRight', { alt: true }),
+      namedKey('Home'), namedKey('Home', { alt: true }),
+      namedKey('End'), namedKey('End', { alt: true }),
+    ],
+    when: () => trackEditorNav.value !== null,
+    run: (_ctx, event) => trackEditorNav.value?.handleNavKey(event),
+  },
+  // Space toggles playback via the parent (transport lives there). 'editor-strict' (AH-D9): Space is
+  // how the browser presses a FOCUSED button — never hijack it there.
+  {
+    id: 'togglePlay',
+    keys: [{ code: 'Space', key: ' ' }],
+    guard: 'editor-strict',
+    run: () => emit('toggle-play'),
+  },
+]
 
 function handleTracksKeyDown(event: KeyboardEvent): void {
-  // GT3.9: Escape closes the voice panel first, then the settings overlay.
-  if (event.key === 'Escape' && tracksListPanel.open) {
-    event.preventDefault()
-    tracksListPanel.open = false
-    return
-  }
-  // GT9.2: Escape closes the schedule-problems panel too.
-  if (event.key === 'Escape' && diagnosticsOpen.value) {
-    event.preventDefault()
-    diagnosticsOpen.value = false
-    return
-  }
-  // GT3.16 (review #2): Escape also closes the point inspector (single or table), matching the
-  // other overlays' behaviour.
-  if (event.key === 'Escape' && inspectorMode.value !== 'none') {
-    event.preventDefault()
-    closeInspector()
-    return
-  }
-  // GT3.4: Ctrl/Cmd+S saves the gtrack edits (intercept before the typing guard so it also works
-  // while an inspector field is focused, and to suppress the browser's Save-page dialog).
-  if ((event.ctrlKey || event.metaKey) && isHotkeyLetter(event, 's')) {
-    event.preventDefault()
-    void saveGtrackEdits()
-    return
-  }
-  // GT3.2/GT10.24 (owner req. 73): undo/redo the gtrack edits (Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z or
-  // Ctrl/Cmd+Y) — intercepted BEFORE the typing guard so Ctrl+Z undoes a just-added node even when
-  // focus landed on a button (a lane gear, the eye) or an inspector field. Model undo
-  // is the editor's primary undo (field edits autosave into the same history).
-  if ((event.ctrlKey || event.metaKey) && isHotkeyLetter(event, 'z')) {
-    event.preventDefault()
-    if (event.shiftKey) redoWithFocus()
-    else undoWithFocus()
-    return
-  }
-  if ((event.ctrlKey || event.metaKey) && isHotkeyLetter(event, 'y')) {
-    event.preventDefault()
-    redoWithFocus()
-    return
-  }
-  // GT10.22: Alt+Arrow big-step now lives in PointInspectorView (its own window listener) so it works
-  // in the detached child too (PI3.2); the host no longer handles inspector-field steps.
-
-  // Everything past this point is an 'editor' command: dead in a text field, alive on a button.
-  const hotkeyTarget: HotkeyTarget = classifyHotkeyTarget(event.target)
-  if (!isHotkeyAllowedOnTarget('editor', hotkeyTarget)) {
-    return
-  }
-
-  // GT3.6/GT3.16 (review #3): Delete removes the multi-selection when the table is active,
-  // otherwise the single selected vertex (min-2-points guard lives in the model).
-  if (event.key === 'Delete' || event.key === 'Backspace') {
-    if (inspectorMode.value === 'table') {
-      event.preventDefault()
-      gtracks.removeMultiSelection()
-      return
-    }
-    if (gtracks.selection.value !== null) {
-      event.preventDefault()
-      gtracks.removeSelectedPoint()
-      return
-    }
-  }
-
-  // SF21: route navigation keys to the primary track editor even if the canvas isn't focused.
-  if (trackEditorNav.value !== null && SPECTROGRAM_NAV_KEYS.has(event.key)) {
-    // SF23.1: preventDefault FIRST so Alt+Left/Right don't trigger the browser's history
-    // back/forward (hash router) before the pan runs.
-    event.preventDefault()
-    trackEditorNav.value.handleNavKey(event)
-    return
-  }
-
-  // 'editor-strict' (AH-D9): Space is how the browser presses a focused button — never hijack it there.
-  if (event.code === 'Space' || event.key === ' ') {
-    if (!isHotkeyAllowedOnTarget('editor-strict', hotkeyTarget)) {
-      return
-    }
-    event.preventDefault()
-    emit('toggle-play')
-  }
+  const command = findHotkeyCommand(event, classifyHotkeyTarget(event.target), TRACKS_HOTKEYS, null)
+  if (command === null) return
+  event.preventDefault()
+  command.run(null, event)
 }
 
 // GT7.2: keep the backend metadata analysis open for the current display file. channelCount +
