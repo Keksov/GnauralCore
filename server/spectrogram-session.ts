@@ -283,6 +283,8 @@ export class SpectrogramSession {
   // IR5.1: previous-revision index, keyed WITHOUT mtime (see revisionKey) so the entry a Save is
   // about to supersede is found by the open that replaces it. Survives analysis eviction.
   private readonly revisions = new Map<string, SupersededRevision>()
+  // IR8.7: graphs with a background full render in flight -> whether a newer edit wants another one.
+  private readonly backgroundRenders = new Map<string, boolean>()
   private useSeq = 0
   private queue: Promise<unknown> = Promise.resolve()
   private disposed = false
@@ -533,13 +535,7 @@ export class SpectrogramSession {
         lastUse: this.useSeq,
       })
 
-      // The player and the exporter still need a complete WAV, and the next cold open wants the
-      // render cache warm. Neither is on this request's critical path, so it runs unawaited — and
-      // its failure must not surface as a failure of the graph update.
-      void this.audioSource
-        .acquire(aSource.filePath, aSource.fileKind, aSolo)
-        .then((handle) => handle.release())
-        .catch(() => undefined)
+      this.scheduleBackgroundRender(revKey, aSource, aSolo)
 
       this.diag(
         `patch solo=${solote} ms=${Date.now() - started} ranges=${patchedRanges.join(",")} ` +
@@ -558,6 +554,49 @@ export class SpectrogramSession {
     } finally {
       if (tempDir !== null) await rm(tempDir, { recursive: true, force: true }).catch(() => undefined)
     }
+  }
+
+  /**
+   * IR8.7: the player and the exporter still need a COMPLETE WAV, and the next cold open wants the
+   * render cache warm — but neither is on a Save's critical path, so the full render runs unawaited.
+   *
+   * At most one per graph at a time, and always for the file as it is when it starts. Without that,
+   * a handful of quick edits each kicked off their own 16-thread full render; all but the last were
+   * about to be thrown away, and together they saturated the machine — slowing down exactly the
+   * ranged render this whole path exists to make fast. A newer edit arriving mid-render just sets a
+   * flag, and one more render runs afterwards, reading the file as it is by then.
+   */
+  private scheduleBackgroundRender(
+    aRevKey: string,
+    aSource: SpectrogramResolvedSource,
+    aSolo: readonly number[],
+  ): void {
+    if (this.backgroundRenders.has(aRevKey)) {
+      this.backgroundRenders.set(aRevKey, true) // already running -> ask for one more round after it
+      return
+    }
+    this.backgroundRenders.set(aRevKey, false)
+    const run = async (): Promise<void> => {
+      for (;;) {
+        if (this.disposed) return
+        const started = Date.now()
+        try {
+          const handle = await this.audioSource.acquire(aSource.filePath, aSource.fileKind, aSolo)
+          await handle.release()
+          this.diag(`background render solo=${aSolo.join(",") || "mix"} ms=${Date.now() - started}`)
+        } catch (error) {
+          // The graph is already up to date; a failed background render must stay silent to the UI.
+          this.diag(
+            `background render solo=${aSolo.join(",") || "mix"} FAILED: ` +
+            `${error instanceof Error ? error.message : String(error)}`,
+          )
+        }
+        if (this.backgroundRenders.get(aRevKey) !== true) break
+        this.backgroundRenders.set(aRevKey, false) // consume the request and go round once more
+      }
+      this.backgroundRenders.delete(aRevKey)
+    }
+    void run()
   }
 
   private async onOpen(aMessage: SpectrogramOpenRequest): Promise<SpectrogramServerMessage> {

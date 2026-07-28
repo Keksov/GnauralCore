@@ -464,10 +464,6 @@ function draw(): void {
     for (const tile of tiles) {
       const image = tileToImage(tile, props.render)
       if (image.width === 0 || image.height === 0) continue
-      // IR7.1: a tile whose stretch was just edited keeps showing its last-known pixels, blurred,
-      // until the recomputed one replaces it. The blur (plus the drifting grain on the overlay) is
-      // what says "this part is still being recomputed"; its disappearance is the "sharpening".
-      ctx.filter = tile.stale === true ? `blur(${STALE_BLUR_PX}px)` : 'none'
       const off = getOffscreen(image.width, image.height)
       const offCtx = off.getContext('2d')
       if (offCtx === null) continue
@@ -481,6 +477,38 @@ function draw(): void {
       const sy = (1 - fv.hi) * image.height
       const sh = Math.max(1, (fv.hi - fv.lo) * image.height)
       ctx.drawImage(off, 0, sy, image.width, sh, x, plotY, Math.ceil(w) + 1, plotH)
+    }
+    // IR8.6: blur only the stretch that is actually being recomputed — NOT the whole tile it falls
+    // in. A tile spans 256 frames times 2^zoom, so on a zoomed-out view an edit of a few tens of
+    // seconds used to blur a quarter of the graph, while the waveform beside it (which has always
+    // drawn per pixel) showed the true, much smaller extent. Same windows now drive both.
+    // Done as a second pass so the first can stay one straight draw of every tile.
+    const staleBands = staleWindowBands(plotX, plotW, win)
+    if (staleBands.length > 0) {
+      for (const band of staleBands) {
+        ctx.save()
+        ctx.beginPath()
+        ctx.rect(band.x, plotY, band.width, plotH)
+        ctx.clip()
+        ctx.filter = `blur(${STALE_BLUR_PX}px)`
+        for (const tile of tiles) {
+          const tileStartSec = tile.frameStart * secPerFrame
+          const tileEndSec = (tile.frameStart + tile.frameCount) * secPerFrame
+          const x = plotX + ((tileStartSec - winStart) / winWidth) * plotW
+          const w = ((tileEndSec - tileStartSec) / winWidth) * plotW
+          if (x > band.x + band.width || x + w < band.x) continue
+          const image = tileToImage(tile, props.render)
+          if (image.width === 0 || image.height === 0) continue
+          const off = getOffscreen(image.width, image.height)
+          const offCtx = off.getContext('2d')
+          if (offCtx === null) continue
+          offCtx.putImageData(new ImageData(image.rgba, image.width, image.height), 0, 0)
+          const sy = (1 - fv.hi) * image.height
+          const sh = Math.max(1, (fv.hi - fv.lo) * image.height)
+          ctx.drawImage(off, 0, sy, image.width, sh, x, plotY, Math.ceil(w) + 1, plotH)
+        }
+        ctx.restore()
+      }
     }
     ctx.filter = 'none'
     ctx.restore()
@@ -598,23 +626,13 @@ function drawPlayhead(): void {
   // IR7.1: the drifting grain over the stretches still being recomputed. It lives on the overlay
   // (not the body) because the body draw rebuilds every tile's RGBA — animating it would cost the
   // most exactly while the machine is busy synthesizing.
-  const secPerFrame = analysis.durationSec / analysis.frameCount
-  const winWidth = Math.max(1e-9, win.endSec - win.startSec)
-  const bands: StaleBand[] = []
-  for (const tile of spec.tiles.value) {
-    if (tile.stale !== true) continue
-    const x = plotX + ((tile.frameStart * secPerFrame - win.startSec) / winWidth) * plotW
-    const w = ((tile.frameCount * secPerFrame) / winWidth) * plotW
-    const left = Math.max(plotX, x)
-    const right = Math.min(plotX + plotW, x + w)
-    if (right > left) bands.push({ x: left, width: right - left })
-  }
+  const bands = staleWindowBands(plotX, plotW, win)
   if (bands.length > 0) {
     ctx.save()
     ctx.beginPath()
     ctx.rect(plotX, plotY, plotW, plotH)
     ctx.clip()
-    drawStaleBands(ctx, mergeBands(bands), { y: plotY, height: plotH }, staleTick)
+    drawStaleBands(ctx, bands, { y: plotY, height: plotH }, staleTick)
     ctx.restore()
   }
 
@@ -639,6 +657,24 @@ function scheduleDrawPlayhead(): void {
   })
 }
 
+/**
+ * IR8.6: the visible x-bands of the stretches still being recomputed, in PLOT pixels. One source of
+ * truth for both the blur (body canvas) and the grain (overlay), and the same computation the
+ * waveform uses — so a Save marks the same extent on every graph instead of the spectrum rounding it
+ * up to whole tiles.
+ */
+function staleWindowBands(aPlotX: number, aPlotW: number, aWin: TimeWindow): StaleBand[] {
+  const windows = spec.staleWindows.value
+  if (windows.length === 0) return []
+  const bands: StaleBand[] = []
+  for (const w of windows) {
+    const x0 = aPlotX + Math.max(0, Math.min(1, timeToFraction(w.startSec, aWin))) * aPlotW
+    const x1 = aPlotX + Math.max(0, Math.min(1, timeToFraction(w.endSec, aWin))) * aPlotW
+    if (x1 > x0) bands.push({ x: x0, width: x1 - x0 })
+  }
+  return mergeBands(bands)
+}
+
 // IR7.1: the grain animates only while something is actually stale — no idle timer in normal use.
 let staleTick = 0
 const staleTicker = createStaleTicker((tick) => {
@@ -646,7 +682,7 @@ const staleTicker = createStaleTicker((tick) => {
   scheduleDrawPlayhead()
 })
 watch(
-  () => spec.tiles.value.some((tile) => tile.stale === true),
+  () => spec.staleWindows.value.length > 0,
   (hasStale) => {
     if (hasStale) staleTicker.start()
     else {

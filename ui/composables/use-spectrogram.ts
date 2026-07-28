@@ -286,7 +286,14 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
       const pending = pendingTiles.get(aMessage.requestId)
       if (pending === undefined) return
       pendingTiles.delete(aMessage.requestId)
-      cache.set(pending.key, aMessage.tile)
+      cache.set(pending.key, aMessage.tile) // no `stale` -> replaces the marked one
+      // IR8.6: the blur is driven by staleWindows now (per-window, not per-tile), so it has to be
+      // lifted when the last recomputed tile lands. Only for instances that actually hold tiles —
+      // the waveform has none and clears its own windows when its peaks arrive.
+      if (staleWindows.value.length > 0 && cache.size > 0) {
+        const stillStale = cache.findBest((tile) => (tile.stale === true ? 1 : null))
+        if (stillStale === undefined) clearStaleWindows()
+      }
       // Always re-assemble: a tile fetched under an earlier view/seq (e.g. before a
       // canvas resize bumped viewBinCount) still belongs in the current plan via the
       // binCount fallback, so it must persist rather than only the newest tile showing.

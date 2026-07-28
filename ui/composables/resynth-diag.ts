@@ -15,7 +15,11 @@
 // through a full rebuild was an insert misread as a length change (IR-D22), and the delay before the
 // blur was the marking waiting for the server's answer (IR-D25). Flip back to true and reload to get
 // the trail again; the /api/ui-diag sink stays wired.
-export const RESYNTH_DIAG_ENABLED = false
+//
+// BACK ON 2026-07-28 (IR8.7): owner reports a Save on ForestMeditation is still far from the ~2 s
+// IR8.2 predicted. The server now logs, per open, whether the patch path ran or declined and why
+// (`patch ... declined: ...`), so one repro answers it instead of a guess.
+export const RESYNTH_DIAG_ENABLED = true
 
 const TAG = '[resynth]'
 const ENDPOINT = '/api/ui-diag'
