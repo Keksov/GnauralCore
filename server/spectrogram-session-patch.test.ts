@@ -187,7 +187,10 @@ describe.skipIf(!canRun)("a Save patches the live analysis instead of re-renderi
 
       const rendered = diag.filter((line) => line.startsWith("chunk render ")).length
       const reused = diag.filter((line) => line.startsWith("chunk reuse ")).length
-      expect(`rendered=${rendered} reused=${reused}`).toBe("rendered=1 reused=1")
+      // The invariant is the SYNTHESIS count, not the number of times the result was handed out:
+      // IR8.3 added a prewarm that also asks for the chunk, so the reuse count is incidental.
+      expect(`rendered=${rendered}`).toBe("rendered=1")
+      expect(reused).toBeGreaterThan(0)
     } finally {
       await session.dispose()
     }

@@ -316,6 +316,17 @@ export class SpectrogramSession {
 
   /** Route one client message; never rejects — failures become an error message. */
   handle(aMessage: SpectrogramClientMessage): Promise<SpectrogramServerMessage> {
+    // IR8.3: start this open's chunk synthesis NOW, outside the queue, so the renders for different
+    // solo sets overlap instead of waiting for each other. MEASURED: a Save on ForestMeditation ran
+    // the mix chunk (~2.0 s) and the lane chunk (~1.0 s) back to back purely because the queue
+    // serializes the opens that ask for them.
+    //
+    // Deliberately NOT a relaxation of the queue: message ORDER is untouched, and this only warms the
+    // chunk cache. Everything it computes, the queued dispatch recomputes for itself — so a prewarm
+    // racing a concurrent patch can waste a render, never produce a wrong answer.
+    if (aMessage.type === "spectrogram:open") {
+      void this.prewarmChunks(aMessage).catch(() => undefined)
+    }
     const run = this.queue.then(
       () => this.dispatch(aMessage),
       () => this.dispatch(aMessage),
@@ -719,6 +730,37 @@ export class SpectrogramSession {
       this.backgroundRenders.delete(aRevKey)
     }
     void run()
+  }
+
+  /**
+   * IR8.3: kick off the synthesis this open is going to need, before it reaches the queue.
+   *
+   * Pure speculation — it registers promises in the chunk cache and returns. The queued
+   * `tryPatchInPlace` asks for the same chunks by the same keys and gets these, already running. If
+   * the guess turns out wrong (the revision moved on, the edit is not local, the schedule refuses
+   * ranged rendering), the worst case is a wasted render, and the entry is evicted by the LRU.
+   */
+  private async prewarmChunks(aMessage: SpectrogramOpenRequest): Promise<void> {
+    if (this.disposed) return
+    const source = await this.resolveSource(aMessage)
+    if (source.fileKind !== "gnaural") return
+    const params = pickParams(aMessage)
+    const solo = this.normalizeSolo(aMessage.soloVoiceIds)
+    const superseded = this.revisions.get(
+      this.revisionKey(source.filePath, source.fileKind, params, solo),
+    )
+    if (superseded === undefined || !this.analyses.has(superseded.analysisId)) return
+
+    const currentXml = await this.audioSource.peekRenderInput(source.filePath, solo)
+    if (currentXml === superseded.renderInputXml) return
+    const changed = computeChangedRange(superseded.renderInputXml, currentXml)
+    if (changed.kind !== "range") return
+    const contentHash = gnauralTileContentHash(currentXml, solo)
+    for (const [index, interval] of changed.audioIntervals.entries()) {
+      void this.renderChunkOnce(source.filePath, solo, contentHash, interval, index).catch(
+        () => undefined,
+      )
+    }
   }
 
   /**
