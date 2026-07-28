@@ -1055,6 +1055,7 @@ import type { GTrackDiagnostic } from '../composables/gtrack-lint'
 import type { GTrackVoice } from '../composables/gtrack-model'
 import { GTRACK_MODES, type GTrackMode } from '../composables/gtrack-render'
 import { usePointInspector } from '../composables/use-point-inspector'
+import { classifyHotkeyTarget, isHotkeyAllowedOnTarget, type HotkeyTarget } from '../composables/editor-hotkeys'
 import {
   fullWindow,
   isFullWindow,
@@ -2456,22 +2457,11 @@ watch(() => spectrogramTracks.value.length, (aCount) => {
 // --- Keyboard: the Tracks tab owns the player hotkeys while it is mounted (AudioPage's frozen
 // handler early-returns when this tab is active). Escape closes the settings overlay; nav keys
 // go to the primary track editor; Space toggles playback via the parent (transport lives there).
-function shouldIgnoreHotkey(event: KeyboardEvent): boolean {
-  const target = event.target
-  if (!(target instanceof HTMLElement)) {
-    return false
-  }
-
-  if (target.closest('.audio-page__sidebar') !== null) {
-    return true
-  }
-
-  if (target.isContentEditable) {
-    return true
-  }
-
-  return target.closest('input, textarea, select, button, [role="button"], .cm-editor, .q-dialog, .q-menu') !== null
-}
+// AH1.2 (audacity-hotkeys, AH-D9): the old shouldIgnoreHotkey lumped BUTTONS in with text fields, so
+// a single click on a lane gear (or the eye, or any toolbar button) left focus on a button and
+// silently killed every editor hotkey until focus moved elsewhere. Classification now separates the
+// two: a typing target blocks everything, a focused button blocks only the keys the browser uses to
+// ACTIVATE that button (Space/Enter — 'editor-strict'). See composables/editor-hotkeys.ts.
 
 // SF21: the primary spectrogram track editor. Global keydown delegates navigation keys to it
 // when focus isn't in another control, so arrows/Home/End work anywhere in the window.
@@ -2614,7 +2604,9 @@ function handleTracksKeyDown(event: KeyboardEvent): void {
   // GT10.22: Alt+Arrow big-step now lives in PointInspectorView (its own window listener) so it works
   // in the detached child too (PI3.2); the host no longer handles inspector-field steps.
 
-  if (shouldIgnoreHotkey(event)) {
+  // Everything past this point is an 'editor' command: dead in a text field, alive on a button.
+  const hotkeyTarget: HotkeyTarget = classifyHotkeyTarget(event.target)
+  if (!isHotkeyAllowedOnTarget('editor', hotkeyTarget)) {
     return
   }
 
@@ -2642,7 +2634,11 @@ function handleTracksKeyDown(event: KeyboardEvent): void {
     return
   }
 
+  // 'editor-strict' (AH-D9): Space is how the browser presses a focused button — never hijack it there.
   if (event.code === 'Space' || event.key === ' ') {
+    if (!isHotkeyAllowedOnTarget('editor-strict', hotkeyTarget)) {
+      return
+    }
     event.preventDefault()
     emit('toggle-play')
   }
