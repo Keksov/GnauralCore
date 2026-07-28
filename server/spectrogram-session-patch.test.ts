@@ -1,0 +1,152 @@
+// incremental-resynth IR8.2: a Save on a file whose analysis is still open must update the graph by
+// synthesizing ONLY the edited stretch and splicing it in — not by re-rendering the schedule.
+//
+// Driven end to end through the real session, the real Gnaural.exe and the real SpectrumCore worker,
+// because that is the only place the three agree or disagree. Two assertions carry the test:
+//
+//   - the patch path actually RAN (the session's diag line says so). Without this the test would
+//     also pass when every attempt quietly fell back to a full render, which is precisely the
+//     failure mode worth catching;
+//   - the resulting tiles equal those of a FULL render of the edited schedule, inside the edited
+//     window and across both of its seams.
+//
+// Skipped when either executable is absent.
+
+import { existsSync } from "node:fs"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { afterAll, describe, expect, test } from "bun:test"
+
+import { resolveGnauralExecutablePath } from "./gnaural-path"
+import { resolveSpectrogramWorkerExe, SpectrogramWorkerManager } from "./spectrogram-bridge"
+import { SpectrogramSession } from "./spectrogram-session"
+
+const { gnauralExePath, gnauralCwd } = resolveGnauralExecutablePath()
+const canRun = existsSync(gnauralExePath) && existsSync(resolveSpectrogramWorkerExe())
+
+const dirs: string[] = []
+afterAll(async () => {
+  await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true }).catch(() => undefined)))
+})
+
+const PARAMS = { window: 2048, hop: 512, winFunc: "hann", data: "magnitude", fscale: "log", scale: "log" } as const
+
+/** Two binaural voices, plain entries, no preparse and no external PCM — see the IR8.1 fixture. */
+const schedule = (aEditedVolume?: number): string => {
+  const durations = [8, 8, 8, 8, 8, 8]
+  const entries = durations
+    .map((duration, k) => {
+      const volume = k === 3 && aEditedVolume !== undefined ? aEditedVolume : 0.5
+      return (
+        `<entry duration="${duration}" basefreq="${200 + k * 10}" beatfreq="${4 + k}"` +
+        ` volume_left="${volume}" volume_right="${volume}"/>`
+      )
+    })
+    .join("")
+  const steady = durations
+    .map(() => '<entry duration="8" basefreq="300" beatfreq="6" volume_left="0.4" volume_right="0.4"/>')
+    .join("")
+  const voice = (id: number, body: string): string =>
+    `<voice><id>${id}</id><type>0</type><description>v${id}</description>` +
+    `<voice_mute>0</voice_mute><voice_mono>0</voice_mono><entries>${body}</entries></voice>`
+  return (
+    '<?xml version="1.0" encoding="UTF-8"?>\n<gnaural><title>patch-session</title>' +
+    "<loops>1</loops><overallvolume_left>1.0</overallvolume_left>" +
+    "<overallvolume_right>1.0</overallvolume_right><stereoswap>0</stereoswap>" +
+    voice(0, entries) +
+    voice(1, steady) +
+    "</gnaural>"
+  )
+}
+
+async function fullRender(aSchedulePath: string, aOutPath: string): Promise<void> {
+  const child = Bun.spawn([gnauralExePath, aSchedulePath, "-o", aOutPath], {
+    cwd: gnauralCwd,
+    stdout: "ignore",
+    stderr: "pipe",
+  })
+  const [stderr, exitCode] = await Promise.all([new Response(child.stderr).text(), child.exited])
+  if (exitCode !== 0) throw new Error(`render failed: ${stderr}`)
+}
+
+describe.skipIf(!canRun)("a Save patches the live analysis instead of re-rendering (IR8.2)", () => {
+  test("same analysisId, windows reported, and the tiles equal a full re-render", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "ir82-session-"))
+    dirs.push(dir)
+    const schedulePath = join(dir, "plan.gnaural")
+    await writeFile(schedulePath, schedule(), "utf8")
+
+    const diag: string[] = []
+    const session = new SpectrogramSession({
+      resolveSource: async () => ({ filePath: schedulePath, fileKind: "gnaural" }),
+      diag: (line) => diag.push(line),
+    })
+    const truth = new SpectrogramWorkerManager()
+    try {
+      const open = async (aRequestId: string) => {
+        const message = await session.handle({ type: "spectrogram:open", requestId: aRequestId, ...PARAMS })
+        if (message.type !== "spectrogram:opened") throw new Error(`expected opened, got ${message.type}`)
+        return message
+      }
+      const first = await open("o1")
+      expect(first.patchedWindows).toBeUndefined() // nothing to compare against yet
+
+      // Edit in place, exactly as a Save does, and re-open.
+      await writeFile(schedulePath, schedule(0.95), "utf8")
+      const second = await open("o2")
+
+      // The patch path ran — not a fallback that happened to look the same.
+      expect(diag.some((line) => line.startsWith("patch ") && line.includes("ranges="))).toBe(true)
+      expect(second.analysis.analysisId).toBe(first.analysis.analysisId)
+      expect(second.patchedWindows).toBeDefined()
+      expect(second.patchedWindows!.length).toBeGreaterThan(0)
+
+      // Ground truth: a full render of the edited schedule, analysed from scratch.
+      const truthWav = join(dir, "truth.wav")
+      await fullRender(schedulePath, truthWav)
+      const opened = await truth.send(
+        { cmd: "open-analysis", analysisId: "T", input: truthWav, ...PARAMS },
+        120_000,
+      )
+      expect(opened.ok).toBe(true)
+
+      const sessionTile = async (aFrom: number, aTo: number): Promise<string> => {
+        const message = await session.handle({
+          type: "spectrogram:get-tile",
+          requestId: `t-${aFrom}`,
+          analysisId: second.analysis.analysisId,
+          timeStartSec: aFrom,
+          timeEndSec: aTo,
+          zoom: 0,
+          viewBinCount: 128,
+        })
+        if (message.type !== "spectrogram:tile") throw new Error(`expected tile, got ${message.type}`)
+        return message.tile.binsB64 ?? ""
+      }
+      const truthTile = async (aFrom: number, aTo: number): Promise<string> => {
+        const response = await truth.send(
+          { cmd: "get-tile", analysisId: "T", timeStartSec: aFrom, timeEndSec: aTo, zoom: 0, viewBinCount: 128 },
+          120_000,
+        )
+        expect(response.ok).toBe(true)
+        return String(response.binsB64)
+      }
+
+      const window = second.patchedWindows![0]!
+      const windows: readonly (readonly [string, number, number])[] = [
+        ["inside the edit", window.startSec + 1, window.endSec - 1],
+        ["across the start seam", Math.max(0, window.startSec - 2), window.startSec + 2],
+        ["across the end seam", window.endSec - 2, window.endSec + 2],
+        ["outside the edit", window.endSec + 3, 47],
+      ]
+      for (const [label, from, to] of windows) {
+        const [patched, expected] = [await sessionTile(from, to), await truthTile(from, to)]
+        expect(`${label}: ${patched === expected}`).toBe(`${label}: true`)
+      }
+    } finally {
+      await truth.shutdown()
+      await session.dispose()
+    }
+  }, 180_000)
+})

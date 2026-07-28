@@ -24,6 +24,13 @@ import type { AudioFileKind } from "./protocol"
  */
 
 export type GnauralRenderFn = (aInputPath: string, aOutputWavPath: string) => Promise<void>
+/** IR8.2: null = this schedule does not support ranged rendering; otherwise the ACTUAL window used. */
+export type GnauralRangeRenderFn = (
+  aInputPath: string,
+  aOutputWavPath: string,
+  aStartSec: number,
+  aEndSec: number,
+) => Promise<{ readonly firstFrame: number; readonly frameCount: number } | null>
 export type StatFileFn = (aPath: string) => Promise<{ readonly mtimeMs: number }>
 
 /**
@@ -47,6 +54,8 @@ export interface SpectrogramAudioSourceOptions {
   readonly tempRoot?: string
   /** Injectable render (tests); defaults to spawning the Gnaural exe. */
   readonly renderGnaural?: GnauralRenderFn
+  /** IR8.2: ranged renderer; defaults to spawning Gnaural.exe with --range. */
+  readonly renderGnauralRange?: GnauralRangeRenderFn
   /** Injectable stat (tests); defaults to node:fs/promises stat. */
   readonly statFile?: StatFileFn
   /** Persistent disk render cache (wave-spectrum-cache); when absent, renders are ephemeral. */
@@ -93,6 +102,21 @@ interface CacheEntry {
 // So render a temp copy with <loops>1</loops>; if there's no such tag, render as-is.
 const GNAURAL_LOOPS_TAG = /<loops>\s*\d+\s*<\/loops>/i
 
+/**
+ * The tile disk cache's content address for a gnaural render: the AUDIBLE scope of the render input
+ * (IR-D2) plus the solo set. ONE definition, because IR8.2 needs the same value without acquiring —
+ * a second copy of this formula would split the cache the moment the two drifted.
+ */
+export const gnauralTileContentHash = (
+  aRenderInputXml: string,
+  aSoloVoiceIds: readonly number[],
+): string =>
+  createHash("sha1")
+    .update(gnauralAudibleFingerprint(aRenderInputXml))
+    .update("|solo:")
+    .update([...new Set(aSoloVoiceIds)].sort((a, b) => a - b).join(","))
+    .digest("hex")
+
 const defaultRenderGnaural =
   (aExePath: string, aCwd: string): GnauralRenderFn =>
   async (aInputPath, aOutputWavPath) => {
@@ -131,6 +155,59 @@ const defaultRenderGnaural =
     }
   }
 
+/**
+ * IR8.2: render ONLY [aStartSec, aEndSec) of a schedule. The result is byte-identical to that slice
+ * of a full render (IR2.1), which is what makes it safe to splice into an already-open analysis.
+ *
+ * Returns the window the renderer actually used — it snaps outward to the control-tick grid and
+ * extends a window that reaches the tail, so the caller must splice by THIS, not by what it asked
+ * for. Returns null when the schedule does not support ranged rendering (exit code 2), leaving the
+ * caller to fall back to a full render.
+ */
+const defaultRenderGnauralRange =
+  (aExePath: string, aCwd: string): GnauralRangeRenderFn =>
+  async (aInputPath, aOutputWavPath, aStartSec, aEndSec) => {
+    const original = await readFile(aInputPath, "utf8")
+    const singleLoop = original.replace(GNAURAL_LOOPS_TAG, "<loops>1</loops>")
+    let renderInputPath = aInputPath
+    let tempInputPath: string | null = null
+    if (singleLoop !== original) {
+      // Same constraint as the full render, and it bites harder here: a schedule rendered from the
+      // wrong directory silently loses every PCM voice (its audio files resolve relative to the
+      // schedule), which would splice near-silence into the middle of the analysis.
+      tempInputPath = join(dirname(aInputPath), `.slr-${process.pid}-${randomUUID()}.gnaural`)
+      await writeFile(tempInputPath, singleLoop)
+      renderInputPath = tempInputPath
+    }
+    try {
+      const child = Bun.spawn(
+        [aExePath, renderInputPath, "-o", aOutputWavPath, "--range", String(aStartSec), String(aEndSec)],
+        { cwd: aCwd, stdout: "pipe", stderr: "pipe" },
+      )
+      const [stdoutText, stderrText, exitCode] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ])
+      if (exitCode === 2) return null // this schedule cannot be rendered by range
+      if (exitCode !== 0) {
+        throw new Error(`gnaural ranged render failed (exit ${exitCode}): ${stderrText.trim()}`)
+      }
+      const match = /Range: firstFrame=(\d+) frameCount=(\d+)/.exec(`${stdoutText}\n${stderrText}`)
+      if (match === null) {
+        throw new Error("gnaural ranged render did not report its window")
+      }
+      if (!existsSync(aOutputWavPath)) {
+        throw new Error("gnaural ranged render produced no output WAV")
+      }
+      return { firstFrame: Number(match[1]), frameCount: Number(match[2]) }
+    } finally {
+      if (tempInputPath !== null) {
+        await unlink(tempInputPath).catch(() => undefined)
+      }
+    }
+  }
+
 const defaultStatFile: StatFileFn = async (aPath) => {
   const info = await stat(aPath)
   return { mtimeMs: info.mtimeMs }
@@ -141,6 +218,7 @@ export class SpectrogramAudioSource {
   private readonly gnauralCwd: string
   private readonly tempRoot: string
   private readonly renderGnaural: GnauralRenderFn
+  private readonly renderGnauralRange: GnauralRangeRenderFn
   private readonly statFile: StatFileFn
   private readonly wavCache?: SpectrogramWavCacheFn
   private readonly cache = new Map<string, CacheEntry>()
@@ -152,6 +230,8 @@ export class SpectrogramAudioSource {
     this.tempRoot = aOptions.tempRoot ?? tmpdir()
     this.renderGnaural =
       aOptions.renderGnaural ?? defaultRenderGnaural(this.gnauralExePath, this.gnauralCwd)
+    this.renderGnauralRange =
+      aOptions.renderGnauralRange ?? defaultRenderGnauralRange(this.gnauralExePath, this.gnauralCwd)
     this.statFile = aOptions.statFile ?? defaultStatFile
     this.wavCache = aOptions.wavCache
   }
@@ -185,12 +265,8 @@ export class SpectrogramAudioSource {
     const audibleFingerprint =
       renderInputXml === undefined ? null : gnauralAudibleFingerprint(renderInputXml)
     const contentHash =
-      audibleFingerprint !== null
-        ? createHash("sha1")
-            .update(audibleFingerprint)
-            .update("|solo:")
-            .update(solo.join(","))
-            .digest("hex")
+      renderInputXml !== undefined
+        ? gnauralTileContentHash(renderInputXml, solo)
         : createHash("sha1").update(`${aFileKind}|${resolvedPath}|${mtimeMs}`).digest("hex")
 
     let entry = this.cache.get(key)
@@ -309,6 +385,53 @@ export class SpectrogramAudioSource {
         renderInput = soloInput
       }
       await this.renderGnaural(renderInput, aOutWavPath)
+    } finally {
+      if (soloInput !== null) {
+        await unlink(soloInput).catch(() => undefined)
+      }
+    }
+  }
+
+  /**
+   * IR8.2: the exact text the renderer would be fed (solo applied), WITHOUT rendering anything.
+   * The session needs it before deciding whether an edit is local enough to patch instead of
+   * re-render — asking `acquire` for it would mean paying for the render first, which is the whole
+   * cost being avoided.
+   */
+  async peekRenderInput(
+    aFilePath: string,
+    aSoloVoiceIds: readonly number[] = [],
+  ): Promise<string> {
+    const solo = [...new Set(aSoloVoiceIds)].sort((a, b) => a - b)
+    return this.readRenderInput(resolve(aFilePath), solo)
+  }
+
+  /**
+   * IR8.2: render just [aStartSec, aEndSec) of a schedule to aOutWavPath, with the same solo muting
+   * and single-loop rewrite a full render applies. Returns the window the renderer ACTUALLY used
+   * (it snaps outward to the control-tick grid), or null when this schedule cannot be rendered by
+   * range — in which case the caller must fall back to the full path.
+   */
+  async renderRangeToWav(
+    aFilePath: string,
+    aSoloVoiceIds: readonly number[],
+    aStartSec: number,
+    aEndSec: number,
+    aOutWavPath: string,
+  ): Promise<{ readonly firstFrame: number; readonly frameCount: number } | null> {
+    const resolvedPath = resolve(aFilePath)
+    const solo = [...new Set(aSoloVoiceIds)].sort((a, b) => a - b)
+    let soloInput: string | null = null
+    try {
+      let renderInput = resolvedPath
+      if (solo.length > 0) {
+        const sourceXml = await readFile(resolvedPath, "utf8")
+        // Next to the source, for the same reason as every other temp schedule here.
+        soloInput = join(dirname(resolvedPath), `.solor-${process.pid}-${randomUUID()}.gnaural`)
+        await writeFile(soloInput, muteNonSoloVoices(sourceXml, solo))
+        renderInput = soloInput
+      }
+      return await this.renderGnauralRange(renderInput, aOutWavPath, aStartSec, aEndSec)
     } finally {
       if (soloInput !== null) {
         await unlink(soloInput).catch(() => undefined)

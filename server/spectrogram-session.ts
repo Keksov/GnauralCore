@@ -1,7 +1,14 @@
 import { randomUUID } from "node:crypto"
+import { mkdtemp, rm, stat } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 
 import { computeChangedRange, frameToSec } from "./gnaural-changed-range"
-import { SpectrogramAudioSource, type SpectrogramWavHandle } from "./spectrogram-audio-source"
+import {
+  gnauralTileContentHash,
+  SpectrogramAudioSource,
+  type SpectrogramWavHandle,
+} from "./spectrogram-audio-source"
 import { SpectrogramWorkerManager, type WorkerResponse } from "./spectrogram-bridge"
 import type {
   AudioFileKind,
@@ -437,12 +444,135 @@ export class SpectrogramSession {
     }
   }
 
+  /**
+   * IR8.2 (IR-D26): bring a LIVE analysis up to date by synthesizing only the edited stretch and
+   * splicing it into the worker's decoded samples, instead of re-rendering the whole schedule.
+   *
+   * Returns null — meaning "use the normal path" — for every case this cannot prove safe: a
+   * non-gnaural source, no previous revision on record, an analysis that is no longer open, an edit
+   * this cannot localize, a schedule the ranged renderer refuses (IR-D11), or any failure at all.
+   * Falling back costs a full render; getting it wrong would leave the graph showing audio that was
+   * never rendered, so every uncertain branch takes the fallback.
+   *
+   * The patch covers `audioIntervals`, NOT `graphIntervals`: a ranged render is byte-identical to
+   * the same slice of a full render (IR2.1), so splicing the audio range leaves no phase
+   * discontinuity anywhere. A narrower splice would put old-phase samples on both sides of the new
+   * ones, and the STFT frames straddling those two joins would be computed from a mixture — wrong
+   * values that then settle into the tile caches (IR-D26).
+   */
+  private async tryPatchInPlace(
+    aSource: SpectrogramResolvedSource,
+    aParams: SpectrogramAnalysisParams,
+    aSolo: readonly number[],
+    aRequestId: string,
+  ): Promise<SpectrogramServerMessage | null> {
+    if (aSource.fileKind !== "gnaural") return null
+    const revKey = this.revisionKey(aSource.filePath, aSource.fileKind, aParams, aSolo)
+    const superseded = this.revisions.get(revKey)
+    if (superseded === undefined) return null
+    const live = this.analyses.get(superseded.analysisId)
+    if (live === undefined) return null // nothing to patch — the analysis was evicted or closed
+
+    const started = Date.now()
+    const solote = aSolo.length === 0 ? "mix" : aSolo.join(",")
+    let tempDir: string | null = null
+    try {
+      const currentXml = await this.audioSource.peekRenderInput(aSource.filePath, aSolo)
+      if (currentXml === superseded.renderInputXml) return null // nothing changed; let the warm path answer
+      const changed = computeChangedRange(superseded.renderInputXml, currentXml)
+      if (changed.kind !== "range" || changed.audioIntervals.length === 0) {
+        this.diag(
+          `patch solo=${solote} declined: ${changed.kind === "full" ? changed.reason : changed.kind}`,
+        )
+        return null
+      }
+
+      tempDir = await mkdtemp(join(tmpdir(), "ir82-patch-"))
+      const patchedRanges: string[] = []
+      for (const [index, interval] of changed.audioIntervals.entries()) {
+        const chunkPath = join(tempDir, `chunk-${index}.wav`)
+        const window = await this.audioSource.renderRangeToWav(
+          aSource.filePath,
+          aSolo,
+          frameToSec(interval.startFrame),
+          frameToSec(interval.endFrame),
+          chunkPath,
+        )
+        if (window === null) {
+          this.diag(`patch solo=${solote} declined: schedule does not support ranged rendering`)
+          return null // IR-D11: unsupported schedule -> today's full path
+        }
+        // Splice by the window the renderer ACTUALLY used, never by the one we asked for.
+        this.requireOk(
+          await this.manager.send({
+            cmd: "patch-analysis",
+            analysisId: live.analysisId,
+            input: chunkPath,
+            startSample: window.firstFrame,
+            tileContentHash: gnauralTileContentHash(currentXml, aSolo),
+          }, OPEN_ANALYSIS_TIMEOUT_MS),
+          "patch-analysis",
+        )
+        patchedRanges.push(`${window.firstFrame}+${window.frameCount}`)
+      }
+
+      // The analysis now holds the NEW revision, so it must answer to the new cache key — otherwise
+      // the next open of this file would miss the warm cache and re-render after all.
+      const { mtimeMs } = await stat(aSource.filePath)
+      live.key = this.cacheKey(aSource.filePath, aSource.fileKind, aParams, aSolo, mtimeMs)
+      live.lastUse = ++this.useSeq
+      const windows = changed.graphIntervals.map((interval) => ({
+        startSec: frameToSec(interval.startFrame),
+        endSec: frameToSec(interval.endFrame),
+      }))
+      live.patchedWindows = windows
+      this.rememberRevision(revKey, {
+        analysisId: live.analysisId,
+        renderInputXml: currentXml,
+        info: live.info,
+        lastUse: this.useSeq,
+      })
+
+      // The player and the exporter still need a complete WAV, and the next cold open wants the
+      // render cache warm. Neither is on this request's critical path, so it runs unawaited — and
+      // its failure must not surface as a failure of the graph update.
+      void this.audioSource
+        .acquire(aSource.filePath, aSource.fileKind, aSolo)
+        .then((handle) => handle.release())
+        .catch(() => undefined)
+
+      this.diag(
+        `patch solo=${solote} ms=${Date.now() - started} ranges=${patchedRanges.join(",")} ` +
+        `windows=${windows.length}`,
+      )
+      return {
+        type: "spectrogram:opened",
+        requestId: aRequestId,
+        analysis: live.info,
+        patchedWindows: windows,
+      }
+    } catch (error) {
+      // Any failure at all falls back to the full path; the graph must never be left half-patched.
+      this.diag(`patch solo=${solote} FAILED: ${error instanceof Error ? error.message : String(error)}`)
+      return null
+    } finally {
+      if (tempDir !== null) await rm(tempDir, { recursive: true, force: true }).catch(() => undefined)
+    }
+  }
+
   private async onOpen(aMessage: SpectrogramOpenRequest): Promise<SpectrogramServerMessage> {
     const source = await this.resolveSource(aMessage)
     const params = pickParams(aMessage)
     // GT4.3: a solo voice set (gnaural only) selects a muted-others render; it's part of the cache
     // key so a solo analysis is distinct from the full mix and from other solo sets.
     const solo = this.normalizeSolo(aMessage.soloVoiceIds)
+
+    // IR8.2: before paying for a render, ask whether this open is a Save of a file whose analysis is
+    // STILL OPEN and whose edit is local. If so the graph can be brought up to date by synthesizing
+    // only the edited stretch and splicing it into the live analysis — seconds instead of a full
+    // re-render — and the full WAV is produced in the background for the player and the exporter.
+    const patched = await this.tryPatchInPlace(source, params, solo, aMessage.requestId)
+    if (patched !== null) return patched
 
     // GT7.4-R2: acquire the source FIRST (render is mtime-keyed + refcounted; cheap when the file is
     // unchanged) so the warm-cache key can include the mtime. A file edited+saved in place (same path
