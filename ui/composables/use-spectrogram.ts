@@ -193,6 +193,8 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
   let closedAnalysisId: string | null = null
   let currentView: SpectrogramView | null = null
   let viewSeq = 0
+  // IR8.5: which open() call currently owns this instance's state (see open()).
+  let openSeq = 0
   // True while the worker is opening/reconfiguring the analysis (the slow prepare
   // step) until the following refetch starts fetching tiles. Keeps the loading
   // indicator up for the whole prepare span, not just while tiles are pending.
@@ -385,6 +387,13 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
   ): Promise<SpectrogramAnalysisInfo> {
     error.value = null
     opening = true
+    // IR8.5: rapid consecutive Saves put two opens in flight. The FIRST one's response must then not
+    // touch any state: it would set analysisId and, on its way out, clear closedAnalysisId — after
+    // which the SECOND response can no longer recognise its own id as the one it closed, falls into
+    // the "fresh analysis" branch and wipes the whole tile cache. The graph blanked on every Save
+    // after the first, which is exactly the behaviour phases 5-7 removed for single edits.
+    openSeq += 1
+    const mySeq = openSeq
     const openStartMs = Date.now()
     resynthDiag(diagId, 'open ->', {
       solo: (aParams.soloVoiceIds ?? []).join(',') || 'mix',
@@ -398,9 +407,17 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
       resp = await sendControl({ type: 'spectrogram:open', requestId, ...aParams }, requestId)
     } catch (aError) {
       opening = false
-      blankFrame() // IR5.2: a kept frame belongs to an analysis that is now closed — don't keep showing it
+      // Only the newest open owns the frame; a superseded one must not blank what its successor is
+      // still working on.
+      if (mySeq === openSeq) blankFrame() // IR5.2: the kept frame belongs to a closed analysis
       updateLoading()
       throw aError
+    }
+    if (mySeq !== openSeq) {
+      // Superseded while in flight. Return the info to the caller (it is a truthful answer for the
+      // request that was made) but leave every piece of shared state to the newer open.
+      resynthDiag(diagId, 'opened SUPERSEDED (ignored)', { ms: Date.now() - openStartMs })
+      return resp.type === 'spectrogram:opened' ? resp.analysis : Promise.reject(new Error('spectrogram: open superseded'))
     }
     if (resp.type === 'spectrogram:opened') {
       analysis.value = resp.analysis
@@ -649,22 +666,32 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
     tileClearInstance(instanceId) // SF24: drop any queued (unsent) tiles for this instance
     // Drop the stale view so the next open's setView is never skipped by the no-op guard.
     currentView = null
+    // IR8.5: a close supersedes any open still in flight — its response must not resurrect state on
+    // an instance the caller has just torn down (or is about to re-open from scratch).
+    openSeq += 1
+    // IR8.5: blank BEFORE the "nothing open" early return. With an open in flight analysisId is
+    // already null, and a real close (a file switch, an unmount) still has to clear the frame — the
+    // early return used to skip that and leave the previous file's picture up.
+    if (aOptions?.keepFrame !== true) {
+      analysis.value = null
+      tiles.value = []
+      clearStaleWindows()
+    }
     updateLoading()
+    // Nothing open: keep whatever closedAnalysisId a previous close recorded. Overwriting it with
+    // null here is what let a second rapid Save lose the localized path.
     if (analysisId === null) return
     const requestId = nextRequestId()
     const id = analysisId
     analysisId = null
     // IR5.2: on a reload the previous frame stays up while the server re-renders. Nothing
     // re-assembles it in the meantime (analysisId is null, so no tile can arrive for it), and the
-    // following open() either patches it or replaces it wholesale.
+    // following open() either patches it or replaces it wholesale. (The blanking itself happened
+    // above, before the "nothing open" early return — see IR8.5.)
     resynthDiag(diagId, aOptions?.keepFrame === true ? 'close KEEPING frame' : 'close BLANKING frame', {
       tiles: tiles.value.length,
       cached: cache.size,
     })
-    if (aOptions?.keepFrame !== true) {
-      analysis.value = null
-      tiles.value = []
-    }
     // IR4.2: the tile cache is deliberately NOT cleared here. A Save closes and re-opens this
     // analysis, and when the backend answers with the SAME analysisId (a localized edit) the tiles
     // outside the edited windows are still exactly right — open() below decides what to keep. Tiles
