@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { mkdtemp, rm, stat } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 
 import { computeChangedRange, frameToSec } from "./gnaural-changed-range"
 import {
@@ -214,6 +214,9 @@ const toArea = (aAnalysisId: string, aResponse: WorkerResponse): SpectrogramArea
 const OPEN_ANALYSIS_TIMEOUT_MS = 120_000
 // IR8.8: how long the session must be idle before a background full render is allowed to start.
 const BACKGROUND_RENDER_QUIET_MS = 1500
+// IR8.9: how many synthesized chunks to keep. One Save touches a handful of graphs; this covers a
+// couple of Saves without letting ~72 MB temp WAVs pile up.
+const CHUNK_RENDER_MAX = 8
 const GET_TILE_TIMEOUT_MS = 60_000
 
 // SF7.3: keep recently-used analyses warm (LRU) so switching back to a file reuses
@@ -296,7 +299,6 @@ export class SpectrogramSession {
     }>
   >()
   private readonly chunkDirs = new Set<string>()
-  private chunkGeneration = ""
   // IR8.8: when the session last handled a message — the background render waits for quiet.
   private lastActivity = Date.now()
   private useSeq = 0
@@ -598,12 +600,6 @@ export class SpectrogramSession {
       this.diag(`chunk reuse ${aInterval.startFrame}-${aInterval.endFrame}`)
       return existing
     }
-    if (this.chunkGeneration !== aContentHash) {
-      // A newer revision supersedes everything cached for the previous one. Safe to delete outright:
-      // patches are serialized by the session queue, so no in-flight one is still reading these.
-      this.chunkGeneration = aContentHash
-      await this.dropChunkRenders()
-    }
     const chunkStart = Date.now()
     const pending = (async () => {
       const dir = await mkdtemp(join(tmpdir(), "ir82-patch-"))
@@ -622,10 +618,35 @@ export class SpectrogramSession {
     try {
       const result = await pending
       this.diag(`chunk render ${aInterval.startFrame}-${aInterval.endFrame} ms=${Date.now() - chunkStart}`)
+      await this.evictChunkRenders()
       return result
     } catch (error) {
       this.chunkRenders.delete(key) // a failed render must not be handed to the next caller
       throw error
+    }
+  }
+
+  /**
+   * Keep the most recent CHUNK_RENDER_MAX chunks, oldest first out (Map insertion order).
+   *
+   * The first version of this dropped everything whenever the content hash changed, on the theory
+   * that a new revision supersedes the old chunks. MEASURED wrong on the owner's trace: the hash
+   * includes the solo set, so a mix patch followed by a lane patch followed by another mix patch
+   * wiped the cache twice and re-synthesized the same 412 s stretch three times — zero reuse. A plain
+   * bounded LRU cannot be defeated by interleaving; stale chunks just age out.
+   */
+  private async evictChunkRenders(): Promise<void> {
+    while (this.chunkRenders.size > CHUNK_RENDER_MAX) {
+      const oldest = this.chunkRenders.keys().next().value
+      if (oldest === undefined) break
+      const entry = this.chunkRenders.get(oldest)
+      this.chunkRenders.delete(oldest)
+      const dir = await entry
+        ?.then((value) => dirname(value.path))
+        .catch(() => undefined)
+      if (dir !== undefined && this.chunkDirs.delete(dir)) {
+        await rm(dir, { recursive: true, force: true }).catch(() => undefined)
+      }
     }
   }
 
@@ -700,6 +721,26 @@ export class SpectrogramSession {
     void run()
   }
 
+  /**
+   * IR8.9: the warm analysis for this exact source revision, found WITHOUT acquiring anything.
+   *
+   * Returns undefined whenever the answer is not certain — including when the file cannot be
+   * stat'ed, which is the case in tests that inject a fake path. The caller then takes the original
+   * acquire-first path, so this can only ever save work, never change an answer.
+   */
+  private async findWarmByStat(
+    aSource: SpectrogramResolvedSource,
+    aParams: SpectrogramAnalysisParams,
+    aSolo: readonly number[],
+  ): Promise<CachedAnalysis | undefined> {
+    try {
+      const { mtimeMs } = await stat(aSource.filePath)
+      return this.findByKey(this.cacheKey(aSource.filePath, aSource.fileKind, aParams, aSolo, mtimeMs))
+    } catch {
+      return undefined
+    }
+  }
+
   private async onOpen(aMessage: SpectrogramOpenRequest): Promise<SpectrogramServerMessage> {
     const source = await this.resolveSource(aMessage)
     const params = pickParams(aMessage)
@@ -713,6 +754,22 @@ export class SpectrogramSession {
     // re-render — and the full WAV is produced in the background for the player and the exporter.
     const patched = await this.tryPatchInPlace(source, params, solo, aMessage.requestId)
     if (patched !== null) return patched
+
+    // IR8.9: a warm analysis needs no render at all — but the acquire below would still wait for one
+    // if a background full render happens to be in flight for the same key. MEASURED on the owner's
+    // trace: a warm open sat for 8.7 s behind exactly that. The only thing acquire was needed for
+    // here is the mtime in the key, and a plain stat answers that for free.
+    const warm = await this.findWarmByStat(source, params, solo)
+    if (warm !== undefined) {
+      warm.lastUse = ++this.useSeq
+      this.diag(`open solo=${solo.join(",") || "mix"} analysis=warm total=0 (no acquire)`)
+      return {
+        type: "spectrogram:opened",
+        requestId: aMessage.requestId,
+        analysis: warm.info,
+        ...(warm.patchedWindows === undefined ? {} : { patchedWindows: warm.patchedWindows }),
+      }
+    }
 
     // GT7.4-R2: acquire the source FIRST (render is mtime-keyed + refcounted; cheap when the file is
     // unchanged) so the warm-cache key can include the mtime. A file edited+saved in place (same path
