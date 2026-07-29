@@ -187,27 +187,15 @@
             </q-banner>
           </q-card-section>
 
-          <div class="audio-page__tabs-bar">
-            <q-tabs
-              v-model="activeContentTab"
-              align="left"
-              active-color="primary"
-              indicator-color="primary"
-              inline-label
-              no-caps
-              class="audio-page__tabs"
-            >
-              <q-tab name="player" icon="volume_up" :label="t('audio.playerTab')" />
-              <q-tab name="editor" icon="edit_document" :label="t('audio.editorTab')" />
-            </q-tabs>
-            <!-- MR5.1 (owner req. 9): the «Выбранный файл» meta-strip moved up to the menubar (right
-                 of «Меню»). SB2.8 had already moved Position/Duration to the Tracks status bar. -->
-          </div>
-
-          <q-separator />
-
-          <q-tab-panels v-model="activeContentTab" animated class="audio-page__panels">
-            <q-tab-panel name="player" class="audio-page__panel audio-page__panel--player q-pa-none">
+          <!-- TE1.1 (track-editor, owner req. 2): the «Редактор» tab is gone together with the
+               general XML editor. That left «Плеер» as the only view, so the one-item q-tabs strip
+               (and its separator) went with it — the per-track editor opens from a track bar
+               instead (TE-D2). The flex chain __panels → __panel--player → __player-body is kept
+               as plain divs so the layout is unchanged.
+               MR5.1 (owner req. 9): the «Выбранный файл» meta-strip lives in the menubar (right of
+               «Меню»); SB2.8 had already moved Position/Duration to the Tracks status bar. -->
+          <div class="audio-page__panels">
+            <div class="audio-page__panel audio-page__panel--player">
               <div class="audio-page__player-body">
                 <!-- AC1.1 (audio-panel-cleanup): the inner player-view tabs were removed — the former
                      `main` tab (Расписание for .gnaural / Воспроизведение for wav/flac) is gone, and
@@ -248,20 +236,8 @@
                 </tracks-panel>
               </div>
 
-            </q-tab-panel>
-
-            <q-tab-panel name="editor" class="audio-page__panel q-pa-none">
-              <gnaural-editor-panel
-                ref="editorPanelRef"
-                :selected-path="audio.selectedPath"
-                :selected-file-kind="audio.selectedFileKind"
-                :active-file-path="audio.activeFilePath"
-                :active-playback-mode="audio.activePlaybackMode"
-                :transport-state="audio.transportState"
-                :render-state="audio.renderState"
-              />
-            </q-tab-panel>
-          </q-tab-panels>
+            </div>
+          </div>
         </q-card>
       </div>
       </div>
@@ -326,12 +302,6 @@ import { useSpectrogramStore } from '../stores/spectrogram'
 
 type ExportAudioFileKind = Exclude<AudioFileKind, 'gnaural'>
 
-interface GnauralEditorPanelHandle {
-  prepareForPathChange(aNextPath: string | null, aNextFileKind: AudioFileKind | null): Promise<boolean>
-  prepareForExternalMutation(aFilePath: string): Promise<boolean>
-  reloadCurrentDocumentFromDisk(aFilePath: string): Promise<void>
-}
-
 interface ScheduleVoiceStatePatch {
   readonly voiceId: number
   readonly hidden?: boolean
@@ -356,7 +326,6 @@ function createAsyncAudioPanel(loader: AsyncComponentLoader<Component>) {
   })
 }
 
-const GnauralEditorPanel = createAsyncAudioPanel(() => import('../components/GnauralEditorPanel.vue'))
 // GT2.4 (GT-D10): the "Треки" tab content — all new track-stack functionality lives there.
 const TracksPanel = createAsyncAudioPanel(() => import('../components/TracksPanel.vue'))
 
@@ -367,7 +336,6 @@ const audio = useAudioStore()
 // PW5.6 (PW-D10): the shared gtrack model (same instance the Треки tab + «Список треков» panel edit),
 // used by the voice-patch save-first guard below.
 const gtracks = useSharedGtrackLanes()
-const activeContentTab = ref<'player' | 'editor'>('player')
 // SF8.1: stacked spectrogram tracks (stereo L/R) share one time window + area
 // selection so they zoom/pan/select together; reset per file so a new file starts full.
 const spectrogramShared = {
@@ -377,7 +345,6 @@ const spectrogramShared = {
   // SF15.1: shared frequency window (bin-axis fractions) so stacked tracks freq-zoom together.
   freqView: ref<{ lo: number; hi: number } | null>(null),
 }
-const editorPanelRef = ref<GnauralEditorPanelHandle | null>(null)
 const trackStateBusy = ref(false)
 const exportingFormat = ref<ExportAudioFileKind | null>(null)
 // MR2.1 (menu-redesign): export dialog state (type + filename), opened from Меню → Файл → Экспорт.
@@ -548,13 +515,8 @@ async function handleExternalFileOpen(path: string, fileKind: AudioFileKind): Pr
   const selectionToken = selectionChangeToken + 1
   selectionChangeToken = selectionToken
 
-  if (editorPanelRef.value !== null) {
-    const canProceed = await editorPanelRef.value.prepareForPathChange(path, fileKind)
-    if (selectionChangeToken !== selectionToken || !canProceed) {
-      return
-    }
-  }
-
+  // TE1.1: the XML editor's unsaved-changes gate is gone with the editor itself; the visual
+  // editor keeps its own guard (gtracks dirty state), so nothing to ask here before switching.
   if (audio.canStop) {
     stopPlayback()
   }
@@ -562,7 +524,6 @@ async function handleExternalFileOpen(path: string, fileKind: AudioFileKind): Pr
   audio.selectExternalPath(path, fileKind)
 
   if (isLocalAudioFileKind(fileKind)) {
-    activeContentTab.value = 'player'
     void audio.ensureLocalAudioReady(path, fileKind)
   }
 }
@@ -743,13 +704,7 @@ async function downloadSelectedAudio(format: ExportAudioFileKind, fileName?: str
     return
   }
 
-  if (editorPanelRef.value !== null) {
-    const canProceed = await editorPanelRef.value.prepareForExternalMutation(filePath)
-    if (!canProceed) {
-      return
-    }
-  }
-
+  // TE1.1: no XML-editor buffer to flush before export any more (see handleExternalFileOpen).
   exportingFormat.value = format
 
   try {
@@ -878,14 +833,11 @@ watch(() => wsService.connectionState.value, (state) => {
   wsService.send({ type: 'audio_subscribe_schedule', filePath: audio.selectedFileKind === 'gnaural' ? audio.selectedPath : null })
 }, { immediate: true })
 
-// SF8.3: build the spectrum only on an explicit user action -- switching to the
-// Спектрограмма view or selecting a file -- NOT on mount for a restored selection
-// (no `immediate`, so opening the Audio tab with a pre-selected file won't auto-build).
-watch([activeContentTab, () => audio.selectedPath], () => {
-  if (activeContentTab.value !== 'player') {
-    return
-  }
-
+// SF8.3: build the spectrum only on an explicit user action -- selecting a file -- NOT on mount
+// for a restored selection (no `immediate`, so opening the Audio tab with a pre-selected file
+// won't auto-build). TE1.1: the content-tab half of this watch is gone with the «Редактор» tab —
+// the player is now the only view, so a file selection is the sole trigger left.
+watch(() => audio.selectedPath, () => {
   ensureSpectrogramPrepared()
 })
 </script>
@@ -1095,15 +1047,6 @@ watch([activeContentTab, () => audio.selectedPath], () => {
   position: relative;
 }
 
-.audio-page__tabs-bar {
-  align-items: center;
-  display: flex;
-  flex: 0 0 auto;
-  gap: 16px;
-  min-width: 0;
-  padding-right: 16px;
-}
-
 .audio-page__meta-strip {
   align-items: center;
   display: flex;
@@ -1157,12 +1100,6 @@ watch([activeContentTab, () => audio.selectedPath], () => {
 .audio-page__recent-list {
   max-width: 520px;
   min-width: 240px;
-}
-
-.audio-page__tabs {
-  flex: 0 0 auto;
-  min-width: 0;
-  padding: 0 12px;
 }
 
 .audio-page__panels {
@@ -1237,13 +1174,6 @@ watch([activeContentTab, () => audio.selectedPath], () => {
 }
 
 @media (max-width: 1180px) {
-  .audio-page__tabs-bar {
-    align-items: flex-start;
-    flex-direction: column;
-    gap: 8px;
-    padding-right: 0;
-  }
-
   .audio-page__meta-strip {
     justify-content: flex-end;
     padding: 0 16px 8px;

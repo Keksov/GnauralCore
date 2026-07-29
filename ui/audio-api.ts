@@ -1,11 +1,6 @@
 import type {
   AudioFileKind,
-  AudioEditorAutosaveRequest,
   AudioEditorDocumentResponse,
-  AudioEditorHistoryContentResponse,
-  AudioEditorHistoryResponse,
-  AudioEditorRestoreRequest,
-  AudioEditorRestoreResponse,
   AudioEditorSaveRequest,
   AudioEditorSaveResponse,
   AudioScheduleVoicePatchRequest,
@@ -144,49 +139,6 @@ export const audioApi = {
 
   saveEditorDocument(request: AudioEditorSaveRequest, signal?: AbortSignal): Promise<AudioEditorSaveResponse> {
     return requestJson<AudioEditorSaveResponse>('/api/audio/editor/save', {
-      method: 'POST',
-      body: JSON.stringify(request),
-      signal,
-    })
-  },
-
-  autosaveEditorDocument(request: AudioEditorAutosaveRequest, signal?: AbortSignal): Promise<{
-    readonly fileName: string
-    readonly createdAt: string
-    readonly modifiedAtMs: number
-    readonly size: number
-    readonly isAutosave: boolean
-  }> {
-    return requestJson('/api/audio/editor/autosave', {
-      method: 'POST',
-      body: JSON.stringify(request),
-      signal,
-    })
-  },
-
-  fetchEditorHistory(filePath: string, signal?: AbortSignal): Promise<AudioEditorHistoryResponse> {
-    return requestJson<AudioEditorHistoryResponse>(`/api/audio/editor/history?path=${encodeURIComponent(filePath)}`, {
-      method: 'GET',
-      cache: 'no-store',
-      signal,
-    })
-  },
-
-  fetchEditorHistoryContent(filePath: string, historyFileName: string, signal?: AbortSignal): Promise<AudioEditorHistoryContentResponse> {
-    const search = new URLSearchParams({
-      path: filePath,
-      name: historyFileName,
-    })
-
-    return requestJson<AudioEditorHistoryContentResponse>(`/api/audio/editor/history/content?${search.toString()}`, {
-      method: 'GET',
-      cache: 'no-store',
-      signal,
-    })
-  },
-
-  restoreEditorHistory(request: AudioEditorRestoreRequest, signal?: AbortSignal): Promise<AudioEditorRestoreResponse> {
-    return requestJson<AudioEditorRestoreResponse>('/api/audio/editor/history/restore', {
       method: 'POST',
       body: JSON.stringify(request),
       signal,
