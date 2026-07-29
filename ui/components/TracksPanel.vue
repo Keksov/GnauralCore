@@ -1136,7 +1136,9 @@ import {
   SEEK_STEP_SEC,
   seekTarget,
   selectionContract,
+  selectionContractToPoint,
   selectionExtend,
+  selectionExtendToPoint,
   selectionToTarget,
   type TimeSpan,
 } from '../composables/time-selection'
@@ -2752,13 +2754,18 @@ function contractSelection(aSide: 'left' | 'right'): void {
 function selectToTime(aTargetSec: number): void {
   applyTimeSelection(selectionToTarget(playheadSec(), aTargetSec, spectrogramDuration.value))
 }
-function selectToPoint(aSide: 'prev' | 'next'): void {
-  const times = focusedLanePointTimes()
-  const target = aSide === 'prev'
-    ? prevPointTime(times, playheadSec())
-    : nextPointTime(times, playheadSec())
-  if (target === null) return
-  selectToTime(target)
+// owner 2026-07-29: Shift+J/K walk the selection outward by points and Ctrl+Shift+J/K walk it back
+// in, so holding a key keeps moving. The first version measured from the playhead, which made
+// repeated presses idempotent — the playhead does not move, so the same point kept being selected.
+function extendSelectionToPoint(aSide: 'left' | 'right'): void {
+  const next = selectionExtendToPoint(
+    currentTimeSelection(), playheadSec(), focusedLanePointTimes(), aSide, spectrogramDuration.value,
+  )
+  if (next === null) return // no point left on that side — leave the selection as it is
+  applyTimeSelection(next)
+}
+function contractSelectionToPoint(aSide: 'left' | 'right'): void {
+  applyTimeSelection(selectionContractToPoint(currentTimeSelection(), focusedLanePointTimes(), aSide))
 }
 
 // AH2.2/AH2.4 (audacity-hotkeys, AH-D3/AH-D14): move the focus and keep the focused stop on screen.
@@ -3132,21 +3139,45 @@ const TRACKS_HOTKEYS: readonly HotkeyCommand<null>[] = [
     group: 'selection',
     run: () => selectToTime(spectrogramDuration.value),
   },
+  // owner 2026-07-29: by-point selection. Shift+J/K grow it outward, Ctrl+Shift+J/K shrink it, and
+  // both keep walking on repeated presses. The contract side follows the same crossed convention as
+  // Ctrl+Shift+←/→ — the key names the direction the boundary travels, so Ctrl+Shift+K (rightward)
+  // moves the LEFT edge right.
+  //
+  // Alt+J / Alt+K are AH-D11 duplicates, added pre-emptively: Ctrl+Shift+J is Chromium's DevTools
+  // console, so in a dev browser (and in any WebView2 with DevTools enabled) the canonical binding
+  // may never reach the page — exactly what measurement showed for Ctrl+Shift+X.
   {
-    id: 'selectToPrevPoint',
+    id: 'selectionExtendLeftByPoint',
     keys: [letterKey('j', { shift: true })],
-    titleKey: 'audio.hotkey_selectToPrevPoint',
+    titleKey: 'audio.hotkey_selectionExtendLeftByPoint',
     group: 'selection',
     when: () => gtracks.focusedLane.value !== null,
-    run: () => selectToPoint('prev'),
+    run: () => extendSelectionToPoint('left'),
   },
   {
-    id: 'selectToNextPoint',
+    id: 'selectionExtendRightByPoint',
     keys: [letterKey('k', { shift: true })],
-    titleKey: 'audio.hotkey_selectToNextPoint',
+    titleKey: 'audio.hotkey_selectionExtendRightByPoint',
     group: 'selection',
     when: () => gtracks.focusedLane.value !== null,
-    run: () => selectToPoint('next'),
+    run: () => extendSelectionToPoint('right'),
+  },
+  {
+    id: 'selectionContractLeftByPoint',
+    keys: [letterKey('k', { ctrl: true, shift: true }), letterKey('k', { alt: true })],
+    titleKey: 'audio.hotkey_selectionContractLeftByPoint',
+    group: 'selection',
+    when: () => gtracks.focusedLane.value !== null,
+    run: () => contractSelectionToPoint('left'),
+  },
+  {
+    id: 'selectionContractRightByPoint',
+    keys: [letterKey('j', { ctrl: true, shift: true }), letterKey('j', { alt: true })],
+    titleKey: 'audio.hotkey_selectionContractRightByPoint',
+    group: 'selection',
+    when: () => gtracks.focusedLane.value !== null,
+    run: () => contractSelectionToPoint('right'),
   },
   // Space toggles playback via the parent (transport lives there). AH1.5 (owner 2026-07-29): Space
   // belongs to the transport unconditionally outside text fields. It used to yield to a focused

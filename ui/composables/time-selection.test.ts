@@ -5,7 +5,9 @@ import {
   prevPointTime,
   seekTarget,
   selectionContract,
+  selectionContractToPoint,
   selectionExtend,
+  selectionExtendToPoint,
   selectionToTarget,
 } from './time-selection'
 
@@ -73,6 +75,68 @@ describe('seekTarget (Home / End / Shift+, / Shift+.)', () => {
     expect(seekTarget(20, -15, DUR)).toBe(5)
     expect(seekTarget(5, -15, DUR)).toBe(0)
     expect(seekTarget(55, 15, DUR)).toBe(DUR)
+  })
+})
+
+// owner 2026-07-29: repeated Shift+J / Shift+K must keep walking outward by points, and
+// Ctrl+Shift+J / Ctrl+Shift+K must walk back inward.
+describe('selectionExtendToPoint (Shift+J / Shift+K)', () => {
+  const TIMES = [5, 10, 20, 30, 40]
+
+  test('with no selection the playhead seeds one up to the neighbouring point', () => {
+    expect(selectionExtendToPoint(null, 22, TIMES, 'left', DUR)).toEqual({ startSec: 20, endSec: 22 })
+    expect(selectionExtendToPoint(null, 22, TIMES, 'right', DUR)).toEqual({ startSec: 22, endSec: 30 })
+  })
+
+  test('repeated presses keep walking outward instead of re-selecting the same point', () => {
+    let sel = selectionExtendToPoint(null, 22, TIMES, 'left', DUR)
+    expect(sel).toEqual({ startSec: 20, endSec: 22 })
+    sel = selectionExtendToPoint(sel, 22, TIMES, 'left', DUR)
+    expect(sel).toEqual({ startSec: 10, endSec: 22 })
+    sel = selectionExtendToPoint(sel, 22, TIMES, 'left', DUR)
+    expect(sel).toEqual({ startSec: 5, endSec: 22 })
+  })
+
+  test('growing right moves the right edge only', () => {
+    const sel = { startSec: 12, endSec: 20 }
+    expect(selectionExtendToPoint(sel, 0, TIMES, 'right', DUR)).toEqual({ startSec: 12, endSec: 30 })
+  })
+
+  test('null at the outer point — the caller leaves the selection alone', () => {
+    expect(selectionExtendToPoint({ startSec: 5, endSec: 20 }, 0, TIMES, 'left', DUR)).toBeNull()
+    expect(selectionExtendToPoint({ startSec: 20, endSec: 40 }, 0, TIMES, 'right', DUR)).toBeNull()
+    expect(selectionExtendToPoint(null, 22, [], 'left', DUR)).toBeNull()
+  })
+})
+
+describe('selectionContractToPoint (Ctrl+Shift+K / Ctrl+Shift+J)', () => {
+  const TIMES = [5, 10, 20, 30, 40]
+
+  test('shrinks to the next point inside, from the named side', () => {
+    const sel = { startSec: 5, endSec: 40 }
+    expect(selectionContractToPoint(sel, TIMES, 'left')).toEqual({ startSec: 10, endSec: 40 })
+    expect(selectionContractToPoint(sel, TIMES, 'right')).toEqual({ startSec: 5, endSec: 30 })
+  })
+
+  test('repeated presses keep walking inward', () => {
+    let sel: { startSec: number; endSec: number } | null = { startSec: 5, endSec: 40 }
+    sel = selectionContractToPoint(sel, TIMES, 'left')
+    expect(sel).toEqual({ startSec: 10, endSec: 40 })
+    sel = selectionContractToPoint(sel, TIMES, 'left')
+    expect(sel).toEqual({ startSec: 20, endSec: 40 })
+  })
+
+  test('collapsing onto the other edge drops the selection', () => {
+    expect(selectionContractToPoint({ startSec: 20, endSec: 30 }, TIMES, 'left')).toBeNull()
+    expect(selectionContractToPoint({ startSec: 20, endSec: 30 }, TIMES, 'right')).toBeNull()
+  })
+
+  test('a selection holding no point has nowhere to shrink to, so it is dropped', () => {
+    expect(selectionContractToPoint({ startSec: 11, endSec: 19 }, TIMES, 'left')).toBeNull()
+  })
+
+  test('nothing to contract without a selection', () => {
+    expect(selectionContractToPoint(null, TIMES, 'left')).toBeNull()
   })
 })
 

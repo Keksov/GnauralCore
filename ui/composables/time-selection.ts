@@ -63,8 +63,59 @@ export function selectionContract(
 }
 
 /**
- * Shift+Home / Shift+End / Shift+J / Shift+K — select from the playhead to a target time. Audacity's
- * "Selection to Start/End" and "Select Track Start to Cursor" all reduce to this.
+ * Shift+J / Shift+K (owner 2026-07-29) — grow the selection to the next point BEYOND the matching
+ * edge, so holding the key walks outward point by point. The first version measured from the
+ * playhead, which made repeated presses idempotent: the playhead never moves, so the same point kept
+ * being selected.
+ *
+ * With no selection the playhead seeds a zero-width one, so the first press still selects from the
+ * position to the neighbouring point. Returns null when there is no point left on that side — the
+ * caller leaves the selection alone (no wrap-around, matching J/K themselves).
+ */
+export function selectionExtendToPoint(
+  aSelection: TimeSpan | null,
+  aPlayheadSec: number,
+  aTimes: readonly number[],
+  aSide: 'left' | 'right',
+  aDurationSec: number,
+): TimeSpan | null {
+  const base = aSelection ?? { startSec: aPlayheadSec, endSec: aPlayheadSec }
+  if (aSide === 'left') {
+    const target = prevPointTime(aTimes, base.startSec)
+    return target === null ? null : span(target, base.endSec, aDurationSec)
+  }
+  const target = nextPointTime(aTimes, base.endSec)
+  return target === null ? null : span(base.startSec, target, aDurationSec)
+}
+
+/**
+ * Ctrl+Shift+K / Ctrl+Shift+J (owner 2026-07-29) — shrink the selection to the next point INSIDE it.
+ * The side follows Audacity's crossed convention already used by Ctrl+Shift+←/→: the key names the
+ * direction the boundary travels, so contracting from the left moves the left edge rightward.
+ *
+ * Returns null (drop the selection) when the shrink would collapse it, including the case where the
+ * selection holds no point to stop at — by points there is nowhere left to shrink to. Same rule as
+ * the arrow-driven contract.
+ */
+export function selectionContractToPoint(
+  aSelection: TimeSpan | null,
+  aTimes: readonly number[],
+  aSide: 'left' | 'right',
+): TimeSpan | null {
+  if (aSelection === null) return null
+  if (aSide === 'left') {
+    const target = nextPointTime(aTimes, aSelection.startSec)
+    if (target === null || target >= aSelection.endSec) return null
+    return { startSec: target, endSec: aSelection.endSec }
+  }
+  const target = prevPointTime(aTimes, aSelection.endSec)
+  if (target === null || target <= aSelection.startSec) return null
+  return { startSec: aSelection.startSec, endSec: target }
+}
+
+/**
+ * Shift+Home / Shift+End — select from the playhead to a target time. Audacity's "Selection to
+ * Start/End" reduces to this.
  */
 export function selectionToTarget(
   aPlayheadSec: number,
