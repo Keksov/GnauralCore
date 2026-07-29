@@ -75,6 +75,17 @@ export type PointInspectorAction =
   | { readonly kind: 'apply-all-rows'; readonly rows: readonly { readonly voiceId: number; readonly pointIndex: number; readonly values: PointRowValues }[] }
   | { readonly kind: 'remove-checked'; readonly refs: readonly { readonly voiceId: number; readonly pointIndex: number }[] }
 
+/**
+ * track-editor TE3.1: the subset of the contract the POINT TABLE emits. The table moved into its own
+ * component (PointTableView) so the per-track editor can host the same table with a different commit
+ * adapter (TE-D6); the group-edit host (PointInspectorView) simply forwards these upward, so the
+ * action contract — and the detached-window bridge that carries it — is unchanged.
+ */
+export type PointTableAction = Extract<
+  PointInspectorAction,
+  { kind: 'set-autosave' | 'apply-row' | 'apply-all-rows' | 'remove-checked' }
+>
+
 // ---- table-mode buffer reconciliation (PI: undo refreshes the open form) ----------------------
 // The multi-select table keeps a LOCAL editable buffer per row (the user's in-progress values +
 // checked state). It must survive unrelated snapshot recomputes (mid-typing not clobbered) yet pick
