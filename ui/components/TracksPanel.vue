@@ -157,13 +157,13 @@
             <!-- GT11.5 (owner 2026-07-14): per-track header bar — track-colour stripe on the left,
                  a Fold/Unfold toggle, and the wave name(s). Folding collapses this track's graphs
                  (curve + solo wave/spectrum sub-lanes) to just this bar. -->
-            <!-- AH2.1 (audacity-hotkeys, AH-D3): the FOCUSED lane is the one the keyboard addresses.
+            <!-- AH2.1 (audacity-hotkeys, AH-D3): the FOCUSED stop is what the keyboard addresses.
                  Clicking the header (or any of the lane's graphs, below) moves the focus there, so
                  the keys never act on a lane the user isn't looking at. -->
             <div
               class="tracks-panel__gtrack-header"
-              :class="{ 'tracks-panel__gtrack-header--focused': gtracks.focusedLaneId.value === lane.id }"
-              :data-gtrack-header="lane.id"
+              :class="{ 'tracks-panel__gtrack-header--focused': focusedStop === laneFocusStop(lane.id) }"
+              :data-focus-stop="laneFocusStop(lane.id)"
               @pointerdown="gtracks.setFocusedLane(lane.id)"
             >
               <span
@@ -407,7 +407,14 @@
              SF25: same resizers as the spectrogram (mutual divider + uniform bottom handle). -->
         <template v-if="showWaveform && hasSpectrogramData && overallMixActive && !overallWaveHidden">
           <!-- GT11.10 (owner 2026-07-14): fold header bar for the OVERALL waveform stack. -->
-          <div class="tracks-panel__gtrack-header tracks-panel__overall-header">
+          <!-- AH2.4 (owner 2026-07-29): the overall graphs are focus stops too — one per GROUP
+               header, not per L/R channel, since the header is the row that carries the gear. -->
+          <div
+            class="tracks-panel__gtrack-header tracks-panel__overall-header"
+            :class="{ 'tracks-panel__gtrack-header--focused': focusedStop === OVERALL_WAVE_STOP }"
+            :data-focus-stop="OVERALL_WAVE_STOP"
+            @pointerdown="setFocusedStop(OVERALL_WAVE_STOP)"
+          >
             <span class="tracks-panel__gtrack-header-stripe" :style="{ background: wfColor(0) }" />
             <q-btn
               dense flat round size="xs"
@@ -474,6 +481,7 @@
               :data-track-channel="wtrack.channel"
               :show-settings-gear="false"
               :class="{ 'audio-page__track--dragging': trackDrag?.kind === 'waveform' && trackDrag?.channel === wtrack.channel }"
+              @pointerdown.capture="setFocusedStop(OVERALL_WAVE_STOP)"
               @seek="handleSeek"
               @hide="onOverallChannelHide('waveform', wtrack.channel, $event)"
               @reorder-grip="onTrackGripDown('waveform', wtrack.channel, $event)"
@@ -520,7 +528,12 @@
         </div>
         <template v-if="showSpectrogram && hasSpectrogramData && overallMixActive && !overallSpectrumHidden">
           <!-- GT11.10 (owner 2026-07-14): fold header bar for the OVERALL spectrogram stack. -->
-          <div class="tracks-panel__gtrack-header tracks-panel__overall-header">
+          <div
+            class="tracks-panel__gtrack-header tracks-panel__overall-header"
+            :class="{ 'tracks-panel__gtrack-header--focused': focusedStop === OVERALL_SPECTRUM_STOP }"
+            :data-focus-stop="OVERALL_SPECTRUM_STOP"
+            @pointerdown="setFocusedStop(OVERALL_SPECTRUM_STOP)"
+          >
             <span class="tracks-panel__gtrack-header-stripe" :style="{ background: '#64748b' }" />
             <q-btn
               dense flat round size="xs"
@@ -591,6 +604,7 @@
             data-track-kind="spectrogram"
             :data-track-channel="track.channel"
             :class="{ 'audio-page__track--dragging': trackDrag?.kind === 'spectrogram' && trackDrag?.channel === track.channel }"
+            @pointerdown.capture="setFocusedStop(OVERALL_SPECTRUM_STOP)"
             @seek="handleSeek"
             @open-settings="openWaveformSettings(track.channel)"
             @hide="onOverallChannelHide('spectrogram', track.channel, $event)"
@@ -1059,12 +1073,13 @@ import { resynthDiag, resynthDiagMark } from '../composables/resynth-diag'
 import { editHintWindows, type EditHintWindow } from '../composables/edit-hint-windows'
 import { bindProjectViewState } from '../composables/use-project-view-state'
 import { readProjectSectionFor, writeProjectSectionFor } from '../composables/use-project'
-import { useSharedGtrackLanes, type GTrackAddPoint, type GTrackBalanceDragMove, type GTrackBeatDragMove, type GTrackDragMove, type GTrackPointDragMode, type GTrackPointRef, type GTrackSoloMode } from '../composables/use-gtrack-lanes'
+import { laneFocusStop, useSharedGtrackLanes, type GTrackAddPoint, type GTrackBalanceDragMove, type GTrackBeatDragMove, type GTrackDragMove, type GTrackPointDragMode, type GTrackPointRef, type GTrackSoloMode } from '../composables/use-gtrack-lanes'
 import type { GTrackDiagnostic } from '../composables/gtrack-lint'
 import type { GTrackVoice } from '../composables/gtrack-model'
 import { GTRACK_MODES, type GTrackMode } from '../composables/gtrack-render'
 import { usePointInspector } from '../composables/use-point-inspector'
 import { classifyHotkeyTarget, findHotkeyCommand, letterKey, namedKey, type HotkeyCommand } from '../composables/editor-hotkeys'
+import { clampFocus, focusByDelta, focusEdge } from '../composables/lane-focus'
 import {
   fullWindow,
   isFullWindow,
@@ -2561,26 +2576,46 @@ function onToggleLaneInMix(aLane: { voices: readonly { id: number }[] }): void {
   for (const v of aLane.voices) gtracks.setVoiceInMix(v.id, next)
 }
 
-// AH2.2 (audacity-hotkeys, AH-D3): move the lane focus and keep the focused lane on screen. The
-// stack scrolls independently of the focus, so a focus that walks off the viewport would leave the
-// track commands acting on something invisible.
-function revealFocusedLane(): void {
-  const id = gtracks.focusedLaneId.value
-  if (id === null) return
+// AH2.2/AH2.4 (audacity-hotkeys, AH-D3/AH-D14): move the focus and keep the focused stop on screen.
+// The ORDER here must match the DOM order of the stack — lanes first, then the overall wave group,
+// then the overall spectrum group — because Up/Down are read as "the row above / below".
+// A group header is one stop, not one per L/R channel: the header is what carries the fold, the eye
+// and the gear, so it is the row the user sees and the row Shift+M acts on.
+const OVERALL_WAVE_STOP = 'overall:wave'
+const OVERALL_SPECTRUM_STOP = 'overall:spectrum'
+const overallWaveVisible = computed(() =>
+  showWaveform.value && hasSpectrogramData.value && overallMixActive.value && !overallWaveHidden.value,
+)
+const overallSpectrumVisible = computed(() =>
+  showSpectrogram.value && hasSpectrogramData.value && overallMixActive.value && !overallSpectrumHidden.value,
+)
+const focusStops = computed<string[]>(() => [
+  ...gtracks.visibleLaneStops.value,
+  ...(overallWaveVisible.value ? [OVERALL_WAVE_STOP] : []),
+  ...(overallSpectrumVisible.value ? [OVERALL_SPECTRUM_STOP] : []),
+])
+/** The focus as the UI should read it: a stop that has since disappeared reads as "no focus". */
+const focusedStop = computed<string | null>(() => clampFocus(focusStops.value, gtracks.focusedStop.value))
+function setFocusedStop(aStop: string): void {
+  gtracks.setFocusedStop(aStop)
+}
+function revealFocusedStop(): void {
+  const stop = gtracks.focusedStop.value
+  if (stop === null) return
   void nextTick(() => {
-    const el = rootEl.value?.querySelector(`[data-gtrack-header="${id}"]`)
+    const el = rootEl.value?.querySelector(`[data-focus-stop="${stop}"]`)
     if (el instanceof HTMLElement) el.scrollIntoView({ block: 'nearest' })
   })
 }
 function moveLaneFocus(aDelta: number): void {
-  gtracks.moveFocus(aDelta)
-  revealFocusedLane()
+  gtracks.setFocusedStop(focusByDelta(focusStops.value, focusedStop.value, aDelta))
+  revealFocusedStop()
 }
 function focusLaneEdge(aEdge: 'first' | 'last'): void {
-  gtracks.focusLaneEdge(aEdge)
-  revealFocusedLane()
+  gtracks.setFocusedStop(focusEdge(focusStops.value, aEdge))
+  revealFocusedStop()
 }
-const hasFocusableLanes = (): boolean => gtracks.visibleLanes.value.length > 0
+const hasFocusableLanes = (): boolean => focusStops.value.length > 0
 
 // AH1.3 (audacity-hotkeys, AH-D7): the editor's hotkeys as a TABLE instead of a chain of ifs. Order
 // is priority order; the first command whose guard survives the focus target, whose keys match and

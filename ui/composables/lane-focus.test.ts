@@ -73,3 +73,38 @@ describe('clampFocus', () => {
     expect(clampFocus(IDS, null)).toBeNull()
   })
 })
+
+// AH2.4 (owner 2026-07-29): the focus walks the overall wave/spectrum graphs too, so the stops are
+// opaque string keys and lanes are no longer the only kind. Same helpers, same rules.
+describe('mixed stops: lanes plus the overall graphs (AH2.4)', () => {
+  const STOPS = ['lane:7', 'lane:3', 'overall:wave', 'overall:spectrum']
+
+  test('Down walks off the last lane INTO the overall wave, then the spectrum', () => {
+    expect(focusByDelta(STOPS, 'lane:3', 1)).toBe('overall:wave')
+    expect(focusByDelta(STOPS, 'overall:wave', 1)).toBe('overall:spectrum')
+    expect(focusByDelta(STOPS, 'overall:spectrum', 1)).toBe('overall:spectrum') // clamped, no wrap
+  })
+
+  test('Up walks back out of the overall graphs into the lanes', () => {
+    expect(focusByDelta(STOPS, 'overall:wave', -1)).toBe('lane:3')
+  })
+
+  test('the edges span the whole stack, not just the lanes', () => {
+    expect(focusEdge(STOPS, 'first')).toBe('lane:7')
+    expect(focusEdge(STOPS, 'last')).toBe('overall:spectrum')
+  })
+
+  test('a file with no lanes at all (plain wav) still has the overall stops', () => {
+    const overallOnly = ['overall:wave', 'overall:spectrum']
+    expect(focusByDelta(overallOnly, null, 1)).toBe('overall:wave')
+    expect(focusEdge(overallOnly, 'last')).toBe('overall:spectrum')
+  })
+
+  test('deleting the focused lane hands focus on, even when the next stop is an overall graph', () => {
+    expect(focusAfterRemoval(['lane:7', 'overall:wave'], 'lane:7', 'lane:7')).toBe('overall:wave')
+  })
+
+  test('hiding the overall wave drops a focus that sat on it', () => {
+    expect(clampFocus(['lane:7', 'overall:spectrum'], 'overall:wave')).toBeNull()
+  })
+})

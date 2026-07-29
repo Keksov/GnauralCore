@@ -32,7 +32,18 @@ import {
 import { commitToStep, planUndoLogAdoption, snapshotSig, stepToCommitInput } from './undo-log-adoption'
 import { canMergeBranch, planBranchMerge, resolveBranchMerge, type MergeChoice, type PlannedBranchMerge } from './undo-branch-merge'
 import { perfLog, perfLogVerbose, perfNow, scheduleSize, visibilityInfo } from './perf-log'
-import { clampFocus, focusAfterRemoval, focusByDelta, focusEdge } from './lane-focus'
+import { clampFocus, focusAfterRemoval } from './lane-focus'
+
+// AH2.4 (AH-D14): focus-stop keys. A stop is either a lane or one of the two overall graphs, so the
+// stack's focus order can mix them; TracksPanel builds the full ordered list.
+export function laneFocusStop(aLaneId: number): string {
+  return `lane:${aLaneId}`
+}
+export function laneIdOfFocusStop(aStop: string | null): number | null {
+  if (aStop === null || !aStop.startsWith('lane:')) return null
+  const id = Number(aStop.slice('lane:'.length))
+  return Number.isFinite(id) ? id : null
+}
 
 /** VL5.1 (undo-versioned-log): a pre-window history row for the panel — a commit older than the
  *  in-memory undo window, living only in the log. Delta rows carry the mapped step (tooltips). */
@@ -284,11 +295,15 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   // clears the selection) to avoid a temporal-dead-zone reference.
   const selection = ref<GTrackSelection | null>(null)
 
-  // AH2.1 (audacity-hotkeys, AH-D3): the FOCUSED lane — the one the keyboard addresses (Up/Down move
-  // it; Shift+U/S/M/C act on it). Ephemeral like the selection: NOT persisted to localStorage and
-  // NOT written to the project, and cleared by buildModel below alongside the selection. Declared
-  // here for the same temporal-dead-zone reason.
-  const focusedLaneId = ref<number | null>(null)
+  // AH2.1/AH2.4 (audacity-hotkeys, AH-D3/AH-D14): the FOCUSED stop — what the keyboard addresses
+  // (Up/Down move it; Shift+U/S/M/C act on it). AH2.4 (owner 2026-07-29): the focus also walks the
+  // OVERALL wave/spectrum graphs, which are not lanes, so the value is an opaque key —
+  // 'lane:<id>' | 'overall:wave' | 'overall:spectrum'. Only the lane form is meaningful here; the
+  // overall stops are owned by TracksPanel (it knows their visibility) and merely stored here so the
+  // focus survives a tab switch that unmounts the panel. Ephemeral like the selection: NOT persisted
+  // to localStorage, NOT written to the project, cleared by buildModel below. Declared here for the
+  // same temporal-dead-zone reason.
+  const focusedStop = ref<string | null>(null)
 
   function voiceById(id: number): GTrackVoice | undefined {
     return voices.value.find((v) => v.id === id)
@@ -305,29 +320,31 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     lanes.value.filter((lane) => lane.hidden || lane.modes.length === 0).map((lane) => resolveLane(lane)),
   )
 
-  // AH2.1 (AH-D3): keyboard focus over the VISIBLE stack. Reads the lane ids straight off
-  // `lanes` rather than off visibleLanes, so navigating does not depend on resolveLane's cache and
-  // does not drag the schedule into the dependency (see the perf note below). The rules themselves
-  // are pure and unit-tested in lane-focus.ts.
+  // AH2.1/AH2.4 (AH-D3/AH-D14): keyboard focus over the VISIBLE stack. Reads the lane ids straight
+  // off `lanes` rather than off visibleLanes, so navigating does not depend on resolveLane's cache
+  // and does not drag the schedule into the dependency (see the perf note below). Navigation itself
+  // lives in TracksPanel — only it knows whether the overall graphs are on screen; the pure rules are
+  // in lane-focus.ts.
   const visibleLaneIds = computed<number[]>(() =>
     lanes.value.filter((lane) => !lane.hidden && lane.modes.length > 0).map((lane) => lane.id),
   )
+  const visibleLaneStops = computed<string[]>(() => visibleLaneIds.value.map(laneFocusStop))
+  /** The focused LANE id, or null when the focus is absent, stale, or on an overall graph. */
+  const focusedLaneId = computed<number | null>(() => {
+    const id = laneIdOfFocusStop(clampFocus(visibleLaneStops.value, focusedStop.value))
+    return id === null ? null : id
+  })
   /** The focused lane, or null — already clamped, so a stale id never leaks to the UI. */
   const focusedLane = computed<ResolvedGTrackLane | null>(() => {
-    const id = clampFocus(visibleLaneIds.value, focusedLaneId.value)
+    const id = focusedLaneId.value
     if (id === null) return null
     return visibleLanes.value.find((lane) => lane.id === id) ?? null
   })
+  function setFocusedStop(stop: string | null): void {
+    focusedStop.value = stop
+  }
   function setFocusedLane(id: number | null): void {
-    focusedLaneId.value = id === null ? null : clampFocus(visibleLaneIds.value, id)
-  }
-  /** Up/Down: one lane, no wrap. */
-  function moveFocus(delta: number): void {
-    focusedLaneId.value = focusByDelta(visibleLaneIds.value, focusedLaneId.value, delta)
-  }
-  /** Ctrl+Home / Ctrl+End. */
-  function focusLaneEdge(edge: 'first' | 'last'): void {
-    focusedLaneId.value = focusEdge(visibleLaneIds.value, edge)
+    focusedStop.value = id === null ? null : laneFocusStop(id)
   }
   // undo-log perf investigation (2026-07-22): resolveLane reads voiceById (-> voices.value, a fresh
   // reference on EVERY edit via syncSchedule), so visibleLanes/hiddenLanes silently depended on the
@@ -1334,7 +1351,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     // BM1.3: capture the saved state WITH the fresh construction ids — the baseline payload.
     undoLogBaseScheduleWithIds = model.value === null ? null : model.value.toScheduleWithIds()
     selection.value = null
-    focusedLaneId.value = null // AH2.1: a fresh file (or a rebuild) starts with no focused lane
+    focusedStop.value = null // AH2.1: a fresh file (or a rebuild) starts with no focus
     syncSchedule()
     refreshEditState(false) // reset dirty/undo/redo to the freshly-loaded (saved) baseline
     restoreSpectrum() // GT8.1: per-lane spectrum overrides are per file
@@ -1396,8 +1413,10 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     if (index < 0) return null
     const lane = lanes.value[index]!
     // AH2.1: hand the focus to a surviving neighbour BEFORE the list shrinks (the helper needs the
-    // pre-removal order to know which lane was "next").
-    focusedLaneId.value = focusAfterRemoval(visibleLaneIds.value, id, focusedLaneId.value)
+    // pre-removal order to know which lane was "next"). AH2.4: only the LANE stops are known here —
+    // if the last lane goes, the focus clears rather than stepping onto an overall graph, and the
+    // next arrow press picks the stack up again.
+    focusedStop.value = focusAfterRemoval(visibleLaneStops.value, laneFocusStop(id), focusedStop.value)
     lanes.value = lanes.value.filter((l) => l.id !== id)
     persist()
     return { lane, index }
@@ -2397,12 +2416,13 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     setLaneHeight,
     visibleLanes,
     hiddenLanes,
-    // AH2.1 (AH-D3): keyboard focus over the visible stack.
+    // AH2.1/AH2.4 (AH-D3/AH-D14): keyboard focus over the visible stack.
+    focusedStop,
     focusedLaneId,
     focusedLane,
+    setFocusedStop,
     setFocusedLane,
-    moveFocus,
-    focusLaneEdge,
+    visibleLaneStops,
     addLane,
     removeLane,
     restoreLane,
