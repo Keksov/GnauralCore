@@ -2839,30 +2839,42 @@ const TRACKS_HOTKEYS: readonly HotkeyCommand<null>[] = [
 const hotkeyHelpOpen = ref(false)
 const hotkeyHelp = computed(() => buildHotkeyHelp(TRACKS_HOTKEYS, t))
 
-function handleTracksKeyDown(event: KeyboardEvent): void {
+// One dispatch, reachable from either listening phase. The WeakSet keeps a key from running twice
+// when an event survives capture AND bubble (nothing focused swallows it).
+const handledHotkeyEvents = new WeakSet<KeyboardEvent>()
+function dispatchTracksHotkey(event: KeyboardEvent): void {
+  if (handledHotkeyEvents.has(event)) return
   const command = findHotkeyCommand(event, classifyHotkeyTarget(event.target), TRACKS_HOTKEYS, null)
   if (command === null) return
+  handledHotkeyEvents.add(event)
   event.preventDefault()
   command.run(null, event)
 }
 
-// AH1.5 (owner 2026-07-29): claim Space for the transport BEFORE any widget can consume it.
+function handleTracksKeyDown(event: KeyboardEvent): void {
+  dispatchTracksHotkey(event)
+}
+
+// AH1.5/AH1.6 (owner 2026-07-29): claim Space for the transport BEFORE any widget can consume it.
 //
-// The dispatcher above listens on `window` in the BUBBLE phase, so a focused control sees the
-// keydown first. QBtn.onKeydown arms itself for Space/Enter and fires the click on keyup — but only
-// `if (e.defaultPrevented !== true)`. Bubbling means our preventDefault lands after that check, so
-// the owner's report stands: click Mute with the mouse, press Space to resume playback, and Mute
-// fires again; click the gear, close its dialog, press Space, and the dialog reopens.
+// The main dispatcher listens on `window` in the BUBBLE phase, so a focused control sees the keydown
+// first — and QBtn.onKeydown does two things with Space/Enter. It arms itself and fires the click on
+// keyup, but only `if (e.defaultPrevented !== true)`; and then, OUTSIDE that check, it calls
+// stopAndPrevent(e) unconditionally (quasar/src/components/btn/QBtn.js:196).
 //
-// A second, CAPTURE-phase listener that only pre-empts Space fixes it at the one place it breaks.
-// Doing the whole dispatcher in capture would also work, but it would let our Escape commands beat
-// an open q-menu's own Escape handler — a regression for one bug's sake. Space is the only key QBtn
-// consumes besides Enter, and Enter stays with the buttons.
+// AH1.5 only pre-empted the first half here, which is why the owner then saw the other half: after
+// clicking Mute, Space no longer re-fired Mute, but stopPropagation kept the event from ever
+// reaching the bubble dispatcher, so playback did not pause either — and clicking anywhere in the
+// track "fixed" it merely by moving focus off the button. So this listener must RUN the command,
+// not just suppress the default.
+//
+// Scoped to Space alone: it is the one key a focused control in this editor swallows (QBtn, and the
+// checkbox-like widgets that behave the same). Dispatching everything from capture would also let
+// our Escape commands beat an open q-menu's own Escape handler — a regression for one bug's sake.
 function handleTracksKeyDownCapture(event: KeyboardEvent): void {
   if (event.code !== 'Space' && event.key !== ' ') return
   if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
-  if (classifyHotkeyTarget(event.target) === 'typing') return
-  event.preventDefault()
+  dispatchTracksHotkey(event)
 }
 
 // GT7.2: keep the backend metadata analysis open for the current display file. channelCount +
