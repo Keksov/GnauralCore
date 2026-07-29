@@ -34,11 +34,11 @@ const schedule = (aFileMuted: readonly boolean[]): string => {
 /** Renders are captured, not run: what matters is the TEXT the renderer would have been handed. */
 const makeSource = (
   aFilePath: string,
-  aMuteMap: ReadonlyMap<number, boolean>,
+  aMuteMap: ReadonlyMap<number, boolean> | (() => ReadonlyMap<number, boolean>),
   aRendered: string[],
 ) =>
   new SpectrogramAudioSource({
-    projectMuteMap: async () => aMuteMap,
+    projectMuteMap: async () => (typeof aMuteMap === "function" ? aMuteMap() : aMuteMap),
     statFile: async () => ({ mtimeMs: 1000 }),
     renderGnaural: async (aInputPath, aOutWavPath) => {
       aRendered.push(await Bun.file(aInputPath).text())
@@ -102,5 +102,40 @@ describe("the graphs honour the project's voice mutes (VM1.1)", () => {
     const again = await hashFor(new Map([[0, false], [1, false]]))
     expect(muted).not.toBe(unmuted)
     expect(again).toBe(unmuted) // and it is a function of the state, not of history
+  })
+
+  test("VM1.3: a mute re-renders even while the previous render is still held", async () => {
+    // The owner's repro (2026-07-29): mute the first track -> the icon crosses out, the spectrum does
+    // not move. The graphs that are already on screen HOLD their handle, so the live entry outlives
+    // the toggle — and it used to be keyed by (kind, path, mtime, solo), none of which a mute moves.
+    const path = await writeFixture("live.gnaural", schedule([false, false]))
+    const rendered: string[] = []
+    let muteMap: ReadonlyMap<number, boolean> = new Map([[0, false], [1, false]])
+    const source = new SpectrogramAudioSource({
+      projectMuteMap: async () => muteMap,
+      statFile: async () => ({ mtimeMs: 1000 }), // mute changes no mtime — that is the whole trap
+      renderGnaural: async (aInputPath, aOutWavPath) => {
+        rendered.push(await Bun.file(aInputPath).text())
+        await Bun.write(aOutWavPath, "RIFF")
+      },
+    })
+
+    const held = await source.acquire(path, "gnaural") // the analysis already on screen
+    try {
+      muteMap = new Map([[0, true], [1, false]])
+      const afterMute = await source.acquire(path, "gnaural")
+      try {
+        expect(rendered.length).toBe(2)
+        expect(mutesOf(rendered[1]!)).toBe("<voice_mute>1</voice_mute> <voice_mute>0</voice_mute>")
+        // ...and the wav the worker is pointed at is the muted one, not the held render.
+        expect(afterMute.wavPath).not.toBe(held.wavPath)
+        expect(afterMute.contentHash).not.toBe(held.contentHash)
+      } finally {
+        await afterMute.release()
+      }
+    } finally {
+      await held.release()
+      await source.dispose()
+    }
   })
 })

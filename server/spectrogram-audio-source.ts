@@ -261,7 +261,6 @@ export class SpectrogramAudioSource {
     const resolvedPath = resolve(aFilePath)
     const { mtimeMs } = await this.statFile(resolvedPath)
     const solo = [...new Set(aSoloVoiceIds)].sort((a, b) => a - b)
-    const key = `${aFileKind}:${resolvedPath}:${mtimeMs}:solo=${solo.join(",")}`
 
     // wave-spectrum-cache WC2.3: content-address identity for the tile disk cache. A .gnaural hashes
     // its schedule content (+ solo), so a touch reuses tiles but an edit/solo change does not; a
@@ -277,6 +276,14 @@ export class SpectrogramAudioSource {
       renderInputXml !== undefined
         ? gnauralTileContentHash(renderInputXml, solo)
         : createHash("sha1").update(`${aFileKind}|${resolvedPath}|${mtimeMs}`).digest("hex")
+
+    // VM1.3 (owner 2026-07-29): the LIVE-render key must carry the content hash, not just the mtime.
+    // Voice mute is project data (PR2.4) and leaves the .gnaural untouched, so a mute toggle produced
+    // the same key as the render before it: while any analysis still held the entry (the normal case
+    // — the mix's L/R and every lane hold one), the muted open was served the UNMUTED wav in ~1 ms,
+    // and the worker then filed tiles computed from it under the NEW content hash, poisoning the
+    // persistent tile cache with audio that was never rendered.
+    const key = `${aFileKind}:${resolvedPath}:${mtimeMs}:solo=${solo.join(",")}:${contentHash}`
 
     let entry = this.cache.get(key)
     if (entry === undefined) {
