@@ -1129,6 +1129,7 @@ import { GTRACK_MODES, type GTrackMode } from '../composables/gtrack-render'
 import { usePointInspector } from '../composables/use-point-inspector'
 import { buildHotkeyHelp, classifyHotkeyTarget, codeKey, findHotkeyCommand, formatHotkey, letterKey, namedKey, type HotkeyCommand } from '../composables/editor-hotkeys'
 import { clampFocus, focusByDelta, focusEdge } from '../composables/lane-focus'
+import { muteSnapshot, restoreMutePatches, soloMutePatches, type VoiceMutePatch } from '../composables/lane-solo'
 import {
   LONG_JUMP_SEC,
   nextPointTime,
@@ -2680,12 +2681,57 @@ function laneMuted(aLane: { voices: readonly { id: number }[] }): boolean {
 }
 async function onToggleLaneMuted(aLane: { voices: readonly { id: number }[] }): Promise<void> {
   if (aLane.voices.length === 0) return
+  // AH6.1: a mute set by hand is a new intent — solo stops being "in effect", and its snapshot is
+  // dropped rather than restored (restoring would undo the very mute just requested).
+  forgetSolo()
   const nextMuted = !laneMuted(aLane)
   if (gtracks.dirty.value) {
     await saveGtrackEdits()
     if (gtracks.dirty.value) return
   }
   emit('patch-voice-state-batch', aLane.voices.map((v) => ({ voiceId: v.id, muted: nextMuted })))
+}
+
+// AH6.1 (audacity-hotkeys, AH-D4): Shift+S — solo the focused lane by muting every other one, which
+// is how the owner defined it. Since mute is the real per-voice flag, solo is a BULK MUTE, so the
+// pre-solo state is snapshotted: without it, switching solo off would silently erase mutes the user
+// had set by hand. The snapshot survives soloing a different lane (it still describes the state
+// before ANY solo) and dies with the file or with a manual mute.
+const soloLaneId = ref<number | null>(null)
+let soloSnapshot: Map<number, boolean> | null = null
+
+function forgetSolo(): void {
+  soloLaneId.value = null
+  soloSnapshot = null
+}
+watch(() => audio.displayFilePath, forgetSolo)
+
+async function applyMutePatches(aPatches: readonly VoiceMutePatch[]): Promise<boolean> {
+  if (aPatches.length === 0) return true
+  // Same guard as the mute button: the patch reloads the schedule, which would drop unsaved curve
+  // edits. If saving fails, the command is abandoned rather than half-applied (risk R4).
+  if (gtracks.dirty.value) {
+    await saveGtrackEdits()
+    if (gtracks.dirty.value) return false
+  }
+  emit('patch-voice-state-batch', aPatches.map((p) => ({ voiceId: p.voiceId, muted: p.muted })))
+  return true
+}
+
+async function toggleFocusedLaneSolo(): Promise<void> {
+  const lane = gtracks.focusedLane.value
+  if (lane === null) return
+  const lanes = gtracks.visibleLanes.value.map((l) => ({ id: l.id, voiceIds: l.voiceIds }))
+  if (soloLaneId.value === lane.id && soloSnapshot !== null) {
+    const patches = restoreMutePatches(soloSnapshot, isVoiceMuted)
+    if (await applyMutePatches(patches)) forgetSolo()
+    return
+  }
+  const snapshot = soloSnapshot ?? muteSnapshot(lanes, isVoiceMuted)
+  if (await applyMutePatches(soloMutePatches(lanes, lane.id, isVoiceMuted))) {
+    soloSnapshot = snapshot
+    soloLaneId.value = lane.id
+  }
 }
 
 // owner 2026-07-13: overall-mix inclusion, mirrored on the lane (button under the eye). Purely a
@@ -2832,6 +2878,23 @@ function focusLaneEdge(aEdge: 'first' | 'last'): void {
   revealFocusedStop()
 }
 const hasFocusableLanes = (): boolean => focusStops.value.length > 0
+
+// AH6.2 (AH-D14, AH-Q2): Shift+M opens whatever the focused row's gear opens — the lane settings
+// overlay for a track, the group settings for either overall graph. This is the one track command
+// that means something on an overall row, since every row has a gear.
+function openFocusedRowSettings(): void {
+  const stop = focusedStop.value
+  if (stop === OVERALL_WAVE_STOP) {
+    openWaveformSettingsGroup()
+    return
+  }
+  if (stop === OVERALL_SPECTRUM_STOP) {
+    spectrumSettingsPanel.open = !spectrumSettingsPanel.open
+    return
+  }
+  const lane = gtracks.focusedLane.value
+  if (lane !== null) gtrackSettingsId.value = lane.id
+}
 
 // AH3.3 (AH-D10): Ctrl+Shift+C / Ctrl+Shift+X fold every row of the stack — the gtrack lanes and,
 // per AH-D14, the two overall graph groups as well.
@@ -3006,6 +3069,41 @@ const TRACKS_HOTKEYS: readonly HotkeyCommand<null>[] = [
   // AH2.2 (AH-D3): lane focus — Up/Down step one lane (no wrap), Ctrl+Home/Ctrl+End jump to the
   // ends. Gated on there BEING lanes so Up/Down keep their native page-scroll behaviour on a plain
   // wav/flac, where the stack has no tracks to address.
+  // AH6 (AH-D4/AH-D14): commands on the FOCUSED row. Mute, solo and delete need a real track, so
+  // they stay inert while the focus sits on an overall graph — where there is nothing to mute or
+  // delete (owner 2026-07-29). Shift+M is the exception: every row has settings behind its gear.
+  {
+    id: 'toggleTrackMute',
+    keys: [letterKey('u', { shift: true })],
+    titleKey: 'audio.hotkey_toggleTrackMute',
+    group: 'tracks',
+    when: () => gtracks.focusedLane.value !== null,
+    run: () => { void onToggleLaneMuted(gtracks.focusedLane.value!) },
+  },
+  {
+    id: 'toggleTrackSolo',
+    keys: [letterKey('s', { shift: true })],
+    titleKey: 'audio.hotkey_toggleTrackSolo',
+    group: 'tracks',
+    when: () => gtracks.focusedLane.value !== null,
+    run: () => { void toggleFocusedLaneSolo() },
+  },
+  {
+    id: 'openTrackMenu',
+    keys: [letterKey('m', { shift: true })],
+    titleKey: 'audio.hotkey_openTrackMenu',
+    group: 'tracks',
+    when: () => focusedStop.value !== null,
+    run: () => openFocusedRowSettings(),
+  },
+  {
+    id: 'removeTrack',
+    keys: [letterKey('c', { shift: true })],
+    titleKey: 'audio.hotkey_removeTrack',
+    group: 'tracks',
+    when: () => gtracks.focusedLane.value !== null,
+    run: () => onRemoveLane(gtracks.focusedLane.value!.id),
+  },
   {
     id: 'focusPrevTrack',
     keys: [namedKey('ArrowUp')],
