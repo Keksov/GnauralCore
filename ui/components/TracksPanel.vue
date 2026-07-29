@@ -3136,13 +3136,17 @@ const TRACKS_HOTKEYS: readonly HotkeyCommand<null>[] = [
     when: () => focusedStop.value !== null,
     run: () => openFocusedRowSettings(),
   },
+  // owner 2026-07-29: Shift+C HIDES the focused lane rather than deleting it, so it lands in the
+  // «скрытые дорожки» list and comes back from there — exactly what the eye in the lane header does.
+  // Audacity's own Shift+C deletes, but a reversible hide is what the owner wants here, and it needs
+  // no undo affordance of its own.
   {
-    id: 'removeTrack',
+    id: 'hideTrack',
     keys: [letterKey('c', { shift: true })],
-    titleKey: 'audio.hotkey_removeTrack',
+    titleKey: 'audio.hotkey_hideTrack',
     group: 'tracks',
     when: () => gtracks.focusedLane.value !== null,
-    run: () => onRemoveLane(gtracks.focusedLane.value!.id),
+    run: () => gtracks.setLaneHidden(gtracks.focusedLane.value!.id, true),
   },
   {
     id: 'focusPrevTrack',

@@ -368,7 +368,7 @@
     "hotkey_toggleTrackMute": "Заглушить / вернуть звук сфокусированной дорожки",
     "hotkey_toggleTrackSolo": "Соло: заглушить все дорожки кроме сфокусированной",
     "hotkey_openTrackMenu": "Открыть параметры сфокусированного ряда",
-    "hotkey_removeTrack": "Удалить сфокусированную дорожку",
+    "hotkey_hideTrack": "Скрыть сфокусированную дорожку",
     "hotkey_focusPrevTrack": "Фокус на ряд выше (дорожки и общие графики)",
     "hotkey_focusNextTrack": "Фокус на ряд ниже (дорожки и общие графики)",
     "hotkey_focusFirstTrack": "Фокус на самый верхний ряд",

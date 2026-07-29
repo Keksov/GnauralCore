@@ -1545,6 +1545,13 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     persist()
   }
   function setLaneHidden(id: number, hidden: boolean): void {
+    // AH6.2 (owner 2026-07-29): a hidden lane leaves the visible stack, so the keyboard focus has to
+    // move on — same hand-off removeLane does, and it needs the pre-hide order to know which lane was
+    // "next". Applies to the header eye too, not just Shift+C: focus stuck on an invisible row would
+    // leave the track commands acting on nothing.
+    if (hidden) {
+      focusedStop.value = focusAfterRemoval(visibleLaneStops.value, laneFocusStop(id), focusedStop.value)
+    }
     lanes.value = lanes.value.map((l) => {
       if (l.id !== id) return l
       // VS4.1 (VS-D5): un-hiding a lane whose modes were all unchecked re-seeds its default mode —

@@ -368,7 +368,7 @@
     "hotkey_toggleTrackMute": "Mute / unmute the focused track",
     "hotkey_toggleTrackSolo": "Solo: mute every track but the focused one",
     "hotkey_openTrackMenu": "Open the focused row settings",
-    "hotkey_removeTrack": "Delete the focused track",
+    "hotkey_hideTrack": "Hide the focused track",
     "hotkey_focusPrevTrack": "Focus the row above (tracks and overall graphs)",
     "hotkey_focusNextTrack": "Focus the row below (tracks and overall graphs)",
     "hotkey_focusFirstTrack": "Focus the topmost row",
