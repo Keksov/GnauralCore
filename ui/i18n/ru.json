@@ -48,6 +48,7 @@
     "trackEditorGenerated": "генератор",
     "trackEditorPoints": "Точек: {count}",
     "trackEditorPointsChanged": "изменено: {count}",
+    "pointOpSelectAll": "Выбрать / снять все",
     "pointOpCopy": "Копировать выбранные",
     "pointOpPaste": "Вставить из буфера",
     "pointOpInsert": "Вставить точку после активной",

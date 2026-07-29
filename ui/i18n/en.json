@@ -48,6 +48,7 @@
     "trackEditorGenerated": "generator",
     "trackEditorPoints": "Points: {count}",
     "trackEditorPointsChanged": "changed: {count}",
+    "pointOpSelectAll": "Select / clear all",
     "pointOpCopy": "Copy selected",
     "pointOpPaste": "Paste from buffer",
     "pointOpInsert": "Insert a point after the active one",

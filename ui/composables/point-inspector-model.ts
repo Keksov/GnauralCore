@@ -181,6 +181,13 @@ export function rowModelSig(r: PointTableRow): string {
 export function reconcileTableRows(
   prev: readonly TableRowBuf[],
   groups: readonly PointTableGroup[],
+  /**
+   * Checked state for a row appearing for the FIRST time. The group-edit table seeds them checked —
+   * the checkboxes mirror the graph multi-selection the user just made. The per-track editor seeds
+   * them UNCHECKED (owner, live check of phase C): opening a track must not look like a selection of
+   * every point in it.
+   */
+  defaultChecked = true,
 ): TableRowBuf[] {
   const existing = new Map(prev.map((r) => [`${r.voiceId}:${r.pointIndex}`, r]))
   const next: TableRowBuf[] = []
@@ -193,7 +200,7 @@ export function reconcileTableRows(
         next.push({
           voiceId: r.voiceId, pointIndex: r.pointIndex, timeSec: r.timeSec,
           baseFreq: r.baseFreq, beatFreq: r.beatFreq, volL: r.volL, volR: r.volR,
-          checked: buf?.checked ?? true, seedSig: sig,
+          checked: buf?.checked ?? defaultChecked, seedSig: sig,
         })
       }
     }

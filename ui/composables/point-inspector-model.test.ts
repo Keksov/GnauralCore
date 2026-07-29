@@ -111,3 +111,26 @@ describe('beat convention: full beat <-> model half (TE3.3 / GT-D6)', () => {
     expect(beatFromHalf(NaN)).toBe(0)
   })
 })
+
+// Owner, live check of phase C: opening the per-track editor must not look like every point of the
+// track is selected. The group-edit table keeps seeding checked — there the checkboxes mirror the
+// multi-selection the user just made in the graph.
+describe('reconcileTableRows initial checked state', () => {
+  const g = [group(1, [{ pointIndex: 0, baseFreq: 200, beatFreq: 4, volL: 1, volR: 1 }])]
+
+  it('seeds checked by default (group-edit parity)', () => {
+    expect(reconcileTableRows([], g)[0]!.checked).toBe(true)
+  })
+
+  it('seeds unchecked when the host asks for it (track editor)', () => {
+    expect(reconcileTableRows([], g, false)[0]!.checked).toBe(false)
+  })
+
+  it('keeps an existing row\'s checked state regardless of the default', () => {
+    const seeded = reconcileTableRows([], g, false)
+    seeded[0]!.checked = true
+    const g2 = [group(1, [{ pointIndex: 0, baseFreq: 999, beatFreq: 4, volL: 1, volR: 1 }])]
+    // The model value changed, so the row re-seeds — but the user's tick survives.
+    expect(reconcileTableRows(seeded, g2, false)[0]!.checked).toBe(true)
+  })
+})

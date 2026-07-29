@@ -7,11 +7,11 @@
     <q-card class="point-tail-dialog">
       <q-card-section class="text-subtitle2">{{ title }}</q-card-section>
       <q-card-section class="q-pt-none">
+        <!-- No `dense` here: it collapses the option rows onto each other (owner, live check). -->
         <q-option-group
           :model-value="mode"
           :options="options"
           type="radio"
-          dense
           @update:model-value="(v: TailMode) => emit('update:mode', v)"
         />
         <q-checkbox

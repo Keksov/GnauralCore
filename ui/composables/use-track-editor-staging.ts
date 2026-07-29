@@ -71,6 +71,9 @@ const stagingLaneId = ref<number | null>(null)
 // see. Every staged edit bumps this counter, and the computeds below read it. Same trick as
 // use-gtrack-lanes' refreshEditState.
 const stagingVersion = ref(0)
+// Has the user staged anything since the last rebuild? Drives the resync below: while the answer is
+// no, the staging copy simply mirrors the live model.
+let stagingDirty = false
 
 let singleton: TrackEditorStaging | null = null
 
@@ -96,6 +99,7 @@ export function useTrackEditorStaging(): TrackEditorStaging {
       gtracks.preparseVoiceIds.value,
       createGTrackHistory(),
     )
+    stagingDirty = false
     stagingVersion.value += 1
   }
 
@@ -117,6 +121,15 @@ export function useTrackEditorStaging(): TrackEditorStaging {
   // not on every keystroke. Rebuild, or the editor would keep showing another file's voices.
   // Phase D refines this into the draft handover (TE-D10); today the staged changes are dropped.
   watch(() => gtracks.model.value, () => { build() })
+
+  // The live model's CONTENT changed (a graph edit, «Применить», a main-window undo/redo — every path
+  // ends in syncSchedule, which replaces gtracks.voices). While the editor has nothing staged of its
+  // own it must follow: after applying a delete and pressing Ctrl+Z the table has to show the points
+  // back, not the applied state (owner, live check of phase C). With staged edits present we leave the
+  // copy alone — that divergence is exactly the draft handover of TE-D10 (phase D).
+  watch(() => gtracks.voices.value, () => {
+    if (!stagingDirty) build()
+  })
 
   /** The voice ids of the edited lane, in the lane's own order. */
   const laneVoiceIds = computed<readonly number[]>(() => {
@@ -267,6 +280,7 @@ export function useTrackEditorStaging(): TrackEditorStaging {
     // One transaction per gesture: the staging model keeps its own undo log, which phase D turns
     // into the editor's local Ctrl+Z (TE-D13).
     staged.edit(() => mutate(staged), 'track-editor')
+    stagingDirty = true
     stagingVersion.value += 1
   }
 

@@ -115,6 +115,7 @@
                   :groups="staging.voiceGroups(voice.id)"
                   :autosave="true"
                   hide-footer
+                  :default-checked="false"
                   @action="staging.applyTableAction"
                 />
               </div>

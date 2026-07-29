@@ -36,7 +36,17 @@
       <q-markup-table dense flat dark class="point-table__table">
         <thead>
           <tr>
-            <th class="point-table__col-chk"></th>
+            <!-- Select-all / select-none for the whole table (owner, live check of phase C). -->
+            <th class="point-table__col-chk">
+              <q-checkbox
+                dense
+                :model-value="allCheckedState"
+                :aria-label="t('audio.pointOpSelectAll')"
+                @update:model-value="setAllChecked"
+              >
+                <app-tooltip>{{ t('audio.pointOpSelectAll') }}</app-tooltip>
+              </q-checkbox>
+            </th>
             <th class="point-table__col-num point-table__col-idx">#</th>
             <th class="point-table__col-num">{{ t('audio.gtrackPointTime') }}</th>
             <!-- PGS-D6: group-step spinners only on the editable value columns (not time). -->
@@ -206,6 +216,8 @@ const props = defineProps<{
   readonly autosave: boolean
   /** Hide the autosave/Apply/delete footer — see the template comment (TE3.3). */
   readonly hideFooter?: boolean
+  /** Checked state for rows appearing the first time; the editor opens with nothing selected. */
+  readonly defaultChecked?: boolean
 }>()
 const emit = defineEmits<{ action: [action: PointTableAction] }>()
 
@@ -218,7 +230,7 @@ const collapsed = ref<Set<number>>(new Set())
 // keeps mid-edit typing while the model is unchanged, and RE-SEEDS a row when its model values change
 // — so an undo/redo done while the table is open updates the rows too, not only the graph.
 watch(() => props.groups, (groups) => {
-  rows.value = reconcileTableRows(rows.value, groups)
+  rows.value = reconcileTableRows(rows.value, groups, props.defaultChecked !== false)
 }, { immediate: true })
 
 const displayGroups = computed(() => {
@@ -283,6 +295,16 @@ const valueColumns: ReadonlyArray<{ readonly field: ValueField; readonly label: 
   { field: 'volR', label: 'audio.gtrackPointVolR' },
 ]
 const anyChecked = computed<boolean>(() => rows.value.some((r) => r.checked))
+// Tri-state header checkbox: null renders as the indeterminate dash for a partial selection.
+const allCheckedState = computed<boolean | null>(() => {
+  if (rows.value.length === 0) return false
+  if (rows.value.every((r) => r.checked)) return true
+  return anyChecked.value ? null : false
+})
+function setAllChecked(next: boolean | null): void {
+  const on = next === true
+  for (const row of rows.value) row.checked = on
+}
 
 function stepColumn(field: ValueField, direction: 1 | -1, ev: Event): void {
   const big = (ev as MouseEvent).altKey === true || altBigStep.value
