@@ -516,7 +516,13 @@ export class SpectrogramSession {
     const solote = aSolo.length === 0 ? "mix" : aSolo.join(",")
     try {
       const currentXml = await this.audioSource.peekRenderInput(aSource.filePath, aSolo)
-      if (currentXml === superseded.renderInputXml) return null // nothing changed; let the warm path answer
+      if (currentXml === superseded.renderInputXml) {
+        // Says so out loud: a reload whose FILE is byte-identical (a mute toggle, which lives in the
+        // project rather than the .gnaural since PR2.4) produces no render at all. Silent, this is
+        // indistinguishable in the trail from the patch path never having been reached.
+        this.diag(`patch solo=${solote} skipped: file unchanged`)
+        return null
+      }
       const changed = computeChangedRange(superseded.renderInputXml, currentXml)
       if (changed.kind !== "range" || changed.audioIntervals.length === 0) {
         this.diag(
