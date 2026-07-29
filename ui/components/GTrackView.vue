@@ -70,16 +70,13 @@
       >
         <app-tooltip>{{ inMix ? t('audio.gtrackMixExclude') : t('audio.gtrackMixInclude') }}</app-tooltip>
       </q-btn>
-      <!-- GT10.44 (owner 2026-07-12): remove this lane, under the hide/eye icon. -->
-      <q-btn
-        dense flat round size="xs"
-        icon="delete"
-        color="negative"
-        :aria-label="t('audio.gtrackRemoveLane')"
-        @click.stop="emit('remove-lane')"
-      >
-        <app-tooltip>{{ t('audio.gtrackRemoveLane') }}</app-tooltip>
-      </q-btn>
+      <!-- GT10.44 → owner 2026-07-29: the delete-lane icon was REMOVED from the header. Next to the
+           eye it read as a second, harsher "hide", while a lane is only a display grouping — deleting
+           it drops the layout entry, never the voice or anything in the .gnaural. It also had no way
+           back once its undo toast expired: a removed lane leaves `lanes` entirely, so it is not in
+           the hidden list either, and reopening the file restores the persisted layout without it.
+           Hiding (the eye, or Shift+C) covers the intent reversibly; deleting a lane outright stays
+           available in the lane's settings dialog. -->
     </div>
     <!-- VS1.1: the lane's settings gear lives OUT of the canvas, in the track's header bar
          (TracksPanel) — the header is visible even when the track is folded. -->
@@ -228,8 +225,6 @@ const emit = defineEmits<{
   (event: 'toggle-mute'): void
   /** owner 2026-07-13: toggle whether this lane's voice(s) feed the overall wave/spectrum. */
   (event: 'toggle-in-mix'): void
-  /** GT10.44: remove this lane (trash icon under the hide/eye icon). */
-  (event: 'remove-lane'): void
   (event: 'reorder-grip', ev: PointerEvent): void
   (event: 'select-point', point: GTrackPointRef | null): void
   (event: 'drag-start', point: GTrackPointRef): void

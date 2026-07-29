@@ -359,7 +359,6 @@
                 @hide="gtracks.setLaneHidden(lane.id, true)"
                 @toggle-mute="onToggleLaneMuted(lane)"
                 @toggle-in-mix="onToggleLaneInMix(lane)"
-                @remove-lane="onRemoveLane(lane.id)"
                 @reorder-grip="onGtrackGripDown(lane.id, $event)"
                 @select-point="(p: GTrackPointRef | null) => { gtracks.selectPoint(lane.id, p); gtracks.clearMultiSelection() }"
                 @drag-start="(p: GTrackPointRef) => gtracks.beginPointDrag(p)"
@@ -881,7 +880,7 @@
                 icon="delete"
                 :label="t('audio.gtrackRemoveLane')"
                 v-close-popup
-                @click="gtracks.removeLane(gtrackSettingsLane.id)"
+                @click="onRemoveLane(gtrackSettingsLane.id)"
               />
             </q-card-actions>
           </q-card>
@@ -1227,6 +1226,10 @@ function onAddLane(): void {
 }
 // GT10.44 (owner 2026-07-13): the trash icon fully removes the lane (no confirm) but offers an
 // immediate Undo via the notification, restoring it at its previous position.
+// owner 2026-07-29: the header's trash icon is gone, so the lane settings dialog is the only way to
+// delete a lane — and it now goes through here rather than calling removeLane directly, so the undo
+// toast does not disappear together with the icon. It is the only way back: a removed lane leaves
+// `lanes` entirely, so it shows up in neither the visible nor the hidden list.
 function onRemoveLane(id: number): void {
   const removed = gtracks.removeLane(id)
   if (removed === null) return
