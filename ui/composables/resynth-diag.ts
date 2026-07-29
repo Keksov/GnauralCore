@@ -16,10 +16,11 @@
 // blur was the marking waiting for the server's answer (IR-D25). Flip back to true and reload to get
 // the trail again; the /api/ui-diag sink stays wired.
 //
-// BACK ON 2026-07-28 (IR8.7): owner reports a Save on ForestMeditation is still far from the ~2 s
-// IR8.2 predicted. The server now logs, per open, whether the patch path ran or declined and why
-// (`patch ... declined: ...`), so one repro answers it instead of a guess.
-export const RESYNTH_DIAG_ENABLED = true
+// OFF again 2026-07-29 (IR9.3 accepted): the trail answered every question it was re-enabled for —
+// the duplicated chunk synthesis, the background renders competing with the ranged ones, the broken
+// chunk cache, and finally that a pink-noise schedule now takes the ranged path (0 declines).
+// Flip to true and reload to get it back; the /api/ui-diag sink stays wired.
+export const RESYNTH_DIAG_ENABLED = false
 
 const TAG = '[resynth]'
 const ENDPOINT = '/api/ui-diag'
