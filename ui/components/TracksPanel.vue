@@ -2725,12 +2725,14 @@ const TRACKS_HOTKEYS: readonly HotkeyCommand<null>[] = [
     when: () => trackEditorNav.value !== null,
     run: (_ctx, event) => trackEditorNav.value?.handleNavKey(event),
   },
-  // Space toggles playback via the parent (transport lives there). 'editor-strict' (AH-D9): Space is
-  // how the browser presses a FOCUSED button — never hijack it there.
+  // Space toggles playback via the parent (transport lives there). AH1.5 (owner 2026-07-29): Space
+  // belongs to the transport unconditionally outside text fields. It used to yield to a focused
+  // button (the browser presses buttons with Space), which in a mouse-driven editor read as a bug —
+  // click Mute, press Space to resume, and Mute fired again instead of the player. preventDefault on
+  // keydown is what stops the button from being pressed.
   {
     id: 'togglePlay',
     keys: [{ code: 'Space', key: ' ' }],
-    guard: 'editor-strict',
     run: () => emit('toggle-play'),
   },
 ]
@@ -2740,6 +2742,25 @@ function handleTracksKeyDown(event: KeyboardEvent): void {
   if (command === null) return
   event.preventDefault()
   command.run(null, event)
+}
+
+// AH1.5 (owner 2026-07-29): claim Space for the transport BEFORE any widget can consume it.
+//
+// The dispatcher above listens on `window` in the BUBBLE phase, so a focused control sees the
+// keydown first. QBtn.onKeydown arms itself for Space/Enter and fires the click on keyup — but only
+// `if (e.defaultPrevented !== true)`. Bubbling means our preventDefault lands after that check, so
+// the owner's report stands: click Mute with the mouse, press Space to resume playback, and Mute
+// fires again; click the gear, close its dialog, press Space, and the dialog reopens.
+//
+// A second, CAPTURE-phase listener that only pre-empts Space fixes it at the one place it breaks.
+// Doing the whole dispatcher in capture would also work, but it would let our Escape commands beat
+// an open q-menu's own Escape handler — a regression for one bug's sake. Space is the only key QBtn
+// consumes besides Enter, and Enter stays with the buttons.
+function handleTracksKeyDownCapture(event: KeyboardEvent): void {
+  if (event.code !== 'Space' && event.key !== ' ') return
+  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+  if (classifyHotkeyTarget(event.target) === 'typing') return
+  event.preventDefault()
 }
 
 // GT7.2: keep the backend metadata analysis open for the current display file. channelCount +
@@ -2781,11 +2802,13 @@ watch(anyOverlayOpen, (open) => {
 })
 
 onMounted(() => {
+  window.addEventListener('keydown', handleTracksKeyDownCapture, true) // AH1.5: must beat QBtn
   window.addEventListener('keydown', handleTracksKeyDown)
   void openMetaAnalysis(audio.displayFilePath)
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleTracksKeyDownCapture, true)
   window.removeEventListener('keydown', handleTracksKeyDown)
   window.removeEventListener('resize', measureOverlayFrame)
   window.removeEventListener('scroll', measureOverlayFrame, true)

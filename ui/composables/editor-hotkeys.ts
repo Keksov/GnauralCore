@@ -24,20 +24,22 @@ export interface HotkeySpec {
 
 /**
  * AH-D9: how much focus context suppresses a command.
- *  - 'always'       — fires even inside a text field (Ctrl+S, Ctrl+Z, Ctrl+Y, Escape). These carry a
- *                     modifier or are unambiguous, and intercepting them also suppresses the
- *                     browser's own Save-page / undo behaviour.
- *  - 'editor'       — dead inside a text field, alive when focus merely sits on a button. This is
- *                     the default for the editor commands (letters, arrows, Home/End). The old
- *                     shouldIgnoreHotkey lumped buttons in with text fields, so clicking a lane gear
- *                     silently killed every hotkey until focus moved — that was the bug.
- *  - 'editor-strict'— additionally dead while a button has focus, for keys the browser uses to
- *                     ACTIVATE that button (Space, Enter). Hijacking those would break the button.
+ *  - 'always' — fires even inside a text field (Ctrl+S, Ctrl+Z, Ctrl+Y, Escape). These carry a
+ *               modifier or are unambiguous, and intercepting them also suppresses the browser's own
+ *               Save-page / undo behaviour.
+ *  - 'editor' — dead inside a text field, alive everywhere else, INCLUDING while focus merely sits
+ *               on a button. Default for every editor command.
+ *
+ * AH1.5 (owner 2026-07-29): there is deliberately no third "yield to a focused button" class. It
+ * existed for Space, on the theory that Space is how the browser presses a button — but in a mouse
+ * driven editor that reads as a bug: click Mute, press Space to resume playback, and the browser
+ * re-presses Mute instead. Click the gear, close the dialog, press Space, and the dialog reopens.
+ * Space belongs to the transport; Enter still activates a focused button, since nothing binds it.
  */
-export type HotkeyGuard = 'always' | 'editor' | 'editor-strict'
+export type HotkeyGuard = 'always' | 'editor'
 
 /** What kind of thing the event landed on — decides which guards let a command through. */
-export type HotkeyTarget = 'typing' | 'button' | 'other'
+export type HotkeyTarget = 'typing' | 'other'
 
 export interface HotkeyCommand<TContext> {
   readonly id: string
@@ -70,27 +72,24 @@ export function matchHotkey(aEvent: HotkeyEventLike, aSpec: HotkeySpec): boolean
 }
 
 const TYPING_SELECTOR = 'input, textarea, select, .cm-editor, .q-dialog, .q-menu'
-const BUTTON_SELECTOR = 'button, [role="button"]'
 /** The player sidebar owns its own controls; hotkeys never reach into it (pre-existing rule). */
 const SIDEBAR_SELECTOR = '.audio-page__sidebar'
 
 /**
- * What the DOM says about the event target. Split out so the PRIORITY ORDER below is unit-testable
- * — the repo's tests run on bare `bun test` with no DOM, so nothing here may touch HTMLElement.
+ * What the DOM says about the event target. Split out so the RULE below is unit-testable — the
+ * repo's tests run on bare `bun test` with no DOM, so nothing here may touch HTMLElement.
  */
 export interface HotkeyTargetFacts {
   readonly isElement: boolean
   readonly inSidebar: boolean
   readonly isContentEditable: boolean
   readonly inTypingControl: boolean
-  readonly inButton: boolean
 }
 
-/** AH-D9: typing beats button beats nothing. A non-element target (window) blocks nothing. */
+/** AH-D9: only a place where the user could be TYPING blocks a hotkey. */
 export function classifyHotkeyTargetFacts(aFacts: HotkeyTargetFacts): HotkeyTarget {
   if (!aFacts.isElement) return 'other'
   if (aFacts.inSidebar || aFacts.isContentEditable || aFacts.inTypingControl) return 'typing'
-  if (aFacts.inButton) return 'button'
   return 'other'
 }
 
@@ -102,7 +101,6 @@ export function classifyHotkeyTarget(aTarget: EventTarget | null): HotkeyTarget 
     inSidebar: aTarget.closest(SIDEBAR_SELECTOR) !== null,
     isContentEditable: aTarget.isContentEditable,
     inTypingControl: aTarget.closest(TYPING_SELECTOR) !== null,
-    inButton: aTarget.closest(BUTTON_SELECTOR) !== null,
   })
 }
 
@@ -111,14 +109,10 @@ const NON_ELEMENT_FACTS: HotkeyTargetFacts = {
   inSidebar: false,
   isContentEditable: false,
   inTypingControl: false,
-  inButton: false,
 }
 
 export function isHotkeyAllowedOnTarget(aGuard: HotkeyGuard, aTarget: HotkeyTarget): boolean {
-  if (aGuard === 'always') return true
-  if (aTarget === 'typing') return false
-  if (aGuard === 'editor-strict' && aTarget === 'button') return false
-  return true
+  return aGuard === 'always' || aTarget !== 'typing'
 }
 
 /**

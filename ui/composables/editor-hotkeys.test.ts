@@ -23,7 +23,6 @@ const NO_FACTS: HotkeyTargetFacts = {
   inSidebar: false,
   isContentEditable: false,
   inTypingControl: false,
-  inButton: false,
 }
 
 describe('matchHotkey', () => {
@@ -81,20 +80,13 @@ describe('classifyHotkeyTargetFacts', () => {
     expect(classifyHotkeyTargetFacts({ ...NO_FACTS, isElement: false, inTypingControl: true })).toBe('other')
   })
 
-  test('typing wins over button (a button inside a dialog still counts as typing context)', () => {
-    expect(classifyHotkeyTargetFacts({ ...NO_FACTS, inTypingControl: true, inButton: true })).toBe('typing')
-  })
-
-  test('the player sidebar and contenteditable count as typing', () => {
+  test('the player sidebar, contenteditable and a text control count as typing', () => {
     expect(classifyHotkeyTargetFacts({ ...NO_FACTS, inSidebar: true })).toBe('typing')
     expect(classifyHotkeyTargetFacts({ ...NO_FACTS, isContentEditable: true })).toBe('typing')
+    expect(classifyHotkeyTargetFacts({ ...NO_FACTS, inTypingControl: true })).toBe('typing')
   })
 
-  test('a plain button is its own class, not typing', () => {
-    expect(classifyHotkeyTargetFacts({ ...NO_FACTS, inButton: true })).toBe('button')
-  })
-
-  test('the canvas is neither', () => {
+  test('the canvas is not typing', () => {
     expect(classifyHotkeyTargetFacts(NO_FACTS)).toBe('other')
   })
 })
@@ -104,17 +96,9 @@ describe('isHotkeyAllowedOnTarget (AH-D9)', () => {
     expect(isHotkeyAllowedOnTarget('always', 'typing')).toBe(true)
   })
 
-  test("'editor' is dead in a text field but ALIVE on a focused button", () => {
-    // The bug this fixes: the old guard treated a focused lane gear like a text field, so every
-    // hotkey died after a single click on it.
+  test("'editor' is dead only in a text field", () => {
     expect(isHotkeyAllowedOnTarget('editor', 'typing')).toBe(false)
-    expect(isHotkeyAllowedOnTarget('editor', 'button')).toBe(true)
     expect(isHotkeyAllowedOnTarget('editor', 'other')).toBe(true)
-  })
-
-  test("'editor-strict' also yields to a focused button (Space activates it)", () => {
-    expect(isHotkeyAllowedOnTarget('editor-strict', 'button')).toBe(false)
-    expect(isHotkeyAllowedOnTarget('editor-strict', 'other')).toBe(true)
   })
 })
 
@@ -123,7 +107,7 @@ describe('findHotkeyCommand', () => {
   const run = (aContext: { lanes: number }, _e: KeyboardEvent): void => void aContext
   const commands: readonly HotkeyCommand<{ lanes: number }>[] = [
     { id: 'save', keys: [letterKey('s', { ctrl: true })], guard: 'always', run },
-    { id: 'playStop', keys: [namedKey('Space')], guard: 'editor-strict', run },
+    { id: 'playStop', keys: [namedKey('Space')], run },
     { id: 'muteTrack', keys: [letterKey('u', { shift: true })], when: (c) => c.lanes > 0, run },
     { id: 'zoomIn', keys: [{ code: 'Digit1', ctrl: true }, { code: 'Equal', alt: true }], run },
   ]
@@ -135,9 +119,11 @@ describe('findHotkeyCommand', () => {
       .toBe('zoomIn')
   })
 
-  test('the guard filters before the keys — Space on a button falls through to nothing', () => {
-    expect(findHotkeyCommand(ev({ code: 'Space', key: ' ' }), 'button', commands, { lanes: 1 })).toBeNull()
+  // AH1.5 (owner 2026-07-29): Space reaches the transport even with a button focused — after
+  // clicking Mute with the mouse, Space must resume playback, not press Mute again.
+  test('Space reaches the transport outside text fields, and is dead inside one', () => {
     expect(findHotkeyCommand(ev({ code: 'Space', key: ' ' }), 'other', commands, { lanes: 1 })?.id).toBe('playStop')
+    expect(findHotkeyCommand(ev({ code: 'Space', key: ' ' }), 'typing', commands, { lanes: 1 })).toBeNull()
   })
 
   test("'always' still fires inside a text field", () => {
