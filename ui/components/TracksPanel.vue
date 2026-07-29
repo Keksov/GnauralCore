@@ -3140,9 +3140,13 @@ const TRACKS_HOTKEYS: readonly HotkeyCommand<null>[] = [
     run: () => selectToTime(spectrogramDuration.value),
   },
   // owner 2026-07-29: by-point selection. Shift+J/K grow it outward, Ctrl+Shift+J/K shrink it, and
-  // both keep walking on repeated presses. The contract side follows the same crossed convention as
-  // Ctrl+Shift+←/→ — the key names the direction the boundary travels, so Ctrl+Shift+K (rightward)
-  // moves the LEFT edge right.
+  // both keep walking on repeated presses.
+  //
+  // The contract side is MIRRORED, not crossed (owner 2026-07-29, second pass): Ctrl+Shift+J undoes
+  // what Shift+J did — same letter, same edge, opposite direction. This deliberately differs from
+  // the arrow pair, where Ctrl+Shift+→ contracts from the LEFT because Audacity's arrows name the
+  // direction the boundary travels. The letters name the edge instead, which is the reading that
+  // survives "I overshot, let me take one back".
   //
   // Alt+J / Alt+K are AH-D11 duplicates, added pre-emptively: Ctrl+Shift+J is Chromium's DevTools
   // console, so in a dev browser (and in any WebView2 with DevTools enabled) the canonical binding
@@ -3165,7 +3169,7 @@ const TRACKS_HOTKEYS: readonly HotkeyCommand<null>[] = [
   },
   {
     id: 'selectionContractLeftByPoint',
-    keys: [letterKey('k', { ctrl: true, shift: true }), letterKey('k', { alt: true })],
+    keys: [letterKey('j', { ctrl: true, shift: true }), letterKey('j', { alt: true })],
     titleKey: 'audio.hotkey_selectionContractLeftByPoint',
     group: 'selection',
     when: () => gtracks.focusedLane.value !== null,
@@ -3173,7 +3177,7 @@ const TRACKS_HOTKEYS: readonly HotkeyCommand<null>[] = [
   },
   {
     id: 'selectionContractRightByPoint',
-    keys: [letterKey('j', { ctrl: true, shift: true }), letterKey('j', { alt: true })],
+    keys: [letterKey('k', { ctrl: true, shift: true }), letterKey('k', { alt: true })],
     titleKey: 'audio.hotkey_selectionContractRightByPoint',
     group: 'selection',
     when: () => gtracks.focusedLane.value !== null,
