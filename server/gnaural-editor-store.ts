@@ -281,7 +281,7 @@ class GnauralEditorStoreImpl implements GnauralEditorStore {
   }
 
   public async loadDocument(aRequestedPath: string, aAllowedRoots: readonly string[]): Promise<AudioEditorDocumentResponse> {
-    const resolvedFile = await this.resolveEditorFile(aRequestedPath, aAllowedRoots)
+    const resolvedFile = await this.resolveEditorFile(aRequestedPath, aAllowedRoots, false)
     const file = Bun.file(resolvedFile.filePath)
     if (!(await file.exists())) {
       throw new GnauralEditorStoreError(404, 'Gnaural file not found')
@@ -343,7 +343,7 @@ class GnauralEditorStoreImpl implements GnauralEditorStore {
   }
 
   public async listHistory(aRequestedPath: string, aAllowedRoots: readonly string[]): Promise<AudioEditorHistoryResponse> {
-    const resolvedFile = await this.resolveEditorFile(aRequestedPath, aAllowedRoots)
+    const resolvedFile = await this.resolveEditorFile(aRequestedPath, aAllowedRoots, false)
     const items = await this.readHistoryEntries(resolvedFile)
 
     return {
@@ -357,7 +357,7 @@ class GnauralEditorStoreImpl implements GnauralEditorStore {
     aHistoryFileName: string,
     aAllowedRoots: readonly string[],
   ): Promise<AudioEditorHistoryContentResponse> {
-    const resolvedFile = await this.resolveEditorFile(aRequestedPath, aAllowedRoots)
+    const resolvedFile = await this.resolveEditorFile(aRequestedPath, aAllowedRoots, false)
     const historyPath = await this.resolveHistoryFilePath(resolvedFile, aHistoryFileName)
     const file = Bun.file(historyPath)
     if (!(await file.exists())) {
@@ -502,7 +502,11 @@ class GnauralEditorStoreImpl implements GnauralEditorStore {
     })
   }
 
-  private async resolveEditorFile(aRequestedPath: string, aAllowedRoots: readonly string[]): Promise<ResolvedEditorFile> {
+  private async resolveEditorFile(
+    aRequestedPath: string,
+    aAllowedRoots: readonly string[],
+    aRequireHistoryWritable = true,
+  ): Promise<ResolvedEditorFile> {
     const resolvedAudioFile = resolveAllowedAudioFilePath(aRequestedPath, aAllowedRoots)
     if (resolvedAudioFile === null) {
       throw new GnauralEditorStoreError(403, 'Requested audio file is outside the allowed roots or has an unsupported type')
@@ -512,15 +516,22 @@ class GnauralEditorStoreImpl implements GnauralEditorStore {
       throw new GnauralEditorStoreError(400, 'Only .gnaural files support editor access')
     }
 
-    // audio-panel-cleanup AC3.1: the `.history` sibling dir must sit inside one of the allowed roots
-    // (previously the single configured presetsRoot). The audio file itself is already validated to be
-    // inside an allowed root above; this re-checks the sibling `.history` path against the same set.
-    const canonicalRoots = await Promise.all(aAllowedRoots.map((aRoot) => this.canonicalizePath(aRoot)))
     const parentDir = dirname(resolvedAudioFile.filePath)
     const canonicalParentDir = await this.canonicalizePath(parentDir)
     const historyDir = join(canonicalParentDir, '.history')
-    if (!canonicalRoots.some((aRoot) => isPathInsideBase(aRoot, historyDir))) {
-      throw new GnauralEditorStoreError(403, 'History directory would be created outside the allowed roots')
+    // editor-history-read-gate EH2.1: the `.history` sibling must be PLACEABLE only for the WRITE ops
+    // that actually create it (save/autosave/restore/voice-state patch). READ ops (loadDocument,
+    // listHistory, loadHistoryContent) pass aRequireHistoryWritable=false and skip this: the file itself
+    // already passed the allowed-roots check above (resolveAllowedAudioFilePath realpaths the FILE, which
+    // lands inside a root), whereas this check realpaths the PARENT dir — for a preset outside the
+    // writable roots that lands outside, so a read used to 403 silently (use-gtrack-lanes swallows it),
+    // losing generator-voice marking. audio-panel-cleanup AC3.1: the sibling `.history` path is
+    // re-validated against the same allowed-root set as the file.
+    if (aRequireHistoryWritable) {
+      const canonicalRoots = await Promise.all(aAllowedRoots.map((aRoot) => this.canonicalizePath(aRoot)))
+      if (!canonicalRoots.some((aRoot) => isPathInsideBase(aRoot, historyDir))) {
+        throw new GnauralEditorStoreError(403, 'History directory would be created outside the allowed roots')
+      }
     }
 
     return {
