@@ -193,8 +193,17 @@ function buildPointInspector() {
   function commitRow(voiceId: number, pointIndex: number, values: PointRowValues): void {
     gtracks.setPointValues({ voiceId, pointIndex }, toValuePatch(values))
   }
-  function commitAllRows(rowsIn: readonly { readonly voiceId: number; readonly pointIndex: number; readonly values: PointRowValues }[]): void {
-    gtracks.setMultiplePointValues(rowsIn.map((r) => ({ ref: { voiceId: r.voiceId, pointIndex: r.pointIndex }, patch: toValuePatch(r.values) })))
+  // TE3.2 (TE-D7): the table's time cell. Clamping lives in setPointTime/movePoint, so a typed time
+  // can never reorder the rows and the positional keys stay valid.
+  function commitRowTime(voiceId: number, pointIndex: number, timeSec: number): void {
+    gtracks.setPointTime({ voiceId, pointIndex }, Math.max(0, Number(timeSec) || 0))
+  }
+  function commitAllRows(rowsIn: readonly { readonly voiceId: number; readonly pointIndex: number; readonly values: PointRowValues; readonly timeSec?: number }[]): void {
+    gtracks.setMultiplePointValues(rowsIn.map((r) => ({
+      ref: { voiceId: r.voiceId, pointIndex: r.pointIndex },
+      patch: toValuePatch(r.values),
+      ...(r.timeSec === undefined ? {} : { timeSec: Math.max(0, Number(r.timeSec) || 0) }),
+    })))
   }
   function removeChecked(refs: readonly { readonly voiceId: number; readonly pointIndex: number }[]): void {
     gtracks.removePointsBulk(refs.map((r) => ({ voiceId: r.voiceId, pointIndex: r.pointIndex })))
@@ -219,6 +228,7 @@ function buildPointInspector() {
     commitForm,
     setAutosave,
     commitRow,
+    commitRowTime,
     commitAllRows,
     removeChecked,
   }

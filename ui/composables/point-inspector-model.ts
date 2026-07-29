@@ -72,7 +72,9 @@ export type PointInspectorAction =
   | { readonly kind: 'undo' }
   | { readonly kind: 'redo' }
   | { readonly kind: 'apply-row'; readonly voiceId: number; readonly pointIndex: number; readonly values: PointRowValues }
-  | { readonly kind: 'apply-all-rows'; readonly rows: readonly { readonly voiceId: number; readonly pointIndex: number; readonly values: PointRowValues }[] }
+  /** TE3.2 (TE-D7): a row's TIME, committed on its own (the time cell's blur/Enter under autosave). */
+  | { readonly kind: 'apply-row-time'; readonly voiceId: number; readonly pointIndex: number; readonly timeSec: number }
+  | { readonly kind: 'apply-all-rows'; readonly rows: readonly { readonly voiceId: number; readonly pointIndex: number; readonly values: PointRowValues; readonly timeSec?: number }[] }
   | { readonly kind: 'remove-checked'; readonly refs: readonly { readonly voiceId: number; readonly pointIndex: number }[] }
 
 /**
@@ -83,7 +85,7 @@ export type PointInspectorAction =
  */
 export type PointTableAction = Extract<
   PointInspectorAction,
-  { kind: 'set-autosave' | 'apply-row' | 'apply-all-rows' | 'remove-checked' }
+  { kind: 'set-autosave' | 'apply-row' | 'apply-row-time' | 'apply-all-rows' | 'remove-checked' }
 >
 
 // ---- table-mode buffer reconciliation (PI: undo refreshes the open form) ----------------------

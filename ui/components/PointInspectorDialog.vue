@@ -63,6 +63,7 @@ const api: PointInspectorApi = {
   undo: inspector.undoWithFocus,
   redo: inspector.redoWithFocus,
   commitRow: inspector.commitRow,
+  commitRowTime: inspector.commitRowTime,
   commitAllRows: inspector.commitAllRows,
   removeChecked: inspector.removeChecked,
 }

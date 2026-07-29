@@ -475,6 +475,58 @@ describe('clampPointTime (standalone, GT3.2 reuse)', () => {
   })
 })
 
+// track-editor TE3.2 (TE-D7): the point table gets an editable TIME column, and the whole reason it
+// may is that a clamped move NEVER reorders the points — the table addresses rows positionally
+// ("voiceId:pointIndex"), so a reorder would desync it (that was GT10.40's objection). These lock the
+// invariant the table depends on.
+describe('clamped time edits keep the point ORDER (TE3.2 / TE-D7)', () => {
+  function threePointModel(): GTrackModel {
+    return new GTrackModel(fixture([entry(0, 10), entry(10, 20)]))
+  }
+
+  test('a middle point cannot pass either neighbour; times stay sorted', () => {
+    const model = threePointModel()
+    model.edit(() => model.movePoint(7, 1, 999))
+    expect(model.schedule.voices[0]!.points.map((p) => p.timeSec)).toEqual([0, 20, 20])
+
+    const back = threePointModel()
+    back.edit(() => back.movePoint(7, 1, -999))
+    expect(back.schedule.voices[0]!.points.map((p) => p.timeSec)).toEqual([0, 0, 20])
+  })
+
+  test('the LAST point has no upper bound — the tail grows freely', () => {
+    const model = threePointModel()
+    model.edit(() => model.movePoint(7, 2, 900))
+    expect(model.schedule.voices[0]!.points.map((p) => p.timeSec)).toEqual([0, 10, 900])
+  })
+
+  test('the moved point keeps its identity AND its index (no reindex)', () => {
+    const model = threePointModel()
+    const before = model.schedule.voices[0]!.points.map((p) => p.id)
+    model.edit(() => model.movePoint(7, 1, 999))
+    expect(model.schedule.voices[0]!.points.map((p) => p.id)).toEqual(before)
+  })
+
+  test('movePoint returns the clamped time, so a caller can echo it back into the cell', () => {
+    const model = threePointModel()
+    let applied = -1
+    model.edit(() => { applied = model.movePoint(7, 1, 999) })
+    expect(applied).toBe(20)
+  })
+
+  test('several clamped moves in ONE transaction stay one undo step and stay sorted', () => {
+    const model = threePointModel()
+    model.edit(() => {
+      model.movePoint(7, 1, 5)
+      model.movePoint(7, 2, 50)
+    })
+    expect(model.historySteps.length).toBe(1)
+    expect(model.schedule.voices[0]!.points.map((p) => p.timeSec)).toEqual([0, 5, 50])
+    expect(model.undo()).toBe(true)
+    expect(model.schedule.voices[0]!.points.map((p) => p.timeSec)).toEqual([0, 10, 20])
+  })
+})
+
 describe('undo journal export/adopt v2 (undo-command-log)', () => {
   function editedModel(): GTrackModel {
     const model = new GTrackModel(fixture([entry(0, 10), entry(10, 20)]))

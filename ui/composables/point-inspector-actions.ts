@@ -14,7 +14,9 @@ export interface PointInspectorApi {
   readonly undo: () => void
   readonly redo: () => void
   readonly commitRow: (voiceId: number, pointIndex: number, values: PointRowValues) => void
-  readonly commitAllRows: (rows: readonly { readonly voiceId: number; readonly pointIndex: number; readonly values: PointRowValues }[]) => void
+  /** TE3.2 (TE-D7): a row's clamped TIME. Separate from commitRow, whose patch is value-only. */
+  readonly commitRowTime: (voiceId: number, pointIndex: number, timeSec: number) => void
+  readonly commitAllRows: (rows: readonly { readonly voiceId: number; readonly pointIndex: number; readonly values: PointRowValues; readonly timeSec?: number }[]) => void
   readonly removeChecked: (refs: readonly { readonly voiceId: number; readonly pointIndex: number }[]) => void
 }
 
@@ -40,6 +42,9 @@ export function applyPointInspectorAction(action: PointInspectorAction, api: Poi
       break
     case 'apply-row':
       api.commitRow(action.voiceId, action.pointIndex, action.values)
+      break
+    case 'apply-row-time':
+      api.commitRowTime(action.voiceId, action.pointIndex, action.timeSec)
       break
     case 'apply-all-rows':
       api.commitAllRows(action.rows)

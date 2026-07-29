@@ -1726,20 +1726,47 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     return true
   }
   /**
+   * track-editor TE3.2 (TE-D7): set a point's TIME from a table cell. GT3.15 kept time out of the
+   * table because a crossover move reindexes the points and desyncs the "voiceId:pointIndex" keys.
+   * The owner's clamp rule removes that: movePoint bounds the time to the neighbours' interval (the
+   * LAST point has no upper bound — clampPointTime uses +Infinity there), so the order NEVER changes
+   * and the keys stay valid. Typing past a neighbour clamps instead of failing. Negative input is
+   * floored at 0 — the first point has no lower neighbour to clamp against.
+   */
+  function setPointTime(ref_: GTrackPointRef, timeSec: number): boolean {
+    const m = model.value
+    if (m === null || !m.isVoiceEditable(ref_.voiceId)) return false
+    if (!Number.isFinite(timeSec)) return false
+    const perfStart = perfNow()
+    try {
+      m.edit(() => m.movePoint(ref_.voiceId, ref_.pointIndex, Math.max(0, timeSec)), 'point-move')
+    } catch {
+      return false
+    }
+    syncSchedule()
+    refreshEditState()
+    perfLog('setPointTime', perfStart, scheduleSize(m.schedule))
+    return true
+  }
+  /**
    * GT3.16: apply value-field edits to SEVERAL points as ONE undo unit (table "Apply all").
-   * Value-only (never time), so — like setPointValues — indices stay stable and the
-   * multi-selection keys don't desync. Non-editable voices are skipped silently.
+   * TE3.2: an edit may now also carry a clamped TIME — see setPointTime for why that is safe for the
+   * positional keys. Time is applied before the values of the same row, both inside the one
+   * transaction, so the batch is still exactly ONE undo step. Non-editable voices are skipped.
    */
   function setMultiplePointValues(
-    edits: ReadonlyArray<{ ref: GTrackPointRef; patch: { baseFreq: number; beatFreqHalf: number; volL: number; volR: number } }>,
+    edits: ReadonlyArray<{ ref: GTrackPointRef; patch: { baseFreq: number; beatFreqHalf: number; volL: number; volR: number }; timeSec?: number }>,
   ): boolean {
     const m = model.value
     if (m === null || edits.length === 0) return false
     const perfStart = perfNow()
     try {
       m.edit(() => {
-        for (const { ref: ref_, patch } of edits) {
+        for (const { ref: ref_, patch, timeSec } of edits) {
           if (!m.isVoiceEditable(ref_.voiceId)) continue
+          if (timeSec !== undefined && Number.isFinite(timeSec)) {
+            m.movePoint(ref_.voiceId, ref_.pointIndex, Math.max(0, timeSec))
+          }
           m.setPointFields(ref_.voiceId, ref_.pointIndex, patch)
         }
       }, 'point-edit')
@@ -2421,6 +2448,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     clearMultiSelection,
     multiSelectionPoints,
     setPointValues,
+    setPointTime,
     setMultiplePointValues,
     removeMultiSelection,
     removePointsBulk,

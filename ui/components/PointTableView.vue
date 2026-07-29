@@ -73,7 +73,16 @@
               <tr v-for="row in group.rows" :key="`${row.voiceId}:${row.pointIndex}`">
                 <td class="point-table__col-chk"><q-checkbox v-model="row.checked" dense /></td>
                 <td class="point-table__col-num point-table__col-idx text-grey">{{ row.pointIndex }}</td>
-                <td class="point-table__col-num">{{ row.timeSec }}</td>
+                <!-- TE3.2 (TE-D7, квиз-3): время правится, но не выходит за соседние точки; у
+                     последней точки голоса верхней границы нет. Порядок строк поэтому не меняется
+                     никогда, и позиционная адресация «voiceId:pointIndex» остаётся валидной — именно
+                     это раньше запрещало колонку времени (GT10.40). -->
+                <td class="point-table__col-num" data-step-field="timeSec" :data-step-row="`${row.voiceId}:${row.pointIndex}`">
+                  <q-input
+                    v-model.number="row.timeSec" dense borderless type="number" input-class="text-right" :step="fieldStep('0.01')" min="0"
+                    @blur="autosaveRowTime(row)" @keyup.enter="autosaveRowTime(row)"
+                  />
+                </td>
                 <td class="point-table__col-num" data-step-field="baseFreq" :data-step-row="`${row.voiceId}:${row.pointIndex}`">
                   <q-input
                     v-model.number="row.baseFreq" dense borderless type="number" input-class="text-right" :step="fieldStep('0.1')" min="0"
@@ -186,11 +195,23 @@ function autosaveRow(row: TableRowBuf): void {
   if (props.autosave) emit('action', { kind: 'apply-row', voiceId: row.voiceId, pointIndex: row.pointIndex, values: rowValues(row) })
 }
 
+// TE3.2: the time cell commits on its own action — commitRow's patch is value-only by contract.
+function autosaveRowTime(row: TableRowBuf): void {
+  if (props.autosave) {
+    emit('action', { kind: 'apply-row-time', voiceId: row.voiceId, pointIndex: row.pointIndex, timeSec: Number(row.timeSec) || 0 })
+  }
+}
+
 function applyAllRows(): void {
   // PGS6.1: flush any value still sitting in a bulk-SET cell into the buffer, so «Применить» — not
   // just Enter — applies it.
   for (const col of valueColumns) writeBulkToBuffer(col.field)
-  emit('action', { kind: 'apply-all-rows', rows: rows.value.map((r) => ({ voiceId: r.voiceId, pointIndex: r.pointIndex, values: rowValues(r) })) })
+  // TE3.2: the batch carries each row's time too, applied inside the SAME transaction, so a mixed
+  // value+time «Применить» is still exactly one undo step.
+  emit('action', {
+    kind: 'apply-all-rows',
+    rows: rows.value.map((r) => ({ voiceId: r.voiceId, pointIndex: r.pointIndex, values: rowValues(r), timeSec: Number(r.timeSec) || 0 })),
+  })
 }
 
 function removeChecked(): void {
@@ -273,7 +294,9 @@ const { altBigStep, fieldStep } = useFieldBigStep((field, rowKey, direction) => 
   if (row === undefined) return true
   const rec = row as unknown as Record<string, number>
   rec[field] = ctrlStepValue(Number(rec[field]), field, direction)
-  autosaveRow(row)
+  // TE3.2: the time cell is stepable too, and commits through its own action.
+  if (field === 'timeSec') autosaveRowTime(row)
+  else autosaveRow(row)
   return true
 })
 </script>
