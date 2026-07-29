@@ -180,13 +180,16 @@ const fsClientBeacon = (baseUrl: string | null, message: string): void => {
   }
 }
 
-// FB-diag fix (2026-07-22): bound every folder-listing round-trip. Without a timeout a transport-level
-// stall — a preflighted request lost in the WebView2 network stack that never reaches the server —
-// leaves the fetch (and the hourglass) pending forever. Abort after FS_REQUEST_TIMEOUT_MS and retry
-// ONCE on a fresh connection (a new AbortController = a new socket, which is what «Обновить» does by
-// hand); a second timeout surfaces as a normal error so the caller clears the spinner and shows a
-// message instead of spinning indefinitely.
-const FS_REQUEST_TIMEOUT_MS = 10000
+// FB-diag fix (2026-07-22): bound every folder-listing round-trip so a transport stall can't hang the
+// hourglass. The stall is a reused DEAD keep-alive socket (see idleTimeout in fs-browser-server.ts):
+// the request never reaches the server and the fetch pends forever. We abort per attempt and retry on a
+// FRESH connection (a new AbortController = a new socket — what «Обновить» does by hand), which clears
+// it almost instantly; both attempts exhausted -> a clear error, never an endless spinner.
+//
+// Attempt 1 is short: a healthy local listing returns in ~20ms, so the only thing a 2.5s cap ever
+// aborts is a STALLED request that would never respond — the retry then succeeds almost immediately.
+// Attempt 2 is generous in case that retry hits a genuinely slow (but working) path.
+const FS_ATTEMPT_TIMEOUTS_MS = [2500, 12000] as const
 
 const listDirWithTimeout = async (
   base: string,
@@ -195,22 +198,23 @@ const listDirWithTimeout = async (
   showHidden: boolean,
 ): Promise<ListDirResult> => {
   let lastError: unknown
-  for (let attempt = 1; attempt <= 2; attempt += 1) {
+  for (let attempt = 1; attempt <= FS_ATTEMPT_TIMEOUTS_MS.length; attempt += 1) {
+    const timeoutMs = FS_ATTEMPT_TIMEOUTS_MS[attempt - 1] ?? 12000
     const controller = new AbortController()
     let timedOut = false
     const timer = setTimeout(() => {
       timedOut = true
       controller.abort()
-    }, FS_REQUEST_TIMEOUT_MS)
+    }, timeoutMs)
     try {
       return await fsBrowserApi.listDir(base, provider, path, { showHidden }, controller.signal)
     } catch (err) {
       lastError = err
       if (timedOut) {
-        fsClientLog(`listDir attempt ${attempt} TIMEOUT (${FS_REQUEST_TIMEOUT_MS}ms) path=${JSON.stringify(path)}`)
+        fsClientLog(`listDir attempt ${attempt} TIMEOUT (${timeoutMs}ms) path=${JSON.stringify(path)}`)
         fsClientBeacon(base, `listDir attempt ${attempt} TIMEOUT path=${JSON.stringify(path)}`)
-        if (attempt === 1) {
-          continue // retry once — a fresh connection usually clears a stale-socket stall
+        if (attempt < FS_ATTEMPT_TIMEOUTS_MS.length) {
+          continue // retry on a fresh connection — clears a stale-socket stall almost instantly
         }
         throw new Error('Folder listing timed out — press Refresh to retry')
       }
