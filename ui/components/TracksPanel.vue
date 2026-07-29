@@ -157,7 +157,15 @@
             <!-- GT11.5 (owner 2026-07-14): per-track header bar — track-colour stripe on the left,
                  a Fold/Unfold toggle, and the wave name(s). Folding collapses this track's graphs
                  (curve + solo wave/spectrum sub-lanes) to just this bar. -->
-            <div class="tracks-panel__gtrack-header" :data-gtrack-header="lane.id">
+            <!-- AH2.1 (audacity-hotkeys, AH-D3): the FOCUSED lane is the one the keyboard addresses.
+                 Clicking the header (or any of the lane's graphs, below) moves the focus there, so
+                 the keys never act on a lane the user isn't looking at. -->
+            <div
+              class="tracks-panel__gtrack-header"
+              :class="{ 'tracks-panel__gtrack-header--focused': gtracks.focusedLaneId.value === lane.id }"
+              :data-gtrack-header="lane.id"
+              @pointerdown="gtracks.setFocusedLane(lane.id)"
+            >
               <span
                 class="tracks-panel__gtrack-header-stripe"
                 :style="{ background: laneHeaderColor(lane) }"
@@ -277,6 +285,7 @@
                 :base-scale-mode="gtracks.baseScaleMode.value"
                 :show-side-actions="mi === 0"
                 :class="{ 'audio-page__track--dragging': gtrackDrag === lane.id }"
+                @pointerdown.capture="gtracks.setFocusedLane(lane.id)"
                 @seek="handleSeek"
                 @hide="gtracks.setLaneHidden(lane.id, true)"
                 @toggle-mute="onToggleLaneMuted(lane)"
@@ -2552,6 +2561,27 @@ function onToggleLaneInMix(aLane: { voices: readonly { id: number }[] }): void {
   for (const v of aLane.voices) gtracks.setVoiceInMix(v.id, next)
 }
 
+// AH2.2 (audacity-hotkeys, AH-D3): move the lane focus and keep the focused lane on screen. The
+// stack scrolls independently of the focus, so a focus that walks off the viewport would leave the
+// track commands acting on something invisible.
+function revealFocusedLane(): void {
+  const id = gtracks.focusedLaneId.value
+  if (id === null) return
+  void nextTick(() => {
+    const el = rootEl.value?.querySelector(`[data-gtrack-header="${id}"]`)
+    if (el instanceof HTMLElement) el.scrollIntoView({ block: 'nearest' })
+  })
+}
+function moveLaneFocus(aDelta: number): void {
+  gtracks.moveFocus(aDelta)
+  revealFocusedLane()
+}
+function focusLaneEdge(aEdge: 'first' | 'last'): void {
+  gtracks.focusLaneEdge(aEdge)
+  revealFocusedLane()
+}
+const hasFocusableLanes = (): boolean => gtracks.visibleLanes.value.length > 0
+
 // AH1.3 (audacity-hotkeys, AH-D7): the editor's hotkeys as a TABLE instead of a chain of ifs. Order
 // is priority order; the first command whose guard survives the focus target, whose keys match and
 // whose `when` holds, runs. Matching, guards and layout-independence live in editor-hotkeys.ts —
@@ -2618,6 +2648,33 @@ const TRACKS_HOTKEYS: readonly HotkeyCommand<null>[] = [
       if (inspectorMode.value === 'table') gtracks.removeMultiSelection()
       else gtracks.removeSelectedPoint()
     },
+  },
+  // AH2.2 (AH-D3): lane focus — Up/Down step one lane (no wrap), Ctrl+Home/Ctrl+End jump to the
+  // ends. Gated on there BEING lanes so Up/Down keep their native page-scroll behaviour on a plain
+  // wav/flac, where the stack has no tracks to address.
+  {
+    id: 'focusPrevTrack',
+    keys: [namedKey('ArrowUp')],
+    when: hasFocusableLanes,
+    run: () => moveLaneFocus(-1),
+  },
+  {
+    id: 'focusNextTrack',
+    keys: [namedKey('ArrowDown')],
+    when: hasFocusableLanes,
+    run: () => moveLaneFocus(1),
+  },
+  {
+    id: 'focusFirstTrack',
+    keys: [namedKey('Home', { ctrl: true })],
+    when: hasFocusableLanes,
+    run: () => focusLaneEdge('first'),
+  },
+  {
+    id: 'focusLastTrack',
+    keys: [namedKey('End', { ctrl: true })],
+    when: hasFocusableLanes,
+    run: () => focusLaneEdge('last'),
   },
   // SF21: route navigation keys to the primary track editor even if the canvas isn't focused.
   // SF23.1: preventDefault runs FIRST (see the caller) so Alt+Left/Right don't trigger the browser's
@@ -2882,6 +2939,13 @@ onBeforeUnmount(() => {
   overflow: hidden;
   position: relative;
   width: 100%;
+}
+/* AH2.1 (AH-D3): the keyboard-focused lane. The header is only 22px tall and already carries a
+   colour stripe, so the marker is a brightened bar plus an inset accent line on the left — visible
+   at a glance without competing with the per-track colour. */
+.tracks-panel__gtrack-header--focused {
+  background: rgba(56, 189, 248, 0.18);
+  box-shadow: inset 2px 0 0 rgba(56, 189, 248, 0.9);
 }
 .tracks-panel__gtrack-header-stripe {
   align-self: stretch;
