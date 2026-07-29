@@ -2,7 +2,14 @@
 // done while the form is open, without clobbering mid-typing. See PointInspectorView table watch.
 import { describe, expect, it } from 'bun:test'
 
-import { reconcileTableRows, rowModelSig, type PointTableGroup, type TableRowBuf } from './point-inspector-model'
+import {
+  beatFromHalf,
+  reconcileTableRows,
+  rowModelSig,
+  tableValuesToPointPatch,
+  type PointTableGroup,
+  type TableRowBuf,
+} from './point-inspector-model'
 
 function group(voiceId: number, rows: Array<{ pointIndex: number; timeSec?: number; baseFreq: number; beatFreq: number; volL: number; volR: number }>): PointTableGroup {
   return {
@@ -75,5 +82,32 @@ describe('reconcileTableRows', () => {
     expect(next).toHaveLength(1)
     expect(next[0].pointIndex).toBe(1)
     expect(next[0].baseFreq).toBe(300)
+  })
+})
+
+// track-editor TE3.3: the beat convention (GT-D6) now serves TWO commit adapters — the live-model one
+// and the track editor's staging one. A mismatch between the two directions would double the beat on
+// every staging round-trip and would NOT show up in any other test, so lock both directions here.
+describe('beat convention: full beat <-> model half (TE3.3 / GT-D6)', () => {
+  it('doubles the model half for display and halves the displayed value back', () => {
+    expect(beatFromHalf(5)).toBe(10)
+    expect(tableValuesToPointPatch({ baseFreq: 200, beatFreq: 10, volL: 1, volR: 1 }).beatFreqHalf).toBe(5)
+  })
+
+  it('round-trips an untouched row without drift', () => {
+    const half = 3.75
+    const shown = beatFromHalf(half)
+    expect(tableValuesToPointPatch({ baseFreq: 100, beatFreq: shown, volL: 0.5, volR: 0.5 }).beatFreqHalf).toBe(half)
+  })
+
+  it('floors negatives and caps volumes at 1', () => {
+    const patch = tableValuesToPointPatch({ baseFreq: -50, beatFreq: -4, volL: 2, volR: -1 })
+    expect(patch).toEqual({ baseFreq: 0, beatFreqHalf: 0, volL: 1, volR: 0 })
+  })
+
+  it('treats non-numeric input as 0 instead of NaN (the model rejects non-finite values)', () => {
+    const patch = tableValuesToPointPatch({ baseFreq: NaN, beatFreq: NaN, volL: NaN, volR: NaN })
+    expect(patch).toEqual({ baseFreq: 0, beatFreqHalf: 0, volL: 0, volR: 0 })
+    expect(beatFromHalf(NaN)).toBe(0)
   })
 })

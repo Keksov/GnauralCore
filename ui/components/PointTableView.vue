@@ -113,9 +113,12 @@
         </tbody>
       </q-markup-table>
     </div>
+    <template v-if="!hideFooter">
     <q-separator />
     <!-- PGS6.1: footer — Autosave + Apply together on the left (Apply only when autosave off),
-         then a spacer, «Удалить выбранные» pinned far right. -->
+         then a spacer, «Удалить выбранные» pinned far right. TE3.3: the per-track editor hides this
+         footer — it has ONE «Применить» for the whole track, and nothing there is live until it is
+         pressed, so an autosave checkbox and a second Apply would both be lies. -->
     <div class="point-table__actions">
       <q-checkbox
         :model-value="autosave" dense
@@ -136,6 +139,7 @@
         @click="removeChecked"
       />
     </div>
+    </template>
   </div>
 </template>
 
@@ -150,7 +154,11 @@ import { useFieldBigStep } from '../composables/use-field-big-step'
 
 const props = defineProps<{
   readonly groups: readonly PointTableGroup[]
+  /** Commit a cell as soon as it is left. The track editor passes true: «immediately» means «into
+   *  staging» there, and its own «Применить» is what reaches the live model (TE-D4). */
   readonly autosave: boolean
+  /** Hide the autosave/Apply/delete footer — see the template comment (TE3.3). */
+  readonly hideFooter?: boolean
 }>()
 const emit = defineEmits<{ action: [action: PointTableAction] }>()
 

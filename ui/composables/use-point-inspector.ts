@@ -16,6 +16,7 @@
 import { computed, effectScope, ref, watch } from 'vue'
 import { useSharedGtrackLanes, type GTrackPointRef } from './use-gtrack-lanes'
 import type { PointFormValues, PointRowValues } from './point-inspector-model'
+import { tableValuesToPointPatch } from './point-inspector-model'
 
 export interface PointInspectorTarget {
   laneId: number
@@ -171,14 +172,9 @@ function buildPointInspector() {
   // PI3.2 (point-inspector-panel): value-taking commit methods invoked by applyPointInspectorAction — the
   // same authoritative applier used by the in-window adapter and the detached-window parent. The view
   // holds the input buffer; these take explicit committed values (beat = full, GT-D6).
-  function toValuePatch(v: { baseFreq: number; beatFreq: number; volL: number; volR: number }) {
-    return {
-      baseFreq: Math.max(0, Number(v.baseFreq) || 0),
-      beatFreqHalf: Math.max(0, Number(v.beatFreq) || 0) / 2,
-      volL: Math.max(0, Math.min(1, Number(v.volL) || 0)),
-      volR: Math.max(0, Math.min(1, Number(v.volR) || 0)),
-    }
-  }
+  // TE3.3: the halving itself moved to point-inspector-model (tableValuesToPointPatch) so the staging
+  // adapter of the track editor uses the very same conversion — see the note there.
+  const toValuePatch = tableValuesToPointPatch
   function commitForm(values: PointFormValues): void {
     const tgt = pointDialogTarget.value
     if (tgt === null) return

@@ -17,8 +17,12 @@ import {
   GTrackModel,
   createGTrackHistory,
   editableToSchedule,
+  pointFieldsEqual,
+  type GTrackPoint,
   type GTrackVoice,
 } from './gtrack-model'
+import type { PointTableAction, PointTableGroup } from './point-inspector-model'
+import { beatFromHalf, tableValuesToPointPatch } from './point-inspector-model'
 import { useSharedGtrackLanes } from './use-gtrack-lanes'
 
 /** One voice of the edited track, as the editor's bars render it. */
@@ -31,6 +35,8 @@ export interface TrackEditorVoiceRow {
   /** Staged value differs from the live model right now (TE-D11: the diff is always staged-vs-live). */
   readonly descriptionChanged: boolean
   readonly monoChanged: boolean
+  /** How many of this voice's points differ from live (added/removed count too). */
+  readonly pointsChanged: number
 }
 
 export interface TrackEditorStaging {
@@ -45,6 +51,10 @@ export interface TrackEditorStaging {
   readonly reset: () => void
   readonly setVoiceDescription: (voiceId: number, description: string) => void
   readonly setVoiceMono: (voiceId: number, mono: boolean) => void
+  /** TE3.3: the voice's points as the shared point table wants them (beat is the FULL beat, GT-D6). */
+  readonly voiceGroups: (voiceId: number) => readonly PointTableGroup[]
+  /** TE3.3: the staging commit adapter — the same PointTableAction the group mode sends to the live model. */
+  readonly applyTableAction: (action: PointTableAction) => void
   /** TE2.3: replay the staged diff into the live model as ONE transaction. False = nothing done. */
   readonly apply: () => boolean
 }
@@ -109,6 +119,17 @@ export function useTrackEditorStaging(): TrackEditorStaging {
     return gtracks.lanes.value.find((l) => l.id === id)?.voiceIds ?? []
   })
 
+  /** Points differing from live, by index; a length difference counts as that many changes. */
+  function countChangedPoints(staged: readonly GTrackPoint[], live: readonly GTrackPoint[] | null): number {
+    if (live === null) return 0
+    let n = Math.abs(staged.length - live.length)
+    const common = Math.min(staged.length, live.length)
+    for (let i = 0; i < common; i += 1) {
+      if (!pointFieldsEqual(staged[i]!, live[i]!)) n += 1
+    }
+    return n
+  }
+
   const voices = computed<readonly TrackEditorVoiceRow[]>(() => {
     void stagingVersion.value
     const staged = stagingModel.value
@@ -126,6 +147,7 @@ export function useTrackEditorStaging(): TrackEditorStaging {
         pointCount: voice.points.length,
         descriptionChanged: live !== null && live.description !== voice.description,
         monoChanged: live !== null && live.mono !== voice.mono,
+        pointsChanged: countChangedPoints(voice.points, live?.points ?? null),
       })
     }
     return rows
@@ -136,9 +158,73 @@ export function useTrackEditorStaging(): TrackEditorStaging {
     for (const row of voices.value) {
       if (row.descriptionChanged) n += 1
       if (row.monoChanged) n += 1
+      n += row.pointsChanged
     }
     return n
   })
+
+  // TE3.3: rows for the SHARED point table. The beat convention lives here (TE-D6): the table shows
+  // and edits the FULL beat, the model stores the half — the adapter owns both directions, or staging
+  // would double the beat on every round-trip.
+  function voiceGroups(voiceId: number): readonly PointTableGroup[] {
+    void stagingVersion.value
+    const staged = stagingModel.value
+    const voice = staged?.schedule.voices.find((v) => v.id === voiceId)
+    if (voice === undefined) return []
+    return [{
+      voiceId: voice.id,
+      name: voice.description.trim() !== '' ? voice.description : `#${voice.id}`,
+      rows: voice.points.map((p, index) => ({
+        voiceId: voice.id,
+        pointIndex: index,
+        timeSec: p.timeSec,
+        baseFreq: p.baseFreq,
+        beatFreq: beatFromHalf(p.beatFreqHalf),
+        volL: p.volL,
+        volR: p.volR,
+      })),
+    }]
+  }
+
+  // TE3.3 (TE-D6): the STAGING commit adapter. The very same actions the group mode applies to the
+  // live model land here in the staging copy instead — that is the only difference between the two
+  // surfaces. 'set-autosave' is inert: in the editor nothing is live until «Применить» (TE-D4).
+  function applyTableAction(action: PointTableAction): void {
+    switch (action.kind) {
+      case 'apply-row':
+        editStaging((m) => m.setPointFields(action.voiceId, action.pointIndex, tableValuesToPointPatch(action.values)))
+        break
+      case 'apply-row-time':
+        editStaging((m) => m.movePoint(action.voiceId, action.pointIndex, Math.max(0, action.timeSec)))
+        break
+      case 'apply-all-rows':
+        editStaging((m) => {
+          for (const row of action.rows) {
+            if (row.timeSec !== undefined && Number.isFinite(row.timeSec)) {
+              m.movePoint(row.voiceId, row.pointIndex, Math.max(0, row.timeSec))
+            }
+            m.setPointFields(row.voiceId, row.pointIndex, tableValuesToPointPatch(row.values))
+          }
+        })
+        break
+      case 'remove-checked':
+        // Descending index order so earlier removals don't shift the later ones.
+        editStaging((m) => {
+          const byVoice = new Map<number, number[]>()
+          for (const ref of action.refs) {
+            const list = byVoice.get(ref.voiceId) ?? []
+            list.push(ref.pointIndex)
+            byVoice.set(ref.voiceId, list)
+          }
+          for (const [voiceId, indices] of byVoice) {
+            for (const index of [...indices].sort((a, b) => b - a)) m.removePoint(voiceId, index)
+          }
+        })
+        break
+      case 'set-autosave':
+        break
+    }
+  }
 
   const hasPending = computed<boolean>(() => pendingCount.value > 0)
 
@@ -166,13 +252,18 @@ export function useTrackEditorStaging(): TrackEditorStaging {
     const staged = stagingModel.value
     if (staged === null) return false
 
-    const edits: { voiceId: number; description?: string; mono?: boolean }[] = []
+    const edits: { voiceId: number; description?: string; mono?: boolean; points?: readonly GTrackPoint[] }[] = []
     for (const row of voices.value) {
-      if (!row.descriptionChanged && !row.monoChanged) continue
+      if (!row.descriptionChanged && !row.monoChanged && row.pointsChanged === 0) continue
+      const stagedVoice = staged.schedule.voices.find((v) => v.id === row.id)
       edits.push({
         voiceId: row.id,
         ...(row.descriptionChanged ? { description: row.description } : {}),
         ...(row.monoChanged ? { mono: row.mono } : {}),
+        // TE3.3: points go over as a whole list via replaceVoicePoints — the existing checkout
+        // primitive. It covers value, time, insert and delete in one shot, and commitEdit still
+        // reduces it to one compact points delta, so the journal count stays honest.
+        ...(row.pointsChanged > 0 && stagedVoice !== undefined ? { points: stagedVoice.points } : {}),
       })
     }
     if (edits.length === 0) return false
@@ -181,6 +272,7 @@ export function useTrackEditorStaging(): TrackEditorStaging {
       for (const e of edits) {
         if (e.description !== undefined) live.setVoiceDescription(e.voiceId, e.description)
         if (e.mono !== undefined) live.setVoiceMono(e.voiceId, e.mono)
+        if (e.points !== undefined) live.replaceVoicePoints(e.voiceId, e.points)
       }
     }, 'track-editor-apply')
     if (!ok) return false
@@ -200,6 +292,8 @@ export function useTrackEditorStaging(): TrackEditorStaging {
     reset,
     setVoiceDescription,
     setVoiceMono,
+    voiceGroups,
+    applyTableAction,
     apply,
   }
   return singleton

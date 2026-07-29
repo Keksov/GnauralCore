@@ -88,6 +88,32 @@ export type PointTableAction = Extract<
   { kind: 'set-autosave' | 'apply-row' | 'apply-row-time' | 'apply-all-rows' | 'remove-checked' }
 >
 
+// ---- the beat convention (GT-D6), in ONE place -------------------------------------------------
+// The table and the form show and edit the FULL beat; the model stores the HALF (beatFreqHalf). Both
+// commit adapters — the live-model one (use-point-inspector) and the staging one (the track editor,
+// TE3.3) — must do the same halving on the way in and the same doubling on the way out, or staging
+// doubles the beat on every round-trip. So it lives here, next to the contract, and is unit-tested.
+
+/** Model half-beat → the full beat the table/form displays. */
+export function beatFromHalf(beatFreqHalf: number): number {
+  return (Number(beatFreqHalf) || 0) * 2
+}
+
+/** Committed table/form values → the model's value patch (full beat → half, volumes clamped 0..1). */
+export function tableValuesToPointPatch(values: {
+  readonly baseFreq: number
+  readonly beatFreq: number
+  readonly volL: number
+  readonly volR: number
+}): { baseFreq: number; beatFreqHalf: number; volL: number; volR: number } {
+  return {
+    baseFreq: Math.max(0, Number(values.baseFreq) || 0),
+    beatFreqHalf: Math.max(0, Number(values.beatFreq) || 0) / 2,
+    volL: Math.max(0, Math.min(1, Number(values.volL) || 0)),
+    volR: Math.max(0, Math.min(1, Number(values.volR) || 0)),
+  }
+}
+
 // ---- table-mode buffer reconciliation (PI: undo refreshes the open form) ----------------------
 // The multi-select table keeps a LOCAL editable buffer per row (the user's in-progress values +
 // checked state). It must survive unrelated snapshot recomputes (mid-typing not clobbered) yet pick

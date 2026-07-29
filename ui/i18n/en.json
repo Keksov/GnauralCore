@@ -47,6 +47,7 @@
     "trackEditorApplied": "Changes moved into the journal as one entry.",
     "trackEditorGenerated": "generator",
     "trackEditorPoints": "Points: {count}",
+    "trackEditorPointsChanged": "changed: {count}",
     "tracksListPanel": "Track list",
     "undoJournalPanel": "Operation log",
     "undoJournalEmpty": "No operations yet",

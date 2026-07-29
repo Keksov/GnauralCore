@@ -68,11 +68,14 @@
               <q-item-section>
                 <div class="track-editor-dialog__voice-title">
                   <span class="text-body2">{{ voiceLabel(voice) }}</span>
-                  <q-badge v-if="voice.descriptionChanged || voice.monoChanged" color="primary" rounded />
+                  <q-badge v-if="voice.descriptionChanged || voice.monoChanged || voice.pointsChanged > 0" color="primary" rounded />
                   <q-badge v-if="voice.preparse" color="grey-6" :label="t('audio.trackEditorGenerated')" />
                 </div>
                 <div class="text-caption text-grey-7">
                   {{ t('audio.trackEditorPoints', { count: voice.pointCount }) }}
+                  <span v-if="voice.pointsChanged > 0" class="text-primary">
+                    · {{ t('audio.trackEditorPointsChanged', { count: voice.pointsChanged }) }}
+                  </span>
                 </div>
               </q-item-section>
             </template>
@@ -103,6 +106,18 @@
               </div>
               <!-- TE-D4: mute обходит staging и «Применить» — говорим об этом прямо в UI. -->
               <div class="text-caption text-grey-7">{{ t('audio.trackEditorMuteHint') }}</div>
+
+              <!-- TE3.3 (TE-D6, квиз-2): таблица точек ЭТОГО голоса — тот же компонент, что в
+                   групповой правке; отличается только адресат коммита (staging вместо живой модели)
+                   и спрятанный футер: «Применить» у редактора один на весь трек. -->
+              <div class="track-editor-dialog__table">
+                <point-table-view
+                  :groups="staging.voiceGroups(voice.id)"
+                  :autosave="true"
+                  hide-footer
+                  @action="staging.applyTableAction"
+                />
+              </div>
             </div>
           </q-expansion-item>
         </div>
@@ -116,6 +131,7 @@ import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useQuasar } from 'quasar'
 import PanelWindow from '@panel/PanelWindow.vue'
+import PointTableView from './PointTableView.vue'
 import { useTrackEditorPanelState, useTrackEditorTarget } from '../stores/track-editor-panel'
 import { useSharedGtrackLanes } from '../composables/use-gtrack-lanes'
 import { useTrackEditorStaging, type TrackEditorVoiceRow } from '../composables/use-track-editor-staging'
@@ -273,5 +289,13 @@ function onApply(): void {
   display: flex;
   flex-wrap: wrap;
   gap: 16px;
+}
+
+/* The shared point table is a flex column that wants to fill its host; inside a voice bar it gets a
+   bounded height instead, so a long voice scrolls in place rather than stretching the whole panel. */
+.track-editor-dialog__table {
+  display: flex;
+  max-height: 320px;
+  min-height: 120px;
 }
 </style>

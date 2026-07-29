@@ -47,6 +47,7 @@
     "trackEditorApplied": "Правки перенесены в журнал одной записью.",
     "trackEditorGenerated": "генератор",
     "trackEditorPoints": "Точек: {count}",
+    "trackEditorPointsChanged": "изменено: {count}",
     "tracksListPanel": "Список треков",
     "undoJournalPanel": "Журнал операций",
     "undoJournalEmpty": "Операций пока нет",
