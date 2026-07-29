@@ -848,6 +848,23 @@ export class GTrackModel {
     this.replaceVoice(voiceId, (voice) => ({ ...voice, points: points.map((p) => ({ ...p })) }))
   }
 
+  /** track-editor TE2.2: rename a voice. `description` and `mono` have always been part of the
+   *  voice and commitEdit already emits a whole-voice delta for them (the non-point branch) — there
+   *  simply was no public mutator, because nothing in the UI edited a voice's identity before the
+   *  per-track editor. Preparse-locked (generator) voices stay locked, like every other mutator. */
+  public setVoiceDescription(voiceId: number, description: string): void {
+    this.ensureOpen()
+    this.assertEditable(voiceId)
+    this.replaceVoice(voiceId, (voice) => ({ ...voice, description }))
+  }
+
+  /** track-editor TE2.2: mono flag of a voice (one volume instead of L/R). See setVoiceDescription. */
+  public setVoiceMono(voiceId: number, mono: boolean): void {
+    this.ensureOpen()
+    this.assertEditable(voiceId)
+    this.replaceVoice(voiceId, (voice) => ({ ...voice, mono }))
+  }
+
   /** Set one numeric field of a point. */
   public setPointField(voiceId: number, index: number, field: GTrackPointField, value: number): void {
     this.ensureOpen()

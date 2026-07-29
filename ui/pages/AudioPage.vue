@@ -175,7 +175,10 @@
            icon in each track's bar. It reads the shared gtracks singleton directly, nothing to
            plumb; defaults to the right dock so it sits beside the stack (TE-D3). -->
       <Teleport to="body" :disabled="!trackEditorFloating">
-        <TrackEditorDialog v-if="trackEditorPanel.open" />
+        <TrackEditorDialog
+          v-if="trackEditorPanel.open"
+          @patch-voice-state="handleScheduleVoiceStatePatch"
+        />
       </Teleport>
 
       <!-- UG3.1 (undo-global-journal, UG-D5): «Журнал операций» — the same dock-wrap: full editor

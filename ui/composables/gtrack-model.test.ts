@@ -302,6 +302,58 @@ describe('gtrack model insert/remove points (GT1.3 / GT-D8)', () => {
   })
 })
 
+// track-editor TE2.2: the voice-identity mutators the per-track editor needs. They were the two
+// fields commitEdit already knew how to diff but nothing could write.
+describe('gtrack voice identity mutators (TE2.2)', () => {
+  test('setVoiceDescription / setVoiceMono change the voice and mark it dirty', () => {
+    const model = new GTrackModel(fixture([entry(0, 10)]))
+    model.edit(() => {
+      model.setVoiceDescription(7, 'Alpha')
+      model.setVoiceMono(7, true)
+    })
+    expect(model.schedule.voices[0]!.description).toBe('Alpha')
+    expect(model.schedule.voices[0]!.mono).toBe(true)
+    expect(model.isDirty).toBe(true)
+  })
+
+  test('both fields of one transaction collapse into ONE undoable step', () => {
+    const model = new GTrackModel(fixture([entry(0, 10)]))
+    model.edit(() => {
+      model.setVoiceDescription(7, 'Alpha')
+      model.setVoiceMono(7, true)
+    })
+    expect(model.historySteps.length).toBe(1)
+    // A voice-level change is the whole-voice delta branch, not the compact points delta.
+    expect(isPointsDelta(model.historySteps[0]!.voices[0]!)).toBe(false)
+
+    expect(model.undo()).toBe(true)
+    expect(model.schedule.voices[0]!.description).toBe('voice')
+    expect(model.schedule.voices[0]!.mono).toBe(false)
+    expect(model.isDirty).toBe(false)
+
+    expect(model.redo()).toBe(true)
+    expect(model.schedule.voices[0]!.description).toBe('Alpha')
+    expect(model.schedule.voices[0]!.mono).toBe(true)
+  })
+
+  test('mutating outside a transaction throws, and preparse voices stay locked', () => {
+    const open = new GTrackModel(fixture([entry(0, 10)]))
+    expect(() => open.setVoiceDescription(7, 'Alpha')).toThrow(/outside a transaction/)
+    expect(() => open.setVoiceMono(7, true)).toThrow(/outside a transaction/)
+
+    const locked = new GTrackModel(fixture([entry(0, 10)]), [7])
+    expect(() => locked.edit(() => locked.setVoiceDescription(7, 'Alpha'))).toThrow(/preparse-locked/)
+    expect(() => locked.edit(() => locked.setVoiceMono(7, true))).toThrow(/preparse-locked/)
+  })
+
+  test('a no-op rename commits nothing (signature-equal transactions are dropped)', () => {
+    const model = new GTrackModel(fixture([entry(0, 10)]))
+    model.edit(() => model.setVoiceDescription(7, 'voice'))
+    expect(model.historySteps.length).toBe(0)
+    expect(model.isDirty).toBe(false)
+  })
+})
+
 describe('gtrack model preparse flag + fix (GT1.3 / GT-D9)', () => {
   test('constructor marks preparse voices; editing them is locked', () => {
     const model = new GTrackModel(fixture([entry(0, 10)]), [7])

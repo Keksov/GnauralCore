@@ -35,8 +35,60 @@
           </div>
         </div>
         <q-separator />
-        <div class="track-editor-dialog__placeholder text-body2 text-grey-7">
-          {{ t('audio.trackEditorShellOnly') }}
+        <!-- TE2.2 (owner req. 7): «редактор трека должен отображать список голосов — каждый голос
+             сворачиваемый бар; в баре можно отредактировать название голоса, mute, mono».
+             Название и mono идут в staging (видны только здесь до «Применить»); mute применяется
+             сразу — он живёт не в модели, а в voiceState проекта, и общим undo не откатывается
+             (TE-D4). Изменённые поля помечены точкой. -->
+        <div class="track-editor-dialog__voices">
+          <q-expansion-item
+            v-for="voice in staging.voices.value"
+            :key="voice.id"
+            dense
+            :default-opened="staging.voices.value.length === 1"
+            header-class="track-editor-dialog__voice-header"
+          >
+            <template #header>
+              <q-item-section>
+                <div class="track-editor-dialog__voice-title">
+                  <span class="text-body2">{{ voiceLabel(voice) }}</span>
+                  <q-badge v-if="voice.descriptionChanged || voice.monoChanged" color="primary" rounded />
+                  <q-badge v-if="voice.preparse" color="grey-6" :label="t('audio.trackEditorGenerated')" />
+                </div>
+                <div class="text-caption text-grey-7">
+                  {{ t('audio.trackEditorPoints', { count: voice.pointCount }) }}
+                </div>
+              </q-item-section>
+            </template>
+
+            <div class="track-editor-dialog__voice-body">
+              <q-input
+                dense
+                outlined
+                :model-value="voice.description"
+                :label="t('audio.trackEditorVoiceName')"
+                :disable="voice.preparse"
+                @update:model-value="(v) => onRename(voice.id, v)"
+              />
+              <div class="track-editor-dialog__voice-toggles">
+                <q-toggle
+                  dense
+                  :model-value="voice.mono"
+                  :label="t('audio.trackEditorMono')"
+                  :disable="voice.preparse"
+                  @update:model-value="(v: boolean) => staging.setVoiceMono(voice.id, v)"
+                />
+                <q-toggle
+                  dense
+                  :model-value="isVoiceMuted(voice.id)"
+                  :label="t('audio.trackEditorMute')"
+                  @update:model-value="(v: boolean) => emit('patch-voice-state', { voiceId: voice.id, muted: v })"
+                />
+              </div>
+              <!-- TE-D4: mute обходит staging и «Применить» — говорим об этом прямо в UI. -->
+              <div class="text-caption text-grey-7">{{ t('audio.trackEditorMuteHint') }}</div>
+            </div>
+          </q-expansion-item>
         </div>
       </template>
     </div>
@@ -44,16 +96,26 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import PanelWindow from '@panel/PanelWindow.vue'
 import { useTrackEditorPanelState, useTrackEditorTarget } from '../stores/track-editor-panel'
 import { useSharedGtrackLanes } from '../composables/use-gtrack-lanes'
+import { useTrackEditorStaging, type TrackEditorVoiceRow } from '../composables/use-track-editor-staging'
+import { useAudioStore } from '../stores/audio'
+
+// TE2.2: mute is not a model field — it round-trips through AudioPage's voice-state patch, the same
+// path the track list uses (TrackListPanel emits the identical event).
+const emit = defineEmits<{
+  'patch-voice-state': [patch: { voiceId: number; muted?: boolean; hidden?: boolean; color?: string }]
+}>()
 
 const { t } = useI18n()
 const panel = useTrackEditorPanelState()
 const targetLaneId = useTrackEditorTarget()
 const gtracks = useSharedGtrackLanes()
+const staging = useTrackEditorStaging()
+const audio = useAudioStore()
 
 const lane = computed(() => {
   const id = targetLaneId.value
@@ -96,6 +158,23 @@ const durationLabel = computed<string>(() => {
   const seconds = total % 60
   return `${minutes}:${String(seconds).padStart(2, '0')}`
 })
+
+// The staging follows the panel's target lane. Rebuilt on retarget (and when the panel first opens
+// on a lane); TE-D10 turns the dirty-staging case into a draft handover in phase D.
+watch(targetLaneId, (id) => staging.retarget(id), { immediate: true })
+
+function voiceLabel(voice: TrackEditorVoiceRow): string {
+  return voice.description.trim() !== '' ? voice.description : `#${voice.id}`
+}
+
+function onRename(voiceId: number, value: string | number | null): void {
+  staging.setVoiceDescription(voiceId, value === null ? '' : String(value))
+}
+
+// Mute is read from the raw schedule (voiceState is merged into it server-side), like TrackListPanel.
+function isVoiceMuted(voiceId: number): boolean {
+  return audio.gnauralSchedule?.voices.find((v) => v.id === voiceId)?.muted ?? false
+}
 </script>
 
 <style scoped>
@@ -132,5 +211,31 @@ const durationLabel = computed<string>(() => {
 .track-editor-dialog__meta-value {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+.track-editor-dialog__voices {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.track-editor-dialog__voice-title {
+  align-items: center;
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+}
+
+.track-editor-dialog__voice-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 16px 12px;
+}
+
+.track-editor-dialog__voice-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
 }
 </style>
