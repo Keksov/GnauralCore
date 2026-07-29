@@ -507,15 +507,17 @@ describe("localized re-open after an edit (incremental-resynth IR4.1)", () => {
     }
   })
 
-  test("re-opening an UNCHANGED file reuses the warm analysis, as before", async () => {
-    // Same content -> the audio source hands back the same contentHash and mtime, so this must not
-    // even reach the localized-edit path (SF7.3's warm reuse still applies).
+  test("re-opening an UNCHANGED file reuses the warm analysis without re-opening it", async () => {
+    // VM1.2 changed what identifies a revision: the CONTENT of the effective render input rather
+    // than the file's mtime. This test used to assert TWO worker opens here, because the mock's
+    // mtime advances on every acquire and an mtime-keyed cache therefore missed even when nothing
+    // had changed — which contradicted this test's own title. Same content now means one open.
     const { session, opens } = makeSession([gnauralXml(200)])
     try {
       const first = await open(session, "o1")
       const second = await open(session, "o2")
       expect(second.analysis.analysisId).toBe(first.analysis.analysisId)
-      expect(opens.length).toBe(2) // the mock's mtime always advances; the ids still line up
+      expect(opens.length).toBe(1)
     } finally {
       await session.dispose()
     }

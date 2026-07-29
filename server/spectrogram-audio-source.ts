@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path"
 
 import { gnauralAudibleFingerprint } from "./gnaural-audible-scope"
 import { resolveGnauralExecutablePath } from "./gnaural-path"
-import { muteNonSoloVoices } from "./gnaural-solo-render"
+import { applyVoiceMuteMap, muteNonSoloVoices } from "./gnaural-solo-render"
 import type { AudioFileKind } from "./protocol"
 
 /**
@@ -60,6 +60,13 @@ export interface SpectrogramAudioSourceOptions {
   readonly statFile?: StatFileFn
   /** Persistent disk render cache (wave-spectrum-cache); when absent, renders are ephemeral. */
   readonly wavCache?: SpectrogramWavCacheFn
+  /**
+   * voice-mute-graph-sync VM1.1: the project's per-voice mute state for a source. Injected by the
+   * host, because voice mute is PROJECT data (PR2.4, owner req 9) and this repo knows nothing about
+   * projects. Absent = no overrides, i.e. the file's own <voice_mute> tags stand (the old behaviour,
+   * which is what every test and non-project caller wants).
+   */
+  readonly projectMuteMap?: (aFilePath: string) => Promise<ReadonlyMap<number, boolean>>
 }
 
 export interface SpectrogramWavHandle {
@@ -221,6 +228,7 @@ export class SpectrogramAudioSource {
   private readonly renderGnauralRange: GnauralRangeRenderFn
   private readonly statFile: StatFileFn
   private readonly wavCache?: SpectrogramWavCacheFn
+  private readonly projectMuteMap: (aFilePath: string) => Promise<ReadonlyMap<number, boolean>>
   private readonly cache = new Map<string, CacheEntry>()
 
   constructor(aOptions: SpectrogramAudioSourceOptions = {}) {
@@ -234,6 +242,7 @@ export class SpectrogramAudioSource {
       aOptions.renderGnauralRange ?? defaultRenderGnauralRange(this.gnauralExePath, this.gnauralCwd)
     this.statFile = aOptions.statFile ?? defaultStatFile
     this.wavCache = aOptions.wavCache
+    this.projectMuteMap = aOptions.projectMuteMap ?? (async () => new Map())
   }
 
   /**
@@ -308,12 +317,54 @@ export class SpectrogramAudioSource {
    * muted when a solo set is given. IR-D2 requires the fingerprint to describe the render INPUT
    * ("muted in the render about to happen"), not the file as it sits on disk.
    */
+  /**
+   * VM1.1: the EXACT text the renderer is fed — the file, with the project's voice mutes applied,
+   * then the solo set.
+   *
+   * One definition, used both for hashing (the render cache key, the tile content hash) and for the
+   * render itself. They used to be built separately, and the moment a mute map entered only one of
+   * them the cache would have answered with audio that did not match its own key.
+   *
+   * Order matters and is deliberate: the project's mutes are the persistent state of the file, solo
+   * is a transient "listen to this one voice" view — so solo is applied LAST and wins.
+   */
   private async readRenderInput(
     aResolvedPath: string,
     aSoloVoiceIds: readonly number[],
   ): Promise<string> {
     const sourceXml = await readFile(aResolvedPath, "utf8")
-    return aSoloVoiceIds.length > 0 ? muteNonSoloVoices(sourceXml, aSoloVoiceIds) : sourceXml
+    // VM-D1: the graphs used to read the file's own <voice_mute> tags, which PR2.4 left stale when it
+    // moved mute into the project — so a muted-in-the-file voice stayed silent on the spectrogram no
+    // matter what the user un-muted, while playback (which does apply the map) disagreed.
+    const muted = applyVoiceMuteMap(sourceXml, await this.projectMuteMap(aResolvedPath))
+    return aSoloVoiceIds.length > 0 ? muteNonSoloVoices(muted, aSoloVoiceIds) : muted
+  }
+
+  /**
+   * VM1.1: a path the renderer can be pointed at that carries the effective render input. Returns
+   * the source itself when nothing had to be changed, so the common case spawns no temp file.
+   *
+   * The temp copy MUST live next to the source: Gnaural resolves preparse generators and PCM audio
+   * files relative to the schedule's own directory, and a copy rendered from elsewhere silently
+   * loses every PCM voice (measured while building the IR8.1 harness).
+   */
+  private async withRenderInputFile<T>(
+    aResolvedPath: string,
+    aSoloVoiceIds: readonly number[],
+    aPrefix: string,
+    aRun: (aInputPath: string) => Promise<T>,
+  ): Promise<T> {
+    const effective = await this.readRenderInput(aResolvedPath, aSoloVoiceIds)
+    const original = await readFile(aResolvedPath, "utf8")
+    if (effective === original) return aRun(aResolvedPath)
+
+    const tempPath = join(dirname(aResolvedPath), `.${aPrefix}-${process.pid}-${randomUUID()}.gnaural`)
+    await writeFile(tempPath, effective)
+    try {
+      return await aRun(tempPath)
+    } finally {
+      await unlink(tempPath).catch(() => undefined)
+    }
   }
 
   private async createEntry(
@@ -375,21 +426,9 @@ export class SpectrogramAudioSource {
     aSoloVoiceIds: readonly number[],
     aOutWavPath: string,
   ): Promise<void> {
-    let soloInput: string | null = null
-    try {
-      let renderInput = aResolvedPath
-      if (aSoloVoiceIds.length > 0) {
-        const sourceXml = await readFile(aResolvedPath, "utf8")
-        soloInput = join(dirname(aResolvedPath), `.solo-${process.pid}-${randomUUID()}.gnaural`)
-        await writeFile(soloInput, muteNonSoloVoices(sourceXml, aSoloVoiceIds))
-        renderInput = soloInput
-      }
-      await this.renderGnaural(renderInput, aOutWavPath)
-    } finally {
-      if (soloInput !== null) {
-        await unlink(soloInput).catch(() => undefined)
-      }
-    }
+    await this.withRenderInputFile(aResolvedPath, aSoloVoiceIds, "solo", (aInputPath) =>
+      this.renderGnaural(aInputPath, aOutWavPath),
+    )
   }
 
   /**
@@ -421,22 +460,11 @@ export class SpectrogramAudioSource {
   ): Promise<{ readonly firstFrame: number; readonly frameCount: number } | null> {
     const resolvedPath = resolve(aFilePath)
     const solo = [...new Set(aSoloVoiceIds)].sort((a, b) => a - b)
-    let soloInput: string | null = null
-    try {
-      let renderInput = resolvedPath
-      if (solo.length > 0) {
-        const sourceXml = await readFile(resolvedPath, "utf8")
-        // Next to the source, for the same reason as every other temp schedule here.
-        soloInput = join(dirname(resolvedPath), `.solor-${process.pid}-${randomUUID()}.gnaural`)
-        await writeFile(soloInput, muteNonSoloVoices(sourceXml, solo))
-        renderInput = soloInput
-      }
-      return await this.renderGnauralRange(renderInput, aOutWavPath, aStartSec, aEndSec)
-    } finally {
-      if (soloInput !== null) {
-        await unlink(soloInput).catch(() => undefined)
-      }
-    }
+    // VM1.1: the same effective input as the full render — a ranged chunk spliced from a schedule
+    // with different mutes would put foreign audio into the middle of the analysis.
+    return this.withRenderInputFile(resolvedPath, solo, "solor", (aInputPath) =>
+      this.renderGnauralRange(aInputPath, aOutWavPath, aStartSec, aEndSec),
+    )
   }
 
   /** Number of cached (live) entries — for tests/diagnostics. */

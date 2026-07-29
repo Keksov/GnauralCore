@@ -410,12 +410,38 @@ export class SpectrogramSession {
     aFileKind: string,
     aParams: SpectrogramAnalysisParams,
     aSoloVoiceIds: readonly number[],
-    aMtimeMs: number,
+    aRevision: string,
   ): string {
-    // GT7.4-R2 (owner 2026-07-13): mtime is part of the key so an edited-then-saved file (same
+    // GT7.4-R2 (owner 2026-07-13): the source REVISION is part of the key so an edited-then-saved
+    // file (same
     // path + params) MISSES the warm cache and re-renders. Without it, close+open after a save
     // returned the stale warm analysis and the spectrogram never refreshed.
-    return `${aFilePath} ${aFileKind} solo=${aSoloVoiceIds.join(",")} mtime=${aMtimeMs} ${JSON.stringify(aParams)}`
+    //
+    // VM1.2: for a .gnaural the revision is the CONTENT of the effective render input, not the mtime.
+    // Voice mute lives in the project since PR2.4, so muting a voice changes what has to be rendered
+    // while leaving the file — and its mtime — untouched; keyed on mtime, the graph would answer from
+    // the warm analysis and never show the change.
+    return `${aFilePath} ${aFileKind} solo=${aSoloVoiceIds.join(",")} rev=${aRevision} ${JSON.stringify(aParams)}`
+  }
+
+  /**
+   * VM1.2: what identifies "this exact audio" for the warm-analysis cache.
+   *
+   * A .gnaural is identified by the content of its EFFECTIVE render input (file + project mutes +
+   * solo); anything else by mtime, which is the only edit signal a raw wav/flac has.
+   */
+  private async sourceRevision(
+    aSource: SpectrogramResolvedSource,
+    aSolo: readonly number[],
+  ): Promise<string> {
+    if (aSource.fileKind !== "gnaural") {
+      const { mtimeMs } = await stat(aSource.filePath)
+      return `mtime:${mtimeMs}`
+    }
+    return gnauralTileContentHash(
+      await this.audioSource.peekRenderInput(aSource.filePath, aSolo),
+      aSolo,
+    )
   }
 
   /** IR5.1: cacheKey minus the mtime — the identity of a GRAPH, stable across revisions of its file. */
@@ -565,8 +591,13 @@ export class SpectrogramSession {
 
       // The analysis now holds the NEW revision, so it must answer to the new cache key — otherwise
       // the next open of this file would miss the warm cache and re-render after all.
-      const { mtimeMs } = await stat(aSource.filePath)
-      live.key = this.cacheKey(aSource.filePath, aSource.fileKind, aParams, aSolo, mtimeMs)
+      live.key = this.cacheKey(
+        aSource.filePath,
+        aSource.fileKind,
+        aParams,
+        aSolo,
+        gnauralTileContentHash(currentXml, aSolo),
+      )
       live.lastUse = ++this.useSeq
       const windows = changed.graphIntervals.map((interval) => ({
         startSec: frameToSec(interval.startFrame),
@@ -862,14 +893,14 @@ export class SpectrogramSession {
    * stat'ed, which is the case in tests that inject a fake path. The caller then takes the original
    * acquire-first path, so this can only ever save work, never change an answer.
    */
-  private async findWarmByStat(
+  private async findWarmByRevision(
     aSource: SpectrogramResolvedSource,
     aParams: SpectrogramAnalysisParams,
     aSolo: readonly number[],
   ): Promise<CachedAnalysis | undefined> {
     try {
-      const { mtimeMs } = await stat(aSource.filePath)
-      return this.findByKey(this.cacheKey(aSource.filePath, aSource.fileKind, aParams, aSolo, mtimeMs))
+      const revision = await this.sourceRevision(aSource, aSolo)
+      return this.findByKey(this.cacheKey(aSource.filePath, aSource.fileKind, aParams, aSolo, revision))
     } catch {
       return undefined
     }
@@ -893,7 +924,7 @@ export class SpectrogramSession {
     // if a background full render happens to be in flight for the same key. MEASURED on the owner's
     // trace: a warm open sat for 8.7 s behind exactly that. The only thing acquire was needed for
     // here is the mtime in the key, and a plain stat answers that for free.
-    const warm = await this.findWarmByStat(source, params, solo)
+    const warm = await this.findWarmByRevision(source, params, solo)
     if (warm !== undefined) {
       warm.lastUse = ++this.useSeq
       this.diag(`open solo=${solo.join(",") || "mix"} analysis=warm total=0 (no acquire)`)
@@ -911,7 +942,15 @@ export class SpectrogramSession {
     const acquireStart = Date.now()
     const wavHandle = await this.audioSource.acquire(source.filePath, source.fileKind, solo)
     const acquireMs = Date.now() - acquireStart
-    const key = this.cacheKey(source.filePath, source.fileKind, params, solo, wavHandle.mtimeMs)
+    const key = this.cacheKey(
+      source.filePath,
+      source.fileKind,
+      params,
+      solo,
+      wavHandle.renderInputXml === undefined
+        ? `mtime:${wavHandle.mtimeMs}`
+        : gnauralTileContentHash(wavHandle.renderInputXml, solo),
+    )
 
     // SF7.3: reuse a warm analysis for the same file+params(+mtime) -> skip the worker re-open. Release
     // the extra acquisition we just took; the warm analysis already holds its own source ref.
@@ -1070,7 +1109,15 @@ export class SpectrogramSession {
       const info = toAnalysisInfo(analysisId, response)
       this.analyses.set(analysisId, {
         analysisId,
-        key: this.cacheKey(existing.filePath, existing.fileKind, params, existing.soloVoiceIds, existing.wavHandle.mtimeMs),
+        key: this.cacheKey(
+          existing.filePath,
+          existing.fileKind,
+          params,
+          existing.soloVoiceIds,
+          existing.wavHandle.renderInputXml === undefined
+            ? `mtime:${existing.wavHandle.mtimeMs}`
+            : gnauralTileContentHash(existing.wavHandle.renderInputXml, existing.soloVoiceIds),
+        ),
         filePath: existing.filePath,
         fileKind: existing.fileKind,
         wavHandle: existing.wavHandle,
