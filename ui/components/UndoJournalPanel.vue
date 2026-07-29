@@ -638,6 +638,8 @@ const KIND_ICONS: Record<string, string> = {
   'fix-preparse': 'build',
   'lint-fix': 'healing',
   'checkout': 'history',
+  // TE2.3 (track-editor): «Применить» lands as ONE step of this kind, whatever it contains.
+  'track-editor-apply': 'edit_note',
   'merge': 'call_merge',
   'snapshot': 'photo_camera',
   'meta': 'archive',

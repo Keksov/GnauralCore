@@ -35,6 +35,22 @@
           </div>
         </div>
         <q-separator />
+        <!-- TE2.3 (TE-D4, owner req. 13): «Применить» переносит все локальные правки в главный
+             журнал ОДНОЙ записью, а не набором индивидуальных. Счётчик — число изменённых полей
+             относительно живой модели прямо сейчас (TE-D11), поэтому он честен, даже если трек
+             успели поправить в графике. mute в счётчик не входит: он уже применён. -->
+        <div class="track-editor-dialog__actions">
+          <q-btn
+            dense
+            no-caps
+            color="primary"
+            icon="check"
+            :label="applyLabel"
+            :disable="!staging.hasPending.value"
+            @click="onApply"
+          />
+        </div>
+        <q-separator />
         <!-- TE2.2 (owner req. 7): «редактор трека должен отображать список голосов — каждый голос
              сворачиваемый бар; в баре можно отредактировать название голоса, mute, mono».
              Название и mono идут в staging (видны только здесь до «Применить»); mute применяется
@@ -98,6 +114,7 @@
 <script setup lang="ts">
 import { computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useQuasar } from 'quasar'
 import PanelWindow from '@panel/PanelWindow.vue'
 import { useTrackEditorPanelState, useTrackEditorTarget } from '../stores/track-editor-panel'
 import { useSharedGtrackLanes } from '../composables/use-gtrack-lanes'
@@ -111,6 +128,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const $q = useQuasar()
 const panel = useTrackEditorPanelState()
 const targetLaneId = useTrackEditorTarget()
 const gtracks = useSharedGtrackLanes()
@@ -175,6 +193,17 @@ function onRename(voiceId: number, value: string | number | null): void {
 function isVoiceMuted(voiceId: number): boolean {
   return audio.gnauralSchedule?.voices.find((v) => v.id === voiceId)?.muted ?? false
 }
+
+const applyLabel = computed<string>(() =>
+  staging.hasPending.value
+    ? t('audio.trackEditorApplyN', { count: staging.pendingCount.value })
+    : t('audio.trackEditorApply'),
+)
+
+function onApply(): void {
+  if (!staging.apply()) return
+  $q.notify({ type: 'positive', message: t('audio.trackEditorApplied'), timeout: 1500 })
+}
 </script>
 
 <style scoped>
@@ -211,6 +240,13 @@ function isVoiceMuted(voiceId: number): boolean {
 .track-editor-dialog__meta-value {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+.track-editor-dialog__actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  padding: 8px 16px;
 }
 
 .track-editor-dialog__voices {

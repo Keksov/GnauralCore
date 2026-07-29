@@ -45,6 +45,8 @@ export interface TrackEditorStaging {
   readonly reset: () => void
   readonly setVoiceDescription: (voiceId: number, description: string) => void
   readonly setVoiceMono: (voiceId: number, mono: boolean) => void
+  /** TE2.3: replay the staged diff into the live model as ONE transaction. False = nothing done. */
+  readonly apply: () => boolean
 }
 
 const stagingModel = shallowRef<GTrackModel | null>(null)
@@ -157,6 +159,38 @@ export function useTrackEditorStaging(): TrackEditorStaging {
     editStaging((m) => m.setVoiceMono(voiceId, mono))
   }
 
+  // TE2.3 (TE-D4): «Применить» = ONE m.edit transaction on the live model, so the main journal gets
+  // exactly one step for the whole batch instead of one per keystroke. TE-D11: the diff is computed
+  // staged-vs-live AT THIS MOMENT, so the step never claims a change that is no longer one.
+  function apply(): boolean {
+    const staged = stagingModel.value
+    if (staged === null) return false
+
+    const edits: { voiceId: number; description?: string; mono?: boolean }[] = []
+    for (const row of voices.value) {
+      if (!row.descriptionChanged && !row.monoChanged) continue
+      edits.push({
+        voiceId: row.id,
+        ...(row.descriptionChanged ? { description: row.description } : {}),
+        ...(row.monoChanged ? { mono: row.mono } : {}),
+      })
+    }
+    if (edits.length === 0) return false
+
+    const ok = gtracks.applyEditTransaction((live) => {
+      for (const e of edits) {
+        if (e.description !== undefined) live.setVoiceDescription(e.voiceId, e.description)
+        if (e.mono !== undefined) live.setVoiceMono(e.voiceId, e.mono)
+      }
+    }, 'track-editor-apply')
+    if (!ok) return false
+
+    // Staging is now equal to live — rebuild so the diff (and the counter) is empty again.
+    // The local journal survives «Применить» with an «Применено» marker (TE-D4) — phase D.
+    build()
+    return true
+  }
+
   singleton = {
     laneId: stagingLaneId,
     voices,
@@ -166,6 +200,7 @@ export function useTrackEditorStaging(): TrackEditorStaging {
     reset,
     setVoiceDescription,
     setVoiceMono,
+    apply,
   }
   return singleton
 }

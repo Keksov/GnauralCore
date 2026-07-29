@@ -1694,6 +1694,31 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     return true
   }
   /**
+   * track-editor TE2.3: run ONE caller-supplied transaction against the live model and do the
+   * standard post-edit refresh. Every other op here is point-shaped; the editor's «Применить»
+   * replays a batch of staged changes (voice fields now, points in phase C) and must land as
+   * exactly ONE journal step — which is what commitEdit gives a single transaction. The mutator
+   * gets the live model so it can call any of its operations; a throw rolls the whole batch back
+   * (edit() cancels and rethrows) and nothing is committed.
+   */
+  // `model` is a deep ref, so Vue unwraps the class instance into a structural shape — a callback
+  // typed with the nominal GTrackModel would not accept it. Take the unwrapped shape instead.
+  type LiveGTrackModel = NonNullable<typeof model.value>
+  function applyEditTransaction(mutate: (aModel: LiveGTrackModel) => void, kind: string): boolean {
+    const m = model.value
+    if (m === null) return false
+    const perfStart = perfNow()
+    try {
+      m.edit(() => mutate(m), kind)
+    } catch {
+      return false
+    }
+    syncSchedule()
+    refreshEditState()
+    perfLog('applyEditTransaction', perfStart, scheduleSize(m.schedule))
+    return true
+  }
+  /**
    * GT3.16: apply value-field edits to SEVERAL points as ONE undo unit (table "Apply all").
    * Value-only (never time), so — like setPointValues — indices stay stable and the
    * multi-selection keys don't desync. Non-editable voices are skipped silently.
@@ -2418,6 +2443,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     setAllLanesHidden,
     allLanesHidden,
     model,
+    applyEditTransaction,
     lanes,
     voices,
     durationSec,
