@@ -222,16 +222,21 @@
                   @patch-voice-state="handleScheduleVoiceStatePatch"
                   @patch-voice-state-batch="handleScheduleVoiceStateBatch"
                 >
-                  <template #toolbar>
+                  <!-- AH7.1 follow-up (owner 2026-07-29): the key that drives these two buttons is
+                       declared in TracksPanel's command table; it hands the combo down here so the
+                       tooltips cannot drift from the binding. Space appears on BOTH because it
+                       drives whichever button applies: it starts playback when stopped and pauses
+                       it while playing (see handleTracksTogglePlay). -->
+                  <template #toolbar="{ hotkeys }">
                     <gnaural-transport-controls
                       toolbar
                       :start-stop-icon="startStopButtonIcon"
-                      :start-stop-label="startStopButtonLabel"
+                      :start-stop-label="withHotkey(startStopButtonLabel, hotkeys.togglePlay)"
                       :start-stop-color="startStopButtonColor"
                       :start-stop-flat="startStopButtonFlat"
                       :start-stop-disabled="startStopDisabled"
                       :pause-resume-icon="pauseResumeButtonIcon"
-                      :pause-resume-label="pauseResumeButtonLabel"
+                      :pause-resume-label="withHotkey(pauseResumeButtonLabel, hotkeys.togglePlay)"
                       :pause-resume-disabled="pauseResumeDisabled"
                       @start-stop="handleStartStop"
                       @pause-resume="handlePauseResume"
@@ -639,6 +644,11 @@ function pageStyle(offset: number, height: number) {
     height: `${pageHeight}px`,
     minHeight: `${pageHeight}px`,
   }
+}
+
+// AH7.1 follow-up: append a keyboard combination to a button label, for its tooltip.
+function withHotkey(aLabel: string, aCombo: string): string {
+  return aCombo === '' ? aLabel : `${aLabel} (${aCombo})`
 }
 
 // GT2.4: Space from the Треки tab (TracksPanel owns its hotkeys; transport lives here).

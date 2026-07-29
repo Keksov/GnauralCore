@@ -20,19 +20,22 @@
           <!-- GT2.4: transport controls come from AudioPage (same pattern as GnauralScheduleView).
                Owner 2026-07-15: they render as icon buttons here, inline to the left of the zoom
                controls, in the style of the other toolbar icons. -->
-          <slot name="toolbar" />
+          <!-- AH7.1 follow-up: the transport buttons live in AudioPage, but the key that drives them
+               is declared in THIS component's command table — hand the combo down as a slot prop so
+               their tooltips cannot drift from the binding. -->
+          <slot name="toolbar" :hotkeys="toolbarHotkeys" />
           <!-- Owner 2026-07-15: the zoom/fit trio had aria-labels but no visible hint. Same i18n keys
                so the two can't drift apart. Note they are :disable-gated, and a tooltip cannot show on
                a disabled button (Quasar sets the native disabled attribute, which suppresses the hover
                events) — fine here, since the hint names the action rather than explaining the block. -->
           <q-btn dense flat round size="sm" icon="zoom_in" :disable="!spectrogramHasView" :aria-label="t('audio.spectrogramZoomIn')" @click="spectrogramZoomIn">
-            <app-tooltip>{{ t('audio.spectrogramZoomIn') }}</app-tooltip>
+            <app-tooltip>{{ withHotkey(t('audio.spectrogramZoomIn'), 'zoomIn') }}</app-tooltip>
           </q-btn>
           <q-btn dense flat round size="sm" icon="zoom_out" :disable="!spectrogramHasView" :aria-label="t('audio.spectrogramZoomOut')" @click="spectrogramZoomOut">
-            <app-tooltip>{{ t('audio.spectrogramZoomOut') }}</app-tooltip>
+            <app-tooltip>{{ withHotkey(t('audio.spectrogramZoomOut'), 'zoomOut') }}</app-tooltip>
           </q-btn>
           <q-btn dense flat round size="sm" icon="fit_screen" :disable="!spectrogramHasView || spectrogramIsFull" :aria-label="t('audio.spectrogramFit')" @click="spectrogramFit">
-            <app-tooltip>{{ t('audio.spectrogramFit') }}</app-tooltip>
+            <app-tooltip>{{ withHotkey(t('audio.spectrogramFit'), 'fitToWidth') }}</app-tooltip>
           </q-btn>
           <q-space />
           <!-- SF28.5: hidden-tracks dropdown, just left of the view-mode dropdown. -->
@@ -98,7 +101,7 @@
             :aria-label="t('audio.gtrackSave')"
             @click="saveGtrackEdits"
           >
-            <app-tooltip>{{ gtracks.dirty.value ? t('audio.gtrackSaveDirty') : t('audio.gtrackSave') }}</app-tooltip>
+            <app-tooltip>{{ withHotkey(gtracks.dirty.value ? t('audio.gtrackSaveDirty') : t('audio.gtrackSave'), 'saveEdits') }}</app-tooltip>
           </q-btn>
           <!-- GT11.14 (owner 2026-07-15): the Select/Add/Delete tool switcher was REMOVED — it
                duplicated gestures already available: Select = the default (plain drag moves a vertex),
@@ -151,7 +154,7 @@
             :aria-label="t('audio.hotkeyHelpTitle')"
             :aria-expanded="hotkeyHelpOpen"
           >
-            <app-tooltip>{{ t('audio.hotkeyHelpTitle') }}</app-tooltip>
+            <app-tooltip>{{ withHotkey(t('audio.hotkeyHelpTitle'), 'showHotkeyHelp') }}</app-tooltip>
             <q-menu v-model="hotkeyHelpOpen" anchor="bottom right" self="top right">
               <div class="tracks-panel__hotkey-help">
                 <!-- owner 2026-07-29: a toolbar with a close button, same shape as the settings
@@ -1124,7 +1127,7 @@ import type { GTrackDiagnostic } from '../composables/gtrack-lint'
 import type { GTrackVoice } from '../composables/gtrack-model'
 import { GTRACK_MODES, type GTrackMode } from '../composables/gtrack-render'
 import { usePointInspector } from '../composables/use-point-inspector'
-import { buildHotkeyHelp, classifyHotkeyTarget, codeKey, findHotkeyCommand, letterKey, namedKey, type HotkeyCommand } from '../composables/editor-hotkeys'
+import { buildHotkeyHelp, classifyHotkeyTarget, codeKey, findHotkeyCommand, formatHotkey, letterKey, namedKey, type HotkeyCommand } from '../composables/editor-hotkeys'
 import { clampFocus, focusByDelta, focusEdge } from '../composables/lane-focus'
 import {
   clampWindow,
@@ -2982,6 +2985,23 @@ const TRACKS_HOTKEYS: readonly HotkeyCommand<null>[] = [
 // the editor but missing from the list. Re-evaluates on a locale switch (t is reactive).
 const hotkeyHelpOpen = ref(false)
 const hotkeyHelp = computed(() => buildHotkeyHelp(TRACKS_HOTKEYS, t))
+
+// AH7.1 follow-up (owner 2026-07-29): a toolbar button's tooltip names the key that does the same
+// thing. Read from the command table, so rebinding a command relabels its button too.
+//
+// Only the FIRST combination is shown: several commands carry an Alt duplicate that exists purely
+// because a dev browser eats the Audacity binding (AH-D11), and naming it on a button the owner uses
+// in AppCore would be noise. The help panel still lists every combination.
+function hotkeyComboFor(aCommandId: string): string {
+  const spec = TRACKS_HOTKEYS.find((command) => command.id === aCommandId)?.keys[0]
+  return spec === undefined ? '' : formatHotkey(spec)
+}
+function withHotkey(aLabel: string, aCommandId: string): string {
+  const combo = hotkeyComboFor(aCommandId)
+  return combo === '' ? aLabel : `${aLabel} (${combo})`
+}
+/** Passed down to the transport controls, which live in AudioPage's #toolbar slot. */
+const toolbarHotkeys = computed(() => ({ togglePlay: hotkeyComboFor('togglePlay') }))
 
 // One dispatch, reachable from either listening phase. The WeakSet keeps a key from running twice
 // when an event survives capture AND bubble (nothing focused swallows it).
