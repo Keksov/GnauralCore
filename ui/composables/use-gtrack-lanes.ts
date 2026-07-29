@@ -1471,6 +1471,18 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     lanes.value = lanes.value.map((l) => (l.id === id ? { ...l, folded: !(l.folded ?? false) } : l))
     persist()
   }
+  /**
+   * AH3.3 (audacity-hotkeys, AH-D10): fold/unfold EVERY lane at once (Ctrl+Shift+C / Ctrl+Shift+X).
+   * One assignment and one persist() — N calls to toggleLaneFolded would rewrite the whole lane list
+   * and hit localStorage once per lane. Returns whether anything actually changed, so a no-op
+   * command can leave the key to something else.
+   */
+  function setAllLanesFolded(folded: boolean): boolean {
+    if (lanes.value.every((l) => (l.folded ?? false) === folded)) return false
+    lanes.value = lanes.value.map((l) => ((l.folded ?? false) === folded ? l : { ...l, folded }))
+    persist()
+    return true
+  }
   // GT11.8 (owner 2026-07-14): hide/show a lane's solo wave/spectrum SUB-graph (persisted per file).
   function setLaneSoloGraphHidden(id: number, which: 'wave' | 'spectrum', hidden: boolean): void {
     const key = which === 'wave' ? 'soloWaveHidden' : 'soloSpectrumHidden'
@@ -2433,6 +2445,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     setLaneBeatBand,
     setLaneBalanceBand,
     toggleLaneFolded,
+    setAllLanesFolded,
     setLaneSoloGraphHidden,
     setLaneGraphHeight,
     setVoiceGraphsHeight,

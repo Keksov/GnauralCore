@@ -46,7 +46,7 @@ export type HotkeyTarget = 'typing' | 'other'
  * without a titleKey) is not documented — that is how the two extra Escape commands stay out of the
  * list, where three identical "Escape" rows would be noise.
  */
-export const HOTKEY_GROUPS = ['transport', 'navigation', 'tracks', 'edit', 'panels'] as const
+export const HOTKEY_GROUPS = ['transport', 'navigation', 'view', 'tracks', 'edit', 'panels'] as const
 export type HotkeyGroup = (typeof HOTKEY_GROUPS)[number]
 
 export interface HotkeyCommand<TContext> {

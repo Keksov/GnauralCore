@@ -312,6 +312,7 @@
                 :duration-sec="gtracks.durationSec.value"
                 :label="lane.modes.length > 1 ? t(`audio.gtrackMode_${gmode}`) : ''"
                 :height="lane.modeHeights[gmode]!"
+                data-graph-row="1"
                 :playhead-sec="gtrackPlayheadSec"
                 :seekable="true"
                 :show-time-axis-top="gIndex === firstUnfoldedGIndex && mi === 0"
@@ -372,6 +373,7 @@
                 :seekable="true"
                 :label="''"
                 :height="lane.soloWaveHeight"
+                data-graph-row="1"
                 :show-time-axis-top="false"
                 :show-time-axis-bottom="false"
                 @seek="handleSeek"
@@ -407,6 +409,7 @@
                 :show-settings-gear="true"
                 :label="''"
                 :height="lane.soloSpectrumHeight"
+                data-graph-row="1"
                 :show-time-axis-top="false"
                 :show-time-axis-bottom="false"
                 @seek="handleSeek"
@@ -518,6 +521,7 @@
               :show-time-axis-top="wIndex === 0"
               :show-time-axis-bottom="wIndex === waveformTracks.length - 1 && !showSpectrogram"
               :height="waveformTrackHeights[wIndex]"
+              data-graph-row="1"
               data-track-kind="waveform"
               :data-track-channel="wtrack.channel"
               :show-settings-gear="false"
@@ -642,6 +646,7 @@
             :show-time-axis-top="index === 0 && (!showWaveform || overallWaveFolded)"
             :show-time-axis-bottom="index === spectrogramTracks.length - 1"
             :height="spectrogramTrackHeights[index]"
+            data-graph-row="1"
             data-track-kind="spectrogram"
             :data-track-channel="track.channel"
             :class="{ 'audio-page__track--dragging': trackDrag?.kind === 'spectrogram' && trackDrag?.channel === track.channel }"
@@ -1122,8 +1127,11 @@ import { usePointInspector } from '../composables/use-point-inspector'
 import { buildHotkeyHelp, classifyHotkeyTarget, codeKey, findHotkeyCommand, letterKey, namedKey, type HotkeyCommand } from '../composables/editor-hotkeys'
 import { clampFocus, focusByDelta, focusEdge } from '../composables/lane-focus'
 import {
+  clampWindow,
   fullWindow,
   isFullWindow,
+  windowAroundSec,
+  zoomTogglePlan,
   zoomWindow,
   type SpectrogramSelection,
   type TimeWindow,
@@ -2287,6 +2295,27 @@ function setAllGraphsHeight(target: number): void {
     spectrogramTrackHeights.value = spectrogramTrackHeights.value.map(() => h)
   }
 }
+// AH3.2 (audacity-hotkeys, AH-D10): Ctrl+Shift+F — fit every graph into the visible editor height,
+// on top of the Shift-resize primitive above.
+//
+// The split between "graphs" and "chrome" (row headers, time axes, gaps) is MEASURED rather than
+// modelled: chrome = scrollHeight - sum(graph heights). Counting headers and axes by hand would be a
+// second, drifting description of the layout — every new row type would silently break the fit. Each
+// graph row carries data-graph-row so the two halves of the sum are read off the same DOM.
+//
+// setAllGraphsHeight clamps per graph kind, so a target below a minimum leaves the stack scrolling —
+// honest: with enough rows the editor genuinely cannot show them all.
+function fitGraphsToHeight(): void {
+  const scroller = rootEl.value?.querySelector('.tracks-panel__scroll')
+  if (!(scroller instanceof HTMLElement)) return
+  const rows = Array.from(scroller.querySelectorAll('[data-graph-row]'))
+    .filter((el): el is HTMLElement => el instanceof HTMLElement)
+  if (rows.length === 0) return
+  const rowsHeight = rows.reduce((sum, el) => sum + el.offsetHeight, 0)
+  const chrome = scroller.scrollHeight - rowsHeight
+  setAllGraphsHeight(Math.floor((scroller.clientHeight - chrome) / rows.length))
+}
+
 let overallResize: { kind: 'waveform' | 'spectrogram'; index: number; startH: number; startY: number; mode: ResizeMode } | null = null
 function onOverallResizeDown(kind: 'waveform' | 'spectrogram', index: number, ev: PointerEvent): void {
   const heights = kind === 'waveform' ? waveformTrackHeights.value : spectrogramTrackHeights.value
@@ -2319,6 +2348,7 @@ watch(() => audio.displayFilePath, () => {
   spectrogramShared.view.value = null
   spectrogramShared.selection.value = null
   spectrogramShared.freqView.value = null
+  zoomToggleMemory.value = null // AH3.1: the Shift+Z pair is per file
 })
 // project-store PR2.3 (PR-D13): the Tracks tab's time/freq windows are per-file project state —
 // restored on open, written back debounced. Registered right after the reset watch (ordering).
@@ -2478,6 +2508,36 @@ function spectrogramZoomOut(): void {
 }
 function spectrogramFit(): void {
   spectrogramShared.view.value = fullWindow(spectrogramDuration.value)
+}
+
+// AH3.1 (audacity-hotkeys, AH-D10): the zoom commands. Ctrl+1/Ctrl+3/Ctrl+F reuse the toolbar's own
+// zoom actions, so keyboard and buttons can never drift apart.
+/** Ctrl+2 (Zoom Normal) — in Audacity a FIXED scale around the cursor, not "fit the clip". */
+const ZOOM_NORMAL_SPAN_SEC = 1
+/** Shift+Z flips between the whole clip and the last window you were zoomed to (AH-D10). */
+const zoomToggleMemory = ref<TimeWindow | null>(null)
+function spectrogramZoomNormal(): void {
+  if (spectrogramShared.view.value === null) return
+  spectrogramShared.view.value = windowAroundSec(
+    gtrackPlayheadSec.value ?? 0,
+    ZOOM_NORMAL_SPAN_SEC,
+    spectrogramDuration.value,
+  )
+}
+function spectrogramZoomToSelection(): void {
+  const sel = spectrogramShared.selection.value
+  if (sel === null) return
+  spectrogramShared.view.value = clampWindow(
+    { startSec: sel.timeStartSec, endSec: sel.timeEndSec },
+    spectrogramDuration.value,
+  )
+}
+function spectrogramZoomToggle(): void {
+  const view = spectrogramShared.view.value
+  if (view === null) return
+  const plan = zoomTogglePlan(view, zoomToggleMemory.value, spectrogramDuration.value)
+  spectrogramShared.view.value = plan.view
+  zoomToggleMemory.value = plan.remember
 }
 
 // SF9.2: the ordered list of spectrogram tracks (mono = 1, stereo L/R = 2). Drives the
@@ -2658,6 +2718,14 @@ function focusLaneEdge(aEdge: 'first' | 'last'): void {
 }
 const hasFocusableLanes = (): boolean => focusStops.value.length > 0
 
+// AH3.3 (AH-D10): Ctrl+Shift+C / Ctrl+Shift+X fold every row of the stack — the gtrack lanes and,
+// per AH-D14, the two overall graph groups as well.
+function setAllRowsFolded(aFolded: boolean): void {
+  gtracks.setAllLanesFolded(aFolded)
+  overallGraphs.waveFolded.value = aFolded
+  overallGraphs.spectrumFolded.value = aFolded
+}
+
 // AH1.3 (audacity-hotkeys, AH-D7): the editor's hotkeys as a TABLE instead of a chain of ifs. Order
 // is priority order; the first command whose guard survives the focus target, whose keys match and
 // whose `when` holds, runs. Matching, guards and layout-independence live in editor-hotkeys.ts —
@@ -2736,6 +2804,82 @@ const TRACKS_HOTKEYS: readonly HotkeyCommand<null>[] = [
       if (inspectorMode.value === 'table') gtracks.removeMultiSelection()
       else gtracks.removeSelectedPoint()
     },
+  },
+  // AH3.1 (AH-D10/AH-D11): zoom. Ctrl+1/2/3, Ctrl+E and Ctrl+F are Audacity's own bindings, but
+  // Chrome/Edge eat Ctrl+1..3 (tab switching) and Ctrl+E (omnibox) BEFORE the page sees them —
+  // preventDefault cannot take them back. In AppCore's WebView2 there are no tabs and no omnibox, so
+  // there they work; the Alt duplicates exist so the same commands are reachable in a dev browser.
+  {
+    id: 'zoomIn',
+    keys: [codeKey('Digit1', { ctrl: true }), codeKey('Equal', { alt: true })],
+    titleKey: 'audio.hotkey_zoomIn',
+    group: 'view',
+    when: () => spectrogramHasView.value,
+    run: () => spectrogramZoomIn(),
+  },
+  {
+    id: 'zoomNormal',
+    keys: [codeKey('Digit2', { ctrl: true }), codeKey('Digit0', { alt: true })],
+    titleKey: 'audio.hotkey_zoomNormal',
+    group: 'view',
+    when: () => spectrogramHasView.value,
+    run: () => spectrogramZoomNormal(),
+  },
+  {
+    id: 'zoomOut',
+    keys: [codeKey('Digit3', { ctrl: true }), codeKey('Minus', { alt: true })],
+    titleKey: 'audio.hotkey_zoomOut',
+    group: 'view',
+    when: () => spectrogramHasView.value,
+    run: () => spectrogramZoomOut(),
+  },
+  {
+    id: 'zoomToSelection',
+    keys: [letterKey('e', { ctrl: true }), letterKey('e', { alt: true, shift: true })],
+    titleKey: 'audio.hotkey_zoomToSelection',
+    group: 'view',
+    when: () => spectrogramHasView.value && spectrogramShared.selection.value !== null,
+    run: () => spectrogramZoomToSelection(),
+  },
+  {
+    id: 'zoomToggle',
+    keys: [letterKey('z', { shift: true })],
+    titleKey: 'audio.hotkey_zoomToggle',
+    group: 'view',
+    when: () => spectrogramHasView.value,
+    run: () => spectrogramZoomToggle(),
+  },
+  {
+    id: 'fitToWidth',
+    keys: [letterKey('f', { ctrl: true })],
+    titleKey: 'audio.hotkey_fitToWidth',
+    group: 'view',
+    when: () => spectrogramHasView.value,
+    run: () => spectrogramFit(),
+  },
+  {
+    id: 'fitToHeight',
+    keys: [letterKey('f', { ctrl: true, shift: true })],
+    titleKey: 'audio.hotkey_fitToHeight',
+    group: 'view',
+    run: () => fitGraphsToHeight(),
+  },
+  // AH3.3 (AH-D10): collapse / expand EVERY row. Since AH-D14 made the overall wave and spectrum
+  // rows of the same stack, "all tracks" folds them too — folding only the gtrack lanes would leave
+  // the stack half-collapsed and read as a bug.
+  {
+    id: 'collapseAllTracks',
+    keys: [letterKey('c', { ctrl: true, shift: true })],
+    titleKey: 'audio.hotkey_collapseAllTracks',
+    group: 'view',
+    run: () => setAllRowsFolded(true),
+  },
+  {
+    id: 'expandAllTracks',
+    keys: [letterKey('x', { ctrl: true, shift: true })],
+    titleKey: 'audio.hotkey_expandAllTracks',
+    group: 'view',
+    run: () => setAllRowsFolded(false),
   },
   // AH2.2 (AH-D3): lane focus — Up/Down step one lane (no wrap), Ctrl+Home/Ctrl+End jump to the
   // ends. Gated on there BEING lanes so Up/Down keep their native page-scroll behaviour on a plain

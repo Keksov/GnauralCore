@@ -11,6 +11,8 @@ import {
   panWindow,
   timeToFraction,
   viewportZoomTier,
+  windowAroundSec,
+  zoomTogglePlan,
   zoomUnitWindow,
   zoomWindow,
 } from './spectrogram-viewport'
@@ -156,5 +158,46 @@ describe('panUnitWindow (GT11.13 / SF15.1)', () => {
     const highEnd = panUnitWindow({ lo: 0.6, hi: 0.9 }, 1)
     expect(highEnd.hi).toBeCloseTo(1, 9)
     expect(highEnd.hi - highEnd.lo).toBeCloseTo(0.3, 9)
+  })
+})
+
+describe('windowAroundSec (AH3.1 / AH-D10 — Zoom Normal)', () => {
+  test('centres the span on the given time', () => {
+    expect(windowAroundSec(20, 1, 60)).toEqual({ startSec: 19.5, endSec: 20.5 })
+  })
+
+  test('clamps at the edges without shrinking the span', () => {
+    expect(windowAroundSec(0, 1, 60)).toEqual({ startSec: 0, endSec: 1 })
+    expect(windowAroundSec(60, 1, 60)).toEqual({ startSec: 59, endSec: 60 })
+  })
+
+  test('a span wider than the clip becomes the whole clip', () => {
+    expect(windowAroundSec(1, 100, 5)).toEqual({ startSec: 0, endSec: 5 })
+  })
+})
+
+describe('zoomTogglePlan (AH3.1 / AH-D10 — Zoom Toggle)', () => {
+  const DUR = 60
+
+  test('a zoomed view goes full and is remembered', () => {
+    const zoomed = { startSec: 10, endSec: 20 }
+    expect(zoomTogglePlan(zoomed, null, DUR)).toEqual({ view: fullWindow(DUR), remember: zoomed })
+  })
+
+  test('the full view goes back to what was remembered, and keeps remembering it', () => {
+    const zoomed = { startSec: 10, endSec: 20 }
+    const back = zoomTogglePlan(fullWindow(DUR), zoomed, DUR)
+    expect(back.view).toEqual(zoomed)
+    expect(back.remember).toEqual(zoomed) // so the next Shift+Z can flip back again
+  })
+
+  test('full view with nothing remembered stays put — no zoom level is invented', () => {
+    const full = fullWindow(DUR)
+    expect(zoomTogglePlan(full, null, DUR)).toEqual({ view: full, remember: null })
+  })
+
+  test('a remembered window from a longer file is clamped into the current clip', () => {
+    const stale = { startSec: 100, endSec: 130 }
+    expect(zoomTogglePlan(fullWindow(DUR), stale, DUR).view).toEqual({ startSec: 30, endSec: 60 })
   })
 })

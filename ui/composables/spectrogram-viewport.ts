@@ -109,6 +109,39 @@ export function isFullWindow(aWindow: TimeWindow, aDurationSec: number): boolean
   return aWindow.startSec <= 1e-6 && aWindow.endSec >= aDurationSec - 1e-6
 }
 
+/**
+ * AH3.1 (audacity-hotkeys, AH-D10): a window of `aSpanSec` centred on a time — Audacity's Zoom
+ * Normal (Ctrl+2), which snaps to a fixed scale around the cursor rather than fitting the clip.
+ */
+export function windowAroundSec(
+  aCenterSec: number,
+  aSpanSec: number,
+  aDurationSec: number,
+): TimeWindow {
+  const span = Math.max(MIN_WINDOW_SEC, aSpanSec)
+  const start = aCenterSec - span / 2
+  return clampWindow({ startSec: start, endSec: start + span }, aDurationSec)
+}
+
+/**
+ * AH3.1 (AH-D10): Zoom Toggle (Shift+Z). Audacity flips between two configurable zoom presets; we
+ * have no preset setting, so the pair is "the whole clip" and "the last window you were zoomed to".
+ * Returns both the next view and the window to remember, so the caller keeps no branching of its
+ * own. From the full view with nothing remembered the view stays put — a first Shift+Z on an
+ * untouched clip must not invent a zoom level.
+ */
+export function zoomTogglePlan(
+  aWindow: TimeWindow,
+  aRemembered: TimeWindow | null,
+  aDurationSec: number,
+): { readonly view: TimeWindow; readonly remember: TimeWindow | null } {
+  if (isFullWindow(aWindow, aDurationSec)) {
+    if (aRemembered === null) return { view: aWindow, remember: null }
+    return { view: clampWindow(aRemembered, aDurationSec), remember: aRemembered }
+  }
+  return { view: fullWindow(aDurationSec), remember: aWindow }
+}
+
 /** Fraction (0..1 inside the window) of a time within the window; may be <0 or >1. */
 export function timeToFraction(aSec: number, aWindow: TimeWindow): number {
   const width = aWindow.endSec - aWindow.startSec
