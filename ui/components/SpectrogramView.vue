@@ -764,11 +764,12 @@ function onDoubleClick(): void {
 // and driven by the AudioPage window keydown handler when focus isn't in another control
 // (so the keys work anywhere in the window, not only when the canvas is focused).
 //   Left/Right       -> move the PLAYBACK POSITION (seek) by ±1 s;
-//   Shift+Left/Right -> seek by ±5 s;
 //   Alt+Left/Right   -> pan the view by ~15% of the visible span (the old arrow behaviour);
-//   Home/End         -> scroll the view to the clip start/end (keep the current span).
+//   Alt+Home/End     -> scroll the view to the clip start/end (keep the current span).
+// AH4.1 (audacity-hotkeys, AH-D2/AH-D13): Shift+Left/Right no longer seek by ±5 s — those keys now
+// extend the SELECTION, and the big step moved to Shift+, / Shift+. (long jump). Plain Home/End now
+// seek to the file edges; the panning below is reached with Alt held.
 const SEEK_STEP_SEC = 1
-const SEEK_STEP_SEC_LARGE = 5
 
 // Keep the playhead visible: if a seek moves it outside the current window, pan the view
 // so it sits just inside the nearer edge (Audacity-style follow).
@@ -800,11 +801,11 @@ function onKeyDown(aEvent: KeyboardEvent): void {
       break
     case 'ArrowLeft':
       if (aEvent.altKey) view.value = panWindow(view.value, -0.15 * span, dur)
-      else seekBy(-(aEvent.shiftKey ? SEEK_STEP_SEC_LARGE : SEEK_STEP_SEC))
+      else seekBy(-SEEK_STEP_SEC)
       break
     case 'ArrowRight':
       if (aEvent.altKey) view.value = panWindow(view.value, 0.15 * span, dur)
-      else seekBy(aEvent.shiftKey ? SEEK_STEP_SEC_LARGE : SEEK_STEP_SEC)
+      else seekBy(SEEK_STEP_SEC)
       break
     default:
       return // let other keys through unhandled

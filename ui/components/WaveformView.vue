@@ -472,9 +472,9 @@ function onClick(aEvent: MouseEvent): void {
 
 // SF23 follow-up: Audacity-style keyboard nav, exposed for AudioPage to delegate when the
 // waveform is the active track editor (e.g. Waveform-only mode, spectrogram hidden).
-//   Left/Right -> seek ±1 s (Shift ±5 s); Alt+Left/Right -> pan; Home/End -> view edges.
+//   Left/Right -> seek ±1 s; Alt+Left/Right -> pan; Alt+Home/End -> view edges.
+// AH4.1 (AH-D2/AH-D13): Shift+Left/Right went to the selection, and plain Home/End now seek.
 const SEEK_STEP_SEC = 1
-const SEEK_STEP_SEC_LARGE = 5
 function followPlayhead(aSec: number): void {
   const win = view.value
   const margin = (win.endSec - win.startSec) * 0.1
@@ -500,11 +500,11 @@ function handleNavKey(aEvent: KeyboardEvent): void {
       break
     case 'ArrowLeft':
       if (aEvent.altKey) view.value = panWindow(view.value, -0.15 * span, dur)
-      else seekBy(-(aEvent.shiftKey ? SEEK_STEP_SEC_LARGE : SEEK_STEP_SEC))
+      else seekBy(-SEEK_STEP_SEC)
       break
     case 'ArrowRight':
       if (aEvent.altKey) view.value = panWindow(view.value, 0.15 * span, dur)
-      else seekBy(aEvent.shiftKey ? SEEK_STEP_SEC_LARGE : SEEK_STEP_SEC)
+      else seekBy(SEEK_STEP_SEC)
       break
     default:
       return

@@ -1130,6 +1130,17 @@ import { usePointInspector } from '../composables/use-point-inspector'
 import { buildHotkeyHelp, classifyHotkeyTarget, codeKey, findHotkeyCommand, formatHotkey, letterKey, namedKey, type HotkeyCommand } from '../composables/editor-hotkeys'
 import { clampFocus, focusByDelta, focusEdge } from '../composables/lane-focus'
 import {
+  LONG_JUMP_SEC,
+  nextPointTime,
+  prevPointTime,
+  SEEK_STEP_SEC,
+  seekTarget,
+  selectionContract,
+  selectionExtend,
+  selectionToTarget,
+  type TimeSpan,
+} from '../composables/time-selection'
+import {
   clampWindow,
   fullWindow,
   isFullWindow,
@@ -2680,6 +2691,76 @@ function onToggleLaneInMix(aLane: { voices: readonly { id: number }[] }): void {
   for (const v of aLane.voices) gtracks.setVoiceInMix(v.id, next)
 }
 
+// AH4 (audacity-hotkeys, AH-D1/AH-D6/AH-D13): position and selection over the time axis. The rules
+// are pure and tested in time-selection.ts; this binds them to the playhead, the shared selection
+// and the focused lane.
+//
+// AH-D1: there is no separate edit cursor — every "cursor" command is a seek. The axis is ONE loop
+// (spectrogramDuration), so "the end of the project" means the end of the axis, not of a multi-loop
+// playback session.
+/** gtrackPlayheadSec is null until a position is known; for these commands that is the start. */
+function playheadSec(): number {
+  return gtrackPlayheadSec.value ?? 0
+}
+function seekBySec(aDeltaSec: number): void {
+  handleSeek(seekTarget(playheadSec(), aDeltaSec, spectrogramDuration.value))
+}
+/** Every point time of the focused lane's voices — a lane may group several (AH-D6). */
+function focusedLanePointTimes(): number[] {
+  const lane = gtracks.focusedLane.value
+  if (lane === null) return []
+  return lane.voices.flatMap((voice) => voice.points.map((point) => point.timeSec))
+}
+function seekToPoint(aSide: 'prev' | 'next'): void {
+  const times = focusedLanePointTimes()
+  const target = aSide === 'prev'
+    ? prevPointTime(times, playheadSec())
+    : nextPointTime(times, playheadSec())
+  if (target === null) return // outer point, or no focused lane — no wrap-around (AH-D6)
+  handleSeek(target)
+}
+/**
+ * Write a keyboard-made selection. The frequency band is NOT a keyboard concept: an existing
+ * selection keeps the band the mouse gave it, and a fresh one spans the full height — otherwise
+ * Shift+← would silently produce an invisible zero-height rectangle.
+ */
+function applyTimeSelection(aSpan: TimeSpan | null): void {
+  if (aSpan === null) {
+    spectrogramShared.selection.value = null
+    return
+  }
+  const previous = spectrogramShared.selection.value
+  spectrogramShared.selection.value = {
+    timeStartSec: aSpan.startSec,
+    timeEndSec: aSpan.endSec,
+    topLo: previous?.topLo ?? 0,
+    topHi: previous?.topHi ?? 1,
+  }
+}
+function currentTimeSelection(): TimeSpan | null {
+  const sel = spectrogramShared.selection.value
+  return sel === null ? null : { startSec: sel.timeStartSec, endSec: sel.timeEndSec }
+}
+function extendSelection(aSide: 'left' | 'right'): void {
+  applyTimeSelection(selectionExtend(
+    currentTimeSelection(), playheadSec(), aSide, SEEK_STEP_SEC, spectrogramDuration.value,
+  ))
+}
+function contractSelection(aSide: 'left' | 'right'): void {
+  applyTimeSelection(selectionContract(currentTimeSelection(), aSide, SEEK_STEP_SEC))
+}
+function selectToTime(aTargetSec: number): void {
+  applyTimeSelection(selectionToTarget(playheadSec(), aTargetSec, spectrogramDuration.value))
+}
+function selectToPoint(aSide: 'prev' | 'next'): void {
+  const times = focusedLanePointTimes()
+  const target = aSide === 'prev'
+    ? prevPointTime(times, playheadSec())
+    : nextPointTime(times, playheadSec())
+  if (target === null) return
+  selectToTime(target)
+}
+
 // AH2.2/AH2.4 (audacity-hotkeys, AH-D3/AH-D14): move the focus and keep the focused stop on screen.
 // The ORDER here must match the DOM order of the stack — lanes first, then the overall wave group,
 // then the overall spectrum group — because Up/Down are read as "the row above / below".
@@ -2941,14 +3022,6 @@ const TRACKS_HOTKEYS: readonly HotkeyCommand<null>[] = [
     run: (_ctx, event) => trackEditorNav.value?.handleNavKey(event),
   },
   {
-    id: 'seekStepLarge',
-    keys: [namedKey('ArrowLeft', { shift: true }), namedKey('ArrowRight', { shift: true })],
-    titleKey: 'audio.hotkey_seekStepLarge',
-    group: 'navigation',
-    when: () => trackEditorNav.value !== null,
-    run: (_ctx, event) => trackEditorNav.value?.handleNavKey(event),
-  },
-  {
     id: 'panView',
     keys: [namedKey('ArrowLeft', { alt: true }), namedKey('ArrowRight', { alt: true })],
     titleKey: 'audio.hotkey_panView',
@@ -2956,13 +3029,124 @@ const TRACKS_HOTKEYS: readonly HotkeyCommand<null>[] = [
     when: () => trackEditorNav.value !== null,
     run: (_ctx, event) => trackEditorNav.value?.handleNavKey(event),
   },
+  // AH4.1 (AH-D2): Home/End now move the POSITION, as ordered. The view panning they used to do
+  // moves to Alt+Home / Alt+End, symmetrical with the Alt+←/Alt+→ pan — handleNavKey ignores Alt for
+  // Home/End, so the same call still pans.
   {
     id: 'viewToEdge',
-    keys: [namedKey('Home'), namedKey('End')],
+    keys: [namedKey('Home', { alt: true }), namedKey('End', { alt: true })],
     titleKey: 'audio.hotkey_viewToEdge',
     group: 'navigation',
     when: () => trackEditorNav.value !== null,
     run: (_ctx, event) => trackEditorNav.value?.handleNavKey(event),
+  },
+  {
+    id: 'cursorProjectStart',
+    keys: [namedKey('Home')],
+    titleKey: 'audio.hotkey_cursorProjectStart',
+    group: 'navigation',
+    run: () => handleSeek(0),
+  },
+  {
+    id: 'cursorProjectEnd',
+    keys: [namedKey('End')],
+    titleKey: 'audio.hotkey_cursorProjectEnd',
+    group: 'navigation',
+    run: () => handleSeek(spectrogramDuration.value),
+  },
+  // AH4.1 (AH-D13): the long jump takes over from the old Shift+←/→ seek, whose keys now extend the
+  // selection. Punctuation is matched physically — event.key under Shift is '<' / '>' (AH-D8).
+  {
+    id: 'cursorLongJumpLeft',
+    keys: [codeKey('Comma', { shift: true })],
+    titleKey: 'audio.hotkey_cursorLongJumpLeft',
+    group: 'navigation',
+    run: () => seekBySec(-LONG_JUMP_SEC),
+  },
+  {
+    id: 'cursorLongJumpRight',
+    keys: [codeKey('Period', { shift: true })],
+    titleKey: 'audio.hotkey_cursorLongJumpRight',
+    group: 'navigation',
+    run: () => seekBySec(LONG_JUMP_SEC),
+  },
+  // AH4.1 (AH-D6): J/K walk the focused lane's points. Gated on the lane HAVING points, so on a
+  // plain wav (no lanes) the keys stay free.
+  {
+    id: 'cursorPrevPoint',
+    keys: [letterKey('j')],
+    titleKey: 'audio.hotkey_cursorPrevPoint',
+    group: 'navigation',
+    when: () => gtracks.focusedLane.value !== null,
+    run: () => seekToPoint('prev'),
+  },
+  {
+    id: 'cursorNextPoint',
+    keys: [letterKey('k')],
+    titleKey: 'audio.hotkey_cursorNextPoint',
+    group: 'navigation',
+    when: () => gtracks.focusedLane.value !== null,
+    run: () => seekToPoint('next'),
+  },
+  // AH4.2 (AH-D13): selection. Shift+←/→ grow it, Ctrl+Shift+←/→ shrink it — note the crossed
+  // pairing, which is Audacity's: contracting from the LEFT moves the left edge RIGHT.
+  {
+    id: 'selectionExtendLeft',
+    keys: [namedKey('ArrowLeft', { shift: true })],
+    titleKey: 'audio.hotkey_selectionExtendLeft',
+    group: 'selection',
+    run: () => extendSelection('left'),
+  },
+  {
+    id: 'selectionExtendRight',
+    keys: [namedKey('ArrowRight', { shift: true })],
+    titleKey: 'audio.hotkey_selectionExtendRight',
+    group: 'selection',
+    run: () => extendSelection('right'),
+  },
+  {
+    id: 'selectionContractLeft',
+    keys: [namedKey('ArrowRight', { ctrl: true, shift: true })],
+    titleKey: 'audio.hotkey_selectionContractLeft',
+    group: 'selection',
+    run: () => contractSelection('left'),
+  },
+  {
+    id: 'selectionContractRight',
+    keys: [namedKey('ArrowLeft', { ctrl: true, shift: true })],
+    titleKey: 'audio.hotkey_selectionContractRight',
+    group: 'selection',
+    run: () => contractSelection('right'),
+  },
+  {
+    id: 'selectToProjectStart',
+    keys: [namedKey('Home', { shift: true })],
+    titleKey: 'audio.hotkey_selectToProjectStart',
+    group: 'selection',
+    run: () => selectToTime(0),
+  },
+  {
+    id: 'selectToProjectEnd',
+    keys: [namedKey('End', { shift: true })],
+    titleKey: 'audio.hotkey_selectToProjectEnd',
+    group: 'selection',
+    run: () => selectToTime(spectrogramDuration.value),
+  },
+  {
+    id: 'selectToPrevPoint',
+    keys: [letterKey('j', { shift: true })],
+    titleKey: 'audio.hotkey_selectToPrevPoint',
+    group: 'selection',
+    when: () => gtracks.focusedLane.value !== null,
+    run: () => selectToPoint('prev'),
+  },
+  {
+    id: 'selectToNextPoint',
+    keys: [letterKey('k', { shift: true })],
+    titleKey: 'audio.hotkey_selectToNextPoint',
+    group: 'selection',
+    when: () => gtracks.focusedLane.value !== null,
+    run: () => selectToPoint('next'),
   },
   // Space toggles playback via the parent (transport lives there). AH1.5 (owner 2026-07-29): Space
   // belongs to the transport unconditionally outside text fields. It used to yield to a focused

@@ -1250,7 +1250,6 @@ function voiceCurveAtPixel(offsetX: number, offsetY: number): { voiceId: number;
 
 // Audacity-style keyboard nav (parity with the waveform lane), exposed for AudioPage delegation.
 const SEEK_STEP_SEC = 1
-const SEEK_STEP_SEC_LARGE = 5
 function followPlayhead(aSec: number): void {
   const win = view.value
   const margin = (win.endSec - win.startSec) * 0.1
@@ -1276,11 +1275,11 @@ function handleNavKey(aEvent: KeyboardEvent): void {
       break
     case 'ArrowLeft':
       if (aEvent.altKey) view.value = panWindow(view.value, -0.15 * span, dur)
-      else seekBy(-(aEvent.shiftKey ? SEEK_STEP_SEC_LARGE : SEEK_STEP_SEC))
+      else seekBy(-SEEK_STEP_SEC)
       break
     case 'ArrowRight':
       if (aEvent.altKey) view.value = panWindow(view.value, 0.15 * span, dur)
-      else seekBy(aEvent.shiftKey ? SEEK_STEP_SEC_LARGE : SEEK_STEP_SEC)
+      else seekBy(SEEK_STEP_SEC)
       break
     default:
       return
