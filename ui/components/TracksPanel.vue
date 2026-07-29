@@ -3003,6 +3003,28 @@ function withHotkey(aLabel: string, aCommandId: string): string {
 /** Passed down to the transport controls, which live in AudioPage's #toolbar slot. */
 const toolbarHotkeys = computed(() => ({ togglePlay: hotkeyComboFor('togglePlay') }))
 
+// TEMPORARY (owner 2026-07-29, «не работает Ctrl+Shift+X»): Ctrl+Shift+C collapses every row but
+// Ctrl+Shift+X does not expand, and the two commands are registered identically — so the difference
+// is not in the table. This prints what the page actually RECEIVES for a Ctrl+Shift combination and
+// which command (if any) it resolves to. Open «Инструменты разработчика» from AppCore's system menu
+// to read it. REMOVE once the cause is known.
+function hotkeyDiag(event: KeyboardEvent): void {
+  if (!(event.ctrlKey || event.metaKey) || !event.shiftKey) return
+  const target = classifyHotkeyTarget(event.target)
+  const command = findHotkeyCommand(event, target, TRACKS_HOTKEYS, null)
+  console.warn('[hotkey-diag]', {
+    code: event.code,
+    key: event.key,
+    ctrl: event.ctrlKey,
+    meta: event.metaKey,
+    shift: event.shiftKey,
+    alt: event.altKey,
+    repeat: event.repeat,
+    target,
+    matched: command?.id ?? null,
+  })
+}
+
 // One dispatch, reachable from either listening phase. The WeakSet keeps a key from running twice
 // when an event survives capture AND bubble (nothing focused swallows it).
 const handledHotkeyEvents = new WeakSet<KeyboardEvent>()
@@ -3036,6 +3058,7 @@ function handleTracksKeyDown(event: KeyboardEvent): void {
 // checkbox-like widgets that behave the same). Dispatching everything from capture would also let
 // our Escape commands beat an open q-menu's own Escape handler — a regression for one bug's sake.
 function handleTracksKeyDownCapture(event: KeyboardEvent): void {
+  hotkeyDiag(event)
   if (event.code !== 'Space' && event.key !== ' ') return
   if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
   dispatchTracksHotkey(event)
