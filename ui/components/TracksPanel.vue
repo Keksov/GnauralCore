@@ -154,19 +154,30 @@
             <app-tooltip>{{ t('audio.hotkeyHelpTitle') }}</app-tooltip>
             <q-menu v-model="hotkeyHelpOpen" anchor="bottom right" self="top right">
               <div class="tracks-panel__hotkey-help">
-                <div class="tracks-panel__hotkey-help-title">{{ t('audio.hotkeyHelpTitle') }}</div>
-                <div v-for="section in hotkeyHelp" :key="section.group" class="tracks-panel__hotkey-help-group">
-                  <div class="tracks-panel__hotkey-help-group-title">{{ section.title }}</div>
-                  <div v-for="row in section.rows" :key="row.id" class="tracks-panel__hotkey-help-row">
-                    <kbd class="tracks-panel__hotkey-help-combo">{{ row.combo }}</kbd>
-                    <span class="tracks-panel__hotkey-help-text">
-                      {{ row.title }}<span v-if="row.alwaysActive" class="tracks-panel__hotkey-help-mark">*</span>
-                    </span>
-                  </div>
+                <!-- owner 2026-07-29: a toolbar with a close button, same shape as the settings
+                     dialogs' header in this file (caption + q-space + close). It sits OUTSIDE the
+                     scrolling body, so it stays put once the list outgrows the panel. -->
+                <div class="tracks-panel__hotkey-help-toolbar row items-center no-wrap">
+                  <div class="tracks-panel__hotkey-help-title">{{ t('audio.hotkeyHelpTitle') }}</div>
+                  <q-space />
+                  <q-btn icon="close" flat round dense size="sm" v-close-popup :aria-label="t('audio.close')">
+                    <app-tooltip>{{ t('audio.close') }}</app-tooltip>
+                  </q-btn>
                 </div>
-                <div class="tracks-panel__hotkey-help-note">
-                  <div>{{ t('audio.hotkeyHelpNoteFields') }}</div>
-                  <div>{{ t('audio.hotkeyHelpNoteLayout') }}</div>
+                <div class="tracks-panel__hotkey-help-body">
+                  <div v-for="section in hotkeyHelp" :key="section.group" class="tracks-panel__hotkey-help-group">
+                    <div class="tracks-panel__hotkey-help-group-title">{{ section.title }}</div>
+                    <div v-for="row in section.rows" :key="row.id" class="tracks-panel__hotkey-help-row">
+                      <kbd class="tracks-panel__hotkey-help-combo">{{ row.combo }}</kbd>
+                      <span class="tracks-panel__hotkey-help-text">
+                        {{ row.title }}<span v-if="row.alwaysActive" class="tracks-panel__hotkey-help-mark">*</span>
+                      </span>
+                    </div>
+                  </div>
+                  <div class="tracks-panel__hotkey-help-note">
+                    <div>{{ t('audio.hotkeyHelpNoteFields') }}</div>
+                    <div>{{ t('audio.hotkeyHelpNoteLayout') }}</div>
+                  </div>
                 </div>
               </div>
             </q-menu>
@@ -3092,21 +3103,32 @@ onBeforeUnmount(() => {
 /* AH7.1 (AH-D12): the keyboard-shortcut help. A two-column list — combination, then description —
    with the combos in a fixed-width column so the eye can scan them. Capped in height because the
    list keeps growing as the remaining phases land. */
+/* The cap lives on the ROOT and the body does the scrolling, so the toolbar stays put once the list
+   outgrows the panel (owner 2026-07-29). AH7.1 follow-up: 560px cut the list off by a single row —
+   15 rows plus five section titles and the footnotes come to ~545px, so the old cap landed right on
+   top of the content. The remaining phases will push the list past any cap and scroll for real, but
+   a list that ALMOST fits must not. */
 .tracks-panel__hotkey-help {
+  display: flex;
+  flex-direction: column;
   font-size: 12px;
-  /* AH7.1 follow-up (owner 2026-07-29): 560px cut the list off by a single row. The 15 rows plus
-     their five section titles and the footnotes come to ~545px, so the old cap landed right on top
-     of the content. Raised well past it — the remaining phases will push the list past any cap and
-     scroll for real, but a list that ALMOST fits must not. */
   max-height: min(85vh, 760px);
   min-width: 340px;
+}
+.tracks-panel__hotkey-help-toolbar {
+  border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+  flex: 0 0 auto;
+  gap: 8px;
+  padding: 4px 6px 4px 14px;
+}
+.tracks-panel__hotkey-help-body {
+  flex: 1 1 auto;
   overflow-y: auto;
   padding: 10px 14px 12px;
 }
 .tracks-panel__hotkey-help-title {
   font-size: 13px;
   font-weight: 600;
-  margin-bottom: 8px;
 }
 .tracks-panel__hotkey-help-group + .tracks-panel__hotkey-help-group {
   margin-top: 10px;
