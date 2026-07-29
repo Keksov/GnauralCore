@@ -263,6 +263,18 @@
                    wave/spectrum group-header gears (WS1.2/SG3.2a). PM2.1 (owner 2026-07-23): the
                    point-edit-mode toggle that used to sit next to it is gone — the graph is always
                    editable (Ctrl-drag a vertex, Ctrl/Shift-click to multi-select). -->
+              <!-- TE2.1 (track-editor, owner req. 3): the per-track source editor opens from the
+                   track's own bar, next to the gear (TE-D2). One panel instance, retargeted here. -->
+              <q-btn
+                dense flat round size="xs"
+                class="tracks-panel__gtrack-header-gear"
+                icon="edit_note"
+                :color="trackEditorPanel.open && trackEditorTarget === lane.id ? 'primary' : undefined"
+                :aria-label="t('audio.trackEditorTitle')"
+                @click="openTrackEditor(lane.id)"
+              >
+                <app-tooltip>{{ t('audio.trackEditorTitle') }}</app-tooltip>
+              </q-btn>
               <q-btn
                 dense flat round size="xs"
                 class="tracks-panel__gtrack-header-gear"
@@ -1128,6 +1140,7 @@ import { useOverallGraphs } from '../composables/use-overall-graphs'
 // VS2.7 (VS-D3 rev 3): the lane solo-spectrum gear opens the standard dock/detach panel hosted in
 // AudioPage — this file only sets the target lane and flips the shared panel state open.
 import { useLaneSpectrumPanelState, useLaneSpectrumTarget } from '../stores/lane-spectrum-panel'
+import { useTrackEditorPanelState, useTrackEditorTarget } from '../stores/track-editor-panel'
 import { toAnalysisParams, toRenderOptions } from '../composables/spectrogram-settings'
 import { useSpectrogram } from '../composables/use-spectrogram'
 import { resynthDiag, resynthDiagMark } from '../composables/resynth-diag'
@@ -2005,6 +2018,21 @@ const laneSpectrumTarget = useLaneSpectrumTarget()
 function openLaneSpectrumSettings(laneId: number): void {
   laneSpectrumTarget.value = laneId
   laneSpectrumPanel.open = true
+}
+// TE2.1 (TE-D2): the track-editor icon in a track bar. ONE panel instance — clicking another
+// track's icon retargets it; clicking the icon of the track it already shows toggles it shut.
+// TE-D10 (draft handover on retarget with a dirty staging) lands in phase D — there is no staging
+// to hand over yet.
+const trackEditorPanel = useTrackEditorPanelState()
+const trackEditorTargetRef = useTrackEditorTarget()
+const trackEditorTarget = computed<number | null>(() => trackEditorTargetRef.value)
+function openTrackEditor(laneId: number): void {
+  if (trackEditorPanel.open && trackEditorTargetRef.value === laneId) {
+    trackEditorPanel.open = false
+    return
+  }
+  trackEditorTargetRef.value = laneId
+  trackEditorPanel.open = true
 }
 const gtrackSettingsOpen = computed<boolean>({
   get: () => gtrackSettingsId.value !== null,
