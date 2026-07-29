@@ -64,8 +64,11 @@ const api: PointInspectorApi = {
   redo: inspector.redoWithFocus,
   commitRow: inspector.commitRow,
   commitRowTime: inspector.commitRowTime,
+  deleteRows: inspector.deleteRows,
+  insertAfter: inspector.insertAfter,
+  appendPoint: inspector.appendPoint,
+  pasteRows: inspector.pasteRows,
   commitAllRows: inspector.commitAllRows,
-  removeChecked: inspector.removeChecked,
 }
 function onBridgedEvent(name: string, payload: readonly unknown[]): void {
   if (name !== 'action') return

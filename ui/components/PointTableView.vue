@@ -6,7 +6,32 @@
        main journal; the track editor → into staging, phase C). It owns only the transient row BUFFER
        (PI-D8): typing stays local until blur/Enter/«Применить» commits it.
        Time is display-only here — TE3.2 makes it editable with a clamp (TE-D7). -->
-  <div class="point-table">
+  <div class="point-table" tabindex="-1" @keydown="onTableKeyDown">
+    <!-- TE3.4 (owner p. 15/16): the Excel operations, available on BOTH surfaces (TE-D6). The keys
+         Ctrl+C / Ctrl+V / Del / Ins do the same as these buttons. The gear reopens the tail-mode
+         question the «Больше не спрашивать» checkbox switched off. -->
+    <div class="point-table__toolbar">
+      <q-btn dense flat round size="sm" icon="content_copy" :disable="!anyChecked" :aria-label="t('audio.pointOpCopy')" @click="onCopy">
+        <app-tooltip>{{ t('audio.pointOpCopy') }} · Ctrl+C</app-tooltip>
+      </q-btn>
+      <q-btn dense flat round size="sm" icon="content_paste" :disable="!canPaste" :aria-label="t('audio.pointOpPaste')" @click="onPaste">
+        <app-tooltip>{{ t('audio.pointOpPaste') }} · Ctrl+V</app-tooltip>
+      </q-btn>
+      <q-btn dense flat round size="sm" icon="playlist_add" :disable="activeRow === null" :aria-label="t('audio.pointOpInsert')" @click="onInsert">
+        <app-tooltip>{{ t('audio.pointOpInsert') }} · Ins</app-tooltip>
+      </q-btn>
+      <q-btn dense flat round size="sm" icon="add" :disable="displayGroups.length === 0" :aria-label="t('audio.pointOpAppend')" @click="onAppend">
+        <app-tooltip>{{ t('audio.pointOpAppend') }}</app-tooltip>
+      </q-btn>
+      <q-btn dense flat round size="sm" icon="delete_outline" color="negative" :disable="!anyChecked" :aria-label="t('audio.pointOpDelete')" @click="onDelete">
+        <app-tooltip>{{ t('audio.pointOpDelete') }} · Del</app-tooltip>
+      </q-btn>
+      <q-space />
+      <q-btn dense flat round size="sm" icon="settings" :aria-label="t('audio.pointTailTitleSettings')" @click="openSettings">
+        <app-tooltip>{{ t('audio.pointTailTitleSettings') }}</app-tooltip>
+      </q-btn>
+    </div>
+    <q-separator />
     <div class="point-table__body">
       <q-markup-table dense flat dark class="point-table__table">
         <thead>
@@ -70,9 +95,18 @@
               </td>
             </tr>
             <template v-if="!collapsed.has(group.voiceId)">
-              <tr v-for="row in group.rows" :key="`${row.voiceId}:${row.pointIndex}`">
+              <tr
+                v-for="row in group.rows"
+                :key="`${row.voiceId}:${row.pointIndex}`"
+                :class="{ 'point-table__row--active': isActive(row) }"
+              >
                 <td class="point-table__col-chk"><q-checkbox v-model="row.checked" dense /></td>
-                <td class="point-table__col-num point-table__col-idx text-grey">{{ row.pointIndex }}</td>
+                <!-- TE3.4: Excel-style range selection on the index cell — click sets the anchor,
+                     Shift+click selects the range from it, Ctrl+click toggles one row. -->
+                <td
+                  class="point-table__col-num point-table__col-idx point-table__col-pick text-grey"
+                  @click="onPickRow(row, $event)"
+                >{{ row.pointIndex }}</td>
                 <!-- TE3.2 (TE-D7, квиз-3): время правится, но не выходит за соседние точки; у
                      последней точки голоса верхней границы нет. Порядок строк поэтому не меняется
                      никогда, и позиционная адресация «voiceId:pointIndex» остаётся валидной — именно
@@ -136,10 +170,21 @@
         dense flat no-caps color="negative" icon="delete"
         :label="t('audio.gtrackDeleteSelected')"
         :disable="!anyChecked"
-        @click="removeChecked"
+        @click="onDelete"
       />
     </div>
     </template>
+
+    <point-tail-mode-dialog
+      :open="tailDialog.open"
+      :mode="tailPrefs.mode.value"
+      :ask="tailPrefs.ask.value"
+      :purpose="tailDialog.purpose"
+      @update:mode="tailPrefs.setMode"
+      @update:ask="tailPrefs.setAsk"
+      @confirm="onTailConfirm"
+      @cancel="tailDialog.open = false"
+    />
   </div>
 </template>
 
@@ -147,10 +192,12 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppTooltip from '@tooltip/AppTooltip.vue'
+import PointTailModeDialog from './PointTailModeDialog.vue'
 import { clampFieldValue, ctrlStepValue, stepFieldValue } from '../composables/gtrack-render'
 import type { PointTableAction, PointTableGroup, PointRowValues, TableRowBuf } from '../composables/point-inspector-model'
-import { reconcileTableRows } from '../composables/point-inspector-model'
+import { reconcileTableRows, tableValuesToPointPatch } from '../composables/point-inspector-model'
 import { useFieldBigStep } from '../composables/use-field-big-step'
+import { usePointTableClipboard, usePointTableTailPrefs } from '../composables/use-point-table-prefs'
 
 const props = defineProps<{
   readonly groups: readonly PointTableGroup[]
@@ -222,9 +269,6 @@ function applyAllRows(): void {
   })
 }
 
-function removeChecked(): void {
-  emit('action', { kind: 'remove-checked', refs: rows.value.filter((r) => r.checked).map((r) => ({ voiceId: r.voiceId, pointIndex: r.pointIndex })) })
-}
 
 // ---- group step: header ▲/▼ spinners (PGS-D1..D6) ----------------------------------------------
 // A header arrow nudges ITS column across the CHECKED rows by the field's fine step (Alt → ±1, the
@@ -288,6 +332,145 @@ function commitRows(affected: readonly TableRowBuf[]): void {
 function onBulkCommit(field: ValueField): void {
   const affected = writeBulkToBuffer(field)
   if (affected !== null && props.autosave) commitRows(affected)
+}
+
+// ---- TE3.4: Excel operations -------------------------------------------------------------------
+// Selection: the checkbox column stays the visible selection state, so every existing consumer (bulk
+// SET, header steppers, delete) keeps working; range picking just writes into it. `activeRow` is the
+// Excel-style anchor — the last row picked, and the target of Insert/Paste.
+const activeKey = ref<string | null>(null)
+const rowKey = (row: { voiceId: number; pointIndex: number }): string => `${row.voiceId}:${row.pointIndex}`
+const activeRow = computed<TableRowBuf | null>(() =>
+  rows.value.find((r) => rowKey(r) === activeKey.value) ?? null,
+)
+function isActive(row: TableRowBuf): boolean {
+  return activeKey.value === rowKey(row)
+}
+function onPickRow(row: TableRowBuf, ev: MouseEvent): void {
+  const flat = rows.value
+  if (ev.shiftKey && activeKey.value !== null) {
+    const from = flat.findIndex((r) => rowKey(r) === activeKey.value)
+    const to = flat.findIndex((r) => rowKey(r) === rowKey(row))
+    if (from >= 0 && to >= 0) {
+      const [lo, hi] = from <= to ? [from, to] : [to, from]
+      for (let i = 0; i < flat.length; i += 1) flat[i]!.checked = i >= lo && i <= hi
+    }
+    return
+  }
+  if (ev.ctrlKey || ev.metaKey) {
+    row.checked = !row.checked
+    activeKey.value = rowKey(row)
+    return
+  }
+  for (const r of flat) r.checked = false
+  row.checked = true
+  activeKey.value = rowKey(row)
+}
+
+const clipboard = usePointTableClipboard()
+const tailPrefs = usePointTableTailPrefs()
+const canPaste = computed<boolean>(() => clipboard.block.value.length > 0 && activeRow.value !== null)
+
+// The tail-mode question (TE-D8): asked once per gesture unless «Больше не спрашивать» is set, and
+// re-openable from the gear. `pending` is the gesture waiting for an answer.
+const tailDialog = reactive<{ open: boolean; purpose: 'delete' | 'paste' | 'settings' }>({ open: false, purpose: 'delete' })
+let pendingGesture: (() => void) | null = null
+
+function withTailMode(purpose: 'delete' | 'paste', run: () => void): void {
+  if (!tailPrefs.ask.value) {
+    run()
+    return
+  }
+  pendingGesture = run
+  tailDialog.purpose = purpose
+  tailDialog.open = true
+}
+function onTailConfirm(): void {
+  tailDialog.open = false
+  const gesture = pendingGesture
+  pendingGesture = null
+  gesture?.()
+}
+function openSettings(): void {
+  pendingGesture = null
+  tailDialog.purpose = 'settings'
+  tailDialog.open = true
+}
+
+function checkedRefs(): { voiceId: number; pointIndex: number }[] {
+  return rows.value.filter((r) => r.checked).map((r) => ({ voiceId: r.voiceId, pointIndex: r.pointIndex }))
+}
+
+function onCopy(): void {
+  const picked = rows.value.filter((r) => r.checked)
+  if (picked.length === 0) return
+  // The buffer is model-shaped (half-beat) and carries each point's offset from the block start, so a
+  // paste can land it anywhere (TE-D9). The conversion is the shared one, not a local repeat.
+  const origin = picked[0]!.timeSec
+  clipboard.copy(
+    picked.map((r) => ({
+      dtSec: (Number(r.timeSec) || 0) - origin,
+      ...tableValuesToPointPatch(rowValues(r)),
+    })),
+    picked[0] === undefined ? '' : `#${picked[0]!.voiceId}`,
+  )
+}
+function onPaste(): void {
+  const target = activeRow.value
+  if (target === null || clipboard.block.value.length === 0) return
+  withTailMode('paste', () => {
+    emit('action', {
+      kind: 'paste-rows',
+      voiceId: target.voiceId,
+      pointIndex: target.pointIndex,
+      mode: tailPrefs.mode.value,
+      block: clipboard.block.value.map((b) => ({ ...b })),
+    })
+  })
+}
+function onDelete(): void {
+  const refs = checkedRefs()
+  if (refs.length === 0) return
+  withTailMode('delete', () => {
+    emit('action', { kind: 'delete-rows', refs, mode: tailPrefs.mode.value })
+  })
+}
+function onInsert(): void {
+  const target = activeRow.value
+  if (target === null) return
+  emit('action', { kind: 'insert-after', voiceId: target.voiceId, pointIndex: target.pointIndex })
+}
+function onAppend(): void {
+  const voiceId = activeRow.value?.voiceId ?? displayGroups.value[0]?.voiceId
+  if (voiceId === undefined) return
+  emit('action', { kind: 'append-point', voiceId })
+}
+
+// Excel keys. Scoped to the table's own DOM (a window listener would fire for the other surface too),
+// and skipped while a cell input has focus so typing a value is never eaten.
+function onTableKeyDown(event: KeyboardEvent): void {
+  const inField = (event.target as HTMLElement | null)?.closest('input, textarea') !== null
+  if ((event.ctrlKey || event.metaKey) && (event.key === 'c' || event.key === 'C')) {
+    if (inField) return
+    onCopy()
+    event.preventDefault()
+    return
+  }
+  if ((event.ctrlKey || event.metaKey) && (event.key === 'v' || event.key === 'V')) {
+    if (inField) return
+    onPaste()
+    event.preventDefault()
+    return
+  }
+  if (event.key === 'Delete' && !inField) {
+    onDelete()
+    event.preventDefault()
+    return
+  }
+  if (event.key === 'Insert') {
+    onInsert()
+    event.preventDefault()
+  }
 }
 
 // ---- Alt+Arrow big-step (GT10.22) --------------------------------------------------------------
@@ -359,6 +542,23 @@ const { altBigStep, fieldStep } = useFieldBigStep((field, rowKey, direction) => 
 .point-table__table td.point-table__col-idx {
   min-width: 0;
   width: 36px;
+}
+
+.point-table__toolbar {
+  align-items: center;
+  display: flex;
+  flex: 0 0 auto;
+  gap: 2px;
+  padding: 2px 4px;
+}
+
+.point-table__col-pick {
+  cursor: pointer;
+  user-select: none;
+}
+
+.point-table__row--active td {
+  background: rgba(25, 118, 210, 0.16);
 }
 
 .point-table__group-row {

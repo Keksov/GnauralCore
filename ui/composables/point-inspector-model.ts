@@ -75,7 +75,33 @@ export type PointInspectorAction =
   /** TE3.2 (TE-D7): a row's TIME, committed on its own (the time cell's blur/Enter under autosave). */
   | { readonly kind: 'apply-row-time'; readonly voiceId: number; readonly pointIndex: number; readonly timeSec: number }
   | { readonly kind: 'apply-all-rows'; readonly rows: readonly { readonly voiceId: number; readonly pointIndex: number; readonly values: PointRowValues; readonly timeSec?: number }[] }
-  | { readonly kind: 'remove-checked'; readonly refs: readonly { readonly voiceId: number; readonly pointIndex: number }[] }
+  // TE3.4 (owner p. 15): the Excel row operations. They replaced the old bare 'remove-checked' — the
+  // owner requires deletion to ASK about the tail (p. 16), so every delete now carries a mode. That
+  // mode is already resolved by the table: it owns the dialog and the remembered setting (TE-D8), so
+  // hosts never ask anything.
+  | { readonly kind: 'delete-rows'; readonly refs: readonly { readonly voiceId: number; readonly pointIndex: number }[]; readonly mode: PointTailMode }
+  | { readonly kind: 'insert-after'; readonly voiceId: number; readonly pointIndex: number }
+  | { readonly kind: 'append-point'; readonly voiceId: number }
+  | {
+      readonly kind: 'paste-rows'
+      readonly voiceId: number
+      readonly pointIndex: number
+      readonly mode: PointTailMode
+      /** The copied block travels INSIDE the action, so it crosses the panel bridge with it. */
+      readonly block: readonly PointClipboardEntry[]
+    }
+
+/** Mirrors TailMode in point-table-ops — kept here so the serializable contract owns its own types. */
+export type PointTailMode = 'in-place' | 'ripple'
+
+/** Mirrors ClipboardPoint in point-table-ops (model units: half-beat). */
+export interface PointClipboardEntry {
+  readonly dtSec: number
+  readonly baseFreq: number
+  readonly beatFreqHalf: number
+  readonly volL: number
+  readonly volR: number
+}
 
 /**
  * track-editor TE3.1: the subset of the contract the POINT TABLE emits. The table moved into its own
@@ -85,7 +111,10 @@ export type PointInspectorAction =
  */
 export type PointTableAction = Extract<
   PointInspectorAction,
-  { kind: 'set-autosave' | 'apply-row' | 'apply-row-time' | 'apply-all-rows' | 'remove-checked' }
+  {
+    kind: 'set-autosave' | 'apply-row' | 'apply-row-time' | 'apply-all-rows'
+      | 'delete-rows' | 'insert-after' | 'append-point' | 'paste-rows'
+  }
 >
 
 // ---- the beat convention (GT-D6), in ONE place -------------------------------------------------

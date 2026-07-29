@@ -1778,32 +1778,6 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     perfLog('setMultiplePointValues', perfStart, { ...scheduleSize(m.schedule), edits: edits.length })
     return true
   }
-  /** GT10.9 (owner req. 54): bulk-delete the GIVEN refs as ONE undo unit (table checkboxes). */
-  function removePointsBulk(refs: readonly GTrackPointRef[]): void {
-    const m = model.value
-    if (m === null || refs.length === 0) return
-    const perfStart = perfNow()
-    const byVoice = new Map<number, number[]>()
-    for (const r of refs) {
-      const arr = byVoice.get(r.voiceId) ?? []
-      arr.push(r.pointIndex)
-      byVoice.set(r.voiceId, arr)
-    }
-    m.edit(() => {
-      for (const [voiceId, indices] of byVoice) {
-        if (!m.isVoiceEditable(voiceId)) continue
-        for (const idx of [...indices].sort((a, b) => b - a)) {
-          const voice = m.schedule.voices.find((v) => v.id === voiceId)
-          if (voice === undefined || voice.points.length <= 2) break
-          try { m.removePoint(voiceId, idx) } catch { /* gone - skip */ }
-        }
-      }
-    }, 'point-remove')
-    clearMultiSelection()
-    syncSchedule()
-    refreshEditState()
-    perfLog('removePointsBulk', perfStart, { ...scheduleSize(m.schedule), refs: refs.length })
-  }
 
   /** GT3.15: bulk-delete every point in the multi-selection as ONE undo unit. */
   function removeMultiSelection(): void {
@@ -2451,7 +2425,6 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     setPointTime,
     setMultiplePointValues,
     removeMultiSelection,
-    removePointsBulk,
     getVoice,
     getPoint,
     preparseVoiceIds,

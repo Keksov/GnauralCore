@@ -15,8 +15,15 @@
 
 import { computed, effectScope, ref, watch } from 'vue'
 import { useSharedGtrackLanes, type GTrackPointRef } from './use-gtrack-lanes'
-import type { PointFormValues, PointRowValues } from './point-inspector-model'
+import type { PointClipboardEntry, PointFormValues, PointRowValues, PointTailMode } from './point-inspector-model'
 import { tableValuesToPointPatch } from './point-inspector-model'
+import type { GTrackPoint } from './gtrack-model'
+import {
+  appendPoint as appendPointOp,
+  deletePoints,
+  insertAfter as insertAfterOp,
+  pasteAt,
+} from './point-table-ops'
 
 export interface PointInspectorTarget {
   laneId: number
@@ -201,8 +208,54 @@ function buildPointInspector() {
       ...(r.timeSec === undefined ? {} : { timeSec: Math.max(0, Number(r.timeSec) || 0) }),
     })))
   }
-  function removeChecked(refs: readonly { readonly voiceId: number; readonly pointIndex: number }[]): void {
-    gtracks.removePointsBulk(refs.map((r) => ({ voiceId: r.voiceId, pointIndex: r.pointIndex })))
+  // TE3.4: the Excel row operations against the LIVE model. Each is ONE transaction built from the
+  // pure transforms in point-table-ops, applied through replaceVoicePoints — the same primitive the
+  // track editor's staging adapter uses, so both surfaces share the semantics, not just the UI.
+  function editVoicePoints(
+    perVoice: ReadonlyMap<number, readonly number[]>,
+    transform: (points: readonly GTrackPoint[], indices: readonly number[]) => GTrackPoint[] | null,
+    kind: string,
+  ): boolean {
+    let touched = false
+    const ok = gtracks.applyEditTransaction((live) => {
+      for (const [voiceId, indices] of perVoice) {
+        if (!live.isVoiceEditable(voiceId)) continue
+        const voice = live.schedule.voices.find((v) => v.id === voiceId)
+        if (voice === undefined) continue
+        const next = transform(voice.points, indices)
+        if (next === null) continue
+        live.replaceVoicePoints(voiceId, next)
+        touched = true
+      }
+    }, kind)
+    return ok && touched
+  }
+  function groupRefs(refs: readonly { readonly voiceId: number; readonly pointIndex: number }[]): Map<number, number[]> {
+    const byVoice = new Map<number, number[]>()
+    for (const ref of refs) {
+      const list = byVoice.get(ref.voiceId) ?? []
+      list.push(ref.pointIndex)
+      byVoice.set(ref.voiceId, list)
+    }
+    return byVoice
+  }
+  function deleteRows(refs: readonly { readonly voiceId: number; readonly pointIndex: number }[], mode: PointTailMode): void {
+    if (refs.length === 0) return
+    const changed = editVoicePoints(groupRefs(refs), (points, indices) => deletePoints(points, indices, mode), 'point-remove')
+    // The multi-selection is keyed by position, so a delete invalidates it (same reason
+    // removePointsBulk clears it).
+    if (changed) gtracks.clearMultiSelection()
+  }
+  function insertAfter(voiceId: number, pointIndex: number): void {
+    editVoicePoints(new Map([[voiceId, [pointIndex]]]), (points) => insertAfterOp(points, pointIndex), 'point-insert')
+  }
+  function appendPoint(voiceId: number): void {
+    // A one-second tail by default — the same fallback the pure op uses when asked for no gap.
+    editVoicePoints(new Map([[voiceId, []]]), (points) => appendPointOp(points, 1), 'point-insert')
+  }
+  function pasteRows(voiceId: number, pointIndex: number, block: readonly PointClipboardEntry[], mode: PointTailMode): void {
+    if (block.length === 0) return
+    editVoicePoints(new Map([[voiceId, [pointIndex]]]), (points) => pasteAt(points, pointIndex, block, mode), 'point-insert')
   }
 
   return {
@@ -226,7 +279,10 @@ function buildPointInspector() {
     commitRow,
     commitRowTime,
     commitAllRows,
-    removeChecked,
+    deleteRows,
+    insertAfter,
+    appendPoint,
+    pasteRows,
   }
 }
 

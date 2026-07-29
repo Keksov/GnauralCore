@@ -3,7 +3,13 @@
 // total, side-effect-only function: no dialogs, no notifications. The dependencies are typed structurally
 // (not via the composable return types) so the applier stays trivially unit-testable with fakes and free
 // of Vue/Pinia imports.
-import type { PointFormValues, PointInspectorAction, PointRowValues } from './point-inspector-model'
+import type {
+  PointClipboardEntry,
+  PointFormValues,
+  PointInspectorAction,
+  PointRowValues,
+  PointTailMode,
+} from './point-inspector-model'
 
 export interface PointInspectorApi {
   /** Commit the single-point form to the current target (one undo unit). */
@@ -17,7 +23,12 @@ export interface PointInspectorApi {
   /** TE3.2 (TE-D7): a row's clamped TIME. Separate from commitRow, whose patch is value-only. */
   readonly commitRowTime: (voiceId: number, pointIndex: number, timeSec: number) => void
   readonly commitAllRows: (rows: readonly { readonly voiceId: number; readonly pointIndex: number; readonly values: PointRowValues; readonly timeSec?: number }[]) => void
-  readonly removeChecked: (refs: readonly { readonly voiceId: number; readonly pointIndex: number }[]) => void
+  // TE3.4: the Excel row operations. The tail mode arrives already resolved (the table owns the
+  // dialog), so these are plain state changes like everything else here.
+  readonly deleteRows: (refs: readonly { readonly voiceId: number; readonly pointIndex: number }[], mode: PointTailMode) => void
+  readonly insertAfter: (voiceId: number, pointIndex: number) => void
+  readonly appendPoint: (voiceId: number) => void
+  readonly pasteRows: (voiceId: number, pointIndex: number, block: readonly PointClipboardEntry[], mode: PointTailMode) => void
 }
 
 export function applyPointInspectorAction(action: PointInspectorAction, api: PointInspectorApi): void {
@@ -49,8 +60,17 @@ export function applyPointInspectorAction(action: PointInspectorAction, api: Poi
     case 'apply-all-rows':
       api.commitAllRows(action.rows)
       break
-    case 'remove-checked':
-      api.removeChecked(action.refs)
+    case 'delete-rows':
+      api.deleteRows(action.refs, action.mode)
+      break
+    case 'insert-after':
+      api.insertAfter(action.voiceId, action.pointIndex)
+      break
+    case 'append-point':
+      api.appendPoint(action.voiceId)
+      break
+    case 'paste-rows':
+      api.pasteRows(action.voiceId, action.pointIndex, action.block, action.mode)
       break
   }
 }

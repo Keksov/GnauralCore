@@ -16,8 +16,12 @@ function makeApi(): { api: PointInspectorApi; calls: unknown[][] } {
     undo: rec('undo'),
     redo: rec('redo'),
     commitRow: rec('commitRow'),
+    commitRowTime: rec('commitRowTime'),
     commitAllRows: rec('commitAllRows'),
-    removeChecked: rec('removeChecked'),
+    deleteRows: rec('deleteRows'),
+    insertAfter: rec('insertAfter'),
+    appendPoint: rec('appendPoint'),
+    pasteRows: rec('pasteRows'),
   }
   return { api, calls }
 }
@@ -35,7 +39,15 @@ describe('applyPointInspectorAction (PI3.1)', () => {
     [{ kind: 'redo' }, ['redo']],
     [{ kind: 'apply-row', voiceId: 3, pointIndex: 2, values: rowVals }, ['commitRow', 3, 2, rowVals]],
     [{ kind: 'apply-all-rows', rows: [{ voiceId: 3, pointIndex: 2, values: rowVals }] }, ['commitAllRows', [{ voiceId: 3, pointIndex: 2, values: rowVals }]]],
-    [{ kind: 'remove-checked', refs: [{ voiceId: 3, pointIndex: 2 }] }, ['removeChecked', [{ voiceId: 3, pointIndex: 2 }]]],
+    // TE3.2/TE3.4: the time cell and the Excel row operations reach the host through the same applier.
+    [{ kind: 'apply-row-time', voiceId: 3, pointIndex: 2, timeSec: 7 }, ['commitRowTime', 3, 2, 7]],
+    [{ kind: 'delete-rows', refs: [{ voiceId: 3, pointIndex: 2 }], mode: 'ripple' }, ['deleteRows', [{ voiceId: 3, pointIndex: 2 }], 'ripple']],
+    [{ kind: 'insert-after', voiceId: 3, pointIndex: 2 }, ['insertAfter', 3, 2]],
+    [{ kind: 'append-point', voiceId: 3 }, ['appendPoint', 3]],
+    [
+      { kind: 'paste-rows', voiceId: 3, pointIndex: 2, mode: 'in-place', block: [{ dtSec: 0, baseFreq: 1, beatFreqHalf: 2, volL: 1, volR: 1 }] },
+      ['pasteRows', 3, 2, [{ dtSec: 0, baseFreq: 1, beatFreqHalf: 2, volL: 1, volR: 1 }], 'in-place'],
+    ],
   ]
 
   for (const [action, expected] of cases) {

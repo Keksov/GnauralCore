@@ -23,6 +23,12 @@ import {
 } from './gtrack-model'
 import type { PointTableAction, PointTableGroup } from './point-inspector-model'
 import { beatFromHalf, tableValuesToPointPatch } from './point-inspector-model'
+import {
+  appendPoint as appendPointOp,
+  deletePoints,
+  insertAfter as insertAfterOp,
+  pasteAt,
+} from './point-table-ops'
 import { useSharedGtrackLanes } from './use-gtrack-lanes'
 
 /** One voice of the edited track, as the editor's bars render it. */
@@ -207,18 +213,45 @@ export function useTrackEditorStaging(): TrackEditorStaging {
           }
         })
         break
-      case 'remove-checked':
-        // Descending index order so earlier removals don't shift the later ones.
+      // TE3.4: the Excel operations run through the SAME pure transforms as the live surface; only the
+      // model they are applied to differs. replaceVoicePoints refuses fewer than two points, and the
+      // transforms return null in that case, so a refusal is a silent no-op rather than a throw.
+      case 'delete-rows': {
+        const byVoice = new Map<number, number[]>()
+        for (const ref of action.refs) {
+          const list = byVoice.get(ref.voiceId) ?? []
+          list.push(ref.pointIndex)
+          byVoice.set(ref.voiceId, list)
+        }
         editStaging((m) => {
-          const byVoice = new Map<number, number[]>()
-          for (const ref of action.refs) {
-            const list = byVoice.get(ref.voiceId) ?? []
-            list.push(ref.pointIndex)
-            byVoice.set(ref.voiceId, list)
-          }
           for (const [voiceId, indices] of byVoice) {
-            for (const index of [...indices].sort((a, b) => b - a)) m.removePoint(voiceId, index)
+            const voice = m.schedule.voices.find((v) => v.id === voiceId)
+            if (voice === undefined) continue
+            const next = deletePoints(voice.points, indices, action.mode)
+            if (next !== null) m.replaceVoicePoints(voiceId, next)
           }
+        })
+        break
+      }
+      case 'insert-after':
+        editStaging((m) => {
+          const voice = m.schedule.voices.find((v) => v.id === action.voiceId)
+          const next = voice === undefined ? null : insertAfterOp(voice.points, action.pointIndex)
+          if (next !== null) m.replaceVoicePoints(action.voiceId, next)
+        })
+        break
+      case 'append-point':
+        editStaging((m) => {
+          const voice = m.schedule.voices.find((v) => v.id === action.voiceId)
+          const next = voice === undefined ? null : appendPointOp(voice.points, 1)
+          if (next !== null) m.replaceVoicePoints(action.voiceId, next)
+        })
+        break
+      case 'paste-rows':
+        editStaging((m) => {
+          const voice = m.schedule.voices.find((v) => v.id === action.voiceId)
+          const next = voice === undefined ? null : pasteAt(voice.points, action.pointIndex, action.block, action.mode)
+          if (next !== null) m.replaceVoicePoints(action.voiceId, next)
         })
         break
       case 'set-autosave':
