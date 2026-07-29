@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 
 import {
+  buildHotkeyHelp,
   classifyHotkeyTargetFacts,
   codeKey,
   findHotkeyCommand,
@@ -140,6 +141,49 @@ describe('findHotkeyCommand', () => {
   test('an unmatched event returns null and leaves nothing fired', () => {
     expect(findHotkeyCommand(ev({ code: 'KeyQ', key: 'q' }), 'other', commands, { lanes: 1 })).toBeNull()
     expect(fired).toEqual([])
+  })
+})
+
+// AH7.1 (AH-D12): the help panel is DERIVED from the command table, so a binding can never exist in
+// the editor while being missing from the list.
+describe('buildHotkeyHelp', () => {
+  const run = (): void => {}
+  const t = (key: string): string => `<${key}>`
+  const commands: readonly HotkeyCommand<null>[] = [
+    { id: 'closeA', keys: [namedKey('Escape')], titleKey: 'k.close', group: 'panels', run },
+    { id: 'closeB', keys: [namedKey('Escape')], run }, // undocumented duplicate — must not appear
+    { id: 'redo', keys: [letterKey('z', { ctrl: true, shift: true }), letterKey('y', { ctrl: true })], titleKey: 'k.redo', group: 'edit', run },
+    { id: 'play', keys: [{ code: 'Space', key: ' ' }], titleKey: 'k.play', group: 'transport', run },
+  ]
+
+  test('sections follow HOTKEY_GROUPS order, and empty ones are dropped', () => {
+    expect(buildHotkeyHelp(commands, t).map((s) => s.group)).toEqual(['transport', 'edit', 'panels'])
+  })
+
+  test('a command without a titleKey stays out of the list', () => {
+    const ids = buildHotkeyHelp(commands, t).flatMap((s) => s.rows.map((r) => r.id))
+    expect(ids).toEqual(['play', 'redo', 'closeA'])
+  })
+
+  test('every combination of one command lands in a single row', () => {
+    const rows = buildHotkeyHelp(commands, t).flatMap((s) => s.rows)
+    expect(rows.find((r) => r.id === 'redo')?.combo).toBe('Ctrl+Shift+Z / Ctrl+Y')
+    expect(rows.find((r) => r.id === 'play')?.combo).toBe('Space')
+  })
+
+  test('titles and section names go through the caller’s translator', () => {
+    const help = buildHotkeyHelp(commands, t)
+    expect(help[0]?.title).toBe('<audio.hotkeyGroup_transport>')
+    expect(help[0]?.rows[0]?.title).toBe('<k.play>')
+  })
+
+  test('rows carry the "works in a text field too" flag straight off the guard', () => {
+    const withGuard: readonly HotkeyCommand<null>[] = [
+      { id: 'save', keys: [letterKey('s', { ctrl: true })], guard: 'always', titleKey: 'k.save', group: 'edit', run },
+      { id: 'del', keys: [namedKey('Delete')], titleKey: 'k.del', group: 'edit', run },
+    ]
+    const rows = buildHotkeyHelp(withGuard, t)[0]?.rows ?? []
+    expect(rows.map((r) => r.alwaysActive)).toEqual([true, false])
   })
 })
 

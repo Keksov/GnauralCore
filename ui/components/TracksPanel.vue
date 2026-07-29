@@ -130,7 +130,7 @@
           >
             <app-tooltip>{{ t('audio.undoJournalPanel') }}</app-tooltip>
           </q-btn>
-          <!-- PW5.3: «Список треков» toggle — RIGHTMOST in the toolbar, always visible (incl. wav/flac). -->
+          <!-- PW5.3: «Список треков» toggle — always visible (incl. wav/flac). -->
           <q-btn
             dense flat round size="sm"
             icon="queue_music"
@@ -140,6 +140,36 @@
             @click="tracksListPanel.open = !tracksListPanel.open"
           >
             <app-tooltip>{{ t('audio.tracksListPanel') }}</app-tooltip>
+          </q-btn>
+          <!-- AH7.1 (audacity-hotkeys, AH-D12, owner 2026-07-29): keyboard-shortcut help — RIGHTMOST
+               in the toolbar. The list is GENERATED from the command table, so a binding can never be
+               in the editor but missing from the help. Ctrl+/ opens the same menu. -->
+          <q-btn
+            dense flat round size="sm"
+            icon="help_outline"
+            :color="hotkeyHelpOpen ? 'primary' : undefined"
+            :aria-label="t('audio.hotkeyHelpTitle')"
+            :aria-expanded="hotkeyHelpOpen"
+          >
+            <app-tooltip>{{ t('audio.hotkeyHelpTitle') }}</app-tooltip>
+            <q-menu v-model="hotkeyHelpOpen" anchor="bottom right" self="top right">
+              <div class="tracks-panel__hotkey-help">
+                <div class="tracks-panel__hotkey-help-title">{{ t('audio.hotkeyHelpTitle') }}</div>
+                <div v-for="section in hotkeyHelp" :key="section.group" class="tracks-panel__hotkey-help-group">
+                  <div class="tracks-panel__hotkey-help-group-title">{{ section.title }}</div>
+                  <div v-for="row in section.rows" :key="row.id" class="tracks-panel__hotkey-help-row">
+                    <kbd class="tracks-panel__hotkey-help-combo">{{ row.combo }}</kbd>
+                    <span class="tracks-panel__hotkey-help-text">
+                      {{ row.title }}<span v-if="row.alwaysActive" class="tracks-panel__hotkey-help-mark">*</span>
+                    </span>
+                  </div>
+                </div>
+                <div class="tracks-panel__hotkey-help-note">
+                  <div>{{ t('audio.hotkeyHelpNoteFields') }}</div>
+                  <div>{{ t('audio.hotkeyHelpNoteLayout') }}</div>
+                </div>
+              </div>
+            </q-menu>
           </q-btn>
     </div>
 
@@ -1078,7 +1108,7 @@ import type { GTrackDiagnostic } from '../composables/gtrack-lint'
 import type { GTrackVoice } from '../composables/gtrack-model'
 import { GTRACK_MODES, type GTrackMode } from '../composables/gtrack-render'
 import { usePointInspector } from '../composables/use-point-inspector'
-import { classifyHotkeyTarget, findHotkeyCommand, letterKey, namedKey, type HotkeyCommand } from '../composables/editor-hotkeys'
+import { buildHotkeyHelp, classifyHotkeyTarget, codeKey, findHotkeyCommand, letterKey, namedKey, type HotkeyCommand } from '../composables/editor-hotkeys'
 import { clampFocus, focusByDelta, focusEdge } from '../composables/lane-focus'
 import {
   fullWindow,
@@ -2629,6 +2659,10 @@ const TRACKS_HOTKEYS: readonly HotkeyCommand<null>[] = [
     id: 'closeTracksListPanel',
     keys: [namedKey('Escape')],
     guard: 'always',
+    // AH7.1: only the FIRST Escape command is documented — three identical "Escape" rows would be
+    // noise, and one description covers all three overlays.
+    titleKey: 'audio.hotkey_closePanel',
+    group: 'panels',
     when: () => tracksListPanel.open,
     run: () => { tracksListPanel.open = false },
   },
@@ -2652,6 +2686,8 @@ const TRACKS_HOTKEYS: readonly HotkeyCommand<null>[] = [
     id: 'saveEdits',
     keys: [letterKey('s', { ctrl: true })],
     guard: 'always',
+    titleKey: 'audio.hotkey_saveEdits',
+    group: 'edit',
     run: () => { void saveGtrackEdits() },
   },
   // GT3.2/GT10.24 (owner req. 73): undo/redo the gtrack edits. 'always' so Ctrl+Z undoes a
@@ -2661,12 +2697,16 @@ const TRACKS_HOTKEYS: readonly HotkeyCommand<null>[] = [
     id: 'undo',
     keys: [letterKey('z', { ctrl: true })],
     guard: 'always',
+    titleKey: 'audio.hotkey_undo',
+    group: 'edit',
     run: () => undoWithFocus(),
   },
   {
     id: 'redo',
     keys: [letterKey('z', { ctrl: true, shift: true }), letterKey('y', { ctrl: true })],
     guard: 'always',
+    titleKey: 'audio.hotkey_redo',
+    group: 'edit',
     run: () => redoWithFocus(),
   },
   // GT10.22: Alt+Arrow big-step lives in PointInspectorView (its own window listener) so it works in
@@ -2678,6 +2718,8 @@ const TRACKS_HOTKEYS: readonly HotkeyCommand<null>[] = [
   {
     id: 'removePoints',
     keys: [namedKey('Delete'), namedKey('Backspace')],
+    titleKey: 'audio.hotkey_removePoints',
+    group: 'edit',
     when: () => inspectorMode.value === 'table' || gtracks.selection.value !== null,
     run: () => {
       if (inspectorMode.value === 'table') gtracks.removeMultiSelection()
@@ -2690,38 +2732,70 @@ const TRACKS_HOTKEYS: readonly HotkeyCommand<null>[] = [
   {
     id: 'focusPrevTrack',
     keys: [namedKey('ArrowUp')],
+    titleKey: 'audio.hotkey_focusPrevTrack',
+    group: 'tracks',
     when: hasFocusableLanes,
     run: () => moveLaneFocus(-1),
   },
   {
     id: 'focusNextTrack',
     keys: [namedKey('ArrowDown')],
+    titleKey: 'audio.hotkey_focusNextTrack',
+    group: 'tracks',
     when: hasFocusableLanes,
     run: () => moveLaneFocus(1),
   },
   {
     id: 'focusFirstTrack',
     keys: [namedKey('Home', { ctrl: true })],
+    titleKey: 'audio.hotkey_focusFirstTrack',
+    group: 'tracks',
     when: hasFocusableLanes,
     run: () => focusLaneEdge('first'),
   },
   {
     id: 'focusLastTrack',
     keys: [namedKey('End', { ctrl: true })],
+    titleKey: 'audio.hotkey_focusLastTrack',
+    group: 'tracks',
     when: hasFocusableLanes,
     run: () => focusLaneEdge('last'),
   },
   // SF21: route navigation keys to the primary track editor even if the canvas isn't focused.
   // SF23.1: preventDefault runs FIRST (see the caller) so Alt+Left/Right don't trigger the browser's
   // history back/forward (hash router) before the pan runs.
+  // AH7.1: one command per BEHAVIOUR rather than one catch-all nav command — handleNavKey reads the
+  // modifiers off the event anyway, and the help panel needs a description per behaviour, not one
+  // row listing eight combinations. Phase 4 re-cuts these keys anyway (AH-D2/AH-D13).
   {
-    id: 'trackEditorNav',
-    keys: [
-      namedKey('ArrowLeft'), namedKey('ArrowLeft', { shift: true }), namedKey('ArrowLeft', { alt: true }),
-      namedKey('ArrowRight'), namedKey('ArrowRight', { shift: true }), namedKey('ArrowRight', { alt: true }),
-      namedKey('Home'), namedKey('Home', { alt: true }),
-      namedKey('End'), namedKey('End', { alt: true }),
-    ],
+    id: 'seekStep',
+    keys: [namedKey('ArrowLeft'), namedKey('ArrowRight')],
+    titleKey: 'audio.hotkey_seekStep',
+    group: 'navigation',
+    when: () => trackEditorNav.value !== null,
+    run: (_ctx, event) => trackEditorNav.value?.handleNavKey(event),
+  },
+  {
+    id: 'seekStepLarge',
+    keys: [namedKey('ArrowLeft', { shift: true }), namedKey('ArrowRight', { shift: true })],
+    titleKey: 'audio.hotkey_seekStepLarge',
+    group: 'navigation',
+    when: () => trackEditorNav.value !== null,
+    run: (_ctx, event) => trackEditorNav.value?.handleNavKey(event),
+  },
+  {
+    id: 'panView',
+    keys: [namedKey('ArrowLeft', { alt: true }), namedKey('ArrowRight', { alt: true })],
+    titleKey: 'audio.hotkey_panView',
+    group: 'navigation',
+    when: () => trackEditorNav.value !== null,
+    run: (_ctx, event) => trackEditorNav.value?.handleNavKey(event),
+  },
+  {
+    id: 'viewToEdge',
+    keys: [namedKey('Home'), namedKey('End')],
+    titleKey: 'audio.hotkey_viewToEdge',
+    group: 'navigation',
     when: () => trackEditorNav.value !== null,
     run: (_ctx, event) => trackEditorNav.value?.handleNavKey(event),
   },
@@ -2733,9 +2807,26 @@ const TRACKS_HOTKEYS: readonly HotkeyCommand<null>[] = [
   {
     id: 'togglePlay',
     keys: [{ code: 'Space', key: ' ' }],
+    titleKey: 'audio.hotkey_togglePlay',
+    group: 'transport',
     run: () => emit('toggle-play'),
   },
+  // AH7.1 (AH-D12): the help itself, on Audacity's own key for it (ExtraMenus.cpp:57). 'always' so
+  // it answers from anywhere, including a focused inspector field.
+  {
+    id: 'showHotkeyHelp',
+    keys: [codeKey('Slash', { ctrl: true })],
+    guard: 'always',
+    titleKey: 'audio.hotkey_showHelp',
+    group: 'panels',
+    run: () => { hotkeyHelpOpen.value = !hotkeyHelpOpen.value },
+  },
 ]
+
+// AH7.1 (AH-D12): the help panel's contents come from the table above, so a binding can never be in
+// the editor but missing from the list. Re-evaluates on a locale switch (t is reactive).
+const hotkeyHelpOpen = ref(false)
+const hotkeyHelp = computed(() => buildHotkeyHelp(TRACKS_HOTKEYS, t))
 
 function handleTracksKeyDown(event: KeyboardEvent): void {
   const command = findHotkeyCommand(event, classifyHotkeyTarget(event.target), TRACKS_HOTKEYS, null)
@@ -2998,6 +3089,62 @@ onBeforeUnmount(() => {
   position: relative;
   width: 100%;
 }
+/* AH7.1 (AH-D12): the keyboard-shortcut help. A two-column list — combination, then description —
+   with the combos in a fixed-width column so the eye can scan them. Capped in height because the
+   list keeps growing as the remaining phases land. */
+.tracks-panel__hotkey-help {
+  font-size: 12px;
+  max-height: min(70vh, 560px);
+  min-width: 340px;
+  overflow-y: auto;
+  padding: 10px 14px 12px;
+}
+.tracks-panel__hotkey-help-title {
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+.tracks-panel__hotkey-help-group + .tracks-panel__hotkey-help-group {
+  margin-top: 10px;
+}
+.tracks-panel__hotkey-help-group-title {
+  color: rgba(148, 163, 184, 0.95);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  margin-bottom: 3px;
+  text-transform: uppercase;
+}
+.tracks-panel__hotkey-help-row {
+  align-items: baseline;
+  display: flex;
+  gap: 10px;
+  padding: 2px 0;
+}
+.tracks-panel__hotkey-help-combo {
+  background: rgba(148, 163, 184, 0.14);
+  border-radius: 4px;
+  flex: 0 0 auto;
+  font-family: inherit;
+  font-size: 11px;
+  min-width: 132px;
+  padding: 1px 6px;
+  white-space: nowrap;
+}
+.tracks-panel__hotkey-help-text {
+  flex: 1 1 auto;
+}
+.tracks-panel__hotkey-help-mark {
+  color: rgba(56, 189, 248, 0.95);
+  font-weight: 700;
+  padding-left: 2px;
+}
+.tracks-panel__hotkey-help-note {
+  border-top: 1px solid rgba(148, 163, 184, 0.2);
+  color: rgba(148, 163, 184, 0.9);
+  margin-top: 10px;
+  padding-top: 8px;
+}
+
 /* AH2.1 (AH-D3): the keyboard-focused lane. The header is only 22px tall and already carries a
    colour stripe, so the marker is a brightened bar plus an inset accent line on the left — visible
    at a glance without competing with the per-track colour. */

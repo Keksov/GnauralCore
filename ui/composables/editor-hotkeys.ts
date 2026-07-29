@@ -41,13 +41,64 @@ export type HotkeyGuard = 'always' | 'editor'
 /** What kind of thing the event landed on — decides which guards let a command through. */
 export type HotkeyTarget = 'typing' | 'other'
 
+/**
+ * AH7.1 (AH-D12): the groups the help panel prints, in print order. A command without a group (or
+ * without a titleKey) is not documented — that is how the two extra Escape commands stay out of the
+ * list, where three identical "Escape" rows would be noise.
+ */
+export const HOTKEY_GROUPS = ['transport', 'navigation', 'tracks', 'edit', 'panels'] as const
+export type HotkeyGroup = (typeof HOTKEY_GROUPS)[number]
+
 export interface HotkeyCommand<TContext> {
   readonly id: string
   readonly keys: readonly HotkeySpec[]
   readonly guard?: HotkeyGuard
+  /** i18n key of the short description printed by the help panel. Absent = undocumented. */
+  readonly titleKey?: string
+  /** Which help-panel section the command belongs to. Absent = undocumented. */
+  readonly group?: HotkeyGroup
   /** Extra runtime condition (e.g. "a lane is focused", "playback is a local wav"). */
   readonly when?: (aContext: TContext) => boolean
   readonly run: (aContext: TContext, aEvent: KeyboardEvent) => void
+}
+
+export interface HotkeyHelpRow {
+  readonly id: string
+  /** All the command's combinations, joined — e.g. "Ctrl+Shift+Z / Ctrl+Y". */
+  readonly combo: string
+  readonly title: string
+  /** guard 'always' — still fires inside a text field. Marked in the panel, rather than described in
+   *  prose that would drift the moment a command's guard changes. */
+  readonly alwaysActive: boolean
+}
+
+export interface HotkeyHelpGroup {
+  readonly group: HotkeyGroup
+  readonly title: string
+  readonly rows: readonly HotkeyHelpRow[]
+}
+
+/**
+ * AH7.1 (AH-D12): the help panel's contents, derived from the command table itself — a hand-kept
+ * second list would drift from the bindings the moment a phase lands. `aTranslate` is the caller's
+ * i18n `t`, so the panel follows the locale.
+ */
+export function buildHotkeyHelp<TContext>(
+  aCommands: readonly HotkeyCommand<TContext>[],
+  aTranslate: (aKey: string) => string,
+): HotkeyHelpGroup[] {
+  return HOTKEY_GROUPS.map((group) => ({
+    group,
+    title: aTranslate(`audio.hotkeyGroup_${group}`),
+    rows: aCommands
+      .filter((command) => command.group === group && command.titleKey !== undefined)
+      .map((command) => ({
+        id: command.id,
+        combo: command.keys.map(formatHotkey).join(' / '),
+        title: aTranslate(command.titleKey as string),
+        alwaysActive: command.guard === 'always',
+      })),
+  })).filter((section) => section.rows.length > 0)
 }
 
 /** The subset of KeyboardEvent the matcher reads — keeps the tests free of DOM stubs. */
