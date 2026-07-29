@@ -15,6 +15,7 @@ import type {
 import { audioApi } from '../audio-api'
 import { closeCurrentProject, openProjectForFile } from '../composables/use-project'
 import { applyProjectVoiceState } from '../composables/use-voice-state'
+import { playRegionAction, regionSurvivesSeek, type PlayRegion } from '../composables/play-region'
 
 // SF20: recent files (most-recent first, cap 5) for the toolbar quick-pick dropdown.
 // Replaces the old single "restore last selected path" (which auto-loaded on tab open).
@@ -515,6 +516,62 @@ export const useAudioStore = defineStore('audio', () => {
   const handleAudioElementEnded = (): void => {
     localTransportState.value = 'idle'
     localPositionSec.value = 0
+    playRegion.value = null // AH5.1: the region cannot outlive the playback it bounded
+  }
+
+  // AH5.1 (audacity-hotkeys, AH-D5): looped / region playback of a LOCAL wav/flac. Gnaural playback
+  // goes through the FPC cli over the websocket and its protocol carries neither a loop nor a region
+  // message, so Shift+Space and B stay inert there.
+  //
+  // The boundary is watched on requestAnimationFrame rather than on 'timeupdate': that event fires
+  // about four times a second, which is far too coarse to splice a loop without an audible gap. The
+  // frame loop exists ONLY while a region is set AND playback is running, so nothing spins in the
+  // background (cf. the lesson in instrumentation-becomes-the-bottleneck).
+  const playRegion = ref<PlayRegion | null>(null)
+  let regionFrame: number | null = null
+
+  function stopRegionWatch(): void {
+    if (regionFrame === null) return
+    cancelAnimationFrame(regionFrame)
+    regionFrame = null
+  }
+
+  function tickRegionWatch(): void {
+    regionFrame = null
+    const region = playRegion.value
+    if (audioElement === null || region === null) return
+    switch (playRegionAction(region, audioElement.currentTime)) {
+      case 'wrap':
+        audioElement.currentTime = region.startSec
+        localPositionSec.value = region.startSec
+        break
+      case 'stop':
+        audioElement.pause()
+        localPositionSec.value = audioElement.currentTime
+        localTransportState.value = 'paused'
+        playRegion.value = null
+        return // the watch restarts itself only while playing; nothing left to follow
+      case 'none':
+        break
+    }
+    startRegionWatch()
+  }
+
+  function startRegionWatch(): void {
+    if (regionFrame !== null) return
+    if (playRegion.value === null || localTransportState.value !== 'playing') return
+    if (typeof requestAnimationFrame !== 'function') return
+    regionFrame = requestAnimationFrame(tickRegionWatch)
+  }
+
+  watch([playRegion, localTransportState], () => {
+    if (playRegion.value !== null && localTransportState.value === 'playing') startRegionWatch()
+    else stopRegionWatch()
+  })
+
+  /** Shift+Space / B. `null` clears it; the caller decides what the region spans. */
+  function setPlayRegion(region: PlayRegion | null): void {
+    playRegion.value = region
   }
 
   const handleAudioElementError = (): void => {
@@ -723,6 +780,7 @@ export const useAudioStore = defineStore('audio', () => {
   function stopLocalPlayback(): void {
     cancelPendingWavLoad()
     cancelPendingLocalStart()
+    playRegion.value = null // AH5.1: a stop ends the region too
 
     if (audioElement === null) {
       localTransportState.value = 'idle'
@@ -742,6 +800,11 @@ export const useAudioStore = defineStore('audio', () => {
     }
 
     const nextPosition = Math.max(0, Math.min(position, localDurationSec.value || position))
+    // AH5.1: a seek OUT of the region abandons it — the user asked to be somewhere else, and
+    // yanking them back at the next frame would be indistinguishable from a bug.
+    if (playRegion.value !== null && !regionSurvivesSeek(playRegion.value, nextPosition)) {
+      playRegion.value = null
+    }
     audioElement.currentTime = nextPosition
     localPositionSec.value = nextPosition
   }
@@ -955,6 +1018,9 @@ export const useAudioStore = defineStore('audio', () => {
     resumeLocalPlayback,
     stopLocalPlayback,
     seekLocalPlayback,
+    // AH5.1 (AH-D5): looped / region playback of a local wav/flac.
+    playRegion,
+    setPlayRegion,
     handleStatus,
     handleProgress,
     handleError,

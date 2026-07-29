@@ -221,6 +221,9 @@
                   @toggle-play="handleTracksTogglePlay"
                   @patch-voice-state="handleScheduleVoiceStatePatch"
                   @patch-voice-state-batch="handleScheduleVoiceStateBatch"
+                  @transport-stop="handleTracksStop"
+                  @transport-pause="handleTracksPause"
+                  @play-region="handleTracksPlayRegion"
                 >
                   <!-- AH7.1 follow-up (owner 2026-07-29): the key that drives these two buttons is
                        declared in TracksPanel's command table; it hands the combo down here so the
@@ -649,6 +652,27 @@ function pageStyle(offset: number, height: number) {
 // AH7.1 follow-up: append a keyboard combination to a button label, for its tooltip.
 function withHotkey(aLabel: string, aCombo: string): string {
   return aCombo === '' ? aLabel : `${aLabel} (${aCombo})`
+}
+
+// AH5.2 (audacity-hotkeys, AH-D1/AH-D5): the transport hotkeys of the Треки tab. X stops outright
+// where Space only pauses; P is pause/resume only, never a start.
+function handleTracksStop(): void {
+  if (audio.canStop) stopPlayback()
+}
+function handleTracksPause(): void {
+  if (audio.canPause || audio.canResume) handlePauseResume()
+}
+/**
+ * Shift+Space / B. The region is armed BEFORE playback starts, so the frame watcher in the store
+ * sees it the moment the state turns 'playing'. Playback always begins at the region's start —
+ * pressing B is a request to hear that span, not to continue from wherever the playhead sat.
+ */
+function handleTracksPlayRegion(region: { startSec: number; endSec: number; loop: boolean }): void {
+  if (!isLocalAudioFileKind(audio.selectedFileKind)) return
+  audio.setPlayRegion(region)
+  audio.seekLocalPlayback(region.startSec)
+  if (audio.canPause) return // already playing: the new region simply takes over
+  startPlayback()
 }
 
 // GT2.4: Space from the Треки tab (TracksPanel owns its hotkeys; transport lives here).

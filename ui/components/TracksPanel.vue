@@ -1166,6 +1166,12 @@ const emit = defineEmits<{
   (event: 'seek', sec: number): void
   /** Space hotkey — AudioPage owns the transport, so toggling play is delegated up. */
   (event: 'toggle-play'): void
+  /** AH5.2 (AH-D1): X — a full STOP, as opposed to Space's pause. Transport lives in AudioPage. */
+  (event: 'transport-stop'): void
+  /** AH5.2: P — pause / resume only, never a start. */
+  (event: 'transport-pause'): void
+  /** AH5.2 (AH-D5): Shift+Space / B — play a region, optionally looped. Local wav/flac only. */
+  (event: 'play-region', region: { startSec: number; endSec: number; loop: boolean }): void
   /** BK8a: per-voice playback mute (persisted voice_mute). AudioPage owns the schedule patch+reload. */
   (event: 'patch-voice-state', patch: { voiceId: number; muted?: boolean; hidden?: boolean; color?: string }): void
   /** BK8a: batch mute for a multi-voice lane — one server round-trip + reload. */
@@ -2768,6 +2774,24 @@ function contractSelectionToPoint(aSide: 'left' | 'right'): void {
   applyTimeSelection(selectionContractToPoint(currentTimeSelection(), focusedLanePointTimes(), aSide))
 }
 
+// AH5.2 (AH-D5): Shift+Space / B play a region. Only the LOCAL player can do it — the gnaural cli's
+// protocol carries neither a loop nor a region message — so both keys are gated on a wav/flac being
+// the thing that plays (or that is on display and would start playing).
+function localPlaybackAvailable(): boolean {
+  const kind = audio.activePlaybackMode ?? audio.displayMode
+  return kind === 'wav' || kind === 'flac'
+}
+function playRegionFromSelection(aLoop: boolean): void {
+  const sel = spectrogramShared.selection.value
+  // No selection: looping the whole file is still a sensible Shift+Space; playing "the region" is
+  // not, so the command's `when` already kept B out of here.
+  const region = sel === null
+    ? { startSec: 0, endSec: spectrogramDuration.value, loop: aLoop }
+    : { startSec: sel.timeStartSec, endSec: sel.timeEndSec, loop: aLoop }
+  if (region.endSec - region.startSec <= 0) return
+  emit('play-region', region)
+}
+
 // AH2.2/AH2.4 (audacity-hotkeys, AH-D3/AH-D14): move the focus and keep the focused stop on screen.
 // The ORDER here must match the DOM order of the stack — lanes first, then the overall wave group,
 // then the overall spectrum group — because Up/Down are read as "the row above / below".
@@ -3194,6 +3218,41 @@ const TRACKS_HOTKEYS: readonly HotkeyCommand<null>[] = [
     titleKey: 'audio.hotkey_togglePlay',
     group: 'transport',
     run: () => emit('toggle-play'),
+  },
+  // AH5.2: X stops outright where Space only pauses (AH-D1 collapsed Audacity's "and set cursor"
+  // into a plain stop — our playhead already stays where playback ended). P is pause/resume only.
+  {
+    id: 'transportStop',
+    keys: [letterKey('x')],
+    titleKey: 'audio.hotkey_transportStop',
+    group: 'transport',
+    run: () => emit('transport-stop'),
+  },
+  {
+    id: 'transportPause',
+    keys: [letterKey('p')],
+    titleKey: 'audio.hotkey_transportPause',
+    group: 'transport',
+    run: () => emit('transport-pause'),
+  },
+  // AH5.2 (AH-D5): Shift+Space loops, B plays once. Both need the LOCAL player — the gnaural cli's
+  // protocol has neither message — so they are gated on a wav/flac being what plays. Without a
+  // selection Shift+Space loops the whole file, while B has no region to play and stays silent.
+  {
+    id: 'loopPlay',
+    keys: [{ code: 'Space', key: ' ', shift: true }],
+    titleKey: 'audio.hotkey_loopPlay',
+    group: 'transport',
+    when: () => localPlaybackAvailable(),
+    run: () => playRegionFromSelection(true),
+  },
+  {
+    id: 'playRegion',
+    keys: [letterKey('b')],
+    titleKey: 'audio.hotkey_playRegion',
+    group: 'transport',
+    when: () => localPlaybackAvailable() && spectrogramShared.selection.value !== null,
+    run: () => playRegionFromSelection(false),
   },
   // AH7.1 (AH-D12): the help itself, on Audacity's own key for it (ExtraMenus.cpp:57). 'always' so
   // it answers from anywhere, including a focused inspector field.
