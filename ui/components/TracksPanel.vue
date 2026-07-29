@@ -3094,7 +3094,11 @@ onBeforeUnmount(() => {
    list keeps growing as the remaining phases land. */
 .tracks-panel__hotkey-help {
   font-size: 12px;
-  max-height: min(70vh, 560px);
+  /* AH7.1 follow-up (owner 2026-07-29): 560px cut the list off by a single row. The 15 rows plus
+     their five section titles and the footnotes come to ~545px, so the old cap landed right on top
+     of the content. Raised well past it — the remaining phases will push the list past any cap and
+     scroll for real, but a list that ALMOST fits must not. */
+  max-height: min(85vh, 760px);
   min-width: 340px;
   overflow-y: auto;
   padding: 10px 14px 12px;
