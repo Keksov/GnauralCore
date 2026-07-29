@@ -153,9 +153,21 @@
             :color="hotkeyHelpOpen ? 'primary' : undefined"
             :aria-label="t('audio.hotkeyHelpTitle')"
             :aria-expanded="hotkeyHelpOpen"
+            @click="hotkeyHelpOpen = !hotkeyHelpOpen"
           >
             <app-tooltip>{{ withHotkey(t('audio.hotkeyHelpTitle'), 'showHotkeyHelp') }}</app-tooltip>
-            <q-menu v-model="hotkeyHelpOpen" anchor="bottom right" self="top right">
+            <!-- owner 2026-07-29: centre the help over the TRACK STACK rather than hanging it off
+                 the toolbar button — the list is tall enough that a corner-anchored popup covered
+                 the editor lopsidedly. `target` moves only the POSITIONING to the scroll area;
+                 `no-parent-event` keeps that area from opening the menu itself, so the button (and
+                 Ctrl+/) stay the only way in, both through hotkeyHelpOpen. -->
+            <q-menu
+              v-model="hotkeyHelpOpen"
+              target=".tracks-panel__scroll"
+              no-parent-event
+              anchor="center middle"
+              self="center middle"
+            >
               <div class="tracks-panel__hotkey-help">
                 <!-- owner 2026-07-29: a toolbar with a close button, same shape as the settings
                      dialogs' header in this file (caption + q-space + close). It sits OUTSIDE the
