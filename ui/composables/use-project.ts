@@ -500,6 +500,39 @@ export function writeProjectSectionFor(path: string, name: string, value: unknow
   })
 }
 
+/**
+ * voice-mute-graph-sync (owner 2026-07-29): write a section and RESOLVE ONLY WHEN IT IS PERSISTED.
+ *
+ * The debounced variant above is right for a stream of view-state changes, and wrong for anything a
+ * SERVER-side render then reads back: voice mute lives in this project, the graph re-render is
+ * triggered in the same tick, and the backend re-read the file ~500 ms before the write reached it —
+ * so every mute rendered the PREVIOUS mute state (the trail shows the same toggle landing as either
+ * "skipped: file unchanged" or "declined ...", depending on which side won the race).
+ *
+ * Any pending debounced write of the same section is cancelled: callers merge onto the pending value
+ * (readProjectSectionFor is pending-aware), so letting the old timer fire would clobber this write
+ * with the value it was built from.
+ */
+export async function writeProjectSectionNowFor(path: string, name: string, value: unknown): Promise<void> {
+  const project = await getProjectForPath(path)
+  if (project === null) {
+    return
+  }
+
+  const key = `${project.id}|${name}`
+  const pending = pendingWrites.get(key)
+  if (pending !== undefined) {
+    clearTimeout(pending.timer)
+    pendingWrites.delete(key)
+  }
+
+  try {
+    await projectApi.putSection({ id: project.id, name, value })
+  } catch (error) {
+    console.warn('[use-project] putSection failed:', error instanceof Error ? error.message : error)
+  }
+}
+
 // Pending writes must survive a tab close: keepalive fetches issued here still complete.
 // UG3.2c: pagehide covers unload paths where beforeunload does not fire (WebView2/AppCore close,
 // bfcache navigations) — the flush is idempotent, so both firing is harmless.

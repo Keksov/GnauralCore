@@ -6,7 +6,7 @@
 //
 // The pure merge/seed/patch logic lives in voice-state-model.ts (unit-tested there).
 import type { GnauralScheduleData } from '@protocol'
-import { readProjectSectionFor, writeProjectSectionFor } from './use-project'
+import { readProjectSectionFor, writeProjectSectionFor, writeProjectSectionNowFor } from './use-project'
 import {
   VOICE_STATE_SECTION,
   mergeVoiceStateIntoSchedule,
@@ -29,7 +29,14 @@ export async function applyProjectVoiceState(path: string, data: GnauralSchedule
   return mergeVoiceStateIntoSchedule(data, stored)
 }
 
-/** Persist UI patches: read the current section (pending-write aware), merge, write back. */
+/**
+ * Persist UI patches: read the current section (pending-write aware), merge, write back.
+ *
+ * The write is IMMEDIATE, not debounced (owner 2026-07-29): the caller updates the cached schedule
+ * the moment this resolves, which re-opens the graphs — and the backend renders them from the
+ * project file on disk. Under the 500 ms section debounce that render read the previous mute state,
+ * so a mute showed up one click late (and the pending seed/patch could then clobber it).
+ */
 export async function writeVoiceStatePatches(
   path: string,
   patches: readonly VoiceStatePatch[],
@@ -41,5 +48,5 @@ export async function writeVoiceStatePatches(
     : seedFallback !== null
       ? seedVoiceStateFromSchedule(seedFallback)
       : {}
-  writeProjectSectionFor(path, VOICE_STATE_SECTION, mergeVoiceStatePatchesInto(base, patches))
+  await writeProjectSectionNowFor(path, VOICE_STATE_SECTION, mergeVoiceStatePatchesInto(base, patches))
 }
