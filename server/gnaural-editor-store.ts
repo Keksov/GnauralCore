@@ -1,21 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { basename, dirname, join, resolve } from 'node:path'
-import { mkdir, readdir, realpath, rename, rm, stat } from 'node:fs/promises'
+import { realpath, rename, rm, stat } from 'node:fs/promises'
 import type { Subprocess } from 'bun'
 import { XMLValidator } from 'fast-xml-parser'
-import {
-  isPathInsideBase,
-  resolveAllowedAudioFilePath,
-} from './audio-file-utils'
+import { resolveAllowedAudioFilePath } from './audio-file-utils'
 import { resolveGnauralExecutablePath } from './gnaural-path'
 import type {
-  AudioEditorAutosaveRequest,
   AudioEditorDocumentResponse,
-  AudioEditorHistoryContentResponse,
-  AudioEditorHistoryEntry,
-  AudioEditorHistoryResponse,
-  AudioEditorRestoreRequest,
-  AudioEditorRestoreResponse,
   AudioEditorSaveRequest,
   AudioEditorSaveResponse,
   AudioScheduleVoicePatchRequest,
@@ -34,13 +25,7 @@ class GnauralEditorStoreError extends Error {
 interface ResolvedEditorFile {
   readonly baseName: string
   readonly filePath: string
-  readonly historyDir: string
   readonly parentDir: string
-}
-
-interface SnapshotResult {
-  readonly fileName: string
-  readonly modifiedAtMs: number
 }
 
 interface PatchVoiceStateResult {
@@ -48,7 +33,6 @@ interface PatchVoiceStateResult {
   readonly modifiedAtMs: number
   readonly savedAt: string
   readonly changed: boolean
-  readonly historyFileName: string | null
   readonly voiceId: number
   readonly voiceIndex: number
 }
@@ -64,7 +48,6 @@ interface PatchVoiceStatesResult {
   readonly modifiedAtMs: number
   readonly savedAt: string
   readonly changed: boolean
-  readonly historyFileName: string | null
   readonly items: readonly PatchVoiceStatesItemResult[]
 }
 
@@ -73,10 +56,10 @@ interface PatchedVoiceXmlResult {
   readonly voiceIndex: number
 }
 
-const HISTORY_TIMESTAMP_PATTERN = /^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-\d{3}/
-const AUTOSAVE_MARKER = '--autosave--'
 const HEX_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/
 
+// Still used by the voice-XML patcher (replaceOrInsertVoiceTag) — the history file-name helpers
+// that also used it are gone with the `.history` subsystem (TE1.2).
 const escapeRegExp = (aValue: string): string => {
   return aValue.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
@@ -88,57 +71,6 @@ const truncateModifiedAtMs = (aValue: number): number => {
 const normalizeMessage = (aValue: string): string => {
   const normalized = aValue.replace(/\s+/g, ' ').trim()
   return normalized === '' ? 'Invalid XML document' : normalized
-}
-
-const formatTimestamp = (aDate: Date): string => {
-  const year = aDate.getFullYear()
-  const month = String(aDate.getMonth() + 1).padStart(2, '0')
-  const day = String(aDate.getDate()).padStart(2, '0')
-  const hours = String(aDate.getHours()).padStart(2, '0')
-  const minutes = String(aDate.getMinutes()).padStart(2, '0')
-  const seconds = String(aDate.getSeconds()).padStart(2, '0')
-  const milliseconds = String(aDate.getMilliseconds()).padStart(3, '0')
-  return `${year}-${month}-${day}_${hours}-${minutes}-${seconds}-${milliseconds}`
-}
-
-const isAutosaveHistoryFile = (aFileName: string, aBaseName: string): boolean => {
-  const pattern = new RegExp(`^${HISTORY_TIMESTAMP_PATTERN.source}${escapeRegExp(AUTOSAVE_MARKER)}(?:\\d+-)?${escapeRegExp(aBaseName)}$`)
-  return pattern.test(aFileName)
-}
-
-const isMatchingHistoryFile = (aFileName: string, aBaseName: string): boolean => {
-  const escapedBaseName = escapeRegExp(aBaseName)
-  const normalPattern = new RegExp(`^${HISTORY_TIMESTAMP_PATTERN.source}-(?:\\d+-)?${escapedBaseName}$`)
-  const autosavePattern = new RegExp(`^${HISTORY_TIMESTAMP_PATTERN.source}${escapeRegExp(AUTOSAVE_MARKER)}(?:\\d+-)?${escapedBaseName}$`)
-  return normalPattern.test(aFileName) || autosavePattern.test(aFileName)
-}
-
-const createHistoryFileName = (aBaseName: string, aAutosave: boolean): string => {
-  const prefix = formatTimestamp(new Date())
-  return aAutosave
-    ? `${prefix}${AUTOSAVE_MARKER}${aBaseName}`
-    : `${prefix}-${aBaseName}`
-}
-
-const createUniqueHistoryFileName = async (
-  aHistoryDir: string,
-  aBaseName: string,
-  aAutosave: boolean,
-): Promise<string> => {
-  let attempt = 0
-
-  while (attempt < 1000) {
-    const nextBaseName = attempt === 0 ? aBaseName : `${attempt}-${aBaseName}`
-    const nextName = createHistoryFileName(nextBaseName, aAutosave)
-
-    if (!(await Bun.file(join(aHistoryDir, nextName)).exists())) {
-      return nextName
-    }
-
-    attempt += 1
-  }
-
-  throw new GnauralEditorStoreError(500, 'Failed to allocate a unique history file name')
 }
 
 const validateXmlContent = (aContent: string): void => {
@@ -257,13 +189,12 @@ const patchVoiceXmlState = (
   throw new GnauralEditorStoreError(404, 'Voice not found in Gnaural file')
 }
 
+// track-editor TE1.2 (TE-D1): the `.history` subsystem is gone — no autosave/list/content/restore
+// and no snapshots on save. The `.history` folders already on disk are user data: we simply stop
+// reading and writing them. Drafts now live in the undo-log instead (TE-D5).
 export interface GnauralEditorStore {
   loadDocument(aRequestedPath: string, aAllowedRoots: readonly string[]): Promise<AudioEditorDocumentResponse>
   saveDocument(aRequest: AudioEditorSaveRequest, aAllowedRoots: readonly string[]): Promise<AudioEditorSaveResponse>
-  autosaveDocument(aRequest: AudioEditorAutosaveRequest, aAllowedRoots: readonly string[]): Promise<AudioEditorHistoryEntry>
-  listHistory(aRequestedPath: string, aAllowedRoots: readonly string[]): Promise<AudioEditorHistoryResponse>
-  loadHistoryContent(aRequestedPath: string, aHistoryFileName: string, aAllowedRoots: readonly string[]): Promise<AudioEditorHistoryContentResponse>
-  restoreDocument(aRequest: AudioEditorRestoreRequest, aAllowedRoots: readonly string[]): Promise<AudioEditorRestoreResponse>
   patchVoiceState(aRequest: AudioScheduleVoicePatchRequest, aAllowedRoots: readonly string[]): Promise<PatchVoiceStateResult>
   patchVoiceStates(aRequests: readonly AudioScheduleVoicePatchRequest[], aAllowedRoots: readonly string[]): Promise<PatchVoiceStatesResult>
 }
@@ -281,7 +212,7 @@ class GnauralEditorStoreImpl implements GnauralEditorStore {
   }
 
   public async loadDocument(aRequestedPath: string, aAllowedRoots: readonly string[]): Promise<AudioEditorDocumentResponse> {
-    const resolvedFile = await this.resolveEditorFile(aRequestedPath, aAllowedRoots, false)
+    const resolvedFile = await this.resolveEditorFile(aRequestedPath, aAllowedRoots)
     const file = Bun.file(resolvedFile.filePath)
     if (!(await file.exists())) {
       throw new GnauralEditorStoreError(404, 'Gnaural file not found')
@@ -307,107 +238,19 @@ class GnauralEditorStoreImpl implements GnauralEditorStore {
           modifiedAtMs: currentDocument.modifiedAtMs,
           savedAt: new Date(currentDocument.modifiedAtMs).toISOString(),
           changed: false,
-          historyFileName: null,
         }
       }
 
       validateXmlContent(aRequest.content)
-      await this.ensureCurrentVersionSnapshotted(resolvedFile, currentDocument.content)
       await this.commitValidatedContent(resolvedFile, aRequest.content)
 
       const updatedStat = await stat(resolvedFile.filePath)
-      const historySnapshot = await this.createHistorySnapshot(resolvedFile, aRequest.content, false)
 
       return {
         filePath: resolvedFile.filePath,
         modifiedAtMs: truncateModifiedAtMs(updatedStat.mtimeMs),
         savedAt: new Date(updatedStat.mtimeMs).toISOString(),
         changed: true,
-        historyFileName: historySnapshot.fileName,
-      }
-    })
-  }
-
-  public async autosaveDocument(aRequest: AudioEditorAutosaveRequest, aAllowedRoots: readonly string[]): Promise<AudioEditorHistoryEntry> {
-    return this.withFileLock(aRequest.path, async () => {
-      const resolvedFile = await this.resolveEditorFile(aRequest.path, aAllowedRoots)
-      const snapshot = await this.createHistorySnapshot(resolvedFile, aRequest.content, true)
-      return {
-        fileName: snapshot.fileName,
-        createdAt: new Date(snapshot.modifiedAtMs).toISOString(),
-        modifiedAtMs: snapshot.modifiedAtMs,
-        size: new Blob([aRequest.content]).size,
-        isAutosave: true,
-      }
-    })
-  }
-
-  public async listHistory(aRequestedPath: string, aAllowedRoots: readonly string[]): Promise<AudioEditorHistoryResponse> {
-    const resolvedFile = await this.resolveEditorFile(aRequestedPath, aAllowedRoots, false)
-    const items = await this.readHistoryEntries(resolvedFile)
-
-    return {
-      filePath: resolvedFile.filePath,
-      items,
-    }
-  }
-
-  public async loadHistoryContent(
-    aRequestedPath: string,
-    aHistoryFileName: string,
-    aAllowedRoots: readonly string[],
-  ): Promise<AudioEditorHistoryContentResponse> {
-    const resolvedFile = await this.resolveEditorFile(aRequestedPath, aAllowedRoots, false)
-    const historyPath = await this.resolveHistoryFilePath(resolvedFile, aHistoryFileName)
-    const file = Bun.file(historyPath)
-    if (!(await file.exists())) {
-      throw new GnauralEditorStoreError(404, 'History entry not found')
-    }
-
-    const fileStat = await stat(historyPath)
-
-    return {
-      filePath: resolvedFile.filePath,
-      historyFileName: basename(historyPath),
-      content: await file.text(),
-      modifiedAtMs: truncateModifiedAtMs(fileStat.mtimeMs),
-      isAutosave: isAutosaveHistoryFile(basename(historyPath), resolvedFile.baseName),
-    }
-  }
-
-  public async restoreDocument(aRequest: AudioEditorRestoreRequest, aAllowedRoots: readonly string[]): Promise<AudioEditorRestoreResponse> {
-    return this.withFileLock(aRequest.path, async () => {
-      const resolvedFile = await this.resolveEditorFile(aRequest.path, aAllowedRoots)
-      const currentDocument = await this.readLiveDocument(resolvedFile)
-      this.assertExpectedModifiedAt(currentDocument.modifiedAtMs, aRequest.expectedModifiedAtMs)
-
-      const historyPath = await this.resolveHistoryFilePath(resolvedFile, aRequest.historyFileName)
-      const historyContent = await Bun.file(historyPath).text()
-      validateXmlContent(historyContent)
-
-      if (historyContent === currentDocument.content) {
-        const historyStat = await stat(historyPath)
-        return {
-          filePath: resolvedFile.filePath,
-          modifiedAtMs: currentDocument.modifiedAtMs,
-          restoredAt: new Date(currentDocument.modifiedAtMs).toISOString(),
-          restoredFrom: basename(historyPath),
-          historyFileName: basename(historyPath),
-        }
-      }
-
-      await this.ensureCurrentVersionSnapshotted(resolvedFile, currentDocument.content)
-      await this.commitValidatedContent(resolvedFile, historyContent)
-
-      const updatedStat = await stat(resolvedFile.filePath)
-      const restoredSnapshot = await this.createHistorySnapshot(resolvedFile, historyContent, false)
-
-      return {
-        filePath: resolvedFile.filePath,
-        modifiedAtMs: truncateModifiedAtMs(updatedStat.mtimeMs),
-        restoredAt: new Date(updatedStat.mtimeMs).toISOString(),
-        restoredFrom: basename(historyPath),
-        historyFileName: restoredSnapshot.fileName,
       }
     })
   }
@@ -421,7 +264,6 @@ class GnauralEditorStoreImpl implements GnauralEditorStore {
       modifiedAtMs: result.modifiedAtMs,
       savedAt: result.savedAt,
       changed: item?.changed ?? result.changed,
-      historyFileName: result.historyFileName,
       voiceId: item?.voiceId ?? aRequest.voiceId,
       voiceIndex: item?.voiceIndex ?? 0,
     }
@@ -479,24 +321,20 @@ class GnauralEditorStoreImpl implements GnauralEditorStore {
           modifiedAtMs: currentDocument.modifiedAtMs,
           savedAt: new Date(currentDocument.modifiedAtMs).toISOString(),
           changed: false,
-          historyFileName: null,
           items,
         }
       }
 
       validateXmlContent(nextContent)
-      await this.ensureCurrentVersionSnapshotted(resolvedFile, currentDocument.content)
       await this.commitValidatedContent(resolvedFile, nextContent)
 
       const updatedStat = await stat(resolvedFile.filePath)
-      const historySnapshot = await this.createHistorySnapshot(resolvedFile, nextContent, false)
 
       return {
         filePath: resolvedFile.filePath,
         modifiedAtMs: truncateModifiedAtMs(updatedStat.mtimeMs),
         savedAt: new Date(updatedStat.mtimeMs).toISOString(),
         changed: true,
-        historyFileName: historySnapshot.fileName,
         items,
       }
     })
@@ -505,7 +343,6 @@ class GnauralEditorStoreImpl implements GnauralEditorStore {
   private async resolveEditorFile(
     aRequestedPath: string,
     aAllowedRoots: readonly string[],
-    aRequireHistoryWritable = true,
   ): Promise<ResolvedEditorFile> {
     const resolvedAudioFile = resolveAllowedAudioFilePath(aRequestedPath, aAllowedRoots)
     if (resolvedAudioFile === null) {
@@ -516,29 +353,15 @@ class GnauralEditorStoreImpl implements GnauralEditorStore {
       throw new GnauralEditorStoreError(400, 'Only .gnaural files support editor access')
     }
 
+    // TE1.2: the `.history` placement check (AC3.1) and its read/write split (EH2.1) are both gone —
+    // nothing creates a `.history` sibling any more, so there is nothing left to place. The file
+    // itself is still validated against the allowed roots by resolveAllowedAudioFilePath above.
     const parentDir = dirname(resolvedAudioFile.filePath)
-    const canonicalParentDir = await this.canonicalizePath(parentDir)
-    const historyDir = join(canonicalParentDir, '.history')
-    // editor-history-read-gate EH2.1: the `.history` sibling must be PLACEABLE only for the WRITE ops
-    // that actually create it (save/autosave/restore/voice-state patch). READ ops (loadDocument,
-    // listHistory, loadHistoryContent) pass aRequireHistoryWritable=false and skip this: the file itself
-    // already passed the allowed-roots check above (resolveAllowedAudioFilePath realpaths the FILE, which
-    // lands inside a root), whereas this check realpaths the PARENT dir — for a preset outside the
-    // writable roots that lands outside, so a read used to 403 silently (use-gtrack-lanes swallows it),
-    // losing generator-voice marking. audio-panel-cleanup AC3.1: the sibling `.history` path is
-    // re-validated against the same allowed-root set as the file.
-    if (aRequireHistoryWritable) {
-      const canonicalRoots = await Promise.all(aAllowedRoots.map((aRoot) => this.canonicalizePath(aRoot)))
-      if (!canonicalRoots.some((aRoot) => isPathInsideBase(aRoot, historyDir))) {
-        throw new GnauralEditorStoreError(403, 'History directory would be created outside the allowed roots')
-      }
-    }
 
     return {
       baseName: basename(resolvedAudioFile.filePath),
       filePath: resolvedAudioFile.filePath,
-      historyDir,
-      parentDir: canonicalParentDir,
+      parentDir: await this.canonicalizePath(parentDir),
     }
   }
 
@@ -568,87 +391,6 @@ class GnauralEditorStoreImpl implements GnauralEditorStore {
   private assertExpectedModifiedAt(aActualModifiedAtMs: number, aExpectedModifiedAtMs: number): void {
     if (aActualModifiedAtMs !== truncateModifiedAtMs(aExpectedModifiedAtMs)) {
       throw new GnauralEditorStoreError(409, 'The file was changed outside the editor. Reload it before saving again.')
-    }
-  }
-
-  private async ensureHistoryDir(aResolvedFile: ResolvedEditorFile): Promise<void> {
-    await mkdir(aResolvedFile.historyDir, { recursive: true })
-  }
-
-  private async readHistoryEntries(aResolvedFile: ResolvedEditorFile): Promise<readonly AudioEditorHistoryEntry[]> {
-    try {
-      const entries = await readdir(aResolvedFile.historyDir, { withFileTypes: true })
-      const files = entries
-        .filter((entry) => entry.isFile() && isMatchingHistoryFile(entry.name, aResolvedFile.baseName))
-        .map(async (entry): Promise<AudioEditorHistoryEntry> => {
-          const filePath = join(aResolvedFile.historyDir, entry.name)
-          const fileStat = await stat(filePath)
-
-          return {
-            fileName: entry.name,
-            createdAt: new Date(fileStat.mtimeMs).toISOString(),
-            modifiedAtMs: truncateModifiedAtMs(fileStat.mtimeMs),
-            size: fileStat.size,
-            isAutosave: isAutosaveHistoryFile(entry.name, aResolvedFile.baseName),
-          }
-        })
-
-      const resolvedEntries = await Promise.all(files)
-      return resolvedEntries.sort((left, right) => {
-        if (left.modifiedAtMs !== right.modifiedAtMs) {
-          return right.modifiedAtMs - left.modifiedAtMs
-        }
-
-        return right.fileName.localeCompare(left.fileName)
-      })
-    } catch {
-      return []
-    }
-  }
-
-  private async resolveHistoryFilePath(aResolvedFile: ResolvedEditorFile, aHistoryFileName: string): Promise<string> {
-    const trimmed = aHistoryFileName.trim()
-    if (trimmed === '' || basename(trimmed) !== trimmed || !isMatchingHistoryFile(trimmed, aResolvedFile.baseName)) {
-      throw new GnauralEditorStoreError(400, 'Invalid history file name')
-    }
-
-    const resolvedPath = join(aResolvedFile.historyDir, trimmed)
-    const canonicalResolvedPath = await this.canonicalizePath(resolvedPath)
-    if (!isPathInsideBase(aResolvedFile.historyDir, canonicalResolvedPath)) {
-      throw new GnauralEditorStoreError(403, 'Requested history file is outside the .history directory')
-    }
-
-    return resolvedPath
-  }
-
-  private async ensureCurrentVersionSnapshotted(aResolvedFile: ResolvedEditorFile, aCurrentContent: string): Promise<void> {
-    const historyEntries = await this.readHistoryEntries(aResolvedFile)
-    const latestEntry = historyEntries[0]
-    if (latestEntry !== undefined) {
-      const latestContent = await Bun.file(join(aResolvedFile.historyDir, latestEntry.fileName)).text()
-      if (latestContent === aCurrentContent) {
-        return
-      }
-    }
-
-    await this.createHistorySnapshot(aResolvedFile, aCurrentContent, false)
-  }
-
-  private async createHistorySnapshot(
-    aResolvedFile: ResolvedEditorFile,
-    aContent: string,
-    aAutosave: boolean,
-  ): Promise<SnapshotResult> {
-    await this.ensureHistoryDir(aResolvedFile)
-
-    const fileName = await createUniqueHistoryFileName(aResolvedFile.historyDir, aResolvedFile.baseName, aAutosave)
-    const filePath = join(aResolvedFile.historyDir, fileName)
-    await Bun.write(filePath, aContent)
-
-    const fileStat = await stat(filePath)
-    return {
-      fileName,
-      modifiedAtMs: truncateModifiedAtMs(fileStat.mtimeMs),
     }
   }
 

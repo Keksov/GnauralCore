@@ -41,7 +41,6 @@ interface AudioScheduleVoiceBatchPatchResponse {
   readonly modifiedAtMs: number
   readonly savedAt: string
   readonly changed: boolean
-  readonly historyFileName: string | null
   readonly items: readonly {
     readonly voiceId: number
     readonly voiceIndex: number
