@@ -9,7 +9,7 @@
            the click still switches inline <-> bottom placement. -->
       <q-btn
         dense flat round size="sm" icon="account_tree"
-        :color="gtracks.undoBranches.value.length > 0 ? 'primary' : undefined"
+        :color="source.undoBranches.value.length > 0 ? 'primary' : undefined"
         :aria-label="inlineBranchesLabel"
         @click="toggleInlineBranches"
       >
@@ -64,11 +64,11 @@
           dense
           clickable
           class="undo-journal-panel__load-more"
-          :disable="gtracks.deepUndoLoading.value"
-          @click="gtracks.loadDeepUndoHistory()"
+          :disable="source.deepUndoLoading.value"
+          @click="source.loadDeepUndoHistory()"
         >
           <q-item-section avatar class="undo-journal-panel__icon">
-            <q-spinner v-if="gtracks.deepUndoLoading.value" size="16px" />
+            <q-spinner v-if="source.deepUndoLoading.value" size="16px" />
             <q-icon v-else name="unfold_more" size="18px" />
           </q-item-section>
           <q-item-section>{{ t('audio.undoJournalDeepLoad') }}</q-item-section>
@@ -168,8 +168,8 @@
         :key="item.row.key"
         v-memo="[
           item.row, pendingTarget, pendingDeepCid,
-          item.row.deepCid === null && item.row.cursor > gtracks.undoCursor.value,
-          item.row.deepCid === null && item.row.cursor === gtracks.undoCursor.value,
+          item.row.deepCid === null && item.row.cursor > source.undoCursor.value,
+          item.row.deepCid === null && item.row.cursor === source.undoCursor.value,
           hoveredRowKey === item.row.key,
         ]"
         dense
@@ -177,7 +177,7 @@
         :active="item.row.deepCid !== null ? pendingDeepCid === item.row.deepCid : pendingTarget === item.row.cursor"
         active-class="undo-journal-panel__row--pending"
         :class="{
-          'undo-journal-panel__row--undone': item.row.deepCid === null && item.row.cursor > gtracks.undoCursor.value,
+          'undo-journal-panel__row--undone': item.row.deepCid === null && item.row.cursor > source.undoCursor.value,
           'undo-journal-panel__row--doomed': item.row.doomed,
           'undo-journal-panel__row--deep': item.row.deepCid !== null,
         }"
@@ -203,7 +203,7 @@
         </q-item-section>
         <q-item-section side>
           <!-- req 8: the current position marker — a single click must never move the state. -->
-          <q-badge v-if="item.row.deepCid === null && item.row.cursor === gtracks.undoCursor.value" color="primary" outline>
+          <q-badge v-if="item.row.deepCid === null && item.row.cursor === source.undoCursor.value" color="primary" outline>
             {{ t('audio.undoJournalCurrent') }}
           </q-badge>
           <span v-else-if="item.row.time !== ''" class="undo-journal-panel__time">{{ item.row.time }}</span>
@@ -270,14 +270,14 @@
          tip's exclusive suffix and is refused while a tag protects it. OB-D7: hidden while the
          inline mode shows the same blocks inside the journal stream. -->
     <q-expansion-item
-      v-if="!inlineBranches"
+      v-if="source.capabilities.branches && !inlineBranches"
       v-model="branchesOpen"
       dense
       icon="call_split"
       :label="branchesLabel"
       class="undo-journal-panel__branches"
     >
-      <div v-if="gtracks.undoBranchesLoading.value" class="undo-journal-panel__branches-note">
+      <div v-if="source.undoBranchesLoading.value" class="undo-journal-panel__branches-note">
         <q-spinner size="16px" />
       </div>
       <div v-else-if="branchGroups.length === 0" class="undo-journal-panel__branches-note text-grey">
@@ -484,7 +484,7 @@
               <q-item v-for="tag in selectedCidTags" :key="tag" dense>
                 <q-item-section>{{ tag }}</q-item-section>
                 <q-item-section side>
-                  <q-btn dense flat round size="xs" icon="close" @click="gtracks.deleteUndoTag(tag)" />
+                  <q-btn dense flat round size="xs" icon="close" @click="source.deleteUndoTag(tag)" />
                 </q-item-section>
               </q-item>
               <q-item dense>
@@ -562,8 +562,8 @@
           </q-item>
           <q-item
             v-close-popup clickable
-            :disable="gtracks.undoCursor.value >= gtracks.undoSteps.value.length"
-            @click="gtracks.clearUndoHistory('redo-tail')"
+            :disable="source.undoCursor.value >= source.undoSteps.value.length"
+            @click="source.clearUndoHistory('redo-tail')"
           >
             <q-item-section>{{ t('audio.undoJournalClearTail') }}</q-item-section>
           </q-item>
@@ -577,7 +577,7 @@
             <q-item v-for="tag in selectedCidTags" :key="tag" dense>
               <q-item-section>{{ tag }}</q-item-section>
               <q-item-section side>
-                <q-btn dense flat round size="xs" icon="close" @click="gtracks.deleteUndoTag(tag)" />
+                <q-btn dense flat round size="xs" icon="close" @click="source.deleteUndoTag(tag)" />
               </q-item-section>
             </q-item>
             <q-item dense>
@@ -604,7 +604,7 @@
         dense unelevated no-caps color="primary"
         :label="t('audio.undoJournalApply')"
         :loading="applying"
-        :disable="pendingDeepCid === null && (pendingTarget === null || pendingTarget === gtracks.undoCursor.value)"
+        :disable="pendingDeepCid === null && (pendingTarget === null || pendingTarget === source.undoCursor.value)"
         @click="applyRollback"
       />
     </div>
@@ -612,23 +612,34 @@
 </template>
 
 <script setup lang="ts">
-// UG3.1 (undo-global-journal, req 3+8): the operations-panel CONTENT. Reads the shared gtracks
-// singleton directly (nothing to plumb — same pattern as the spectrum-settings panel). A row click
-// only SELECTS (highlight); the state rolls back exclusively via «Применить» (rollbackToCursor for
-// window rows, checkoutUndoCommit for deep ones — VL5.1, undo-versioned-log).
+// UG3.1 (undo-global-journal, req 3+8): the operations-panel CONTENT. A row click only SELECTS
+// (highlight); the state rolls back exclusively via «Применить» (rollbackToCursor for window rows,
+// checkoutUndoCommit for deep ones — VL5.1, undo-versioned-log).
+//
+// TE4.3 (track-editor, TE-D16): it no longer reaches into the shared gtracks singleton. The journal it
+// renders is an injected SOURCE (composables/undo-journal-source.ts), defaulting to the project's main
+// journal — so this mount is unchanged — and the per-track editor passes its draft journal instead.
+// Sections a source does not support (branches, deep server history) are hidden via its declared
+// capabilities rather than emulated with empty data.
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Dialog, Notify } from 'quasar'
 import AppTooltip from '@tooltip/AppTooltip.vue'
 
 import type { ProjectUndoLogBranch } from '@protocol'
-import { useSharedGtrackLanes } from '../composables/use-gtrack-lanes'
+import { useMainUndoJournalSource, type UndoJournalSource } from '../composables/undo-journal-source'
 import { describeStepChanges, describeStepChangeCount, describeUniformFieldChanges, type GTrackPoint, type GTrackStepPointChange, type GTrackStepUniformFieldChange, type GTrackUndoStep } from '../composables/gtrack-model'
 import { mergeConflictKey, type MergeChoice, type MergeConflict, type PlannedBranchMerge } from '../composables/undo-branch-merge'
 import { perfLog, perfNow } from '../composables/perf-log'
 
 const { t } = useI18n()
-const gtracks = useSharedGtrackLanes()
+// TE4.3 (TE-D16): the journal this panel renders arrives as a SOURCE. Default = the project's main
+// journal, so every existing mount keeps its meaning; the per-track editor passes its draft journal.
+const props = defineProps<{ readonly source?: UndoJournalSource }>()
+// Resolved ONCE: a panel instance renders one journal for its lifetime (the track-history panel is
+// keyed per journal), and binding a plain object keeps every access below identical to what it was
+// when this read the singleton directly — no `.value` on 46 call sites, no template churn.
+const source: UndoJournalSource = props.source ?? useMainUndoJournalSource()
 
 const KIND_ICONS: Record<string, string> = {
   'point-edit': 'edit',
@@ -720,7 +731,7 @@ function pointRows(p: GTrackPoint): Array<[string, number]> {
 // VL-D9: reverse map commit cid -> tag names for the row badges.
 const tagsByCid = computed<Map<string, string[]>>(() => {
   const out = new Map<string, string[]>()
-  for (const [name, cid] of Object.entries(gtracks.undoTags.value)) {
+  for (const [name, cid] of Object.entries(source.undoTags.value)) {
     const list = out.get(cid)
     if (list === undefined) out.set(cid, [name])
     else list.push(name)
@@ -746,9 +757,9 @@ const rows = computed<JournalRow[]>(() => {
   const perfStart = perfNow()
   let cacheHits = 0
   let cacheMisses = 0
-  const kept = gtracks.persistedUndoStepIds.value
+  const kept = source.persistedUndoStepIds.value
   const byCid = tagsByCid.value
-  const initialCid = gtracks.undoLogCidAt(0)
+  const initialCid = source.undoLogCidAt(0)
   const out: JournalRow[] = [{
     key: 'initial',
     cursor: 0,
@@ -765,7 +776,7 @@ const rows = computed<JournalRow[]>(() => {
     tags: initialCid === null ? EMPTY_TAGS : byCid.get(initialCid) ?? EMPTY_TAGS,
   }]
   const seen = new Set<string>()
-  gtracks.undoSteps.value.forEach((step, i) => {
+  source.undoSteps.value.forEach((step, i) => {
     seen.add(step.id)
     const cursor = i + 1
     const doomed = !kept.has(step.id)
@@ -809,7 +820,7 @@ const rows = computed<JournalRow[]>(() => {
 // chronological build below). Snapshot/meta rows have their own labels and no diff tooltip.
 const deepRows = computed<JournalRow[]>(() => {
   const byCid = tagsByCid.value
-  return [...gtracks.deepUndoRows.value].reverse().map((row) => {
+  return [...source.deepUndoRows.value].reverse().map((row) => {
     const pc = row.step === null ? 0 : describeStepChangeCount(row.step)
     return {
       key: `deep-${row.cid}`,
@@ -838,12 +849,18 @@ const deepRows = computed<JournalRow[]>(() => {
 // the second clause keeps the pager visible across the paging cycle once real earlier history is
 // being loaded.
 const showDeepLoad = computed(() =>
-  gtracks.deepUndoHasEarlier.value && (!gtracks.deepUndoLoaded.value || gtracks.deepUndoHasMore.value),
+  // TE4.3 (TE-D16): a source without server-side history below the window never shows the pager —
+  // the capability is declared, not emulated with an empty fetch.
+  source.capabilities.deepHistory
+  && source.deepUndoHasEarlier.value && (!source.deepUndoLoaded.value || source.deepUndoHasMore.value),
 )
 
 // UG3.4 (req 14): sort by edit time — newest on top by DEFAULT; the choice is a persisted editor
 // preference like the other 'mindwave-*' keys.
-const SORT_STORAGE_KEY = 'mindwave-undo-journal-sort'
+// TE4.3: per-source keys — the track history panel must not inherit the main journal's sort order.
+// The MAIN journal keeps the original key so an existing preference is not silently reset; other
+// sources get their own (a draft journal must not inherit the main journal's sort order).
+const SORT_STORAGE_KEY = source.id === 'main' ? 'mindwave-undo-journal-sort' : `mindwave-undo-journal-sort-${source.id}`
 function loadSortNewestFirst(): boolean {
   try {
     return localStorage.getItem(SORT_STORAGE_KEY) !== 'oldest'
@@ -861,7 +878,9 @@ function toggleSort(): void {
 }
 
 // OB-D7 (req 5): inline branches — persisted like the sort; default off = the bottom section.
-const INLINE_BRANCHES_STORAGE_KEY = 'mindwave-undo-journal-branches-inline'
+const INLINE_BRANCHES_STORAGE_KEY = source.id === 'main'
+  ? 'mindwave-undo-journal-branches-inline'
+  : `mindwave-undo-journal-branches-inline-${source.id}`
 function loadInlineBranches(): boolean {
   try {
     return localStorage.getItem(INLINE_BRANCHES_STORAGE_KEY) === 'inline'
@@ -951,7 +970,7 @@ const pendingTarget = ref<number | null>(null)
 const pendingDeepCid = ref<string | null>(null)
 // undo-log-perf (2026-07-23): which row's diff tooltip is actually mounted — see the template.
 const hoveredRowKey = ref<string | null>(null)
-watch(() => gtracks.undoSteps.value, () => {
+watch(() => source.undoSteps.value, () => {
   pendingTarget.value = null
   pendingDeepCid.value = null
 })
@@ -1010,7 +1029,7 @@ async function openRowActions(row: JournalRow, event: Event): Promise<void> {
 const rowActionsCanApply = computed<boolean>(() => {
   const row = rowActionsRow.value
   if (row === null) return false
-  return row.deepCid !== null || row.cursor !== gtracks.undoCursor.value
+  return row.deepCid !== null || row.cursor !== source.undoCursor.value
 })
 
 /** Clearing older history walks the in-memory window, so it needs a window row above position 0. */
@@ -1052,8 +1071,8 @@ const selectedCid = computed<string | null>(() => {
   if (pendingDeepCid.value !== null) return pendingDeepCid.value
   const target = pendingTarget.value
   if (target === null) return null
-  if (target === 0) return gtracks.undoLogCidAt(0)
-  return gtracks.undoSteps.value[target - 1]?.id ?? null
+  if (target === 0) return source.undoLogCidAt(0)
+  return source.undoSteps.value[target - 1]?.id ?? null
 })
 const selectedCidTags = computed<string[]>(() => {
   const cid = selectedCid.value
@@ -1065,7 +1084,7 @@ function addTag(): void {
   const cid = selectedCid.value
   const name = newTagName.value.trim()
   if (cid === null || name === '') return
-  gtracks.setUndoTag(name, cid)
+  source.setUndoTag(name, cid)
   newTagName.value = ''
 }
 
@@ -1077,15 +1096,15 @@ const expandedBranchTip = ref<string | null>(null)
 // OB-D7: the inline toggle needs the summaries without the bottom section ever opening; the
 // undoTags dep retries the load after a project restore completes (tags refresh = log synced).
 watch(
-  [branchesOpen, inlineBranches, () => gtracks.undoBranchesLoaded.value, () => gtracks.undoTags.value],
+  [branchesOpen, inlineBranches, () => source.undoBranchesLoaded.value, () => source.undoTags.value],
   () => {
-    if ((branchesOpen.value || inlineBranches.value) && !gtracks.undoBranchesLoaded.value && !gtracks.undoBranchesLoading.value) {
-      void gtracks.loadUndoBranches()
+    if ((branchesOpen.value || inlineBranches.value) && !source.undoBranchesLoaded.value && !source.undoBranchesLoading.value) {
+      void source.loadUndoBranches()
     }
   },
   { immediate: true },
 )
-watch(() => gtracks.undoBranches.value, (next) => {
+watch(() => source.undoBranches.value, (next) => {
   expandedBranchTip.value = null
   // BM1.5 (req 6): branches present -> show them right away; in the bottom mode that means the
   // section auto-expands (still collapsible by hand; inline mode shows blocks in the stream).
@@ -1094,7 +1113,7 @@ watch(() => gtracks.undoBranches.value, (next) => {
 
 const branchesLabel = computed(() => {
   const base = t('audio.undoBranchesTitle')
-  return gtracks.undoBranchesLoaded.value ? `${base} (${gtracks.undoBranches.value.length})` : base
+  return source.undoBranchesLoaded.value ? `${base} (${source.undoBranches.value.length})` : base
 })
 
 interface BranchGroup {
@@ -1102,9 +1121,11 @@ interface BranchGroup {
   readonly rows: JournalRow[] | null // null = the chain is still loading
 }
 const branchGroups = computed<BranchGroup[]>(() => {
+  // TE4.3 (TE-D16): no branches capability -> no branch blocks, no branches section, no dead controls.
+  if (!source.capabilities.branches) return []
   const byCid = tagsByCid.value
-  return gtracks.undoBranches.value.map((branch) => {
-    const loaded = gtracks.undoBranchRowsByTip.value.get(branch.tip)
+  return source.undoBranches.value.map((branch) => {
+    const loaded = source.undoBranchRowsByTip.value.get(branch.tip)
     return {
       branch,
       // newest-first, as fetched: the tip on top — how far the branch went before it was left.
@@ -1189,7 +1210,7 @@ function toggleBranch(tip: string): void {
     return
   }
   expandedBranchTip.value = tip
-  void gtracks.loadUndoBranchSteps(tip)
+  void source.loadUndoBranchSteps(tip)
 }
 
 function formatDayTime(atMs: number): string {
@@ -1215,7 +1236,7 @@ const pendingMerge = ref<PlannedBranchMerge | null>(null)
 const mergeChoices = ref<Record<string, MergeChoice>>({})
 
 async function startBranchMerge(tip: string): Promise<void> {
-  const planned = await gtracks.planUndoBranchMergeFor(tip)
+  const planned = await source.planUndoBranchMergeFor(tip)
   if (planned === 'no-base') {
     Notify.create({ type: 'warning', message: t('audio.undoBranchMergeNoBase') })
     return
@@ -1243,7 +1264,7 @@ function confirmMergeChoices(): void {
 }
 
 function finishMerge(planned: PlannedBranchMerge, choices: ReadonlyMap<string, MergeChoice>): void {
-  const result = gtracks.applyUndoBranchMergeFor(planned, choices)
+  const result = source.applyUndoBranchMergeFor(planned, choices)
   pendingMerge.value = null
   if (result === 'stale') {
     Notify.create({ type: 'warning', message: t('audio.undoBranchMergeStale') })
@@ -1286,7 +1307,7 @@ function conflictOptions(c: MergeConflict): { label: string; value: MergeChoice 
 }
 
 async function deleteBranch(tip: string): Promise<void> {
-  const outcome = await gtracks.deleteUndoBranch(tip)
+  const outcome = await source.deleteUndoBranch(tip)
   if (outcome === 'ok') {
     if (expandedBranchTip.value === tip) expandedBranchTip.value = null
     pendingDeepCid.value = null
@@ -1304,7 +1325,7 @@ async function applyRollback(): Promise<void> {
   if (deepCid !== null) {
     applying.value = true
     try {
-      const outcome = await gtracks.checkoutUndoCommit(deepCid)
+      const outcome = await source.checkoutUndoCommit(deepCid)
       if (outcome === 'ok') {
         pendingDeepCid.value = null
       } else {
@@ -1320,7 +1341,7 @@ async function applyRollback(): Promise<void> {
   }
   const target = pendingTarget.value
   if (target === null) return
-  gtracks.rollbackToCursor(target)
+  source.rollbackToCursor(target)
   pendingTarget.value = null
 }
 
@@ -1333,7 +1354,7 @@ function confirmClearAll(): void {
     ok: { label: t('audio.undoJournalClearAllYes'), color: 'negative', flat: true, noCaps: true },
     cancel: { label: t('audio.undoJournalClearAllNo'), flat: true, noCaps: true },
   }).onOk(() => {
-    gtracks.clearUndoHistory('all')
+    source.clearUndoHistory('all')
   })
 }
 
@@ -1341,7 +1362,7 @@ function confirmClearAll(): void {
 function clearBeforeSelection(): void {
   const target = pendingTarget.value
   if (target === null || target === 0) return
-  gtracks.clearUndoHistory('before', target)
+  source.clearUndoHistory('before', target)
   pendingTarget.value = null
 }
 </script>
