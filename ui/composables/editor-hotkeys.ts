@@ -42,6 +42,22 @@ export type HotkeyGuard = 'always' | 'editor'
 export type HotkeyTarget = 'typing' | 'other'
 
 /**
+ * TE4.6 (track-editor, TE-D13): WHICH SURFACE the event came from. A guard answers "is the user
+ * typing?"; a surface answers "whose command is this?" — and no guard level can answer the second
+ * question. That is exactly why `guard:'always'` was not enough: Ctrl+Z pressed inside the per-track
+ * editor still reached the project journal, because 'always' short-circuits before the target is even
+ * looked at (isHotkeyAllowedOnTarget). Surfaces are that missing third level, and they are a scope
+ * rather than a stricter guard: a command declares where it belongs, not how loudly it shouts.
+ */
+export type HotkeySurface = 'main' | 'track-editor'
+
+/** Everything the dispatcher knows about where the key was pressed. */
+export interface HotkeyFocus {
+  readonly target: HotkeyTarget
+  readonly surface: HotkeySurface
+}
+
+/**
  * AH7.1 (AH-D12): the groups the help panel prints, in print order. A command without a group (or
  * without a titleKey) is not documented — that is how the two extra Escape commands stay out of the
  * list, where three identical "Escape" rows would be noise.
@@ -53,6 +69,13 @@ export interface HotkeyCommand<TContext> {
   readonly id: string
   readonly keys: readonly HotkeySpec[]
   readonly guard?: HotkeyGuard
+  /**
+   * TE4.6: the surfaces this command may fire from. ABSENT MEANS ANY — most commands genuinely are
+   * global (Ctrl+S saves the file, Ctrl+/ answers, the transport plays) and scoping them all would be a
+   * lie maintained by hand. Only commands that a surface OWNS list one: undo/redo and the overlay
+   * Escapes belong to the main surface, so that the track editor's own undo/redo/Escape can exist.
+   */
+  readonly surfaces?: readonly HotkeySurface[]
   /** i18n key of the short description printed by the help panel. Absent = undocumented. */
   readonly titleKey?: string
   /** Which help-panel section the command belongs to. Absent = undocumented. */
@@ -135,6 +158,8 @@ export interface HotkeyTargetFacts {
   readonly inSidebar: boolean
   readonly isContentEditable: boolean
   readonly inTypingControl: boolean
+  /** TE4.6: `data-hotkey-surface` of the nearest ancestor that declares one; absent = the main surface. */
+  readonly surface?: string | null
 }
 
 /** AH-D9: only a place where the user could be TYPING blocks a hotkey. */
@@ -144,14 +169,30 @@ export function classifyHotkeyTargetFacts(aFacts: HotkeyTargetFacts): HotkeyTarg
   return 'other'
 }
 
+/** TE4.6: an unknown or absent marker is the main surface — the default has to be the old behaviour. */
+export function classifyHotkeySurface(aRaw: string | null | undefined): HotkeySurface {
+  return aRaw === 'track-editor' ? 'track-editor' : 'main'
+}
+
+/** TE4.6: both halves of "where was this pressed", as the dispatcher needs them. */
+export function classifyHotkeyFocusFacts(aFacts: HotkeyTargetFacts): HotkeyFocus {
+  return { target: classifyHotkeyTargetFacts(aFacts), surface: classifyHotkeySurface(aFacts.surface) }
+}
+
 /** DOM half of AH-D9: read the facts off the target, then classify. */
 export function classifyHotkeyTarget(aTarget: EventTarget | null): HotkeyTarget {
-  if (!(aTarget instanceof HTMLElement)) return classifyHotkeyTargetFacts(NON_ELEMENT_FACTS)
-  return classifyHotkeyTargetFacts({
+  return classifyHotkeyFocus(aTarget).target
+}
+
+/** DOM half of AH-D9 + TE4.6, in one read of the target. */
+export function classifyHotkeyFocus(aTarget: EventTarget | null): HotkeyFocus {
+  if (!(aTarget instanceof HTMLElement)) return classifyHotkeyFocusFacts(NON_ELEMENT_FACTS)
+  return classifyHotkeyFocusFacts({
     isElement: true,
     inSidebar: aTarget.closest(SIDEBAR_SELECTOR) !== null,
     isContentEditable: aTarget.isContentEditable,
     inTypingControl: aTarget.closest(TYPING_SELECTOR) !== null,
+    surface: aTarget.closest<HTMLElement>('[data-hotkey-surface]')?.dataset.hotkeySurface ?? null,
   })
 }
 
@@ -160,10 +201,19 @@ const NON_ELEMENT_FACTS: HotkeyTargetFacts = {
   inSidebar: false,
   isContentEditable: false,
   inTypingControl: false,
+  surface: null,
 }
 
 export function isHotkeyAllowedOnTarget(aGuard: HotkeyGuard, aTarget: HotkeyTarget): boolean {
   return aGuard === 'always' || aTarget !== 'typing'
+}
+
+/** TE4.6: a command with no declared surface fires anywhere; one with a list fires only from it. */
+export function isHotkeyAllowedOnSurface(
+  aSurfaces: readonly HotkeySurface[] | undefined,
+  aSurface: HotkeySurface,
+): boolean {
+  return aSurfaces === undefined || aSurfaces.includes(aSurface)
 }
 
 /**
@@ -174,12 +224,15 @@ export function isHotkeyAllowedOnTarget(aGuard: HotkeyGuard, aTarget: HotkeyTarg
  */
 export function findHotkeyCommand<TContext>(
   aEvent: HotkeyEventLike,
-  aTarget: HotkeyTarget,
+  aFocus: HotkeyFocus,
   aCommands: readonly HotkeyCommand<TContext>[],
   aContext: TContext,
 ): HotkeyCommand<TContext> | null {
   for (const command of aCommands) {
-    if (!isHotkeyAllowedOnTarget(command.guard ?? 'editor', aTarget)) continue
+    // TE4.6: the surface is checked FIRST. It is the only test 'always' cannot talk its way past, and
+    // that is the point — a command of another surface must not run here whatever its guard says.
+    if (!isHotkeyAllowedOnSurface(command.surfaces, aFocus.surface)) continue
+    if (!isHotkeyAllowedOnTarget(command.guard ?? 'editor', aFocus.target)) continue
     if (!command.keys.some((spec) => matchHotkey(aEvent, spec))) continue
     if (command.when !== undefined && !command.when(aContext)) continue
     return command

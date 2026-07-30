@@ -2,16 +2,21 @@ import { describe, expect, test } from 'bun:test'
 
 import {
   buildHotkeyHelp,
+  classifyHotkeyFocusFacts,
+  classifyHotkeySurface,
   classifyHotkeyTargetFacts,
   codeKey,
   findHotkeyCommand,
   formatHotkey,
+  isHotkeyAllowedOnSurface,
   isHotkeyAllowedOnTarget,
   letterKey,
   matchHotkey,
   namedKey,
   type HotkeyCommand,
   type HotkeyEventLike,
+  type HotkeyFocus,
+  type HotkeyTarget,
   type HotkeyTargetFacts,
 } from './editor-hotkeys'
 
@@ -25,6 +30,10 @@ const NO_FACTS: HotkeyTargetFacts = {
   isContentEditable: false,
   inTypingControl: false,
 }
+
+/** TE4.6: focus on the main surface — what every pre-surface test meant by its bare target. */
+const main = (target: HotkeyTarget): HotkeyFocus => ({ target, surface: 'main' })
+const inEditor = (target: HotkeyTarget): HotkeyFocus => ({ target, surface: 'track-editor' })
 
 describe('matchHotkey', () => {
   test('letter matches by physical code in a non-latin layout (AH-D8)', () => {
@@ -114,33 +123,90 @@ describe('findHotkeyCommand', () => {
   ]
 
   test('finds by any of a command’s key alternatives (AH-D11 browser-reserved duplicates)', () => {
-    expect(findHotkeyCommand(ev({ code: 'Digit1', key: '1', ctrlKey: true }), 'other', commands, { lanes: 1 })?.id)
+    expect(findHotkeyCommand(ev({ code: 'Digit1', key: '1', ctrlKey: true }), main('other'), commands, { lanes: 1 })?.id)
       .toBe('zoomIn')
-    expect(findHotkeyCommand(ev({ code: 'Equal', key: '=', altKey: true }), 'other', commands, { lanes: 1 })?.id)
+    expect(findHotkeyCommand(ev({ code: 'Equal', key: '=', altKey: true }), main('other'), commands, { lanes: 1 })?.id)
       .toBe('zoomIn')
   })
 
   // AH1.5 (owner 2026-07-29): Space reaches the transport even with a button focused — after
   // clicking Mute with the mouse, Space must resume playback, not press Mute again.
   test('Space reaches the transport outside text fields, and is dead inside one', () => {
-    expect(findHotkeyCommand(ev({ code: 'Space', key: ' ' }), 'other', commands, { lanes: 1 })?.id).toBe('playStop')
-    expect(findHotkeyCommand(ev({ code: 'Space', key: ' ' }), 'typing', commands, { lanes: 1 })).toBeNull()
+    expect(findHotkeyCommand(ev({ code: 'Space', key: ' ' }), main('other'), commands, { lanes: 1 })?.id).toBe('playStop')
+    expect(findHotkeyCommand(ev({ code: 'Space', key: ' ' }), main('typing'), commands, { lanes: 1 })).toBeNull()
   })
 
   test("'always' still fires inside a text field", () => {
-    expect(findHotkeyCommand(ev({ code: 'KeyS', key: 's', ctrlKey: true }), 'typing', commands, { lanes: 1 })?.id)
+    expect(findHotkeyCommand(ev({ code: 'KeyS', key: 's', ctrlKey: true }), main('typing'), commands, { lanes: 1 })?.id)
       .toBe('save')
   })
 
   test('when() gates a matched command (no focused lane -> no track command)', () => {
     const shiftU = ev({ code: 'KeyU', key: 'U', shiftKey: true })
-    expect(findHotkeyCommand(shiftU, 'other', commands, { lanes: 1 })?.id).toBe('muteTrack')
-    expect(findHotkeyCommand(shiftU, 'other', commands, { lanes: 0 })).toBeNull()
+    expect(findHotkeyCommand(shiftU, main('other'), commands, { lanes: 1 })?.id).toBe('muteTrack')
+    expect(findHotkeyCommand(shiftU, main('other'), commands, { lanes: 0 })).toBeNull()
   })
 
   test('an unmatched event returns null and leaves nothing fired', () => {
-    expect(findHotkeyCommand(ev({ code: 'KeyQ', key: 'q' }), 'other', commands, { lanes: 1 })).toBeNull()
+    expect(findHotkeyCommand(ev({ code: 'KeyQ', key: 'q' }), main('other'), commands, { lanes: 1 })).toBeNull()
     expect(fired).toEqual([])
+  })
+})
+
+// TE4.6 (track-editor, TE-D13): the SURFACE scope. The plan recorded it as a hole found by reading the
+// code — `guard:'always'` short-circuits before the target is examined, so Ctrl+Z pressed inside the
+// per-track editor still reached the project journal. These pin the fix in both directions.
+describe('hotkey surfaces (TE-D13)', () => {
+  test('an undeclared command fires from any surface — that is the default', () => {
+    expect(isHotkeyAllowedOnSurface(undefined, 'main')).toBe(true)
+    expect(isHotkeyAllowedOnSurface(undefined, 'track-editor')).toBe(true)
+  })
+
+  test('a declared command fires only from its own surface', () => {
+    expect(isHotkeyAllowedOnSurface(['main'], 'main')).toBe(true)
+    expect(isHotkeyAllowedOnSurface(['main'], 'track-editor')).toBe(false)
+    expect(isHotkeyAllowedOnSurface(['track-editor'], 'track-editor')).toBe(true)
+  })
+
+  test('an absent or unknown marker means the main surface (the old behaviour)', () => {
+    expect(classifyHotkeySurface(null)).toBe('main')
+    expect(classifyHotkeySurface(undefined)).toBe('main')
+    expect(classifyHotkeySurface('')).toBe('main')
+    expect(classifyHotkeySurface('something-else')).toBe('main')
+    expect(classifyHotkeySurface('track-editor')).toBe('track-editor')
+  })
+
+  test('focus carries both halves, and typing is still typing inside the editor', () => {
+    expect(classifyHotkeyFocusFacts({ ...NO_FACTS, surface: 'track-editor', inTypingControl: true }))
+      .toEqual({ target: 'typing', surface: 'track-editor' })
+    expect(classifyHotkeyFocusFacts(NO_FACTS)).toEqual({ target: 'other', surface: 'main' })
+  })
+
+  const run = (): void => {}
+  const mainCommands: readonly HotkeyCommand<null>[] = [
+    // Exactly the shape of the real table: undo is scoped, Ctrl+S deliberately is not.
+    { id: 'undo', keys: [letterKey('z', { ctrl: true })], guard: 'always', surfaces: ['main'], run },
+    { id: 'save', keys: [letterKey('s', { ctrl: true })], guard: 'always', run },
+  ]
+  const editorCommands: readonly HotkeyCommand<null>[] = [
+    { id: 'editorUndo', keys: [letterKey('z', { ctrl: true })], guard: 'always', surfaces: ['track-editor'], run },
+  ]
+  const ctrlZ = ev({ code: 'KeyZ', key: 'z', ctrlKey: true })
+
+  test("the project's undo does NOT fire from the editor, though its guard is 'always'", () => {
+    expect(findHotkeyCommand(ctrlZ, main('typing'), mainCommands, null)?.id).toBe('undo')
+    expect(findHotkeyCommand(ctrlZ, inEditor('typing'), mainCommands, null)).toBeNull()
+  })
+
+  test("the editor's undo answers only inside the editor", () => {
+    expect(findHotkeyCommand(ctrlZ, inEditor('other'), editorCommands, null)?.id).toBe('editorUndo')
+    // The editor's listener is on `window`, so it sees main-surface keys too and must refuse them.
+    expect(findHotkeyCommand(ctrlZ, main('other'), editorCommands, null)).toBeNull()
+  })
+
+  test('a command with no surface still reaches from the editor (Ctrl+S saves the file)', () => {
+    expect(findHotkeyCommand(ev({ code: 'KeyS', key: 's', ctrlKey: true }), inEditor('typing'), mainCommands, null)?.id)
+      .toBe('save')
   })
 })
 

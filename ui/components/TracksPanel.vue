@@ -1165,7 +1165,7 @@ import type { GTrackDiagnostic } from '../composables/gtrack-lint'
 import type { GTrackVoice } from '../composables/gtrack-model'
 import { GTRACK_MODES, type GTrackMode } from '../composables/gtrack-render'
 import { usePointInspector } from '../composables/use-point-inspector'
-import { buildHotkeyHelp, classifyHotkeyTarget, codeKey, findHotkeyCommand, formatHotkey, letterKey, namedKey, type HotkeyCommand } from '../composables/editor-hotkeys'
+import { buildHotkeyHelp, classifyHotkeyFocus, codeKey, findHotkeyCommand, formatHotkey, letterKey, namedKey, type HotkeyCommand } from '../composables/editor-hotkeys'
 import { clampFocus, focusByDelta, focusEdge } from '../composables/lane-focus'
 import { muteSnapshot, restoreMutePatches, soloMutePatches, type VoiceMutePatch } from '../composables/lane-solo'
 import {
@@ -2057,6 +2057,24 @@ function trackHasPendingEdits(voiceIds: readonly number[]): boolean {
   const pending = trackEditorStaging.pendingVoiceIds.value
   return pending.size > 0 && voiceIds.some((id) => pending.has(id))
 }
+/**
+ * TE4.6 (TE-D13/TE-D20): Ctrl+Z pressed OUTSIDE the editor while the last edit went into a captured
+ * track's staging. That edit never reached the project journal (TE-D10a p. 1), so undoing the journal
+ * would take back some older, unrelated step while the change the user just made stayed on screen.
+ * Undo has to mean "take back the last thing I did", so it goes to the staging instead.
+ *
+ * Only the LAST edit's destination decides. With track A's editor open and the user editing track B in
+ * the graph, B's edit went to the journal and Ctrl+Z must undo B — not A's staged work. Once the staging
+ * has nothing left to undo, false falls the key through to the project journal, which is the natural
+ * continuation rather than a dead end.
+ */
+function undoCapturedEdit(): boolean {
+  return gtracks.lastEditStaged.value && trackEditorStaging.undo()
+}
+function redoCapturedEdit(): boolean {
+  return gtracks.lastEditStaged.value && trackEditorStaging.redo()
+}
+
 /**
  * TE4.5: Ctrl+S with unapplied track edits — «применить и сохранить» / «сохранить без них» / отмена.
  * Resolves true when the save should proceed (having applied the edits first, if that was chosen).
@@ -3021,6 +3039,11 @@ function setAllRowsFolded(aFolded: boolean): void {
 // whose `when` holds, runs. Matching, guards and layout-independence live in editor-hotkeys.ts —
 // including UG2.2b's rule (with the russian layout the Z key yields event.key='я', so letters are
 // matched by PHYSICAL code as well). The Ctrl+/ help panel (AH-D12) will read this same table.
+// TE4.6 (TE-D13): the commands THIS panel owns — they must not fire from inside the per-track editor,
+// which has its own undo/redo/Escape. A guard cannot express that ('always' short-circuits before the
+// target is examined), so they declare their surface instead.
+const MAIN_SURFACE = ['main'] as const
+
 const TRACKS_HOTKEYS: readonly HotkeyCommand<null>[] = [
   // GT3.9 / GT9.2 / GT3.16: Escape closes the overlays, voice panel first, then problems, then the
   // point inspector. Distinct commands so the priority stays visible.
@@ -3028,6 +3051,7 @@ const TRACKS_HOTKEYS: readonly HotkeyCommand<null>[] = [
     id: 'closeTracksListPanel',
     keys: [namedKey('Escape')],
     guard: 'always',
+    surfaces: MAIN_SURFACE,
     // AH7.1: only the FIRST Escape command is documented — three identical "Escape" rows would be
     // noise, and one description covers all three overlays.
     titleKey: 'audio.hotkey_closePanel',
@@ -3039,6 +3063,7 @@ const TRACKS_HOTKEYS: readonly HotkeyCommand<null>[] = [
     id: 'closeDiagnostics',
     keys: [namedKey('Escape')],
     guard: 'always',
+    surfaces: MAIN_SURFACE,
     when: () => diagnosticsOpen.value,
     run: () => { diagnosticsOpen.value = false },
   },
@@ -3046,6 +3071,7 @@ const TRACKS_HOTKEYS: readonly HotkeyCommand<null>[] = [
     id: 'closeInspector',
     keys: [namedKey('Escape')],
     guard: 'always',
+    surfaces: MAIN_SURFACE,
     when: () => inspectorMode.value !== 'none',
     run: () => closeInspector(),
   },
@@ -3066,17 +3092,20 @@ const TRACKS_HOTKEYS: readonly HotkeyCommand<null>[] = [
     id: 'undo',
     keys: [letterKey('z', { ctrl: true })],
     guard: 'always',
+    // TE4.6 (TE-D13): inside the per-track editor Ctrl+Z walks ITS staging history instead.
+    surfaces: MAIN_SURFACE,
     titleKey: 'audio.hotkey_undo',
     group: 'edit',
-    run: () => undoWithFocus(),
+    run: () => { if (!undoCapturedEdit()) undoWithFocus() },
   },
   {
     id: 'redo',
     keys: [letterKey('z', { ctrl: true, shift: true }), letterKey('y', { ctrl: true })],
     guard: 'always',
+    surfaces: MAIN_SURFACE,
     titleKey: 'audio.hotkey_redo',
     group: 'edit',
-    run: () => redoWithFocus(),
+    run: () => { if (!redoCapturedEdit()) redoWithFocus() },
   },
   // GT10.22: Alt+Arrow big-step lives in PointInspectorView (its own window listener) so it works in
   // the detached child too (PI3.2); the host does not handle inspector-field steps.
@@ -3087,6 +3116,9 @@ const TRACKS_HOTKEYS: readonly HotkeyCommand<null>[] = [
   {
     id: 'removePoints',
     keys: [namedKey('Delete'), namedKey('Backspace')],
+    // TE4.6: the GRAPH's selection. Pressed inside the per-track editor it used to delete a vertex the
+    // user was not looking at, so it stays on this surface.
+    surfaces: MAIN_SURFACE,
     titleKey: 'audio.hotkey_removePoints',
     group: 'edit',
     when: () => inspectorMode.value === 'table' || gtracks.selection.value !== null,
@@ -3507,7 +3539,9 @@ const toolbarHotkeys = computed(() => ({ togglePlay: hotkeyComboFor('togglePlay'
 const handledHotkeyEvents = new WeakSet<KeyboardEvent>()
 function dispatchTracksHotkey(event: KeyboardEvent): void {
   if (handledHotkeyEvents.has(event)) return
-  const command = findHotkeyCommand(event, classifyHotkeyTarget(event.target), TRACKS_HOTKEYS, null)
+  // TE4.6: classifyHotkeyFocus adds WHICH SURFACE the key came from, so the commands this panel owns
+  // (undo/redo and the overlay Escapes) stay out of the per-track editor — 'always' alone could not.
+  const command = findHotkeyCommand(event, classifyHotkeyFocus(event.target), TRACKS_HOTKEYS, null)
   if (command === null) return
   handledHotkeyEvents.add(event)
   event.preventDefault()

@@ -7,11 +7,15 @@
        with a *Remote adapter (parent pushes a snapshot, child bridges gestures back as one
        'action') — that adapter can only be written once the editor HAS content, so the decision is
        revisited when staging and the point tables land (phases B/C). -->
+  <!-- TE4.6 (TE-D13): the SURFACE marker. Everything inside this panel belongs to the track editor, so
+       Ctrl+Z/Ctrl+Y here walk its staging history and the project's undo stays out — a guard could not
+       express that, since 'always' short-circuits before the target is examined. -->
   <PanelWindow
     :state="panel"
     :title="panelTitle"
     icon="edit_note"
     :allow-detach="false"
+    data-hotkey-surface="track-editor"
   >
     <div class="track-editor-dialog__body">
       <div v-if="lane === null" class="track-editor-dialog__empty text-body2 text-grey-7">
@@ -66,6 +70,26 @@
              относительно живой модели прямо сейчас (TE-D11), поэтому он честен, даже если трек
              успели поправить в графике. mute в счётчик не входит: он уже применён. -->
         <div class="track-editor-dialog__actions">
+          <!-- TE4.6 (TE-D13): the editor's OWN undo/redo — the staging model's cursor, not the project
+               journal. Shown as buttons because a hotkey nobody can see is half a feature; the tooltip
+               names the key. -->
+          <q-btn
+            dense flat round
+            icon="undo"
+            :disable="!staging.canUndo.value"
+            @click="staging.undo()"
+          >
+            <app-tooltip>{{ t('audio.trackEditorUndo') }}</app-tooltip>
+          </q-btn>
+          <q-btn
+            dense flat round
+            icon="redo"
+            :disable="!staging.canRedo.value"
+            @click="staging.redo()"
+          >
+            <app-tooltip>{{ t('audio.trackEditorRedo') }}</app-tooltip>
+          </q-btn>
+          <q-space />
           <q-btn
             dense
             no-caps
@@ -157,9 +181,18 @@
 import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useQuasar } from 'quasar'
+import AppTooltip from '@tooltip/AppTooltip.vue'
 import PanelWindow from '@panel/PanelWindow.vue'
 import PointTableView from './PointTableView.vue'
+import {
+  classifyHotkeyFocus,
+  findHotkeyCommand,
+  letterKey,
+  namedKey,
+  type HotkeyCommand,
+} from '../composables/editor-hotkeys'
 import { useTrackEditorPanelState, useTrackEditorTarget } from '../stores/track-editor-panel'
+import { useTrackHistoryPanelState } from '../stores/track-history-panel'
 import { useSharedGtrackLanes } from '../composables/use-gtrack-lanes'
 import { useTrackEditorStaging, type TrackEditorVoiceRow } from '../composables/use-track-editor-staging'
 import { useAudioStore } from '../stores/audio'
@@ -173,6 +206,7 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const $q = useQuasar()
 const panel = useTrackEditorPanelState()
+const historyPanel = useTrackHistoryPanelState()
 const targetLaneId = useTrackEditorTarget()
 const gtracks = useSharedGtrackLanes()
 const staging = useTrackEditorStaging()
@@ -227,8 +261,62 @@ watch(targetLaneId, (id) => staging.retarget(id), { immediate: true })
 // TE4.5 (TE-D10a): while this panel is mounted its track is CAPTURED — the graph renders and edits the
 // staging copy. Capture ends with the panel, which is what switches TE-D10a to its «редактор закрыт»
 // branch (правки из графика снова идут в главный журнал).
-onMounted(() => staging.setEditorOpen(true))
-onBeforeUnmount(() => staging.setEditorOpen(false))
+onMounted(() => {
+  staging.setEditorOpen(true)
+  window.addEventListener('keydown', onEditorKeyDown)
+})
+onBeforeUnmount(() => {
+  staging.setEditorOpen(false)
+  window.removeEventListener('keydown', onEditorKeyDown)
+  // TE4.4 (TE-D3): «панель, которую всегда видно, пока открыт редактор» — so it closes with the editor
+  // however the editor was closed. TracksPanel only covered its own toggle; the panel's X button and
+  // TE4.6's Escape land here instead, and the companion used to stay behind, pointing at nothing.
+  historyPanel.open = false
+})
+
+/**
+ * TE4.6 (TE-D13): the editor's own hotkeys. They live in the same command table shape as the tracks
+ * panel's and go through the same matcher — only the surface differs, and that is what keeps the two
+ * apart. The listener is on `window` (a keypress anywhere in the panel reaches it, including on a
+ * focused button) and refuses everything that did not come from this surface.
+ *
+ * No capture phase and no stopPropagation: the tracks panel's dispatcher now skips its own scoped
+ * commands when the key came from here, so there is nothing to outrun.
+ */
+const EDITOR_SURFACE = ['track-editor'] as const
+const EDITOR_HOTKEYS: readonly HotkeyCommand<null>[] = [
+  {
+    id: 'trackEditorUndo',
+    keys: [letterKey('z', { ctrl: true })],
+    // 'always', like the main undo: Ctrl+Z in a point field undoes the EDIT, not the typing — the same
+    // bargain the point inspector has always made.
+    guard: 'always',
+    surfaces: EDITOR_SURFACE,
+    run: () => { staging.undo() },
+  },
+  {
+    id: 'trackEditorRedo',
+    keys: [letterKey('z', { ctrl: true, shift: true }), letterKey('y', { ctrl: true })],
+    guard: 'always',
+    surfaces: EDITOR_SURFACE,
+    run: () => { staging.redo() },
+  },
+  {
+    id: 'trackEditorClose',
+    keys: [namedKey('Escape')],
+    // 'editor', NOT 'always': a Quasar dialog or menu opened on top of the panel classifies as typing,
+    // and Escape must close THAT, not the editor underneath it.
+    surfaces: EDITOR_SURFACE,
+    run: () => { panel.open = false },
+  },
+]
+
+function onEditorKeyDown(event: KeyboardEvent): void {
+  const command = findHotkeyCommand(event, classifyHotkeyFocus(event.target), EDITOR_HOTKEYS, null)
+  if (command === null) return
+  event.preventDefault()
+  command.run(null, event)
+}
 
 function voiceLabel(voice: TrackEditorVoiceRow): string {
   return voice.description.trim() !== '' ? voice.description : `#${voice.id}`

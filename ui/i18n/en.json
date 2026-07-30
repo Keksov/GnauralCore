@@ -60,6 +60,8 @@
     "trackEditorDraftReturn": "Back to my changes",
     "trackEditorDraftDismiss": "Edit the current state",
     "trackEditorDraftReturned": "Draft restored into the editor ({count} voice(s)). «Apply» will write the editor's voices whole.",
+    "trackEditorUndo": "Undo an editor change (Ctrl+Z)",
+    "trackEditorRedo": "Redo an editor change (Ctrl+Y)",
     "pointOpSelectAll": "Select / clear all",
     "pointOpCopy": "Copy selected",
     "pointOpPaste": "Paste from buffer",

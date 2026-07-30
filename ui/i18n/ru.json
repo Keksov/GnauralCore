@@ -60,6 +60,8 @@
     "trackEditorDraftReturn": "Вернуться к правкам",
     "trackEditorDraftDismiss": "Редактировать текущее",
     "trackEditorDraftReturned": "Черновик возвращён в редактор ({count} гол.). «Применить» запишет состояние редактора целиком.",
+    "trackEditorUndo": "Отменить правку редактора (Ctrl+Z)",
+    "trackEditorRedo": "Повторить правку редактора (Ctrl+Y)",
     "pointOpSelectAll": "Выбрать / снять все",
     "pointOpCopy": "Копировать выбранные",
     "pointOpPaste": "Вставить из буфера",

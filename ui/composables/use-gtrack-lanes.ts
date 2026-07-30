@@ -348,6 +348,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   function setCaptureAdapter(adapter: GTrackCaptureAdapter | null): void {
     captureRef.value = adapter
   }
+  /** TE4.6: did the last edit land in a captured track's staging rather than in the project journal? */
+  const lastEditStaged = ref(false)
 
   // `model` is a deep ref, so Vue unwraps the class instance structurally; every routed op must speak
   // that shape, not the nominal class (see the same note at applyEditTransaction).
@@ -374,6 +376,10 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
 
   /** Post-edit refresh for whichever model was touched. */
   function afterEdit(staged: boolean): void {
+    // TE4.6: remember WHICH journal took the edit. Ctrl+Z pressed outside the editor must take back the
+    // last thing the user actually did, and a captured edit did not go to the project journal at all —
+    // without this the key would silently undo some older, unrelated project step instead.
+    lastEditStaged.value = staged
     if (staged) {
       captureRef.value?.touched()
       return
@@ -2572,6 +2578,12 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     applyEditTransaction,
     // TE4.5 (TE-D10a): track capture by an open per-track editor.
     setCaptureAdapter,
+    // TE4.6: the LIVE schedule, without the capture overlay `voices` applies. The track editor needs it
+    // to diff staged-vs-live: reading `voices` would compare a captured voice with itself and report no
+    // changes, and reading model.schedule is not reactive at all (the model mutates in place), so the
+    // diff would silently freeze at whatever the document said when the copy was built.
+    liveSchedule: scheduleRef as Readonly<typeof scheduleRef>,
+    lastEditStaged,
     areVoicesCaptured,
     isVoiceCaptured,
     lanes,

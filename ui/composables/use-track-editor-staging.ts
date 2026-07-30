@@ -101,6 +101,15 @@ export interface TrackEditorStaging {
   readonly capturedVoiceIds: ComputedRef<ReadonlySet<number>>
   /** TE4.5: the editor panel reports its open state; capture follows it. */
   readonly setEditorOpen: (open: boolean) => void
+  /**
+   * TE4.6 (TE-D13): the editor's OWN undo/redo — the cursor of the staging model's history, not the
+   * project journal. Ctrl+Z with focus inside the editor walks these; outside it the main undo is
+   * untouched.
+   */
+  readonly canUndo: ComputedRef<boolean>
+  readonly canRedo: ComputedRef<boolean>
+  readonly undo: () => boolean
+  readonly redo: () => boolean
   /** TE2.3: replay the staged diff into the live model as ONE transaction. False = nothing done. */
   readonly apply: () => boolean
 }
@@ -163,6 +172,9 @@ function draftLabelFor(kind: string): string {
     case 'paste-rows': return 'вставка из буфера'
     // TE4.5b: the three rows the draft handover itself writes.
     case 'restore-state': return 'возврат к записи'
+    // TE4.6: the editor's own undo/redo (TE-D13) — a move of the staging cursor, logged like any change.
+    case 'editor-undo': return 'отмена правки'
+    case 'editor-redo': return 'повтор правки'
     case 'draft-return': return 'возврат к черновику'
     case 'dismissed': return 'черновик отложен'
     default: return kind
@@ -188,9 +200,13 @@ function buildTrackEditorStaging(): TrackEditorStaging {
   const gtracks = useSharedGtrackLanes()
   const audio = useAudioStore()
 
+  // TE4.6: through the reactive liveSchedule, not model.schedule. The model mutates in place, so a
+  // computed reading it never re-ran when the document changed — the staged-vs-live diff (and therefore
+  // «Применить (N)», the warning icon and what park() considers changed) kept answering against the
+  // document as it was when the copy was built. The capture overlay in `gtracks.voices` is the wrong
+  // source for the opposite reason: it hands back the staged voice itself.
   function liveVoice(voiceId: number): GTrackVoice | null {
-    const schedule = gtracks.model.value?.schedule
-    return schedule?.voices.find((v) => v.id === voiceId) ?? null
+    return gtracks.liveSchedule.value?.voices.find((v) => v.id === voiceId) ?? null
   }
 
   function build(): void {
@@ -708,6 +724,33 @@ function buildTrackEditorStaging(): TrackEditorStaging {
     return true
   }
 
+  /**
+   * TE4.6 (TE-D13): the editor's local undo/redo. The staging copy is a full GTrackModel with its own
+   * injected history, so this is the model's own cursor — the same semantics as the main undo, one
+   * document down. The NDJSON draft log stays what it always was: persistence and the panel's feed, not
+   * the undo mechanism.
+   *
+   * The move is journalled like any other staged change, and for the same reason: parking reuses the
+   * log's tip as the staged state, so a mutation the log never saw would be parked stale.
+   */
+  function moveStagedHistory(direction: 'undo' | 'redo'): boolean {
+    const staged = stagingModel.value
+    if (staged === null) return false
+    // The step that is about to be un/re-applied — read BEFORE the cursor moves, to know whose voices
+    // changed. Undo takes the step under the cursor, redo the one at it.
+    const step = staged.historySteps[direction === 'undo' ? staged.historyCursor - 1 : staged.historyCursor]
+    if (!(direction === 'undo' ? staged.undo() : staged.redo())) return false
+    // Cursor back at 0 means the copy is at its build state again: it is no longer "dirty", so the
+    // resync watch may follow the document again. Leaving the flag set would freeze the copy on a state
+    // the user has just undone away.
+    stagingDirty = staged.canUndo
+    stagingVersion.value += 1
+    const voiceIds = step === undefined ? [] : [...new Set(step.voices.map((v) => v.voiceId))]
+    const kind = direction === 'undo' ? 'editor-undo' : 'editor-redo'
+    if (voiceIds.length > 0) recordDraft(voiceIds, kind, draftLabelFor(kind))
+    return true
+  }
+
   function setVoiceDescription(voiceId: number, description: string): void {
     editStaging('voice-name', [voiceId], (m) => m.setVoiceDescription(voiceId, description))
   }
@@ -815,6 +858,16 @@ function buildTrackEditorStaging(): TrackEditorStaging {
     orphanVoiceIds: computed(() => orphanVoices.value),
     returnToParkedDraft,
     dismissParkedDraft,
+    canUndo: computed<boolean>(() => {
+      void stagingVersion.value
+      return stagingModel.value?.canUndo ?? false
+    }),
+    canRedo: computed<boolean>(() => {
+      void stagingVersion.value
+      return stagingModel.value?.canRedo ?? false
+    }),
+    undo: () => moveStagedHistory('undo'),
+    redo: () => moveStagedHistory('redo'),
     pendingVoiceIds: computed<ReadonlySet<number>>(() => {
       const ids = new Set<number>(stagedVoiceIds.value)
       for (const draft of parkedDrafts.value) ids.add(draft.voiceId)
