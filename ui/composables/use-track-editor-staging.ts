@@ -356,35 +356,19 @@ export function useTrackEditorStaging(): TrackEditorStaging {
   // live model land here in the staging copy instead — that is the only difference between the two
   // surfaces. 'set-autosave' is inert: in the editor nothing is live until «Применить» (TE-D4).
   function applyTableAction(action: PointTableAction): void {
-    // TE4.2: every point operation is one draft commit for the voices it touched.
-    const touched = new Set<number>()
+    // TE4.2/TE4.4-fix: each branch hands editStaging the voices it touches — that single funnel writes
+    // the draft entry, and only when the transaction actually changed something.
     switch (action.kind) {
       case 'apply-row':
-      case 'apply-row-time':
-      case 'insert-after':
-      case 'append-point':
-      case 'paste-rows':
-        touched.add(action.voiceId)
-        break
-      case 'apply-all-rows':
-        for (const row of action.rows) touched.add(row.voiceId)
-        break
-      case 'delete-rows':
-        for (const ref of action.refs) touched.add(ref.voiceId)
-        break
-      case 'set-autosave':
-        break
-    }
-
-    switch (action.kind) {
-      case 'apply-row':
-        editStaging((m) => m.setPointFields(action.voiceId, action.pointIndex, tableValuesToPointPatch(action.values)))
+        editStaging(action.kind, [action.voiceId], (m) =>
+          m.setPointFields(action.voiceId, action.pointIndex, tableValuesToPointPatch(action.values)))
         break
       case 'apply-row-time':
-        editStaging((m) => m.movePoint(action.voiceId, action.pointIndex, Math.max(0, action.timeSec)))
+        editStaging(action.kind, [action.voiceId], (m) =>
+          m.movePoint(action.voiceId, action.pointIndex, Math.max(0, action.timeSec)))
         break
       case 'apply-all-rows':
-        editStaging((m) => {
+        editStaging(action.kind, [...new Set(action.rows.map((r) => r.voiceId))], (m) => {
           for (const row of action.rows) {
             if (row.timeSec !== undefined && Number.isFinite(row.timeSec)) {
               m.movePoint(row.voiceId, row.pointIndex, Math.max(0, row.timeSec))
@@ -403,7 +387,7 @@ export function useTrackEditorStaging(): TrackEditorStaging {
           list.push(ref.pointIndex)
           byVoice.set(ref.voiceId, list)
         }
-        editStaging((m) => {
+        editStaging(action.kind, [...byVoice.keys()], (m) => {
           for (const [voiceId, indices] of byVoice) {
             const voice = m.schedule.voices.find((v) => v.id === voiceId)
             if (voice === undefined) continue
@@ -414,21 +398,21 @@ export function useTrackEditorStaging(): TrackEditorStaging {
         break
       }
       case 'insert-after':
-        editStaging((m) => {
+        editStaging(action.kind, [action.voiceId], (m) => {
           const voice = m.schedule.voices.find((v) => v.id === action.voiceId)
           const next = voice === undefined ? null : insertAfterOp(voice.points, action.pointIndex)
           if (next !== null) m.replaceVoicePoints(action.voiceId, next)
         })
         break
       case 'append-point':
-        editStaging((m) => {
+        editStaging(action.kind, [action.voiceId], (m) => {
           const voice = m.schedule.voices.find((v) => v.id === action.voiceId)
           const next = voice === undefined ? null : appendPointOp(voice.points, 1)
           if (next !== null) m.replaceVoicePoints(action.voiceId, next)
         })
         break
       case 'paste-rows':
-        editStaging((m) => {
+        editStaging(action.kind, [action.voiceId], (m) => {
           const voice = m.schedule.voices.find((v) => v.id === action.voiceId)
           const next = voice === undefined ? null : pasteAt(voice.points, action.pointIndex, action.block, action.mode)
           if (next !== null) m.replaceVoicePoints(action.voiceId, next)
@@ -437,30 +421,49 @@ export function useTrackEditorStaging(): TrackEditorStaging {
       case 'set-autosave':
         break
     }
-
-    if (touched.size > 0) recordDraft([...touched], action.kind, draftLabelFor(action.kind))
   }
 
   const hasPending = computed<boolean>(() => pendingCount.value > 0)
 
-  function editStaging(mutate: (model: GTrackModel) => void): void {
+  /**
+   * The ONE funnel for staging mutations — and therefore the one place a draft entry is written.
+   *
+   * It records nothing when the transaction changed nothing (owner, 2026-07-30: focusing a point field
+   * and tabbing away used to add a «правка» row to the track journal). The model already drops
+   * signature-equal transactions, which is why the MAIN journal never showed such a row; the draft write
+   * sat outside that check and had to repeat it. Putting the write here instead of at each call site
+   * means no future operation can forget either the guard or the journal entry.
+   */
+  function editStaging(
+    kind: string,
+    voiceIds: readonly number[],
+    mutate: (model: GTrackModel) => void,
+  ): boolean {
     const staged = stagingModel.value
-    if (staged === null) return
-    // One transaction per gesture: the staging model keeps its own undo log, which phase D turns
-    // into the editor's local Ctrl+Z (TE-D13).
+    if (staged === null) return false
+    // "Did anything change?" = "did commitEdit push a step?", and it pushes one only for a transaction
+    // whose signature actually moved. Reading the last step's id is O(1); comparing full signatures
+    // would serialize the whole schedule twice on every blur. Ids are unique per step, so a new one
+    // means a real commit even if a truncated redo tail kept the array length the same.
+    const lastStepId = (): string | null => staged.historySteps[staged.historySteps.length - 1]?.id ?? null
+    const before = lastStepId()
+    // One transaction per gesture: the staging model keeps its own undo log, which TE4.6 turns into the
+    // editor's local Ctrl+Z (TE-D13).
     staged.edit(() => mutate(staged), 'track-editor')
+    if (lastStepId() === before) return false
+
     stagingDirty = true
     stagingVersion.value += 1
+    if (voiceIds.length > 0) recordDraft(voiceIds, kind, draftLabelFor(kind))
+    return true
   }
 
   function setVoiceDescription(voiceId: number, description: string): void {
-    editStaging((m) => m.setVoiceDescription(voiceId, description))
-    recordDraft([voiceId], 'voice-name', description)
+    editStaging('voice-name', [voiceId], (m) => m.setVoiceDescription(voiceId, description))
   }
 
   function setVoiceMono(voiceId: number, mono: boolean): void {
-    editStaging((m) => m.setVoiceMono(voiceId, mono))
-    recordDraft([voiceId], 'voice-mono', mono ? 'mono' : 'stereo')
+    editStaging('voice-mono', [voiceId], (m) => m.setVoiceMono(voiceId, mono))
   }
 
   // TE2.3 (TE-D4): «Применить» = ONE m.edit transaction on the live model, so the main journal gets
