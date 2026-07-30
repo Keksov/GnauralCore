@@ -95,13 +95,11 @@ function buildTrackHistorySource(): UndoJournalSource & { readonly reload: () =>
     undoLogCidAt: () => null,
 
     /**
-     * «Применить» on a row: put the staging back to the state that row recorded. The rows are
-     * newest-first and the cursor counts from the oldest, so a target of N means "the state after N
-     * rows counted from the bottom".
+     * «Применить» on a row: put the staging back to the state that row recorded. `steps` is oldest-first
+     * (the panel's contract) and the cursor counts up from the initial row, so cursor N is steps[N-1].
      */
     rollbackToCursor: (target: number): boolean => {
-      const ordered = [...steps.value].reverse() // oldest first
-      const step = ordered[target - 1] ?? ordered[0]
+      const step = steps.value[target - 1] ?? steps.value[0]
       if (step === undefined) return false
       const found = entriesByCid.get(step.id)
       if (found === undefined) return false

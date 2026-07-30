@@ -63,11 +63,17 @@ export function draftEntriesToSteps(entries: readonly TrackDraftEntry[], voiceId
 }
 
 /**
- * The track's history: every voice's draft steps in ONE chronological stream (owner p. 19 — the track's
- * history, not one voice's). Newest first, ties broken by id so the order is stable across reads.
+ * The track's history: every voice's draft steps in ONE stream (owner p. 19 — the TRACK's history, not
+ * one voice's).
+ *
+ * OLDEST FIRST — the order the journal panel's contract demands: it prepends the synthetic «Исходное
+ * состояние» row, numbers the cursor upward from it, and reverses the whole list itself for the
+ * newest-first view. Handing it newest-first (as the log returns) put the initial state at the bottom
+ * with new rows piling up just above it, and flipped the sort to «initial on top» — exactly what the
+ * owner saw on 2026-07-30. Ties break by id so the stream is stable across reads.
  */
 export function mergeTrackHistorySteps(perVoice: readonly GTrackUndoStep[][]): GTrackUndoStep[] {
   return perVoice
     .flat()
-    .sort((a, b) => (b.atMs !== a.atMs ? b.atMs - a.atMs : a.id.localeCompare(b.id)))
+    .sort((a, b) => (a.atMs !== b.atMs ? a.atMs - b.atMs : a.id.localeCompare(b.id)))
 }

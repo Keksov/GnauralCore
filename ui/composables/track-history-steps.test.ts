@@ -102,10 +102,22 @@ describe('draftEntriesToSteps (TE4.4)', () => {
 })
 
 describe('mergeTrackHistorySteps (owner p. 19: the TRACK\'s history)', () => {
-  test('voices merge into one newest-first stream', () => {
+  // OLDEST FIRST is the journal panel's contract: it prepends «Исходное состояние», numbers the cursor
+  // upward from it and reverses the list itself for the newest-first view. Getting this backwards put
+  // the initial state at the bottom with new rows stacking just above it (owner, 2026-07-30).
+  test('voices merge into ONE oldest-first stream', () => {
     const a = draftEntriesToSteps([entry('a2', 200, pts([['a', 0], ['b', 1]]))], 7)
     const b = draftEntriesToSteps([entry('b1', 300, pts([['c', 0], ['d', 1]]))], 9)
-    expect(mergeTrackHistorySteps([a, b]).map((s) => s.id)).toEqual(['b1', 'a2'])
+    expect(mergeTrackHistorySteps([a, b]).map((s) => s.id)).toEqual(['a2', 'b1'])
+  })
+
+  test('the oldest entry of a single voice comes first, the newest last', () => {
+    const chain = draftEntriesToSteps([
+      entry('c3', 300, pts([['a', 0], ['b', 14]])),
+      entry('c2', 200, pts([['a', 0], ['b', 12]])),
+      entry('c1', 100, pts([['a', 0], ['b', 10]])),
+    ], 7)
+    expect(mergeTrackHistorySteps([chain]).map((s) => s.id)).toEqual(['c1', 'c2', 'c3'])
   })
 
   test('equal timestamps order by id, so the stream is stable across reads', () => {
