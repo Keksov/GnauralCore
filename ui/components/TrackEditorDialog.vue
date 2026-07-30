@@ -128,7 +128,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useQuasar } from 'quasar'
 import PanelWindow from '@panel/PanelWindow.vue'
@@ -197,6 +197,12 @@ const durationLabel = computed<string>(() => {
 // The staging follows the panel's target lane. Rebuilt on retarget (and when the panel first opens
 // on a lane); TE-D10 turns the dirty-staging case into a draft handover in phase D.
 watch(targetLaneId, (id) => staging.retarget(id), { immediate: true })
+
+// TE4.5 (TE-D10a): while this panel is mounted its track is CAPTURED — the graph renders and edits the
+// staging copy. Capture ends with the panel, which is what switches TE-D10a to its «редактор закрыт»
+// branch (правки из графика снова идут в главный журнал).
+onMounted(() => staging.setEditorOpen(true))
+onBeforeUnmount(() => staging.setEditorOpen(false))
 
 function voiceLabel(voice: TrackEditorVoiceRow): string {
   return voice.description.trim() !== '' ? voice.description : `#${voice.id}`

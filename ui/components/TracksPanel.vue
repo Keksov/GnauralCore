@@ -254,6 +254,18 @@
                   </q-list>
                 </q-menu>
               </q-btn>
+              <!-- TE4.5 (TE-D10a, owner): warning left of the track name whenever the track has
+                   UNAPPLIED changes — with the editor open and with it closed alike, so a hidden draft
+                   is never invisible. -->
+              <q-icon
+                v-if="trackHasPendingEdits(lane.id)"
+                name="warning"
+                color="warning"
+                size="18px"
+                class="tracks-panel__gtrack-header-warn"
+              >
+                <app-tooltip>{{ t('audio.trackEditorPendingWarning') }}</app-tooltip>
+              </q-icon>
               <span
                 class="tracks-panel__gtrack-header-title"
                 :style="laneTitleStyle(lane)"
@@ -1117,7 +1129,7 @@
 // ('mindwave-tracks-*'), so the frozen tab and this one never influence each other.
 
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch, type Ref } from 'vue'
-import { useQuasar } from 'quasar'
+import { Dialog, useQuasar } from 'quasar'
 import { useI18n } from 'vue-i18n'
 
 import type { GnauralScheduleData, SpectrogramAnalysisParams } from '@protocol'
@@ -1141,6 +1153,7 @@ import { useOverallGraphs } from '../composables/use-overall-graphs'
 import { useLaneSpectrumPanelState, useLaneSpectrumTarget } from '../stores/lane-spectrum-panel'
 import { useTrackEditorPanelState, useTrackEditorTarget } from '../stores/track-editor-panel'
 import { useTrackHistoryPanelState } from '../stores/track-history-panel'
+import { useTrackEditorStaging } from '../composables/use-track-editor-staging'
 import { toAnalysisParams, toRenderOptions } from '../composables/spectrogram-settings'
 import { useSpectrogram } from '../composables/use-spectrogram'
 import { resynthDiag, resynthDiagMark } from '../composables/resynth-diag'
@@ -2034,6 +2047,43 @@ const trackEditorTarget = computed<number | null>(() => trackEditorTargetRef.val
 // панель, которую всегда видно, пока открыт редактор». Reopening the editor brings it back even if the
 // user closed it by hand meanwhile.
 const trackHistoryPanel = useTrackHistoryPanelState()
+// TE4.5: the warning marker. Today one editor is open at a time (TE-D2), so the staging counter belongs
+// to whichever lane it targets; TE-D18 turns this into a per-track lookup when several editors coexist.
+const trackEditorStaging = useTrackEditorStaging()
+function trackHasPendingEdits(laneId: number): boolean {
+  return trackEditorStaging.laneId.value === laneId && trackEditorStaging.pendingCount.value > 0
+}
+/**
+ * TE4.5: Ctrl+S with unapplied track edits — «применить и сохранить» / «сохранить без них» / отмена.
+ * Resolves true when the save should proceed (having applied the edits first, if that was chosen).
+ */
+async function confirmSaveWithPendingEdits(): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    // Three outcomes do not fit two buttons, so the choice is a radio and Cancel means «отмена».
+    Dialog.create({
+      title: t('audio.trackEditorSaveTitle'),
+      message: t('audio.trackEditorSaveMessage', { count: trackEditorStaging.pendingCount.value }),
+      options: {
+        type: 'radio',
+        model: 'apply',
+        items: [
+          { label: t('audio.trackEditorSaveApply'), value: 'apply' },
+          { label: t('audio.trackEditorSaveWithout'), value: 'without' },
+        ],
+      },
+      ok: { label: t('audio.trackEditorSaveOk'), color: 'primary', noCaps: true },
+      cancel: { label: t('audio.exportCancel'), flat: true, noCaps: true },
+    })
+      .onOk((choice: string) => {
+        // «Сохранить без них» leaves the draft a draft and puts the live model on disk as it is.
+        if (choice === 'apply') trackEditorStaging.apply()
+        resolve(true)
+      })
+      .onCancel(() => resolve(false))
+      .onDismiss(() => resolve(false))
+  })
+}
+
 function openTrackEditor(laneId: number): void {
   if (trackEditorPanel.open && trackEditorTargetRef.value === laneId) {
     trackEditorPanel.open = false
@@ -2689,6 +2739,10 @@ const savingEdits = ref(false)
 
 async function saveGtrackEdits(): Promise<void> {
   if (audio.displayMode !== 'gnaural' || savingEdits.value) return
+  // TE4.5 (TE-D10a): saving writes the LIVE model. With a track captured by an open editor the graph
+  // shows its staged state, so a silent save would put on disk something other than what is on screen.
+  // Ask instead of guessing — and never make the answer implicit.
+  if (trackEditorStaging.pendingCount.value > 0 && !(await confirmSaveWithPendingEdits())) return
   savingEdits.value = true
   try {
     // UG2.1 (undo-global-journal): SINGLE save path — gtracks.saveEdits() (PW5.6). It also arms the

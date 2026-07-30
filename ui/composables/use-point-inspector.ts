@@ -227,7 +227,9 @@ function buildPointInspector() {
         live.replaceVoicePoints(voiceId, next)
         touched = true
       }
-    }, kind)
+      // TE4.5: the third argument routes this transaction by capture — a group operation over a
+      // captured track's voices lands in its staging copy instead of the project journal (TE-D10a).
+    }, kind, [...perVoice.keys()])
     return ok && touched
   }
   function groupRefs(refs: readonly { readonly voiceId: number; readonly pointIndex: number }[]): Map<number, number[]> {

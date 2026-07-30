@@ -81,6 +81,10 @@ export interface TrackEditorStaging {
    * track-history panel does. Returns false when there is no staging or the voice is not in it.
    */
   readonly restoreVoiceState: (voiceId: number, state: TrackDraftVoiceState) => boolean
+  /** TE4.5: voices captured by the open editor — empty when it is closed. */
+  readonly capturedVoiceIds: ComputedRef<ReadonlySet<number>>
+  /** TE4.5: the editor panel reports its open state; capture follows it. */
+  readonly setEditorOpen: (open: boolean) => void
   /** TE2.3: replay the staged diff into the live model as ONE transaction. False = nothing done. */
   readonly apply: () => boolean
 }
@@ -91,6 +95,9 @@ const stagingLaneId = ref<number | null>(null)
 // see. Every staged edit bumps this counter, and the computeds below read it. Same trick as
 // use-gtrack-lanes' refreshEditState.
 const stagingVersion = ref(0)
+// TE4.5: capture only holds while the editor panel is open. The panel store writes this — the staging
+// composable must not import the panel (the editor dialog does, and it owns the panel state).
+const editorOpen = ref(false)
 // Has the user staged anything since the last rebuild? Drives the resync below: while the answer is
 // no, the staging copy simply mirrors the live model.
 let stagingDirty = false
@@ -102,6 +109,7 @@ const orphanVoices = ref<readonly number[]>([])
 /** A short human label for a draft row — the history panel (TE4.4) renders it next to the kind. */
 function draftLabelFor(kind: string): string {
   switch (kind) {
+    case 'graph-edit': return 'правка в графике'
     case 'apply-row': return 'значения точки'
     case 'apply-row-time': return 'время точки'
     case 'apply-all-rows': return 'значения точек'
@@ -263,6 +271,24 @@ export function useTrackEditorStaging(): TrackEditorStaging {
     build()
   }
 
+  // TE4.5 (TE-D10a): register this staging copy as the CAPTURE target of its track. From here on the
+  // graph renders and edits these voices through the staging model, and nothing they receive reaches
+  // the project journal until «Применить». Registration is push, not pull: the lane model must not know
+  // about the editor panel.
+  gtracks.setCaptureAdapter({
+    capturedVoiceIds: () => capturedIds.value,
+    stagedVoice: (voiceId) => stagingModel.value?.schedule.voices.find((v) => v.id === voiceId),
+    stagingModel: () => stagingModel.value,
+    revision: () => stagingVersion.value,
+    // A graph edit landed in staging: mark it dirty, refresh the derived views and log the draft, the
+    // same way an edit made inside the editor does.
+    touched: () => {
+      stagingDirty = true
+      stagingVersion.value += 1
+      recordDraft([...capturedIds.value], 'graph-edit', draftLabelFor('graph-edit'))
+    },
+  })
+
   // use-gtrack-lanes swaps the model INSTANCE when the schedule ref changes (another file, a reload
   // from disk) — plain edits mutate in place, so this fires on "the document underneath changed",
   // not on every keystroke. Rebuild, or the editor would keep showing another file's voices.
@@ -277,6 +303,14 @@ export function useTrackEditorStaging(): TrackEditorStaging {
   watch(() => gtracks.voices.value, () => {
     if (!stagingDirty) build()
   })
+
+  /**
+   * TE4.5: the voices this editor OWNS right now — empty while the panel is closed, so capture ends the
+   * moment the editor is closed and the graph goes back to the live model (TE-D10a's second branch).
+   */
+  const capturedIds = computed<ReadonlySet<number>>(() =>
+    editorOpen.value ? new Set(laneVoiceIds.value) : new Set<number>(),
+  )
 
   /** The voice ids of the edited lane, in the lane's own order. */
   const laneVoiceIds = computed<readonly number[]>(() => {
@@ -540,6 +574,8 @@ export function useTrackEditorStaging(): TrackEditorStaging {
     voiceGroups,
     applyTableAction,
     restoreVoiceState,
+    capturedVoiceIds: capturedIds,
+    setEditorOpen: (open: boolean) => { editorOpen.value = open },
     conflictVoiceIds: computed(() => conflictVoices.value),
     orphanVoiceIds: computed(() => orphanVoices.value),
     apply,
