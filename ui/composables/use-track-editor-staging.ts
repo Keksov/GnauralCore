@@ -200,6 +200,31 @@ function buildTrackEditorStaging(): TrackEditorStaging {
   const gtracks = useSharedGtrackLanes()
   const audio = useAudioStore()
 
+  // ORDER MATTERS HERE (owner, 2026-07-30: the audio tab went blank with «Cannot access 'capturedIds'
+  // before initialization»). Everything reactive this builder DECLARES comes first, and everything it
+  // REGISTERS — the capture adapter and the watches — comes last, at the bottom of the function.
+  //
+  // Why a `const` further down is not merely a style question: registering the capture adapter marks the
+  // lane model's `voices` computed dirty, so the very next read of it re-runs the overlay, which calls
+  // back in here for `capturedIds`. Any watch registered above that declaration performs that read while
+  // evaluating its source — `watch` runs the getter once to record the initial value — and lands in the
+  // temporal dead zone. A build cannot see this and a typecheck cannot either; only the running app can.
+
+  /** The voice ids of the edited lane, in the lane's own order. */
+  const laneVoiceIds = computed<readonly number[]>(() => {
+    const id = stagingLaneId.value
+    if (id === null) return []
+    return gtracks.lanes.value.find((l) => l.id === id)?.voiceIds ?? []
+  })
+
+  /**
+   * TE4.5: the voices this editor OWNS right now — empty while the panel is closed, so capture ends the
+   * moment the editor is closed and the graph goes back to the live model (TE-D10a's second branch).
+   */
+  const capturedIds = computed<ReadonlySet<number>>(() =>
+    editorOpen.value ? new Set(laneVoiceIds.value) : new Set<number>(),
+  )
+
   // TE4.6: through the reactive liveSchedule, not model.schedule. The model mutates in place, so a
   // computed reading it never re-ran when the document changed — the staged-vs-live diff (and therefore
   // «Применить (N)», the warning icon and what park() considers changed) kept answering against the
@@ -338,7 +363,7 @@ function buildTrackEditorStaging(): TrackEditorStaging {
     // delete it — a voice can come back (an undo of its removal), and silently destroying user work is
     // worse than a stale folder. It is reported so the history panel can mark it (TE4.4) and the owner
     // can decide the retention rule later.
-    const known = new Set(gtracks.voices.value.map((v) => v.id))
+    const known = new Set((gtracks.liveSchedule.value?.voices ?? []).map((v) => v.id))
     orphanVoices.value = voiceIds.filter((id) => !known.has(id))
   }
 
@@ -432,7 +457,8 @@ function buildTrackEditorStaging(): TrackEditorStaging {
   let scannedPath: string | null = null
   async function scanDraftLogs(): Promise<void> {
     const filePath = audio.displayFilePath
-    const known = gtracks.voices.value
+    // The DOCUMENT's voices — liveSchedule, not the capture overlay: the scan asks what the file holds.
+    const known = gtracks.liveSchedule.value?.voices ?? []
     if (filePath === null || filePath === '' || known.length === 0) return
     if (filePath === scannedPath) return
     scannedPath = filePath
@@ -487,69 +513,6 @@ function buildTrackEditorStaging(): TrackEditorStaging {
   function reset(): void {
     build()
   }
-
-  // TE4.5 (TE-D10a): register this staging copy as the CAPTURE target of its track. From here on the
-  // graph renders and edits these voices through the staging model, and nothing they receive reaches
-  // the project journal until «Применить». Registration is push, not pull: the lane model must not know
-  // about the editor panel.
-  gtracks.setCaptureAdapter({
-    capturedVoiceIds: () => capturedIds.value,
-    stagedVoice: (voiceId) => stagingModel.value?.schedule.voices.find((v) => v.id === voiceId),
-    stagingModel: () => stagingModel.value,
-    revision: () => stagingVersion.value,
-    // A graph edit landed in staging: mark it dirty, refresh the derived views and log the draft, the
-    // same way an edit made inside the editor does.
-    touched: () => {
-      stagingDirty = true
-      stagingVersion.value += 1
-      recordDraft([...capturedIds.value], 'graph-edit', draftLabelFor('graph-edit'))
-    },
-  })
-
-  // use-gtrack-lanes swaps the model INSTANCE when the schedule ref changes (another file, a reload
-  // from disk) — plain edits mutate in place, so this fires on "the document underneath changed",
-  // not on every keystroke. Rebuild, or the editor would keep showing another file's voices.
-  // TE4.5b: the in-memory parked drafts go with it. They are keyed by voice id, and voice ids are only
-  // meaningful inside one document — offering another file's draft for "voice 3" would be nonsense. The
-  // logs are per project, so nothing is lost: reopening the editor there reads them back.
-  watch(() => gtracks.model.value, () => {
-    parkedDrafts.value = []
-    knownDraftVoices.value = new Set()
-    scannedPath = null
-    build()
-    if (editorOpen.value) void resolveDrafts(laneVoiceIds.value)
-    void scanDraftLogs()
-  })
-
-  // TE4.5b: mark the tracks whose logs still hold an unapplied draft (see scanDraftLogs). Voices arrive
-  // after the path does, hence both dependencies; the scan itself runs once per file.
-  watch(() => [audio.displayFilePath, gtracks.voices.value.length] as const, () => { void scanDraftLogs() }, {
-    immediate: true,
-  })
-
-  // The live model's CONTENT changed (a graph edit, «Применить», a main-window undo/redo — every path
-  // ends in syncSchedule, which replaces gtracks.voices). While the editor has nothing staged of its
-  // own it must follow: after applying a delete and pressing Ctrl+Z the table has to show the points
-  // back, not the applied state (owner, live check of phase C). With staged edits present we leave the
-  // copy alone — that divergence is exactly the draft handover of TE-D10 (phase D).
-  watch(() => gtracks.voices.value, () => {
-    if (!stagingDirty) build()
-  })
-
-  /**
-   * TE4.5: the voices this editor OWNS right now — empty while the panel is closed, so capture ends the
-   * moment the editor is closed and the graph goes back to the live model (TE-D10a's second branch).
-   */
-  const capturedIds = computed<ReadonlySet<number>>(() =>
-    editorOpen.value ? new Set(laneVoiceIds.value) : new Set<number>(),
-  )
-
-  /** The voice ids of the edited lane, in the lane's own order. */
-  const laneVoiceIds = computed<readonly number[]>(() => {
-    const id = stagingLaneId.value
-    if (id === null) return []
-    return gtracks.lanes.value.find((l) => l.id === id)?.voiceIds ?? []
-  })
 
   /** Points differing from live, by index; a length difference counts as that many changes. */
   function countChangedPoints(staged: readonly GTrackPoint[], live: readonly GTrackPoint[] | null): number {
@@ -839,6 +802,60 @@ function buildTrackEditorStaging(): TrackEditorStaging {
       .filter((row) => row.descriptionChanged || row.monoChanged || row.pointsChanged > 0)
       .map((row) => row.id),
   )
+
+  // --- Registrations (see the ORDER MATTERS note at the top) ------------------------------------
+
+  // TE4.5 (TE-D10a): register this staging copy as the CAPTURE target of its track. From here on the
+  // graph renders and edits these voices through the staging model, and nothing they receive reaches
+  // the project journal until «Применить». Registration is push, not pull: the lane model must not know
+  // about the editor panel.
+  gtracks.setCaptureAdapter({
+    capturedVoiceIds: () => capturedIds.value,
+    stagedVoice: (voiceId) => stagingModel.value?.schedule.voices.find((v) => v.id === voiceId),
+    stagingModel: () => stagingModel.value,
+    revision: () => stagingVersion.value,
+    // A graph edit landed in staging: mark it dirty, refresh the derived views and log the draft, the
+    // same way an edit made inside the editor does.
+    touched: () => {
+      stagingDirty = true
+      stagingVersion.value += 1
+      recordDraft([...capturedIds.value], 'graph-edit', draftLabelFor('graph-edit'))
+    },
+  })
+
+  // use-gtrack-lanes swaps the model INSTANCE when the schedule ref changes (another file, a reload
+  // from disk) — plain edits mutate in place, so this fires on "the document underneath changed",
+  // not on every keystroke. Rebuild, or the editor would keep showing another file's voices.
+  // TE4.5b: the in-memory parked drafts go with it. They are keyed by voice id, and voice ids are only
+  // meaningful inside one document — offering another file's draft for "voice 3" would be nonsense. The
+  // logs are per project, so nothing is lost: reopening the editor there reads them back.
+  watch(() => gtracks.model.value, () => {
+    parkedDrafts.value = []
+    knownDraftVoices.value = new Set()
+    scannedPath = null
+    build()
+    if (editorOpen.value) void resolveDrafts(laneVoiceIds.value)
+    void scanDraftLogs()
+  })
+
+  // TE4.5b: mark the tracks whose logs still hold an unapplied draft (see scanDraftLogs). Voices arrive
+  // after the path does, hence both dependencies; the scan itself runs once per file.
+  // The count comes from liveSchedule, not from gtracks.voices: the scan is about the DOCUMENT, and
+  // reading the capture overlay here would make this watch re-enter the staging it is part of.
+  watch(
+    () => [audio.displayFilePath, gtracks.liveSchedule.value?.voices.length ?? 0] as const,
+    () => { void scanDraftLogs() },
+    { immediate: true },
+  )
+
+  // The live model's CONTENT changed (a graph edit, «Применить», a main-window undo/redo — every path
+  // ends in syncSchedule, which replaces gtracks.voices). While the editor has nothing staged of its
+  // own it must follow: after applying a delete and pressing Ctrl+Z the table has to show the points
+  // back, not the applied state (owner, live check of phase C). With staged edits present we leave the
+  // copy alone — that divergence is the draft handover (TE-D10a, parked by TE4.5b).
+  watch(() => gtracks.voices.value, () => {
+    if (!stagingDirty) build()
+  })
 
   const api: TrackEditorStaging = {
     laneId: stagingLaneId,
