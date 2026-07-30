@@ -37,6 +37,29 @@ export {
 const tipByLog = new Map<string, string | null>()
 const queueByLog = new Map<string, Promise<void>>()
 
+/**
+ * A server that predates TE4.1 ignores the `log` parameter and answers about the project's MAIN
+ * journal instead. That is the state of a running AppCore until it is restarted — and it is dangerous,
+ * not merely useless: trusting those refs would make the NEXT append graft a draft commit onto the
+ * project's real undo history. So the first foreign payload seen where a draft should be switches the
+ * whole subsystem off for this session: no writes, no reads. Drafts then simply do not persist until
+ * the restart, which is the honest failure.
+ */
+let draftLogUnavailable = false
+
+/** True while the running server is known not to honour the draft-log parameter (see above). */
+export function areDraftsUnavailable(): boolean {
+  return draftLogUnavailable
+}
+
+function markUnavailable(): void {
+  if (draftLogUnavailable) return
+  draftLogUnavailable = true
+  tipByLog.clear()
+  console.warn('[track-drafts] the server answered a draft-log request with main-journal content — '
+    + 'draft persistence is disabled until the server is restarted (track-editor TE4.1)')
+}
+
 const logKey = (projectId: string, voiceId: number): string => `${projectId}|${draftLogName(voiceId)}`
 
 function newCid(): string {
@@ -44,13 +67,19 @@ function newCid(): string {
   return random ?? `d${Date.now().toString(36)}${Math.floor(Math.random() * 1e9).toString(36)}`
 }
 
+/** null = unknown/empty. Also the detector: a non-draft payload here means the server ignored `log`. */
 async function resolveTip(projectId: string, voiceId: number): Promise<string | null> {
   const key = logKey(projectId, voiceId)
   const cached = tipByLog.get(key)
   if (cached !== undefined) return cached
   try {
     const chain = await projectApi.fetchUndoLogChain(projectId, { limit: 1, log: draftLogName(voiceId) })
-    const tip = chain.refs.main ?? chain.commits[0]?.cid ?? null
+    const head = chain.commits[0]
+    if (head !== undefined && !isDraftPayload(head.payload)) {
+      markUnavailable()
+      return null
+    }
+    const tip = head === undefined ? null : (chain.refs.main ?? head.cid)
     tipByLog.set(key, tip)
     return tip
   } catch {
@@ -66,12 +95,15 @@ export async function appendVoiceDraft(
   voiceId: number,
   payload: TrackDraftPayload,
 ): Promise<void> {
+  if (draftLogUnavailable) return
   const project = await getProjectForPath(filePath)
   if (project === null) return
   const key = logKey(project.id, voiceId)
   const previous = queueByLog.get(key) ?? Promise.resolve()
   const next = previous.then(async () => {
+    if (draftLogUnavailable) return
     const parent = await resolveTip(project.id, voiceId)
+    if (draftLogUnavailable) return
     const cid = newCid()
     try {
       const result = await projectApi.appendUndoLog({
@@ -80,7 +112,14 @@ export async function appendVoiceDraft(
         advanceMain: true,
         commits: [{ cid, parent, type: 'delta', atMs: payload.atMs, payload }],
       })
-      // A 409 answers with the same body; refs tell us where the log actually stands.
+      // A 409 (rejected parent) is RETURNED, not thrown, and its refs describe whatever log the server
+      // actually addressed. Trusting them on a server that ignores `log` would hand us the MAIN
+      // journal's tip and the next append would graft a draft onto the project's real history — so a
+      // rejection only ever invalidates the cache.
+      if (result.appended === 0) {
+        tipByLog.delete(key)
+        return
+      }
       tipByLog.set(key, result.refs.main ?? cid)
     } catch {
       // Unknown state after a failure — forget the cached tip so the next append re-reads it.
@@ -103,11 +142,19 @@ export async function readVoiceDraftChain(
   voiceId: number,
   limit = 50,
 ): Promise<readonly TrackDraftEntry[]> {
+  if (draftLogUnavailable) return []
   const project = await getProjectForPath(filePath)
   if (project === null) return []
   try {
     const chain = await projectApi.fetchUndoLogChain(project.id, { limit, log: draftLogName(voiceId) })
-    tipByLog.set(logKey(project.id, voiceId), chain.refs.main ?? chain.commits[0]?.cid ?? null)
+    const head = chain.commits[0]
+    // Same detector as resolveTip: main-journal content where a draft log was asked for means the
+    // server predates TE4.1. Reading those rows as "track history" would be a lie, so we stop.
+    if (head !== undefined && !isDraftPayload(head.payload)) {
+      markUnavailable()
+      return []
+    }
+    tipByLog.set(logKey(project.id, voiceId), head === undefined ? null : (chain.refs.main ?? head.cid))
     return chain.commits
       .filter((commit) => isDraftPayload(commit.payload))
       .map((commit) => ({ cid: commit.cid, payload: commit.payload as TrackDraftPayload }))
@@ -132,4 +179,5 @@ export async function clearVoiceDraft(filePath: string, voiceId: number): Promis
 export function resetDraftTipCache(): void {
   tipByLog.clear()
   queueByLog.clear()
+  draftLogUnavailable = false
 }
