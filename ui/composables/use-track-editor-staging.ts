@@ -22,6 +22,12 @@ import {
   type GTrackVoice,
 } from './gtrack-model'
 import type { PointTableAction, PointTableGroup } from './point-inspector-model'
+import {
+  appendVoiceDraft,
+  readVoiceDraftTip,
+  voiceFingerprint,
+  type TrackDraftVoiceState,
+} from './track-editor-drafts'
 import { beatFromHalf, tableValuesToPointPatch } from './point-inspector-model'
 import {
   appendPoint as appendPointOp,
@@ -30,6 +36,7 @@ import {
   pasteAt,
 } from './point-table-ops'
 import { useSharedGtrackLanes } from './use-gtrack-lanes'
+import { useAudioStore } from '../stores/audio'
 
 /** One voice of the edited track, as the editor's bars render it. */
 export interface TrackEditorVoiceRow {
@@ -61,6 +68,14 @@ export interface TrackEditorStaging {
   readonly voiceGroups: (voiceId: number) => readonly PointTableGroup[]
   /** TE3.3: the staging commit adapter — the same PointTableAction the group mode sends to the live model. */
   readonly applyTableAction: (action: PointTableAction) => void
+  /**
+   * TE4.2: a restored draft whose anchor no longer matches the live document. Staging is left ON the
+   * live state (TE-D10: the visual editor wins); the draft stays in its log. The banner that offers
+   * «Вернуться к правкам» is TE4.5.
+   */
+  readonly conflictVoiceIds: ComputedRef<readonly number[]>
+  /** TE4.2: voices whose draft log survived but which are gone from the file — orphaned drafts. */
+  readonly orphanVoiceIds: ComputedRef<readonly number[]>
   /** TE2.3: replay the staged diff into the live model as ONE transaction. False = nothing done. */
   readonly apply: () => boolean
 }
@@ -75,12 +90,31 @@ const stagingVersion = ref(0)
 // no, the staging copy simply mirrors the live model.
 let stagingDirty = false
 
+// TE4.2: voices whose restored draft disagrees with the live document, and drafts whose voice is gone.
+const conflictVoices = ref<readonly number[]>([])
+const orphanVoices = ref<readonly number[]>([])
+
+/** A short human label for a draft row — the history panel (TE4.4) renders it next to the kind. */
+function draftLabelFor(kind: string): string {
+  switch (kind) {
+    case 'apply-row': return 'значения точки'
+    case 'apply-row-time': return 'время точки'
+    case 'apply-all-rows': return 'значения точек'
+    case 'delete-rows': return 'удаление точек'
+    case 'insert-after': return 'вставка точки'
+    case 'append-point': return 'точка в конец'
+    case 'paste-rows': return 'вставка из буфера'
+    default: return kind
+  }
+}
+
 let singleton: TrackEditorStaging | null = null
 
 export function useTrackEditorStaging(): TrackEditorStaging {
   if (singleton !== null) return singleton
 
   const gtracks = useSharedGtrackLanes()
+  const audio = useAudioStore()
 
   function liveVoice(voiceId: number): GTrackVoice | null {
     const schedule = gtracks.model.value?.schedule
@@ -103,6 +137,92 @@ export function useTrackEditorStaging(): TrackEditorStaging {
     stagingVersion.value += 1
   }
 
+  /** The live voice as a draft payload sees it (TE4.2). */
+  function liveVoiceState(voiceId: number): TrackDraftVoiceState | null {
+    const voice = liveVoice(voiceId)
+    return voice === null ? null : { description: voice.description, mono: voice.mono, points: voice.points }
+  }
+
+  function stagedVoiceState(voiceId: number): TrackDraftVoiceState | null {
+    const voice = stagingModel.value?.schedule.voices.find((v) => v.id === voiceId)
+    return voice === undefined ? null : { description: voice.description, mono: voice.mono, points: voice.points }
+  }
+
+  /**
+   * TE4.2: write one draft commit per staged operation. Fire-and-forget: the in-memory staging is the
+   * source of truth for this session, and a failed draft write must not swallow the user's edit.
+   */
+  function recordDraft(voiceIds: readonly number[], kind: string, label: string): void {
+    // The same path the shared gtracks singleton is built from (useSharedGtrackLanes passes
+    // audio.displayFilePath) — the draft log lives under that file's project.
+    const filePath = audio.displayFilePath
+    if (filePath === null || filePath === '') return
+    const atMs = Date.now()
+    for (const voiceId of voiceIds) {
+      const staged = stagedVoiceState(voiceId)
+      const live = liveVoiceState(voiceId)
+      if (staged === null) continue
+      void appendVoiceDraft(filePath, voiceId, {
+        kind,
+        label,
+        atMs,
+        anchor: {
+          mainCid: gtracks.undoLogCidAt(gtracks.undoCursor.value) ?? null,
+          voiceHash: live === null ? 0 : voiceFingerprint(live),
+        },
+        voice: { description: staged.description, mono: staged.mono, points: staged.points.map((p) => ({ ...p })) },
+      })
+    }
+  }
+
+  /**
+   * TE4.2: restore the track's staged state from the voices' draft tips. A tip is adopted only when its
+   * anchor still matches the live voice — otherwise the document moved under the draft and the visual
+   * editor wins (TE-D10): staging stays on live, the voice is reported as conflicting, and the draft
+   * itself is kept in its log for TE4.5's «Вернуться к правкам».
+   */
+  async function restoreDrafts(voiceIds: readonly number[]): Promise<void> {
+    // The same path the shared gtracks singleton is built from (useSharedGtrackLanes passes
+    // audio.displayFilePath) — the draft log lives under that file's project.
+    const filePath = audio.displayFilePath
+    if (filePath === null || filePath === '') return
+    const conflicts: number[] = []
+    let restored = false
+    for (const voiceId of voiceIds) {
+      const entry = await readVoiceDraftTip(filePath, voiceId)
+      if (entry === null || entry.payload.applied === true) continue
+      const live = liveVoiceState(voiceId)
+      if (live === null) continue
+      if (entry.payload.anchor.voiceHash !== voiceFingerprint(live)) {
+        conflicts.push(voiceId)
+        continue
+      }
+      const draft = entry.payload.voice
+      // Nothing to restore when the draft equals live (e.g. the tip is the state right after an apply).
+      if (voiceFingerprint(draft) === voiceFingerprint(live)) continue
+      const staged = stagingModel.value
+      if (staged === null) continue
+      staged.edit(() => {
+        staged.setVoiceDescription(voiceId, draft.description)
+        staged.setVoiceMono(voiceId, draft.mono)
+        if (draft.points.length >= 2) staged.replaceVoicePoints(voiceId, draft.points)
+      }, 'track-editor-restore')
+      restored = true
+    }
+    conflictVoices.value = conflicts
+    if (restored) {
+      stagingDirty = true
+      stagingVersion.value += 1
+    }
+
+    // TE4.2 (risk «осиротевшие черновики»): a draft whose voice is no longer in the file. We do not
+    // delete it — a voice can come back (an undo of its removal), and silently destroying user work is
+    // worse than a stale folder. It is reported so the history panel can mark it (TE4.4) and the owner
+    // can decide the retention rule later.
+    const known = new Set(gtracks.voices.value.map((v) => v.id))
+    orphanVoices.value = voiceIds.filter((id) => !known.has(id))
+  }
+
   function retarget(laneId: number | null): void {
     if (laneId === stagingLaneId.value && stagingModel.value !== null) return
     // TE-D10 (phase D): retargeting with a dirty staging must park the changes as a draft first.
@@ -110,6 +230,8 @@ export function useTrackEditorStaging(): TrackEditorStaging {
     // button is the only way to keep changes until phase D lands.
     stagingLaneId.value = laneId
     build()
+    // TE4.2: pick the track's drafts back up (persistence across restarts, owner req. 6).
+    void restoreDrafts(laneVoiceIds.value)
   }
 
   function reset(): void {
@@ -209,6 +331,26 @@ export function useTrackEditorStaging(): TrackEditorStaging {
   // live model land here in the staging copy instead — that is the only difference between the two
   // surfaces. 'set-autosave' is inert: in the editor nothing is live until «Применить» (TE-D4).
   function applyTableAction(action: PointTableAction): void {
+    // TE4.2: every point operation is one draft commit for the voices it touched.
+    const touched = new Set<number>()
+    switch (action.kind) {
+      case 'apply-row':
+      case 'apply-row-time':
+      case 'insert-after':
+      case 'append-point':
+      case 'paste-rows':
+        touched.add(action.voiceId)
+        break
+      case 'apply-all-rows':
+        for (const row of action.rows) touched.add(row.voiceId)
+        break
+      case 'delete-rows':
+        for (const ref of action.refs) touched.add(ref.voiceId)
+        break
+      case 'set-autosave':
+        break
+    }
+
     switch (action.kind) {
       case 'apply-row':
         editStaging((m) => m.setPointFields(action.voiceId, action.pointIndex, tableValuesToPointPatch(action.values)))
@@ -270,6 +412,8 @@ export function useTrackEditorStaging(): TrackEditorStaging {
       case 'set-autosave':
         break
     }
+
+    if (touched.size > 0) recordDraft([...touched], action.kind, draftLabelFor(action.kind))
   }
 
   const hasPending = computed<boolean>(() => pendingCount.value > 0)
@@ -286,10 +430,12 @@ export function useTrackEditorStaging(): TrackEditorStaging {
 
   function setVoiceDescription(voiceId: number, description: string): void {
     editStaging((m) => m.setVoiceDescription(voiceId, description))
+    recordDraft([voiceId], 'voice-name', description)
   }
 
   function setVoiceMono(voiceId: number, mono: boolean): void {
     editStaging((m) => m.setVoiceMono(voiceId, mono))
+    recordDraft([voiceId], 'voice-mono', mono ? 'mono' : 'stereo')
   }
 
   // TE2.3 (TE-D4): «Применить» = ONE m.edit transaction on the live model, so the main journal gets
@@ -324,8 +470,32 @@ export function useTrackEditorStaging(): TrackEditorStaging {
     }, 'track-editor-apply')
     if (!ok) return false
 
+    // TE4.2 (TE-D4): the local journal SURVIVES «Применить» — it gets a marker commit instead. The
+    // state below that marker is the pre-apply one, which is what makes «вернуться к состоянию до
+    // применения» possible from the history panel. Written before the rebuild, while the staged state
+    // is still the one that was applied.
+    // The same path the shared gtracks singleton is built from (useSharedGtrackLanes passes
+    // audio.displayFilePath) — the draft log lives under that file's project.
+    const filePath = audio.displayFilePath
+    if (filePath !== null && filePath !== '') {
+      const atMs = Date.now()
+      for (const edit of edits) {
+        const staged = stagedVoiceState(edit.voiceId)
+        if (staged === null) continue
+        void appendVoiceDraft(filePath, edit.voiceId, {
+          kind: 'applied',
+          label: 'применено',
+          atMs,
+          applied: true,
+          // The anchor is the state we just wrote INTO the live model, so a later restore sees the
+          // draft as equal to live and offers nothing — exactly right after an apply.
+          anchor: { mainCid: null, voiceHash: voiceFingerprint(staged) },
+          voice: { description: staged.description, mono: staged.mono, points: staged.points.map((p) => ({ ...p })) },
+        })
+      }
+    }
+
     // Staging is now equal to live — rebuild so the diff (and the counter) is empty again.
-    // The local journal survives «Применить» with an «Применено» marker (TE-D4) — phase D.
     build()
     return true
   }
@@ -341,6 +511,8 @@ export function useTrackEditorStaging(): TrackEditorStaging {
     setVoiceMono,
     voiceGroups,
     applyTableAction,
+    conflictVoiceIds: computed(() => conflictVoices.value),
+    orphanVoiceIds: computed(() => orphanVoices.value),
     apply,
   }
   return singleton
