@@ -628,6 +628,7 @@ import AppTooltip from '@tooltip/AppTooltip.vue'
 
 import type { ProjectUndoLogBranch } from '@protocol'
 import { useMainUndoJournalSource, type UndoJournalSource } from '../composables/undo-journal-source'
+import { describeStepOrderBreach } from '../composables/undo-journal-order'
 import { describeStepChanges, describeStepChangeCount, describeUniformFieldChanges, type GTrackPoint, type GTrackStepPointChange, type GTrackStepUniformFieldChange, type GTrackUndoStep } from '../composables/gtrack-model'
 import { mergeConflictKey, type MergeChoice, type MergeConflict, type PlannedBranchMerge } from '../composables/undo-branch-merge'
 import { perfLog, perfNow } from '../composables/perf-log'
@@ -753,10 +754,24 @@ function tagsEqual(a: readonly string[], b: readonly string[]): boolean {
   return a === b || (a.length === b.length && a.every((v, i) => v === b[i]))
 }
 const rowCache = new Map<string, { readonly step: GTrackUndoStep; readonly row: JournalRow }>()
+// TE4.4 follow-up (owner, 2026-07-30): the panel is ONE component for every journal, but it relies on
+// its source handing steps oldest-first (see UndoJournalSource.undoSteps). That rule used to be unwritten
+// — the main journal satisfies it for free — and the first other source got it backwards, rendering the
+// list upside down. Now a breach says so once, loudly, instead of looking like a sorting quirk.
+let orderBreachWarned = false
+function assertStepOrder(steps: readonly GTrackUndoStep[]): void {
+  if (orderBreachWarned) return
+  const message = describeStepOrderBreach(source.id, steps)
+  if (message === null) return
+  orderBreachWarned = true
+  console.warn(message)
+}
+
 const rows = computed<JournalRow[]>(() => {
   const perfStart = perfNow()
   let cacheHits = 0
   let cacheMisses = 0
+  assertStepOrder(source.undoSteps.value)
   const kept = source.persistedUndoStepIds.value
   const byCid = tagsByCid.value
   const initialCid = source.undoLogCidAt(0)

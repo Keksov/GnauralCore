@@ -27,11 +27,21 @@ export interface UndoJournalCapabilities {
 }
 
 export interface UndoJournalSource {
-  /** Distinguishes one journal's UI preferences from another's (sort order, inline branches). */
+  /**
+   * Distinguishes one journal's UI preferences from another's (sort order, inline branches), and names
+   * the source in the development order-invariant warning.
+   */
   readonly id: string
   readonly capabilities: UndoJournalCapabilities
 
   // ---- the in-memory window -------------------------------------------------------------------
+  /**
+   * OLDEST FIRST. The panel prepends the synthetic «Исходное состояние» row, numbers the cursor upward
+   * from it and reverses the list itself for the newest-first view — so a newest-first source renders
+   * upside down (the initial row at the bottom with new rows stacking above it). The main journal
+   * satisfies this for free (an append-only array); any other source must sort ascending by `atMs`.
+   * Checked in development via describeStepOrderBreach (undo-journal-order.ts).
+   */
   readonly undoSteps: Ref<readonly GTrackUndoStep[]> | ComputedRef<readonly GTrackUndoStep[]>
   readonly undoCursor: Ref<number> | ComputedRef<number>
   readonly persistedUndoStepIds: Ref<ReadonlySet<string>> | ComputedRef<ReadonlySet<string>>
