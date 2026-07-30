@@ -1152,6 +1152,11 @@ import { useOverallGraphs } from '../composables/use-overall-graphs'
 // AudioPage — this file only sets the target lane and flips the shared panel state open.
 import { useLaneSpectrumPanelState, useLaneSpectrumTarget } from '../stores/lane-spectrum-panel'
 import { useTrackEditorPanelState, useTrackEditorTarget } from '../stores/track-editor-panel'
+import {
+  readTrackEditorTargetMemo,
+  resolveTrackEditorTargetLane,
+  writeTrackEditorTargetMemo,
+} from '../composables/track-editor-target-memo'
 import { useTrackHistoryPanelState } from '../stores/track-history-panel'
 import { useTrackEditorStaging } from '../composables/use-track-editor-staging'
 import { toAnalysisParams, toRenderOptions } from '../composables/spectrogram-settings'
@@ -2115,7 +2120,31 @@ function openTrackEditor(laneId: number): void {
   trackEditorTargetRef.value = laneId
   trackEditorPanel.open = true
   trackHistoryPanel.open = true
+  rememberTrackEditorTarget(laneId)
 }
+
+// TE4.8-fix (owner 2026-07-31): the panel comes back on ITS track after a restart. The panel system
+// persists the window; the target lane was session-only, so a restored-open editor came up empty and
+// the icon then looked broken. Remembered as voice ids + file (lane ids are not stable across
+// sessions), resolved here because this is where the lanes are.
+function rememberTrackEditorTarget(laneId: number): void {
+  const lane = gtracks.lanes.value.find((l) => l.id === laneId)
+  const filePath = audio.displayFilePath
+  if (lane === undefined || filePath === null) return
+  writeTrackEditorTargetMemo({ filePath, voiceIds: [...lane.voiceIds] })
+}
+
+// Restore once the document's lanes exist — they arrive after the panel state does. Only ever fills an
+// EMPTY target: a user click always wins, and reopening another file must not inherit this track.
+watch(
+  () => [audio.displayFilePath, gtracks.lanes.value] as const,
+  ([filePath, lanes]) => {
+    if (trackEditorTargetRef.value !== null || lanes.length === 0) return
+    const laneId = resolveTrackEditorTargetLane(readTrackEditorTargetMemo(), filePath, lanes)
+    if (laneId !== null) trackEditorTargetRef.value = laneId
+  },
+  { immediate: true },
+)
 const gtrackSettingsOpen = computed<boolean>({
   get: () => gtrackSettingsId.value !== null,
   set: (v) => { if (!v) gtrackSettingsId.value = null },

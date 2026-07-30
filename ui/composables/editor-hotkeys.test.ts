@@ -8,6 +8,7 @@ import {
   codeKey,
   findHotkeyCommand,
   formatHotkey,
+  isHotkeyAllowedOnFocus,
   isHotkeyAllowedOnSurface,
   isHotkeyAllowedOnTarget,
   letterKey,
@@ -19,6 +20,7 @@ import {
   type HotkeyTarget,
   type HotkeyTargetFacts,
 } from './editor-hotkeys'
+import { resolveTrackEditorTargetLane } from './track-editor-target-memo'
 
 function ev(over: Partial<HotkeyEventLike> & Pick<HotkeyEventLike, 'code' | 'key'>): HotkeyEventLike {
   return { ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, ...over }
@@ -176,10 +178,13 @@ describe('hotkey surfaces (TE-D13)', () => {
     expect(classifyHotkeySurface('track-editor')).toBe('track-editor')
   })
 
-  test('focus carries both halves, and typing is still typing inside the editor', () => {
+  test('focus carries every half, and typing is still typing inside the editor', () => {
     expect(classifyHotkeyFocusFacts({ ...NO_FACTS, surface: 'track-editor', inTypingControl: true }))
-      .toEqual({ target: 'typing', surface: 'track-editor' })
-    expect(classifyHotkeyFocusFacts(NO_FACTS)).toEqual({ target: 'other', surface: 'main' })
+      .toEqual({ target: 'typing', surface: 'track-editor', inOverlay: false })
+    expect(classifyHotkeyFocusFacts(NO_FACTS)).toEqual({ target: 'other', surface: 'main', inOverlay: false })
+    // TE4.8-fix: a dialog or menu is typing AND an overlay — the two are told apart, not conflated.
+    expect(classifyHotkeyFocusFacts({ ...NO_FACTS, inTypingControl: true, inOverlay: true }))
+      .toEqual({ target: 'typing', surface: 'main', inOverlay: true })
   })
 
   const run = (): void => {}
@@ -261,5 +266,63 @@ describe('formatHotkey (AH-D12 help panel labels)', () => {
     expect(formatHotkey(codeKey('Comma', { shift: true }))).toBe('Shift+,')
     expect(formatHotkey(namedKey('ArrowLeft', { ctrl: true, shift: true }))).toBe('Ctrl+Shift+←')
     expect(formatHotkey({ code: 'Digit1', ctrl: true })).toBe('Ctrl+1')
+  })
+})
+
+// TE4.8-fix (owner 2026-07-31: «находясь в редакторе параметров панель по Esc не закрывается»): a
+// panel's own Escape needs a guard that a bare target cannot express — a text field and a floating
+// overlay classify the same, yet Escape must close the panel in one case and the overlay in the other.
+describe("guard 'panel' (TE4.8-fix)", () => {
+  const field: HotkeyFocus = { target: 'typing', surface: 'track-editor', inOverlay: false }
+  const overlay: HotkeyFocus = { target: 'typing', surface: 'track-editor', inOverlay: true }
+  const plain: HotkeyFocus = { target: 'other', surface: 'track-editor', inOverlay: false }
+
+  test("alive in the panel's own fields", () => {
+    expect(isHotkeyAllowedOnFocus('panel', field)).toBe(true)
+    expect(isHotkeyAllowedOnFocus('panel', plain)).toBe(true)
+  })
+
+  test('dead under a dialog or menu opened on top of it', () => {
+    expect(isHotkeyAllowedOnFocus('panel', overlay)).toBe(false)
+  })
+
+  test("'editor' is still dead in a field, and 'always' still fires under an overlay", () => {
+    expect(isHotkeyAllowedOnFocus('editor', field)).toBe(false)
+    expect(isHotkeyAllowedOnFocus('always', overlay)).toBe(true)
+  })
+
+  test('the panel Escape reaches its command from a focused field', () => {
+    const esc = ev({ code: 'Escape', key: 'Escape' })
+    const commands: readonly HotkeyCommand<null>[] = [
+      { id: 'closePanel', keys: [namedKey('Escape')], guard: 'panel', surfaces: ['track-editor'], run: () => {} },
+    ]
+    expect(findHotkeyCommand(esc, field, commands, null)?.id).toBe('closePanel')
+    expect(findHotkeyCommand(esc, overlay, commands, null)).toBeNull()
+    expect(findHotkeyCommand(esc, { target: 'other', surface: 'main', inOverlay: false }, commands, null)).toBeNull()
+  })
+})
+
+// TE4.8-fix: the editor panel comes back on its own track after a restart. Lane ids are rebuilt each
+// session, so the memo holds voice ids + the file — and must refuse to answer for another file.
+describe('resolveTrackEditorTargetLane (TE4.8-fix)', () => {
+  const lanes = [
+    { id: 11, voiceIds: [0, 1] },
+    { id: 12, voiceIds: [2] },
+  ]
+
+  test('finds the lane that holds the remembered voices, whatever its id is now', () => {
+    expect(resolveTrackEditorTargetLane({ filePath: 'a.gnaural', voiceIds: [0, 1] }, 'a.gnaural', lanes)).toBe(11)
+    expect(resolveTrackEditorTargetLane({ filePath: 'a.gnaural', voiceIds: [2] }, 'a.gnaural', lanes)).toBe(12)
+  })
+
+  test('falls back to a partial match when the voices were regrouped between runs', () => {
+    expect(resolveTrackEditorTargetLane({ filePath: 'a.gnaural', voiceIds: [1, 7] }, 'a.gnaural', lanes)).toBe(11)
+  })
+
+  test('refuses another file, an empty memo and voices that are gone', () => {
+    expect(resolveTrackEditorTargetLane({ filePath: 'a.gnaural', voiceIds: [0] }, 'b.gnaural', lanes)).toBeNull()
+    expect(resolveTrackEditorTargetLane(null, 'a.gnaural', lanes)).toBeNull()
+    expect(resolveTrackEditorTargetLane({ filePath: 'a.gnaural', voiceIds: [0] }, null, lanes)).toBeNull()
+    expect(resolveTrackEditorTargetLane({ filePath: 'a.gnaural', voiceIds: [9] }, 'a.gnaural', lanes)).toBeNull()
   })
 })

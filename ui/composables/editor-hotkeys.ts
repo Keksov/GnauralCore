@@ -30,13 +30,19 @@ export interface HotkeySpec {
  *  - 'editor' — dead inside a text field, alive everywhere else, INCLUDING while focus merely sits
  *               on a button. Default for every editor command.
  *
- * AH1.5 (owner 2026-07-29): there is deliberately no third "yield to a focused button" class. It
- * existed for Space, on the theory that Space is how the browser presses a button — but in a mouse
- * driven editor that reads as a bug: click Mute, press Space to resume playback, and the browser
- * re-presses Mute instead. Click the gear, close the dialog, press Space, and the dialog reopens.
- * Space belongs to the transport; Enter still activates a focused button, since nothing binds it.
+ *  - 'panel'  — TE4.8-fix: alive in its own panel's FIELDS as well, but dead under a dialog or a menu
+ *               opened on top of it. For a panel's own Escape: the owner pressed Escape with the
+ *               cursor in a parameter field and nothing happened, because a text control and a
+ *               floating overlay are the same 'typing' to the classifier — yet Escape must close the
+ *               panel in the first case and the overlay in the second.
+ *
+ * AH1.5 (owner 2026-07-29): there is deliberately no "yield to a focused button" class. It existed
+ * for Space, on the theory that Space is how the browser presses a button — but in a mouse driven
+ * editor that reads as a bug: click Mute, press Space to resume playback, and the browser re-presses
+ * Mute instead. Click the gear, close the dialog, press Space, and the dialog reopens. Space belongs
+ * to the transport; Enter still activates a focused button, since nothing binds it.
  */
-export type HotkeyGuard = 'always' | 'editor'
+export type HotkeyGuard = 'always' | 'editor' | 'panel'
 
 /** What kind of thing the event landed on — decides which guards let a command through. */
 export type HotkeyTarget = 'typing' | 'other'
@@ -55,6 +61,8 @@ export type HotkeySurface = 'main' | 'track-editor'
 export interface HotkeyFocus {
   readonly target: HotkeyTarget
   readonly surface: HotkeySurface
+  /** TE4.8-fix: a floating layer (q-dialog / q-menu) owns the keyboard right now. */
+  readonly inOverlay: boolean
 }
 
 /**
@@ -146,6 +154,8 @@ export function matchHotkey(aEvent: HotkeyEventLike, aSpec: HotkeySpec): boolean
 }
 
 const TYPING_SELECTOR = 'input, textarea, select, .cm-editor, .q-dialog, .q-menu'
+/** TE4.8-fix: the subset of the above that is a floating layer rather than a place to type. */
+const OVERLAY_SELECTOR = '.q-dialog, .q-menu'
 /** The player sidebar owns its own controls; hotkeys never reach into it (pre-existing rule). */
 const SIDEBAR_SELECTOR = '.audio-page__sidebar'
 
@@ -160,6 +170,8 @@ export interface HotkeyTargetFacts {
   readonly inTypingControl: boolean
   /** TE4.6: `data-hotkey-surface` of the nearest ancestor that declares one; absent = the main surface. */
   readonly surface?: string | null
+  /** TE4.8-fix: inside a q-dialog / q-menu — a floating layer, not merely a text control. */
+  readonly inOverlay?: boolean
 }
 
 /** AH-D9: only a place where the user could be TYPING blocks a hotkey. */
@@ -176,7 +188,11 @@ export function classifyHotkeySurface(aRaw: string | null | undefined): HotkeySu
 
 /** TE4.6: both halves of "where was this pressed", as the dispatcher needs them. */
 export function classifyHotkeyFocusFacts(aFacts: HotkeyTargetFacts): HotkeyFocus {
-  return { target: classifyHotkeyTargetFacts(aFacts), surface: classifyHotkeySurface(aFacts.surface) }
+  return {
+    target: classifyHotkeyTargetFacts(aFacts),
+    surface: classifyHotkeySurface(aFacts.surface),
+    inOverlay: aFacts.inOverlay === true,
+  }
 }
 
 /** DOM half of AH-D9: read the facts off the target, then classify. */
@@ -193,6 +209,7 @@ export function classifyHotkeyFocus(aTarget: EventTarget | null): HotkeyFocus {
     isContentEditable: aTarget.isContentEditable,
     inTypingControl: aTarget.closest(TYPING_SELECTOR) !== null,
     surface: aTarget.closest<HTMLElement>('[data-hotkey-surface]')?.dataset.hotkeySurface ?? null,
+    inOverlay: aTarget.closest(OVERLAY_SELECTOR) !== null,
   })
 }
 
@@ -202,10 +219,18 @@ const NON_ELEMENT_FACTS: HotkeyTargetFacts = {
   isContentEditable: false,
   inTypingControl: false,
   surface: null,
+  inOverlay: false,
 }
 
 export function isHotkeyAllowedOnTarget(aGuard: HotkeyGuard, aTarget: HotkeyTarget): boolean {
-  return aGuard === 'always' || aTarget !== 'typing'
+  // 'panel' needs the overlay bit, which a bare target does not carry — see isHotkeyAllowedOnFocus.
+  return aGuard === 'always' || aGuard === 'panel' || aTarget !== 'typing'
+}
+
+/** TE4.8-fix: the guard with the full focus, which is the only form that can answer 'panel'. */
+export function isHotkeyAllowedOnFocus(aGuard: HotkeyGuard, aFocus: HotkeyFocus): boolean {
+  if (aGuard === 'panel') return !aFocus.inOverlay
+  return isHotkeyAllowedOnTarget(aGuard, aFocus.target)
 }
 
 /** TE4.6: a command with no declared surface fires anywhere; one with a list fires only from it. */
@@ -232,7 +257,7 @@ export function findHotkeyCommand<TContext>(
     // TE4.6: the surface is checked FIRST. It is the only test 'always' cannot talk its way past, and
     // that is the point — a command of another surface must not run here whatever its guard says.
     if (!isHotkeyAllowedOnSurface(command.surfaces, aFocus.surface)) continue
-    if (!isHotkeyAllowedOnTarget(command.guard ?? 'editor', aFocus.target)) continue
+    if (!isHotkeyAllowedOnFocus(command.guard ?? 'editor', aFocus)) continue
     if (!command.keys.some((spec) => matchHotkey(aEvent, spec))) continue
     if (command.when !== undefined && !command.when(aContext)) continue
     return command

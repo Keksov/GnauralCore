@@ -849,11 +849,18 @@ function buildTrackEditorStaging(): TrackEditorStaging {
   )
 
   // The live model's CONTENT changed (a graph edit, «Применить», a main-window undo/redo — every path
-  // ends in syncSchedule, which replaces gtracks.voices). While the editor has nothing staged of its
+  // ends in syncSchedule, which replaces the live schedule). While the editor has nothing staged of its
   // own it must follow: after applying a delete and pressing Ctrl+Z the table has to show the points
   // back, not the applied state (owner, live check of phase C). With staged edits present we leave the
   // copy alone — that divergence is the draft handover (TE-D10a, parked by TE4.5b).
-  watch(() => gtracks.voices.value, () => {
+  //
+  // The source is liveSchedule and NOT gtracks.voices, and that is not a preference — it is what stops
+  // an infinite loop (owner, 2026-07-31: «иконка редактора не приводит к тому, что в панели
+  // отображается редактор»). Since TE4.5 the `voices` computed carries the capture overlay, so it reads
+  // the staging revision; this watch bumps that revision through build(); the bump invalidates `voices`;
+  // the watch runs again. Vue gives up with «Maximum recursive updates exceeded» and abandons the rest
+  // of that tick's jobs — which is why a panel retargeted while open simply never re-rendered.
+  watch(() => gtracks.liveSchedule.value, () => {
     if (!stagingDirty) build()
   })
 

@@ -304,8 +304,11 @@ const EDITOR_HOTKEYS: readonly HotkeyCommand<null>[] = [
   {
     id: 'trackEditorClose',
     keys: [namedKey('Escape')],
-    // 'editor', NOT 'always': a Quasar dialog or menu opened on top of the panel classifies as typing,
-    // and Escape must close THAT, not the editor underneath it.
+    // 'panel' (TE4.8-fix, owner: «находясь в редакторе параметров панель по Esc не закрывается»):
+    // alive in the editor's own fields, dead under a dialog or menu opened on top of it. 'editor' was
+    // too strict — a point field is 'typing' — and 'always' too loose: it would beat an overlay's own
+    // Escape and close the panel from under it.
+    guard: 'panel',
     surfaces: EDITOR_SURFACE,
     run: () => { panel.open = false },
   },
