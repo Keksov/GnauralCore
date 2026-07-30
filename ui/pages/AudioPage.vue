@@ -181,6 +181,12 @@
         />
       </Teleport>
 
+      <!-- TE4.4 (TE-D3, owner p. 19): «История трека» — the editor's companion. Opened and closed with
+           the editor (see TracksPanel.openTrackEditor); the user may still dock or close it by hand. -->
+      <Teleport to="body" :disabled="!trackHistoryFloating">
+        <TrackHistoryDialog v-if="trackHistoryPanel.open" />
+      </Teleport>
+
       <!-- UG3.1 (undo-global-journal, UG-D5): «Журнал операций» — the same dock-wrap: full editor
            height, shared dock, survives tab switches (its toggle lives in the Треки toolbar). The
            panel talks to the shared gtracks singleton directly, so nothing is plumbed. -->
@@ -304,6 +310,8 @@ import SpectrumSettingsDialog from '../components/SpectrumSettingsDialog.vue'
 import LaneSpectrumSettingsDialog from '../components/LaneSpectrumSettingsDialog.vue'
 import TrackEditorDialog from '../components/TrackEditorDialog.vue'
 import { useTrackEditorPanelState } from '../stores/track-editor-panel'
+import TrackHistoryDialog from '../components/TrackHistoryDialog.vue'
+import { useTrackHistoryPanelState } from '../stores/track-history-panel'
 import UndoJournalDialog from '../components/UndoJournalDialog.vue'
 import { useUndoJournalPanelState } from '../stores/undo-journal-panel'
 import AppMenuList from '../components/app-menu/AppMenuList.vue'
@@ -422,6 +430,9 @@ const laneSpectrumFloating = computed<boolean>(() => laneSpectrumPanel.mode === 
 // TE2.1 (track-editor): «Редактор трека» joins the same dock-wrap.
 const trackEditorPanel = useTrackEditorPanelState()
 const trackEditorFloating = computed<boolean>(() => trackEditorPanel.mode === 'floating')
+// TE4.4: the editor's history companion joins the same dock-wrap.
+const trackHistoryPanel = useTrackHistoryPanelState()
+const trackHistoryFloating = computed<boolean>(() => trackHistoryPanel.mode === 'floating')
 // UG3.1 (undo-global-journal): «Журнал операций» joins the same dock-wrap.
 const undoJournalPanel = useUndoJournalPanelState()
 const undoJournalFloating = computed<boolean>(() => undoJournalPanel.mode === 'floating')
@@ -432,6 +443,7 @@ const dockWrapClass = computed<string>(() => {
     spectrumSettingsPanel.mode === 'top' || spectrumSettingsPanel.mode === 'bottom' ||
     laneSpectrumPanel.mode === 'top' || laneSpectrumPanel.mode === 'bottom' ||
     trackEditorPanel.mode === 'top' || trackEditorPanel.mode === 'bottom' ||
+    trackHistoryPanel.mode === 'top' || trackHistoryPanel.mode === 'bottom' ||
     undoJournalPanel.mode === 'top' || undoJournalPanel.mode === 'bottom' ||
     pointInspectorPanel.mode === 'top' || pointInspectorPanel.mode === 'bottom'
   return anyVertical ? 'audio-page__dock-wrap--col' : 'audio-page__dock-wrap--row'

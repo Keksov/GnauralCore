@@ -1140,6 +1140,7 @@ import { useOverallGraphs } from '../composables/use-overall-graphs'
 // AudioPage — this file only sets the target lane and flips the shared panel state open.
 import { useLaneSpectrumPanelState, useLaneSpectrumTarget } from '../stores/lane-spectrum-panel'
 import { useTrackEditorPanelState, useTrackEditorTarget } from '../stores/track-editor-panel'
+import { useTrackHistoryPanelState } from '../stores/track-history-panel'
 import { toAnalysisParams, toRenderOptions } from '../composables/spectrogram-settings'
 import { useSpectrogram } from '../composables/use-spectrogram'
 import { resynthDiag, resynthDiagMark } from '../composables/resynth-diag'
@@ -2029,13 +2030,19 @@ function openLaneSpectrumSettings(laneId: number): void {
 const trackEditorPanel = useTrackEditorPanelState()
 const trackEditorTargetRef = useTrackEditorTarget()
 const trackEditorTarget = computed<number | null>(() => trackEditorTargetRef.value)
+// TE4.4 (TE-D3, owner p. 19): the history companion opens and closes WITH the editor — «дополнительная
+// панель, которую всегда видно, пока открыт редактор». Reopening the editor brings it back even if the
+// user closed it by hand meanwhile.
+const trackHistoryPanel = useTrackHistoryPanelState()
 function openTrackEditor(laneId: number): void {
   if (trackEditorPanel.open && trackEditorTargetRef.value === laneId) {
     trackEditorPanel.open = false
+    trackHistoryPanel.open = false
     return
   }
   trackEditorTargetRef.value = laneId
   trackEditorPanel.open = true
+  trackHistoryPanel.open = true
 }
 const gtrackSettingsOpen = computed<boolean>({
   get: () => gtrackSettingsId.value !== null,

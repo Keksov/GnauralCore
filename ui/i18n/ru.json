@@ -34,6 +34,8 @@
     "gtrackCanvasLabel": "Кривые gnaural-трека",
     "gtrackSettings": "Настройки дорожки",
     "trackEditorTitle": "Редактор трека",
+    "trackHistoryTitle": "История трека",
+    "trackHistoryOrphans": "Есть черновики голосов, которых больше нет в файле: {ids}. Они сохранены и не удалены.",
     "trackEditorNoTrack": "Трек не выбран. Откройте редактор иконкой в баре трека.",
     "trackEditorVoices": "Голоса:",
     "trackEditorDuration": "Длительность:",

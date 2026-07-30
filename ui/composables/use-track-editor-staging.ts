@@ -76,6 +76,11 @@ export interface TrackEditorStaging {
   readonly conflictVoiceIds: ComputedRef<readonly number[]>
   /** TE4.2: voices whose draft log survived but which are gone from the file — orphaned drafts. */
   readonly orphanVoiceIds: ComputedRef<readonly number[]>
+  /**
+   * TE4.4: put one voice of the staging back to a recorded state — what «Применить» on a row of the
+   * track-history panel does. Returns false when there is no staging or the voice is not in it.
+   */
+  readonly restoreVoiceState: (voiceId: number, state: TrackDraftVoiceState) => boolean
   /** TE2.3: replay the staged diff into the live model as ONE transaction. False = nothing done. */
   readonly apply: () => boolean
 }
@@ -221,6 +226,26 @@ export function useTrackEditorStaging(): TrackEditorStaging {
     // can decide the retention rule later.
     const known = new Set(gtracks.voices.value.map((v) => v.id))
     orphanVoices.value = voiceIds.filter((id) => !known.has(id))
+  }
+
+  // TE4.4: the row-level «Применить» of the track-history panel. It writes into STAGING (never the
+  // live model) — the editor's own «Применить (N)» is still the only path to the project journal.
+  function restoreVoiceState(voiceId: number, state: TrackDraftVoiceState): boolean {
+    const staged = stagingModel.value
+    if (staged === null) return false
+    if (staged.schedule.voices.find((v) => v.id === voiceId) === undefined) return false
+    try {
+      staged.edit(() => {
+        staged.setVoiceDescription(voiceId, state.description)
+        staged.setVoiceMono(voiceId, state.mono)
+        if (state.points.length >= 2) staged.replaceVoicePoints(voiceId, state.points.map((p) => ({ ...p })))
+      }, 'track-editor-restore')
+    } catch {
+      return false
+    }
+    stagingDirty = true
+    stagingVersion.value += 1
+    return true
   }
 
   function retarget(laneId: number | null): void {
@@ -511,6 +536,7 @@ export function useTrackEditorStaging(): TrackEditorStaging {
     setVoiceMono,
     voiceGroups,
     applyTableAction,
+    restoreVoiceState,
     conflictVoiceIds: computed(() => conflictVoices.value),
     orphanVoiceIds: computed(() => orphanVoices.value),
     apply,

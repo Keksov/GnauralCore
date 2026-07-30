@@ -34,6 +34,8 @@
     "gtrackCanvasLabel": "Gnaural track curves",
     "gtrackSettings": "Track settings",
     "trackEditorTitle": "Track editor",
+    "trackHistoryTitle": "Track history",
+    "trackHistoryOrphans": "There are drafts of voices no longer in the file: {ids}. They are kept, not deleted.",
     "trackEditorNoTrack": "No track selected. Open the editor from a track bar icon.",
     "trackEditorVoices": "Voices:",
     "trackEditorDuration": "Duration:",
