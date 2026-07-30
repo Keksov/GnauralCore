@@ -6,7 +6,7 @@ import { describe, expect, test } from 'bun:test'
 
 // The pure half only — the transport (track-editor-drafts.ts) pulls in use-project and fetch, which
 // `bun test` cannot load without Vue. Same split as undo-log-sync.
-import { draftLogName, isDraftPayload, voiceFingerprint } from './track-editor-draft-model'
+import { classifyParkedDraft, draftLogName, isDraftPayload, voiceFingerprint } from './track-editor-draft-model'
 import type { TrackDraftVoiceState } from './track-editor-draft-model'
 import type { GTrackPoint } from './gtrack-model'
 
@@ -24,6 +24,30 @@ describe('draftLogName', () => {
   test('is a plain, server-safe segment', () => {
     expect(draftLogName(7)).toBe('v7')
     expect(draftLogName(0)).toBe('v0')
+  })
+})
+
+// TE4.5b: the owner stated this branch in words — «если редактор закрыт и в нём есть активные
+// изменения, правки из графика должны попадать в общий журнал undo, а правки в редакторе при этом
+// получают статус draft». Which of the three outcomes a parked draft gets is the whole rule, so it is
+// checked here rather than remembered inside the composable.
+describe('classifyParkedDraft (TE-D10a, ветка «редактор закрыт»)', () => {
+  test('the document has not moved — the draft comes back silently', () => {
+    // anchor === live: nothing touched the voice while the editor was away.
+    expect(classifyParkedDraft(111, 42, 42)).toBe('restore')
+  })
+
+  test('the document moved under the draft — only the user can choose', () => {
+    expect(classifyParkedDraft(111, 42, 77)).toBe('ask')
+  })
+
+  test('a draft equal to the document is dropped, even when the anchor moved', () => {
+    // A graph edit that reproduced the draft: the anchor is stale, but there is nothing left to decide.
+    expect(classifyParkedDraft(77, 42, 77)).toBe('drop')
+  })
+
+  test('drop wins over restore when all three agree', () => {
+    expect(classifyParkedDraft(42, 42, 42)).toBe('drop')
   })
 })
 

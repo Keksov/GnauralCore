@@ -18,6 +18,32 @@
         {{ t('audio.trackEditorNoTrack') }}
       </div>
       <template v-else>
+        <!-- TE4.5b (TE-D10a, ветка «редактор закрыт»): пока редактор был закрыт, трек правили в
+             графике — правки ушли в главный журнал, а отложенный черновик остался. Две истины, выбрать
+             может только владелец, поэтому баннер ПОСТОЯННЫЙ: он не закрывается сам и не имеет крестика,
+             а исчезает только по одной из двух кнопок. -->
+        <q-banner
+          v-if="conflictCount > 0"
+          dense
+          class="track-editor-dialog__banner bg-warning text-black"
+        >
+          <template #avatar>
+            <q-icon name="warning" />
+          </template>
+          {{ t('audio.trackEditorDraftConflict', { count: conflictCount }) }}
+          <template #action>
+            <q-btn
+              dense flat no-caps
+              :label="t('audio.trackEditorDraftReturn')"
+              @click="onReturnToDraft"
+            />
+            <q-btn
+              dense flat no-caps
+              :label="t('audio.trackEditorDraftDismiss')"
+              @click="onDismissDraft"
+            />
+          </template>
+        </q-banner>
         <!-- TE2.1 is the shell only: identity + duration. The voice bars (TE2.2), the point tables
              (phase C) and «Применить» (TE2.3) mount inside this body. -->
         <div class="track-editor-dialog__meta">
@@ -227,6 +253,20 @@ function onApply(): void {
   if (!staging.apply()) return
   $q.notify({ type: 'positive', message: t('audio.trackEditorApplied'), timeout: 1500 })
 }
+
+// TE4.5b: the parked-draft banner. Its two buttons are the only way out of the conflict — nothing here
+// decides for the user, and nothing times out.
+const conflictCount = computed<number>(() => staging.conflictVoiceIds.value.length)
+
+function onReturnToDraft(): void {
+  const restored = staging.returnToParkedDraft()
+  if (restored === 0) return
+  $q.notify({ type: 'info', message: t('audio.trackEditorDraftReturned', { count: restored }), timeout: 2000 })
+}
+
+function onDismissDraft(): void {
+  staging.dismissParkedDraft()
+}
 </script>
 
 <style scoped>
@@ -263,6 +303,12 @@ function onApply(): void {
 .track-editor-dialog__meta-value {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+/* TE4.5b: the banner is not sticky — it scrolls with the panel body, but it is also never dismissed by
+   anything other than its two buttons, so it cannot be scrolled away permanently. */
+.track-editor-dialog__banner {
+  flex: 0 0 auto;
 }
 
 .track-editor-dialog__actions {

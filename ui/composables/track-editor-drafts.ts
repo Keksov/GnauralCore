@@ -22,9 +22,11 @@ import {
   type TrackDraftPayload,
 } from './track-editor-draft-model'
 export {
+  classifyParkedDraft,
   draftLogName,
   isDraftPayload,
   voiceFingerprint,
+  type ParkedDraftDisposition,
   type TrackDraftAnchor,
   type TrackDraftEntry,
   type TrackDraftPayload,

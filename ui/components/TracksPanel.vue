@@ -258,7 +258,7 @@
                    UNAPPLIED changes — with the editor open and with it closed alike, so a hidden draft
                    is never invisible. -->
               <q-icon
-                v-if="trackHasPendingEdits(lane.id)"
+                v-if="trackHasPendingEdits(lane.voiceIds)"
                 name="warning"
                 color="warning"
                 size="18px"
@@ -2047,11 +2047,15 @@ const trackEditorTarget = computed<number | null>(() => trackEditorTargetRef.val
 // панель, которую всегда видно, пока открыт редактор». Reopening the editor brings it back even if the
 // user closed it by hand meanwhile.
 const trackHistoryPanel = useTrackHistoryPanelState()
-// TE4.5: the warning marker. Today one editor is open at a time (TE-D2), so the staging counter belongs
-// to whichever lane it targets; TE-D18 turns this into a per-track lookup when several editors coexist.
+// TE4.5: the warning marker. TE4.5b makes it a per-VOICE lookup instead of "the lane the editor happens
+// to target": a track keeps unapplied changes after its editor is closed (they are parked as a draft)
+// and across a restart (they are in the draft log), and the icon has to show in all three cases —
+// «иконка… всегда, пока у трека есть неприменённые правки» (TE-D10a p. 5). Voice ids are also the
+// identity TE-D18 needs once several editors coexist.
 const trackEditorStaging = useTrackEditorStaging()
-function trackHasPendingEdits(laneId: number): boolean {
-  return trackEditorStaging.laneId.value === laneId && trackEditorStaging.pendingCount.value > 0
+function trackHasPendingEdits(voiceIds: readonly number[]): boolean {
+  const pending = trackEditorStaging.pendingVoiceIds.value
+  return pending.size > 0 && voiceIds.some((id) => pending.has(id))
 }
 /**
  * TE4.5: Ctrl+S with unapplied track edits — «применить и сохранить» / «сохранить без них» / отмена.
@@ -2742,6 +2746,10 @@ async function saveGtrackEdits(): Promise<void> {
   // TE4.5 (TE-D10a): saving writes the LIVE model. With a track captured by an open editor the graph
   // shows its staged state, so a silent save would put on disk something other than what is on screen.
   // Ask instead of guessing — and never make the answer implicit.
+  // TE4.5b: a PARKED draft (editor closed) deliberately does not ask. The graph is back on the live
+  // model then, so the file gets exactly what is on screen, and the draft is safe in its log — a dialog
+  // on every save would be noise, and «применить» would mean applying a draft the user has not yet
+  // chosen to bring back.
   if (trackEditorStaging.pendingCount.value > 0 && !(await confirmSaveWithPendingEdits())) return
   savingEdits.value = true
   try {

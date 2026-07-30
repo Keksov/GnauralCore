@@ -63,6 +63,33 @@ export function voiceFingerprint(state: TrackDraftVoiceState): number {
   return hash
 }
 
+/**
+ * TE4.5b (TE-D10a, ветка «редактор закрыт»): what to do with a PARKED draft when the editor comes back
+ * to its track — the whole rule, as three comparisons.
+ *
+ *  - `drop`    — the draft says exactly what the document already says. Nothing to offer, no banner.
+ *  - `restore` — the document has not moved since the draft was made, so there is only one truth: bring
+ *                the edits back silently (owner req. 6 — a draft survives closing the editor and
+ *                restarting the program).
+ *  - `ask`     — the document MOVED under the draft: while the editor was closed a graph edit went to
+ *                the main journal (TE-D10a p. 2). Two truths now exist and only the user can choose,
+ *                which is what the persistent banner is for.
+ *
+ * `drop` is checked first on purpose: a graph edit that happens to reproduce the draft leaves nothing
+ * to decide, even though the anchor no longer matches.
+ */
+export type ParkedDraftDisposition = 'drop' | 'restore' | 'ask'
+
+export function classifyParkedDraft(
+  draftHash: number,
+  anchorHash: number,
+  liveHash: number,
+): ParkedDraftDisposition {
+  if (draftHash === liveHash) return 'drop'
+  if (anchorHash === liveHash) return 'restore'
+  return 'ask'
+}
+
 /** Payloads come back as `unknown` (the store is content-opaque) — validate before trusting one. */
 export function isDraftPayload(value: unknown): value is TrackDraftPayload {
   if (typeof value !== 'object' || value === null) return false

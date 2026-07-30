@@ -12,7 +12,7 @@
 //
 // Module-level singleton for the same reason as the panel stores: the editor panel and (later) its
 // history companion must see the same staging without prop plumbing.
-import { computed, ref, shallowRef, watch, type ComputedRef, type Ref } from 'vue'
+import { computed, effectScope, ref, shallowRef, watch, type ComputedRef, type Ref } from 'vue'
 import {
   GTrackModel,
   createGTrackHistory,
@@ -24,6 +24,7 @@ import {
 import type { PointTableAction, PointTableGroup } from './point-inspector-model'
 import {
   appendVoiceDraft,
+  classifyParkedDraft,
   readVoiceDraftTip,
   voiceFingerprint,
   type TrackDraftVoiceState,
@@ -69,13 +70,28 @@ export interface TrackEditorStaging {
   /** TE3.3: the staging commit adapter — the same PointTableAction the group mode sends to the live model. */
   readonly applyTableAction: (action: PointTableAction) => void
   /**
-   * TE4.2: a restored draft whose anchor no longer matches the live document. Staging is left ON the
-   * live state (TE-D10: the visual editor wins); the draft stays in its log. The banner that offers
-   * «Вернуться к правкам» is TE4.5.
+   * TE4.2/TE4.5b: voices whose parked draft disagrees with the live document — the document moved under
+   * the editor's changes while it was closed. Staging is left ON the live state (TE-D10a: what the graph
+   * shows is what is live), the parked state is kept, and the persistent banner asks the user which of
+   * the two to keep. Non-empty ⇒ the banner is up.
    */
   readonly conflictVoiceIds: ComputedRef<readonly number[]>
   /** TE4.2: voices whose draft log survived but which are gone from the file — orphaned drafts. */
   readonly orphanVoiceIds: ComputedRef<readonly number[]>
+  /**
+   * TE4.5b: «Вернуться к правкам» — put every parked state back into staging, on top of the current
+   * document. Returns how many voices were restored. «Применить» then writes the editor's voices WHOLE
+   * (TE-D11), so the intermediate graph edits are overwritten but stay in the main journal.
+   */
+  readonly returnToParkedDraft: () => number
+  /** TE4.5b: «Редактировать текущее» — keep the document as it is and retire the parked draft. */
+  readonly dismissParkedDraft: () => number
+  /**
+   * TE4.5b: every voice that carries an unapplied change right now — staged in this session, parked by a
+   * closed editor, or still sitting in a draft log from a previous run. Drives the track's warning icon
+   * (TE-D10a p. 5: «иконка… всегда, пока у трека есть неприменённые правки»).
+   */
+  readonly pendingVoiceIds: ComputedRef<ReadonlySet<number>>
   /**
    * TE4.4: put one voice of the staging back to a recorded state — what «Применить» on a row of the
    * track-history panel does. Returns false when there is no staging or the voice is not in it.
@@ -102,9 +118,37 @@ const editorOpen = ref(false)
 // no, the staging copy simply mirrors the live model.
 let stagingDirty = false
 
-// TE4.2: voices whose restored draft disagrees with the live document, and drafts whose voice is gone.
-const conflictVoices = ref<readonly number[]>([])
+// TE4.2: drafts whose voice is gone from the file.
 const orphanVoices = ref<readonly number[]>([])
+
+/**
+ * TE4.5b: one voice's staged state that the editor no longer owns — «черновик».
+ *
+ * A draft is parked when the editor stops being the truth for its track: the panel is closed, or it is
+ * retargeted to another track. From that moment the graph edits the LIVE model again and its changes go
+ * to the main journal (TE-D10a p. 2), so the parked state has to be kept somewhere that survives the
+ * staging copy being resynced — here, and in the voice's draft log for the next run.
+ *
+ * `anchorHash` is the live fingerprint at the moment of parking: comparing it with live later answers
+ * "did the document move under this draft?", which is the whole banner decision (classifyParkedDraft).
+ */
+interface ParkedVoiceDraft {
+  readonly voiceId: number
+  readonly state: TrackDraftVoiceState
+  readonly anchorHash: number
+}
+
+/** Parked drafts still waiting for a decision — non-empty ⇒ the editor shows its banner. */
+const parkedDrafts = ref<readonly ParkedVoiceDraft[]>([])
+/** Generation of the draft-resolving pass; a newer one (or another lane) supersedes an in-flight one. */
+let resolveSeq = 0
+
+/**
+ * TE4.5b: voices with an unapplied draft ON DISK that this session has not looked at yet. After a
+ * restart nothing is parked in memory, but the logs are still there — and a track carrying unapplied
+ * changes must show its warning icon before anyone opens an editor on it (TE-D10a p. 5).
+ */
+const knownDraftVoices = ref<ReadonlySet<number>>(new Set())
 
 /** A short human label for a draft row — the history panel (TE4.4) renders it next to the kind. */
 function draftLabelFor(kind: string): string {
@@ -117,6 +161,10 @@ function draftLabelFor(kind: string): string {
     case 'insert-after': return 'вставка точки'
     case 'append-point': return 'точка в конец'
     case 'paste-rows': return 'вставка из буфера'
+    // TE4.5b: the three rows the draft handover itself writes.
+    case 'restore-state': return 'возврат к записи'
+    case 'draft-return': return 'возврат к черновику'
+    case 'dismissed': return 'черновик отложен'
     default: return kind
   }
 }
@@ -125,7 +173,18 @@ let singleton: TrackEditorStaging | null = null
 
 export function useTrackEditorStaging(): TrackEditorStaging {
   if (singleton !== null) return singleton
+  // A DETACHED scope, like useSharedGtrackLanes and useTrackHistorySource: the watchers below must
+  // outlive whichever component asked for the staging first. That is load-bearing for TE4.5b — the
+  // resync watch is what keeps a PARKED staging copy following the live document while the editor is
+  // closed, and if it were registered in the editor panel's own scope it would die with the panel,
+  // precisely when it starts to matter.
+  const scope = effectScope(true)
+  singleton = scope.run(() => buildTrackEditorStaging()) ?? null
+  if (singleton === null) throw new Error('useTrackEditorStaging: initialisation failed')
+  return singleton
+}
 
+function buildTrackEditorStaging(): TrackEditorStaging {
   const gtracks = useSharedGtrackLanes()
   const audio = useAudioStore()
 
@@ -189,40 +248,71 @@ export function useTrackEditorStaging(): TrackEditorStaging {
   }
 
   /**
-   * TE4.2: restore the track's staged state from the voices' draft tips. A tip is adopted only when its
-   * anchor still matches the live voice — otherwise the document moved under the draft and the visual
-   * editor wins (TE-D10): staging stays on live, the voice is reported as conflicting, and the draft
-   * itself is kept in its log for TE4.5's «Вернуться к правкам».
+   * Write one parked state into a model — the MUTATOR half only. It never opens a transaction of its
+   * own: transactions do not nest (beginEdit throws), and both callers already own one — the silent
+   * restore below, and «Вернуться к правкам», which goes through editStaging so the return is journalled.
    */
-  async function restoreDrafts(voiceIds: readonly number[]): Promise<void> {
+  function applyParkedState(model: GTrackModel, draft: ParkedVoiceDraft): void {
+    if (model.schedule.voices.find((v) => v.id === draft.voiceId) === undefined) return
+    model.setVoiceDescription(draft.voiceId, draft.state.description)
+    model.setVoiceMono(draft.voiceId, draft.state.mono)
+    if (draft.state.points.length >= 2) model.replaceVoicePoints(draft.voiceId, draft.state.points)
+  }
+
+  /** The silent restore: the draft is simply re-adopted, so it gets no new commit of its own. */
+  function stageParked(draft: ParkedVoiceDraft): boolean {
+    const staged = stagingModel.value
+    if (staged === null) return false
+    if (staged.schedule.voices.find((v) => v.id === draft.voiceId) === undefined) return false
+    staged.edit(() => applyParkedState(staged, draft), 'track-editor-restore')
+    return true
+  }
+
+  /**
+   * TE4.2 + TE4.5b: decide what happens to each of this track's parked drafts, now that the editor is
+   * back on it. The candidate is the state parked in memory this session, or — after a restart, or when
+   * a draft write failed — the tip of the voice's log. The three-way rule itself is Vue-free and tested
+   * (classifyParkedDraft); this only feeds it and acts on the answer.
+   */
+  async function resolveDrafts(voiceIds: readonly number[]): Promise<void> {
     // The same path the shared gtracks singleton is built from (useSharedGtrackLanes passes
     // audio.displayFilePath) — the draft log lives under that file's project.
     const filePath = audio.displayFilePath
     if (filePath === null || filePath === '') return
-    const conflicts: number[] = []
+    // Reading the logs is asynchronous, and the editor can be closed or retargeted while we are in it.
+    // Restoring a draft into a staging copy nobody owns any more would leave it dirty and therefore
+    // frozen (the resync watch skips a dirty copy) — so a superseded pass gets out without touching
+    // anything, and a pass whose editor closed puts the copy back on the live document.
+    const seq = ++resolveSeq
+    const lane = stagingLaneId.value
+    const superseded = (): boolean => seq !== resolveSeq || stagingLaneId.value !== lane
+    const stillParked: ParkedVoiceDraft[] = []
     let restored = false
     for (const voiceId of voiceIds) {
-      const entry = await readVoiceDraftTip(filePath, voiceId)
-      if (entry === null || entry.payload.applied === true) continue
       const live = liveVoiceState(voiceId)
       if (live === null) continue
-      if (entry.payload.anchor.voiceHash !== voiceFingerprint(live)) {
-        conflicts.push(voiceId)
+      const candidate = await candidateDraft(filePath, voiceId)
+      if (superseded()) return
+      if (!editorOpen.value) {
+        build()
+        return
+      }
+      if (candidate === null) continue
+      const disposition = classifyParkedDraft(
+        voiceFingerprint(candidate.state),
+        candidate.anchorHash,
+        voiceFingerprint(live),
+      )
+      // 'drop': the draft says what the document already says (e.g. the tip right after «Применить»).
+      if (disposition === 'drop') continue
+      if (disposition === 'restore') {
+        if (stageParked(candidate)) restored = true
         continue
       }
-      const draft = entry.payload.voice
-      // Nothing to restore when the draft equals live (e.g. the tip is the state right after an apply).
-      if (voiceFingerprint(draft) === voiceFingerprint(live)) continue
-      const staged = stagingModel.value
-      if (staged === null) continue
-      staged.edit(() => {
-        staged.setVoiceDescription(voiceId, draft.description)
-        staged.setVoiceMono(voiceId, draft.mono)
-        if (draft.points.length >= 2) staged.replaceVoicePoints(voiceId, draft.points)
-      }, 'track-editor-restore')
-      restored = true
+      stillParked.push(candidate)
     }
-    conflictVoices.value = conflicts
+    // Only the undecided ones stay parked: a restored draft now lives in staging, a dropped one is gone.
+    setParked(stillParked, voiceIds)
     if (restored) {
       stagingDirty = true
       stagingVersion.value += 1
@@ -236,35 +326,146 @@ export function useTrackEditorStaging(): TrackEditorStaging {
     orphanVoices.value = voiceIds.filter((id) => !known.has(id))
   }
 
+  /** The state to weigh against the document: parked in memory this session, else the log's tip. */
+  async function candidateDraft(filePath: string, voiceId: number): Promise<ParkedVoiceDraft | null> {
+    const inMemory = parkedDrafts.value.find((d) => d.voiceId === voiceId)
+    // Memory wins: it is at least as new as the log, and it is all we have when a draft write failed.
+    if (inMemory !== undefined) return inMemory
+    const entry = await readVoiceDraftTip(filePath, voiceId)
+    if (entry === null || entry.payload.applied === true) return null
+    return { voiceId, state: entry.payload.voice, anchorHash: entry.payload.anchor.voiceHash }
+  }
+
+  /** Replace the parked set, forgetting the on-disk marks of the voices we have just decided about. */
+  function setParked(next: readonly ParkedVoiceDraft[], decided: readonly number[]): void {
+    const keep = parkedDrafts.value.filter((d) => !decided.includes(d.voiceId) && !next.some((n) => n.voiceId === d.voiceId))
+    parkedDrafts.value = [...keep, ...next]
+    if (decided.length > 0) {
+      const rest = new Set(knownDraftVoices.value)
+      for (const id of decided) rest.delete(id)
+      knownDraftVoices.value = rest
+    }
+  }
+
+  /**
+   * TE4.5b (TE-D10a p. 2): the editor stops owning this track — park its changes as a draft and let the
+   * staging copy follow the live document again.
+   *
+   * Nothing is written to the log here: every staged mutation already wrote its own commit through
+   * editStaging, so the voice's tip IS this state. What park adds is the in-memory copy — the log write
+   * is best-effort (it can be off entirely on a pre-TE4.1 server), and losing the user's edits because a
+   * POST failed would be the worst outcome of the whole feature.
+   */
+  function park(): void {
+    const changed: ParkedVoiceDraft[] = []
+    for (const row of voices.value) {
+      if (!row.descriptionChanged && !row.monoChanged && row.pointsChanged === 0) continue
+      const state = stagedVoiceState(row.id)
+      const live = liveVoiceState(row.id)
+      if (state === null || live === null) continue
+      changed.push({ voiceId: row.id, state, anchorHash: voiceFingerprint(live) })
+    }
+    if (changed.length === 0) return
+    setParked(changed, changed.map((d) => d.voiceId))
+    // Release the copy: from here the graph is the truth again and the resync watch follows it.
+    build()
+  }
+
+  /** TE4.5b: «Вернуться к правкам» — the parked state wins over the document the user sees. */
+  function returnToParkedDraft(): number {
+    let restored = 0
+    for (const draft of parkedDrafts.value) {
+      // Through editStaging, so the return is itself a draft commit and a row in the track journal.
+      if (editStaging('draft-return', [draft.voiceId], (m) => applyParkedState(m, draft))) restored += 1
+    }
+    parkedDrafts.value = []
+    return restored
+  }
+
+  /**
+   * TE4.5b: «Редактировать текущее» — the document wins. The parked state is NOT deleted: a commit
+   * carrying the live state is appended, so the log keeps the draft below it (the history panel can
+   * still put any of those rows back) while the tip now agrees with the document and offers nothing.
+   */
+  function dismissParkedDraft(): number {
+    const dismissed = parkedDrafts.value
+    parkedDrafts.value = []
+    const filePath = audio.displayFilePath
+    if (filePath !== null && filePath !== '') {
+      const atMs = Date.now()
+      for (const draft of dismissed) {
+        const live = liveVoiceState(draft.voiceId)
+        if (live === null) continue
+        void appendVoiceDraft(filePath, draft.voiceId, {
+          kind: 'dismissed',
+          label: draftLabelFor('dismissed'),
+          atMs,
+          anchor: { mainCid: gtracks.undoLogCidAt(gtracks.undoCursor.value) ?? null, voiceHash: voiceFingerprint(live) },
+          voice: { description: live.description, mono: live.mono, points: live.points.map((p) => ({ ...p })) },
+        })
+      }
+    }
+    return dismissed.length
+  }
+
+  /**
+   * TE4.5b: one pass over the document's voices at load time, marking those whose log still holds an
+   * unapplied draft. Without it a track restored from a previous run would carry hidden changes with no
+   * warning icon until someone happened to open its editor.
+   */
+  let scannedPath: string | null = null
+  async function scanDraftLogs(): Promise<void> {
+    const filePath = audio.displayFilePath
+    const known = gtracks.voices.value
+    if (filePath === null || filePath === '' || known.length === 0) return
+    if (filePath === scannedPath) return
+    scannedPath = filePath
+    const found = new Set<number>()
+    for (const voice of known) {
+      const entry = await readVoiceDraftTip(filePath, voice.id)
+      if (entry === null || entry.payload.applied === true) continue
+      const live = liveVoiceState(voice.id)
+      if (live === null) continue
+      const disposition = classifyParkedDraft(
+        voiceFingerprint(entry.payload.voice),
+        entry.payload.anchor.voiceHash,
+        voiceFingerprint(live),
+      )
+      if (disposition !== 'drop') found.add(voice.id)
+    }
+    // Another file was opened while we were reading — its own scan owns the marks.
+    if (audio.displayFilePath === filePath) knownDraftVoices.value = found
+  }
+
   // TE4.4: the row-level «Применить» of the track-history panel. It writes into STAGING (never the
   // live model) — the editor's own «Применить (N)» is still the only path to the project journal.
+  // TE4.5b: through editStaging like every other mutation, so the draft log's tip keeps being the staged
+  // state. Parking leans on exactly that invariant, and a path that skipped it would park a stale state.
   function restoreVoiceState(voiceId: number, state: TrackDraftVoiceState): boolean {
-    const staged = stagingModel.value
-    if (staged === null) return false
-    if (staged.schedule.voices.find((v) => v.id === voiceId) === undefined) return false
     try {
-      staged.edit(() => {
-        staged.setVoiceDescription(voiceId, state.description)
-        staged.setVoiceMono(voiceId, state.mono)
-        if (state.points.length >= 2) staged.replaceVoicePoints(voiceId, state.points.map((p) => ({ ...p })))
-      }, 'track-editor-restore')
+      return editStaging('restore-state', [voiceId], (m) => {
+        if (m.schedule.voices.find((v) => v.id === voiceId) === undefined) return
+        m.setVoiceDescription(voiceId, state.description)
+        m.setVoiceMono(voiceId, state.mono)
+        if (state.points.length >= 2) m.replaceVoicePoints(voiceId, state.points.map((p) => ({ ...p })))
+      })
     } catch {
       return false
     }
-    stagingDirty = true
-    stagingVersion.value += 1
-    return true
   }
 
   function retarget(laneId: number | null): void {
     if (laneId === stagingLaneId.value && stagingModel.value !== null) return
-    // TE-D10 (phase D): retargeting with a dirty staging must park the changes as a draft first.
-    // There is no local journal yet, so for now the rebuild simply drops them — the «Применить»
-    // button is the only way to keep changes until phase D lands.
+    // TE4.5b (TE-D10a p. 2): retargeting with a dirty staging parks the changes as a draft first —
+    // silently, because the user asked for another track, not for a dialog. They come back the next time
+    // this track is opened: untouched document ⇒ by themselves, moved document ⇒ through the banner.
+    park()
     stagingLaneId.value = laneId
     build()
-    // TE4.2: pick the track's drafts back up (persistence across restarts, owner req. 6).
-    void restoreDrafts(laneVoiceIds.value)
+    // TE4.2: pick the new track's drafts back up (persistence across restarts, owner req. 6). Only while
+    // the editor is open — setEditorOpen does it on mount, and a closed editor must not resurrect a
+    // draft behind the user's back.
+    if (editorOpen.value) void resolveDrafts(laneVoiceIds.value)
   }
 
   function reset(): void {
@@ -292,8 +493,23 @@ export function useTrackEditorStaging(): TrackEditorStaging {
   // use-gtrack-lanes swaps the model INSTANCE when the schedule ref changes (another file, a reload
   // from disk) — plain edits mutate in place, so this fires on "the document underneath changed",
   // not on every keystroke. Rebuild, or the editor would keep showing another file's voices.
-  // Phase D refines this into the draft handover (TE-D10); today the staged changes are dropped.
-  watch(() => gtracks.model.value, () => { build() })
+  // TE4.5b: the in-memory parked drafts go with it. They are keyed by voice id, and voice ids are only
+  // meaningful inside one document — offering another file's draft for "voice 3" would be nonsense. The
+  // logs are per project, so nothing is lost: reopening the editor there reads them back.
+  watch(() => gtracks.model.value, () => {
+    parkedDrafts.value = []
+    knownDraftVoices.value = new Set()
+    scannedPath = null
+    build()
+    if (editorOpen.value) void resolveDrafts(laneVoiceIds.value)
+    void scanDraftLogs()
+  })
+
+  // TE4.5b: mark the tracks whose logs still hold an unapplied draft (see scanDraftLogs). Voices arrive
+  // after the path does, hence both dependencies; the scan itself runs once per file.
+  watch(() => [audio.displayFilePath, gtracks.voices.value.length] as const, () => { void scanDraftLogs() }, {
+    immediate: true,
+  })
 
   // The live model's CONTENT changed (a graph edit, «Применить», a main-window undo/redo — every path
   // ends in syncSchedule, which replaces gtracks.voices). While the editor has nothing staged of its
@@ -562,7 +778,26 @@ export function useTrackEditorStaging(): TrackEditorStaging {
     return true
   }
 
-  singleton = {
+  /**
+   * TE4.5b: the two ends of capture. Opening asks the track's drafts to come back (silently when the
+   * document has not moved, through the banner when it has); closing parks whatever is staged, so the
+   * graph goes back to editing the live model and the changes are not left dangling in memory.
+   */
+  function setEditorOpen(open: boolean): void {
+    if (editorOpen.value === open) return
+    editorOpen.value = open
+    if (open) void resolveDrafts(laneVoiceIds.value)
+    else park()
+  }
+
+  /** Voices of the CURRENT lane whose staged state differs from live right now. */
+  const stagedVoiceIds = computed<readonly number[]>(() =>
+    voices.value
+      .filter((row) => row.descriptionChanged || row.monoChanged || row.pointsChanged > 0)
+      .map((row) => row.id),
+  )
+
+  const api: TrackEditorStaging = {
     laneId: stagingLaneId,
     voices,
     pendingCount,
@@ -575,10 +810,18 @@ export function useTrackEditorStaging(): TrackEditorStaging {
     applyTableAction,
     restoreVoiceState,
     capturedVoiceIds: capturedIds,
-    setEditorOpen: (open: boolean) => { editorOpen.value = open },
-    conflictVoiceIds: computed(() => conflictVoices.value),
+    setEditorOpen,
+    conflictVoiceIds: computed(() => parkedDrafts.value.map((d) => d.voiceId)),
     orphanVoiceIds: computed(() => orphanVoices.value),
+    returnToParkedDraft,
+    dismissParkedDraft,
+    pendingVoiceIds: computed<ReadonlySet<number>>(() => {
+      const ids = new Set<number>(stagedVoiceIds.value)
+      for (const draft of parkedDrafts.value) ids.add(draft.voiceId)
+      for (const id of knownDraftVoices.value) ids.add(id)
+      return ids
+    }),
     apply,
   }
-  return singleton
+  return api
 }
