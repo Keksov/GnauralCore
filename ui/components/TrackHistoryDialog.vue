@@ -22,7 +22,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import PanelWindow from '@panel/PanelWindow.vue'
 import UndoJournalPanel from './UndoJournalPanel.vue'
@@ -55,6 +55,10 @@ const panelTitle = computed<string>(() =>
 
 // TE4.2 risk «осиротевшие черновики»: a draft whose voice is gone from the file is kept, not deleted —
 // say so instead of showing rows that describe a voice the user cannot see.
+// Self-healing: re-read the log whenever the panel appears, not only when the source's watch fires.
+// The panel can be closed and reopened at any time, and its rows must never be older than the log.
+onMounted(() => { void source.reload() })
+
 const orphanNote = computed<string>(() =>
   staging.orphanVoiceIds.value.length === 0
     ? ''

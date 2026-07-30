@@ -12,6 +12,7 @@
 // carries the voice's points rather than a delta; a draft is short-lived by design (it ends at
 // «Применить») and the log is per-voice, so this buys a trivial, un-corruptible restore. If draft logs
 // ever grow uncomfortably, trimming them is a local change here — nothing else knows the layout.
+import { ref, type Ref } from 'vue'
 import { getProjectForPath } from './use-project'
 import { projectApi } from '../project-api'
 import {
@@ -46,6 +47,18 @@ const queueByLog = new Map<string, Promise<void>>()
  * the restart, which is the honest failure.
  */
 let draftLogUnavailable = false
+
+/**
+ * Bumped AFTER a draft commit is actually on disk. The history panel must key off this and not off the
+ * staging counter: a draft append is an async POST, so a reload triggered by the edit itself races the
+ * write and reads the log a commit behind — which is exactly how the panel looked frozen (owner,
+ * 2026-07-30: «удаляю точку — журнал не изменяется»).
+ */
+const draftRevision = ref(0)
+
+export function useDraftRevision(): Ref<number> {
+  return draftRevision
+}
 
 /** True while the running server is known not to honour the draft-log parameter (see above). */
 export function areDraftsUnavailable(): boolean {
@@ -121,6 +134,7 @@ export async function appendVoiceDraft(
         return
       }
       tipByLog.set(key, result.refs.main ?? cid)
+      draftRevision.value += 1
     } catch {
       // Unknown state after a failure — forget the cached tip so the next append re-reads it.
       tipByLog.delete(key)
@@ -173,6 +187,7 @@ export async function clearVoiceDraft(filePath: string, voiceId: number): Promis
     // Nothing to clear / offline — the caller treats drafts as best-effort.
   }
   tipByLog.delete(logKey(project.id, voiceId))
+  draftRevision.value += 1
 }
 
 /** Test seam: drop the cached tips (the module is a singleton across the app). */

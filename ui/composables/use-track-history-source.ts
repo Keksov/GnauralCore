@@ -7,11 +7,11 @@
 //     «вернуться к состоянию до применения» works (TE-D4);
 //   * branches, deep server history, tags, clearing — no. A draft log is a short linear list; those
 //     controls would be dead weight, and the discard path lives in the editor itself (TE4.5).
-import { computed, ref, watch, type ComputedRef } from 'vue'
+import { computed, effectScope, ref, watch, type ComputedRef } from 'vue'
 import type { GTrackUndoStep } from './gtrack-model'
 import { useAudioStore } from '../stores/audio'
 import { useSharedGtrackLanes } from './use-gtrack-lanes'
-import { readVoiceDraftChain, type TrackDraftEntry } from './track-editor-drafts'
+import { readVoiceDraftChain, useDraftRevision, type TrackDraftEntry } from './track-editor-drafts'
 import { draftEntriesToSteps, mergeTrackHistorySteps } from './track-history-steps'
 import { useTrackEditorStaging } from './use-track-editor-staging'
 import type { UndoJournalSource } from './undo-journal-source'
@@ -26,7 +26,16 @@ let singleton: (UndoJournalSource & { readonly reload: () => Promise<void> }) | 
 /** The draft journal of the track the editor currently shows. */
 export function useTrackHistorySource(): UndoJournalSource & { readonly reload: () => Promise<void> } {
   if (singleton !== null) return singleton
+  // A DETACHED scope, like useSharedGtrackLanes: the watch below must outlive the panel component that
+  // happened to ask for the source first. Registering it in that component's scope meant it died when
+  // the panel was closed, and a reopened panel got a singleton that never reloaded again.
+  const scope = effectScope(true)
+  singleton = scope.run(() => buildTrackHistorySource()) ?? null
+  if (singleton === null) throw new Error('useTrackHistorySource: initialisation failed')
+  return singleton
+}
 
+function buildTrackHistorySource(): UndoJournalSource & { readonly reload: () => Promise<void> } {
   const audio = useAudioStore()
   const gtracks = useSharedGtrackLanes()
   const staging = useTrackEditorStaging()
@@ -65,8 +74,11 @@ export function useTrackHistorySource(): UndoJournalSource & { readonly reload: 
     }
   }
 
-  // Reload when the editor retargets, and after every staged edit (each one adds a draft entry).
-  watch([() => staging.laneId.value, () => staging.pendingCount.value], () => { void reload() }, { immediate: true })
+  // Reload when the editor retargets and when a draft commit has actually LANDED (draftRevision is
+  // bumped after the append resolves). Keying off the staging counter instead would race the async
+  // write and always show the log one commit behind.
+  const draftRevision = useDraftRevision()
+  watch([() => staging.laneId.value, draftRevision], () => { void reload() }, { immediate: true })
 
   const empty = <T>(value: T): ComputedRef<T> => computed(() => value)
 
