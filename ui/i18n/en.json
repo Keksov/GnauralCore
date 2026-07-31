@@ -56,7 +56,7 @@
     "trackEditorGenerated": "generator",
     "trackEditorPoints": "Points: {count}",
     "trackEditorPointsChanged": "changed: {count}",
-    "trackEditorDraftConflict": "The track was edited in the graph while this editor was closed. Your changes ({count} voice(s)) are kept as a draft.",
+    "trackEditorDraftConflict": "The track was edited in the graph while this editor was closed. Your changes ({count} voice(s)) are kept as a draft: bring them back — «Apply» lights up then — or carry on with the current state.",
     "trackEditorDraftReturn": "Back to my changes",
     "trackEditorDraftDismiss": "Edit the current state",
     "trackEditorDraftReturned": "Draft restored into the editor ({count} voice(s)). «Apply» will write the editor's voices whole.",

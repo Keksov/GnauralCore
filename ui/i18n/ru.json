@@ -56,7 +56,7 @@
     "trackEditorGenerated": "генератор",
     "trackEditorPoints": "Точек: {count}",
     "trackEditorPointsChanged": "изменено: {count}",
-    "trackEditorDraftConflict": "Пока редактор был закрыт, трек изменили в графике. Ваши правки ({count} гол.) сохранены как черновик.",
+    "trackEditorDraftConflict": "Пока редактор был закрыт, трек изменили в графике. Ваши правки ({count} гол.) сохранены как черновик: верните их — и «Применить» станет доступно — либо продолжайте с текущим состоянием.",
     "trackEditorDraftReturn": "Вернуться к правкам",
     "trackEditorDraftDismiss": "Редактировать текущее",
     "trackEditorDraftReturned": "Черновик возвращён в редактор ({count} гол.). «Применить» запишет состояние редактора целиком.",

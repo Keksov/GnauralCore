@@ -36,8 +36,11 @@
           </template>
           {{ t('audio.trackEditorDraftConflict', { count: conflictCount }) }}
           <template #action>
+            <!-- The primary action of this state: with the banner up nothing is staged yet, so
+                 «Применить» is necessarily disabled until the draft comes back (owner 2026-07-31). -->
             <q-btn
-              dense flat no-caps
+              dense unelevated no-caps
+              color="primary"
               :label="t('audio.trackEditorDraftReturn')"
               @click="onReturnToDraft"
             />

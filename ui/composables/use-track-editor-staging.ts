@@ -145,6 +145,13 @@ interface ParkedVoiceDraft {
   readonly voiceId: number
   readonly state: TrackDraftVoiceState
   readonly anchorHash: number
+  /**
+   * TE4.8-fix2 (owner 2026-07-31: «вношу изменения в редакторе, появляется банер»): does this draft
+   * still need the USER to choose? Parking alone does not — the document has not moved yet, and the
+   * draft will come back by itself on the next open. Only resolveDrafts sets this, and only for the
+   * `ask` case. Conflating "parked" with "conflicting" put the banner up the moment a panel was closed.
+   */
+  readonly needsDecision: boolean
 }
 
 /** Parked drafts still waiting for a decision — non-empty ⇒ the editor shows its banner. */
@@ -350,7 +357,7 @@ function buildTrackEditorStaging(): TrackEditorStaging {
         if (stageParked(candidate)) restored = true
         continue
       }
-      stillParked.push(candidate)
+      stillParked.push({ ...candidate, needsDecision: true })
     }
     // Only the undecided ones stay parked: a restored draft now lives in staging, a dropped one is gone.
     setParked(stillParked, voiceIds)
@@ -374,7 +381,7 @@ function buildTrackEditorStaging(): TrackEditorStaging {
     if (inMemory !== undefined) return inMemory
     const entry = await readVoiceDraftTip(filePath, voiceId)
     if (entry === null || entry.payload.applied === true) return null
-    return { voiceId, state: entry.payload.voice, anchorHash: entry.payload.anchor.voiceHash }
+    return { voiceId, state: entry.payload.voice, anchorHash: entry.payload.anchor.voiceHash, needsDecision: false }
   }
 
   /** Replace the parked set, forgetting the on-disk marks of the voices we have just decided about. */
@@ -404,7 +411,9 @@ function buildTrackEditorStaging(): TrackEditorStaging {
       const state = stagedVoiceState(row.id)
       const live = liveVoiceState(row.id)
       if (state === null || live === null) continue
-      changed.push({ voiceId: row.id, state, anchorHash: voiceFingerprint(live) })
+      // needsDecision stays false: parking is not a conflict. The banner only goes up when the document
+      // has actually moved under the draft, which only resolveDrafts can tell.
+      changed.push({ voiceId: row.id, state, anchorHash: voiceFingerprint(live), needsDecision: false })
     }
     if (changed.length === 0) return
     setParked(changed, changed.map((d) => d.voiceId))
@@ -414,12 +423,14 @@ function buildTrackEditorStaging(): TrackEditorStaging {
 
   /** TE4.5b: «Вернуться к правкам» — the parked state wins over the document the user sees. */
   function returnToParkedDraft(): number {
+    // Only what the banner offered: a parked draft of another track is not part of this decision.
+    const offered = parkedDrafts.value.filter((d) => d.needsDecision)
     let restored = 0
-    for (const draft of parkedDrafts.value) {
+    for (const draft of offered) {
       // Through editStaging, so the return is itself a draft commit and a row in the track journal.
       if (editStaging('draft-return', [draft.voiceId], (m) => applyParkedState(m, draft))) restored += 1
     }
-    parkedDrafts.value = []
+    parkedDrafts.value = parkedDrafts.value.filter((d) => !d.needsDecision)
     return restored
   }
 
@@ -429,8 +440,8 @@ function buildTrackEditorStaging(): TrackEditorStaging {
    * still put any of those rows back) while the tip now agrees with the document and offers nothing.
    */
   function dismissParkedDraft(): number {
-    const dismissed = parkedDrafts.value
-    parkedDrafts.value = []
+    const dismissed = parkedDrafts.value.filter((d) => d.needsDecision)
+    parkedDrafts.value = parkedDrafts.value.filter((d) => !d.needsDecision)
     const filePath = audio.displayFilePath
     if (filePath !== null && filePath !== '') {
       const atMs = Date.now()
@@ -779,6 +790,18 @@ function buildTrackEditorStaging(): TrackEditorStaging {
       }
     }
 
+    // TE4.8-fix2 (owner 2026-07-31: «жму применить — иконка и банер остаются на месте»). Applying is a
+    // decision: the editor's content is what the user wants for these voices, so their parked drafts are
+    // retired with it — the warning icon and the banner go out together. The log keeps the draft's rows
+    // below the «применено» marker written above, so nothing is destroyed; only the offer is withdrawn.
+    const appliedIds = new Set(edits.map((e) => e.voiceId))
+    parkedDrafts.value = parkedDrafts.value.filter((d) => !appliedIds.has(d.voiceId))
+    if (knownDraftVoices.value.size > 0) {
+      const rest = new Set(knownDraftVoices.value)
+      for (const id of appliedIds) rest.delete(id)
+      knownDraftVoices.value = rest
+    }
+
     // Staging is now equal to live — rebuild so the diff (and the counter) is empty again.
     build()
     return true
@@ -878,7 +901,9 @@ function buildTrackEditorStaging(): TrackEditorStaging {
     restoreVoiceState,
     capturedVoiceIds: capturedIds,
     setEditorOpen,
-    conflictVoiceIds: computed(() => parkedDrafts.value.map((d) => d.voiceId)),
+    // TE4.8-fix2: the BANNER's model — only drafts the user still has to decide about, never every
+    // parked one. A parked draft with no conflict comes back by itself and must stay silent.
+    conflictVoiceIds: computed(() => parkedDrafts.value.filter((d) => d.needsDecision).map((d) => d.voiceId)),
     orphanVoiceIds: computed(() => orphanVoices.value),
     returnToParkedDraft,
     dismissParkedDraft,
