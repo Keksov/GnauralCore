@@ -18,9 +18,19 @@ import {
   createGTrackHistory,
   editableToSchedule,
   pointFieldsEqual,
+  segmentsToPoints,
   type GTrackPoint,
   type GTrackVoice,
 } from './gtrack-model'
+import {
+  extractVoiceBlock,
+  findPreparseVoiceIds,
+  patchGnauralXml,
+  replaceVoiceBlock,
+  voiceBlockId,
+} from './gtrack-xml'
+import { audioApi } from '../audio-api'
+import type { GnauralScheduleData } from '@protocol'
 import type { PointTableAction, PointTableGroup } from './point-inspector-model'
 import {
   appendVoiceDraft,
@@ -110,6 +120,14 @@ export interface TrackEditorStaging {
   readonly canRedo: ComputedRef<boolean>
   readonly undo: () => boolean
   readonly redo: () => boolean
+  /**
+   * TE5.1 (TE-D12): the per-voice XML escape hatch. `readVoiceXml` returns the `<voice>` block AS THE
+   * EDITOR WOULD WRITE IT (the document patched with the staged points), so what is shown is what
+   * «Применить» would produce. `replaceVoiceXml` validates the user's block by splicing it back and
+   * letting Gnaural.exe judge; only then does it reach staging, as this voice's delta and nothing else.
+   */
+  readonly readVoiceXml: (voiceId: number) => Promise<string>
+  readonly replaceVoiceXml: (voiceId: number, block: string) => Promise<{ ok: true } | { ok: false; message: string }>
   /** TE2.3: replay the staged diff into the live model as ONE transaction. False = nothing done. */
   readonly apply: () => boolean
 }
@@ -826,6 +844,81 @@ function buildTrackEditorStaging(): TrackEditorStaging {
       .map((row) => row.id),
   )
 
+  // --- TE5.1 (TE-D12): the per-voice XML escape hatch --------------------------------------------
+
+  /**
+   * The document as the editor currently sees it: the file's own bytes with the STAGED points patched
+   * in — the very transformation «Применить» + Save would perform (saveEdits uses the same two calls).
+   * Everything the hatch does starts here, so the XML shown and the XML validated describe one state.
+   */
+  async function stagedDocumentXml(): Promise<string> {
+    const filePath = audio.displayFilePath
+    const staged = stagingModel.value
+    if (filePath === null || filePath === '' || staged === null) {
+      throw new Error('track-editor: no document to read XML from')
+    }
+    const doc = await audioApi.fetchEditorDocument(filePath)
+    return patchGnauralXml(doc.content, staged.schedule, { preserveVoiceIds: findPreparseVoiceIds(doc.content) })
+  }
+
+  async function readVoiceXml(voiceId: number): Promise<string> {
+    const block = extractVoiceBlock(await stagedDocumentXml(), voiceId)
+    if (block === null) throw new Error(`track-editor: voice ${voiceId} is not in the document`)
+    return block
+  }
+
+  async function replaceVoiceXml(
+    voiceId: number,
+    block: string,
+  ): Promise<{ ok: true } | { ok: false; message: string }> {
+    const filePath = audio.displayFilePath
+    if (filePath === null || filePath === '') return { ok: false, message: 'no-file' }
+
+    // The block must still be THIS voice (owner: «только пришедший XML, относящийся к текущему
+    // голосу»). Pasting another voice's block would edit a track the user is not looking at, and the
+    // draft delta would name the wrong voice.
+    const pastedId = voiceBlockId(block)
+    if (pastedId === null) return { ok: false, message: 'not-a-voice-block' }
+    if (pastedId !== voiceId) return { ok: false, message: 'wrong-voice' }
+
+    const candidate = replaceVoiceBlock(await stagedDocumentXml(), voiceId, block)
+    if (candidate === null) return { ok: false, message: 'voice-missing' }
+
+    // Gnaural.exe is the judge — the same binary that will have to read the file afterwards.
+    let schedule: GnauralScheduleData
+    try {
+      schedule = await audioApi.validateEditorDocument({ path: filePath, content: candidate })
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) }
+    }
+
+    const parsed = schedule.voices.find((v) => v.id === voiceId)
+    if (parsed === undefined) return { ok: false, message: 'voice-missing-after-parse' }
+    const points = segmentsToPoints(parsed.entries)
+    if (points.length < 2) return { ok: false, message: 'too-few-points' }
+    // The editor's own invariant, not Gnaural's: every operation assumes the point list is sorted
+    // (movePoint clamps between neighbours, the table addresses points by index). Gnaural is lenient
+    // with what it accepts — a negative <entry duration> comes back as an absurd START time (a
+    // ~97000 s point was measured) rather than a backwards one, so this guard has not been seen to
+    // fire; it is here because the hatch takes arbitrary text and an unsorted list would corrupt the
+    // copy silently. Absurd-but-sorted values are NOT rejected: Gnaural accepts them, the editor shows
+    // what it parsed, and Ctrl+Z takes it back.
+    for (let i = 1; i < points.length; i += 1) {
+      if (points[i]!.timeSec < points[i - 1]!.timeSec) return { ok: false, message: 'time-not-sorted' }
+    }
+    if (points[0]!.timeSec < 0) return { ok: false, message: 'time-not-sorted' }
+
+    // Through the one mutation funnel: the draft journal gets this voice's delta and nothing else, and
+    // a paste that changes nothing is dropped like any other no-op edit.
+    const changed = editStaging('voice-xml', [voiceId], (m) => {
+      m.setVoiceDescription(voiceId, parsed.description)
+      m.setVoiceMono(voiceId, parsed.mono)
+      m.replaceVoicePoints(voiceId, points)
+    })
+    void changed
+    return { ok: true }
+  }
+
   // --- Registrations (see the ORDER MATTERS note at the top) ------------------------------------
 
   // TE4.5 (TE-D10a): register this staging copy as the CAPTURE target of its track. From here on the
@@ -907,6 +1000,8 @@ function buildTrackEditorStaging(): TrackEditorStaging {
     orphanVoiceIds: computed(() => orphanVoices.value),
     returnToParkedDraft,
     dismissParkedDraft,
+    readVoiceXml,
+    replaceVoiceXml,
     canUndo: computed<boolean>(() => {
       void stagingVersion.value
       return stagingModel.value?.canUndo ?? false

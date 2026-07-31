@@ -3,6 +3,7 @@ import type {
   AudioEditorDocumentResponse,
   AudioEditorSaveRequest,
   AudioEditorSaveResponse,
+  AudioEditorValidateRequest,
   AudioScheduleVoicePatchRequest,
   AudioScheduleVoicePatchResponse,
   GnauralScheduleData,
@@ -138,6 +139,17 @@ export const audioApi = {
 
   saveEditorDocument(request: AudioEditorSaveRequest, signal?: AbortSignal): Promise<AudioEditorSaveResponse> {
     return requestJson<AudioEditorSaveResponse>('/api/audio/editor/save', {
+      method: 'POST',
+      body: JSON.stringify(request),
+      signal,
+    })
+  },
+
+  // track-editor TE5.1 (TE-D12): ask Gnaural.exe whether a CANDIDATE document parses, without writing
+  // it. Returns the parsed schedule, so the same round-trip both validates the user's XML and yields
+  // the voice to stage. A rejection arrives as a 400 carrying Gnaural's own diagnostic.
+  validateEditorDocument(request: AudioEditorValidateRequest, signal?: AbortSignal): Promise<GnauralScheduleData> {
+    return requestJson<GnauralScheduleData>('/api/audio/editor/validate', {
       method: 'POST',
       body: JSON.stringify(request),
       signal,

@@ -6,7 +6,16 @@ import { dirname, join, resolve } from 'node:path'
 import type { GnauralScheduleData } from '@protocol'
 
 import { GTrackModel } from './gtrack-model'
-import { GTrackXmlError, findPreparseVoiceIds, formatXmlNumber, patchGnauralXml, serializeVoiceEntries } from './gtrack-xml'
+import {
+  GTrackXmlError,
+  extractVoiceBlock,
+  findPreparseVoiceIds,
+  formatXmlNumber,
+  patchGnauralXml,
+  replaceVoiceBlock,
+  serializeVoiceEntries,
+  voiceBlockId,
+} from './gtrack-xml'
 
 const STANDARD_XML = `<?xml version="1.0" encoding="UTF-8"?>
 <!-- keep me: a comment that must survive the patch -->
@@ -308,5 +317,46 @@ describe.if(HAS_EXE)('patchGnauralXml round-trip via Gnaural.exe (GT1.2 gate)', 
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+})
+
+// track-editor TE5.1 (TE-D12): the per-voice XML escape hatch. The rule the owner stated is that only
+// the CURRENT voice's XML takes part — so these pin both halves: what is shown is one voice's block,
+// and what is accepted must still be that same voice.
+describe('voice blocks (TE5.1)', () => {
+  test('extracts one voice with its tags, and nothing else', () => {
+    const block = extractVoiceBlock(STANDARD_XML, 1)
+    expect(block).not.toBeNull()
+    expect(block!.startsWith('<voice')).toBe(true)
+    expect(block!.endsWith('</voice>')).toBe(true)
+    expect(block).toContain('<id>1</id>')
+    // A neighbouring voice's content must not leak in.
+    expect(block).not.toContain('<id>2</id>')
+    // Unknown fields are inside the block, which is what makes hand-editing worth offering.
+    expect(block).toContain('mindwave_unknown_field')
+  })
+
+  test('an absent voice is reported, not invented', () => {
+    expect(extractVoiceBlock(STANDARD_XML, 777)).toBeNull()
+    expect(replaceVoiceBlock(STANDARD_XML, 777, '<voice><id>777</id></voice>')).toBeNull()
+  })
+
+  test('reads the id out of a pasted block — the check that it is still this voice', () => {
+    expect(voiceBlockId(extractVoiceBlock(STANDARD_XML, 1)!)).toBe(1)
+    expect(voiceBlockId('  <voice>\n<id>42</id>\n</voice>  ')).toBe(42)
+    expect(voiceBlockId('<entries></entries>')).toBeNull()
+    expect(voiceBlockId('<voice><description>no id</description></voice>')).toBeNull()
+  })
+
+  test('replacing swaps that block and leaves every other byte alone', () => {
+    const before = extractVoiceBlock(STANDARD_XML, 1)!
+    const edited = before.replace('<description>carrier</description>', '<description>edited</description>')
+    const next = replaceVoiceBlock(STANDARD_XML, 1, edited)!
+    expect(next).toContain('<description>edited</description>')
+    expect(next).not.toContain('<description>carrier</description>')
+    // The rest of the document is byte-identical: same length delta as the block, nothing else moved.
+    expect(next.length - STANDARD_XML.length).toBe(edited.length - before.length)
+    expect(next).toContain('keep me: a comment that must survive the patch')
+    expect(extractVoiceBlock(next, 2)).toBe(extractVoiceBlock(STANDARD_XML, 2))
   })
 })

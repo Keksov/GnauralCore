@@ -156,3 +156,43 @@ export function patchGnauralXml(
   }
   return result
 }
+
+// --- track-editor TE5.1 (TE-D12): the per-voice XML escape hatch ------------------------------------
+//
+// «Показать/заменить XML текущего голоса». Everything here works on ONE voice's `<voice>…</voice>`
+// block, because that is the whole point of the hatch: the user edits the source of a single voice and
+// nothing else in the document may move. The replacement is validated by splicing it back into the
+// current document and handing that to Gnaural.exe (the server does the spawning), so what is accepted
+// is exactly what Gnaural itself accepts.
+//
+// Pure string work, like the rest of this module — it runs in the browser and under `bun test`.
+
+/** The `<voice>…</voice>` block of one voice, tags included, or null when the document has no such voice. */
+export function extractVoiceBlock(sourceXml: string, voiceId: number): string | null {
+  for (const match of sourceXml.matchAll(VOICE_BLOCK)) {
+    const body = match[1] ?? ''
+    const idMatch = VOICE_ID.exec(body)
+    if (idMatch === null) continue
+    if (Number(idMatch[1]) === voiceId) return match[0]
+  }
+  return null
+}
+
+/** The id a `<voice>` block declares — how a pasted block is checked to be the SAME voice. */
+export function voiceBlockId(block: string): number | null {
+  const voiceMatch = /<voice\b[^>]*>([\s\S]*?)<\/voice>/u.exec(block)
+  if (voiceMatch === null) return null
+  const idMatch = VOICE_ID.exec(voiceMatch[1] ?? '')
+  return idMatch === null ? null : Number(idMatch[1])
+}
+
+/**
+ * Put `block` in place of that voice's block, leaving every other byte alone. Returns null when the
+ * document has no such voice — the caller reports that rather than appending a stray voice.
+ */
+export function replaceVoiceBlock(sourceXml: string, voiceId: number, block: string): string | null {
+  const current = extractVoiceBlock(sourceXml, voiceId)
+  if (current === null) return null
+  const at = sourceXml.indexOf(current)
+  return sourceXml.slice(0, at) + block + sourceXml.slice(at + current.length)
+}

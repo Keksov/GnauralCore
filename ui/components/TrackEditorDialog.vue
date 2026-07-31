@@ -160,6 +160,19 @@
               <!-- TE-D4: mute обходит staging и «Применить» — говорим об этом прямо в UI. -->
               <div class="text-caption text-grey-7">{{ t('audio.trackEditorMuteHint') }}</div>
 
+              <!-- TE5.1 (TE-D12, owner req.): аварийный люк — исходный XML ЭТОГО голоса. Показывается
+                   так, как его записал бы редактор (документ, пропатченный staged-точками), а вставка
+                   проверяется врезкой обратно в документ и запуском Gnaural.exe. -->
+              <div>
+                <q-btn
+                  dense flat no-caps
+                  size="sm"
+                  icon="code"
+                  :label="t('audio.trackEditorVoiceXml')"
+                  @click="openVoiceXml(voice.id)"
+                />
+              </div>
+
               <!-- TE3.3 (TE-D6, квиз-2): таблица точек ЭТОГО голоса — тот же компонент, что в
                    групповой правке; отличается только адресат коммита (staging вместо живой модели)
                    и спрятанный футер: «Применить» у редактора один на весь трек. -->
@@ -177,11 +190,48 @@
         </div>
       </template>
     </div>
+
+    <!-- TE5.1: the XML hatch of ONE voice. A dialog rather than an inline area — the block is long,
+         and the point tables must not be pushed off screen while it is open. -->
+    <q-dialog v-model="xmlOpen">
+      <q-card class="track-editor-dialog__xml-card">
+        <q-card-section class="row items-center q-pb-none">
+          <div class="text-subtitle2">{{ t('audio.trackEditorVoiceXmlTitle', { id: xmlVoiceId ?? 0 }) }}</div>
+          <q-space />
+          <q-btn dense flat round icon="close" v-close-popup />
+        </q-card-section>
+        <q-card-section>
+          <div class="text-caption text-grey-7 q-mb-sm">{{ t('audio.trackEditorVoiceXmlHint') }}</div>
+          <q-input
+            v-model="xmlText"
+            type="textarea"
+            outlined
+            dense
+            input-class="track-editor-dialog__xml-input"
+            :rows="18"
+            :loading="xmlBusy"
+          />
+          <div v-if="xmlError !== ''" class="text-negative text-caption q-mt-sm track-editor-dialog__xml-error">
+            {{ xmlError }}
+          </div>
+        </q-card-section>
+        <q-card-actions align="right">
+          <q-btn flat no-caps :label="t('audio.exportCancel')" v-close-popup />
+          <q-btn
+            unelevated no-caps
+            color="primary"
+            :label="t('audio.trackEditorVoiceXmlApply')"
+            :disable="xmlBusy || xmlText.trim() === ''"
+            @click="onApplyVoiceXml"
+          />
+        </q-card-actions>
+      </q-card>
+    </q-dialog>
   </PanelWindow>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useQuasar } from 'quasar'
 import AppTooltip from '@tooltip/AppTooltip.vue'
@@ -361,6 +411,61 @@ function onReturnToDraft(): void {
 function onDismissDraft(): void {
   staging.dismissParkedDraft()
 }
+
+// TE5.1 (TE-D12): the per-voice XML hatch. Reading shows the block the editor would write; applying
+// hands the whole candidate document to Gnaural.exe and only then touches staging.
+const xmlOpen = ref(false)
+const xmlVoiceId = ref<number | null>(null)
+const xmlText = ref('')
+const xmlError = ref('')
+const xmlBusy = ref(false)
+
+async function openVoiceXml(voiceId: number): Promise<void> {
+  xmlVoiceId.value = voiceId
+  xmlText.value = ''
+  xmlError.value = ''
+  xmlOpen.value = true
+  xmlBusy.value = true
+  try {
+    xmlText.value = await staging.readVoiceXml(voiceId)
+  } catch (error) {
+    xmlError.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    xmlBusy.value = false
+  }
+}
+
+/** The refusals this hatch can produce have their own words; anything else is Gnaural's own message. */
+function voiceXmlErrorText(code: string): string {
+  switch (code) {
+    case 'not-a-voice-block': return t('audio.trackEditorVoiceXmlNotVoice')
+    case 'wrong-voice': return t('audio.trackEditorVoiceXmlWrongVoice')
+    case 'voice-missing':
+    case 'voice-missing-after-parse': return t('audio.trackEditorVoiceXmlMissing')
+    case 'too-few-points': return t('audio.trackEditorVoiceXmlTooFewPoints')
+    case 'time-not-sorted': return t('audio.trackEditorVoiceXmlTimeOrder')
+    case 'no-file': return t('audio.trackEditorNoTrack')
+    default: return code
+  }
+}
+
+async function onApplyVoiceXml(): Promise<void> {
+  const voiceId = xmlVoiceId.value
+  if (voiceId === null) return
+  xmlBusy.value = true
+  xmlError.value = ''
+  try {
+    const result = await staging.replaceVoiceXml(voiceId, xmlText.value)
+    if (!result.ok) {
+      xmlError.value = voiceXmlErrorText(result.message)
+      return
+    }
+    xmlOpen.value = false
+    $q.notify({ type: 'positive', message: t('audio.trackEditorVoiceXmlApplied'), timeout: 1500 })
+  } finally {
+    xmlBusy.value = false
+  }
+}
 </script>
 
 <style scoped>
@@ -403,6 +508,23 @@ function onDismissDraft(): void {
    anything other than its two buttons, so it cannot be scrolled away permanently. */
 .track-editor-dialog__banner {
   flex: 0 0 auto;
+}
+
+/* TE5.1: the XML hatch wants width and a monospace body — a voice block is long and column-aligned. */
+.track-editor-dialog__xml-card {
+  max-width: 900px;
+  width: 90vw;
+}
+
+.track-editor-dialog__xml-card :deep(.track-editor-dialog__xml-input) {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 12px;
+  white-space: pre;
+}
+
+.track-editor-dialog__xml-error {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 .track-editor-dialog__actions {
