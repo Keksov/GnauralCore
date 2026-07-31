@@ -92,6 +92,17 @@
           >
             <app-tooltip>{{ t('audio.trackEditorRedo') }}</app-tooltip>
           </q-btn>
+          <!-- TE5.4 (owner): «в редакторе нужна кнопка для открытия/закрытия панели undo». The
+               companion still opens with the editor; this makes closing and reopening it possible
+               without closing the editor itself. -->
+          <q-btn
+            dense flat round
+            icon="history"
+            :color="historyPanel.open ? 'primary' : undefined"
+            @click="historyPanel.open = !historyPanel.open"
+          >
+            <app-tooltip>{{ t('audio.trackHistoryTitle') }}</app-tooltip>
+          </q-btn>
           <q-space />
           <q-btn
             dense
@@ -202,14 +213,9 @@
         </q-card-section>
         <q-card-section>
           <div class="text-caption text-grey-7 q-mb-sm">{{ t('audio.trackEditorVoiceXmlHint') }}</div>
-          <q-input
+          <voice-xml-editor
             v-model="xmlText"
-            type="textarea"
-            outlined
-            dense
-            input-class="track-editor-dialog__xml-input"
-            :rows="18"
-            :loading="xmlBusy"
+            :markers="xmlMarkers"
           />
           <div v-if="xmlError !== ''" class="text-negative text-caption q-mt-sm track-editor-dialog__xml-error">
             {{ xmlError }}
@@ -237,6 +243,7 @@ import { useQuasar } from 'quasar'
 import AppTooltip from '@tooltip/AppTooltip.vue'
 import PanelWindow from '@panel/PanelWindow.vue'
 import PointTableView from './PointTableView.vue'
+import VoiceXmlEditor, { type VoiceXmlMarker } from './VoiceXmlEditor.vue'
 import {
   classifyHotkeyFocus,
   findHotkeyCommand,
@@ -248,6 +255,7 @@ import { useTrackEditorPanelState, useTrackEditorTarget } from '../stores/track-
 import { useTrackHistoryPanelState } from '../stores/track-history-panel'
 import { useSharedGtrackLanes } from '../composables/use-gtrack-lanes'
 import { useTrackEditorStaging, type TrackEditorVoiceRow } from '../composables/use-track-editor-staging'
+import { validateVoiceBlock, type VoiceXmlIssue } from '../composables/voice-xml-edit'
 import { useAudioStore } from '../stores/audio'
 
 // TE2.2: mute is not a model field — it round-trips through AudioPage's voice-state patch, the same
@@ -419,11 +427,25 @@ const xmlVoiceId = ref<number | null>(null)
 const xmlText = ref('')
 const xmlError = ref('')
 const xmlBusy = ref(false)
+/** TE5.4: what the gutter marks — our own checks live, plus Gnaural's line after an attempt. */
+const xmlIssues = ref<readonly VoiceXmlIssue[]>([])
+
+const xmlMarkers = computed<readonly VoiceXmlMarker[]>(() =>
+  xmlIssues.value.map((issue) => ({ line: issue.line, message: voiceXmlIssueText(issue) })),
+)
+
+// The editor's own rules run on every keystroke, so a stale entrycount or a bad number is marked
+// while typing rather than only on «Проверить и заменить». Gnaural's verdict can only come later.
+watch(xmlText, (text) => {
+  xmlIssues.value = text.trim() === '' ? [] : validateVoiceBlock(text)
+  if (xmlIssues.value.length > 0) xmlError.value = ''
+})
 
 async function openVoiceXml(voiceId: number): Promise<void> {
   xmlVoiceId.value = voiceId
   xmlText.value = ''
   xmlError.value = ''
+  xmlIssues.value = []
   xmlOpen.value = true
   xmlBusy.value = true
   try {
@@ -432,6 +454,31 @@ async function openVoiceXml(voiceId: number): Promise<void> {
     xmlError.value = error instanceof Error ? error.message : String(error)
   } finally {
     xmlBusy.value = false
+  }
+}
+
+/** TE5.4: one issue as a line of text — the same words in the gutter tooltip and under the editor. */
+function voiceXmlIssueText(issue: VoiceXmlIssue): string {
+  const p = issue.params ?? {}
+  switch (issue.code) {
+    case 'entrycount-mismatch':
+      return t('audio.trackEditorVoiceXmlEntryCount', { declared: p.declared ?? 0, actual: p.actual ?? 0 })
+    case 'attr-not-a-number':
+      return t('audio.trackEditorVoiceXmlNotANumber', { attr: p.attr ?? '', value: p.value ?? '' })
+    case 'negative-duration':
+      return t('audio.trackEditorVoiceXmlNegativeDuration')
+    case 'negative-freq':
+      return t('audio.trackEditorVoiceXmlNegativeFreq', { attr: p.attr ?? '' })
+    case 'volume-out-of-range':
+      return t('audio.trackEditorVoiceXmlVolumeRange', { attr: p.attr ?? '' })
+    case 'no-entries':
+      return t('audio.trackEditorVoiceXmlNoEntries')
+    case 'no-entry':
+      return t('audio.trackEditorVoiceXmlNoEntry')
+    case 'gnaural':
+      return String(p.text ?? '')
+    default:
+      return voiceXmlErrorText(issue.code)
   }
 }
 
@@ -457,7 +504,13 @@ async function onApplyVoiceXml(): Promise<void> {
   try {
     const result = await staging.replaceVoiceXml(voiceId, xmlText.value)
     if (!result.ok) {
-      xmlError.value = voiceXmlErrorText(result.message)
+      // Issues carry lines, so they go to the gutter; a bare refusal has only words.
+      if (result.issues !== undefined && result.issues.length > 0) {
+        xmlIssues.value = result.issues
+        xmlError.value = result.issues.map(voiceXmlIssueText).join('\n')
+      } else {
+        xmlError.value = voiceXmlErrorText(result.message)
+      }
       return
     }
     xmlOpen.value = false

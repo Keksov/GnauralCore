@@ -29,6 +29,13 @@ import {
   replaceVoiceBlock,
   voiceBlockId,
 } from './gtrack-xml'
+import {
+  documentLineToBlockLine,
+  mergeServiceTags,
+  stripServiceTags,
+  validateVoiceBlock,
+  type VoiceXmlIssue,
+} from './voice-xml-edit'
 import { audioApi } from '../audio-api'
 import type { GnauralScheduleData } from '@protocol'
 import type { PointTableAction, PointTableGroup } from './point-inspector-model'
@@ -62,6 +69,11 @@ export interface TrackEditorVoiceRow {
   /** How many of this voice's points differ from live (added/removed count too). */
   readonly pointsChanged: number
 }
+
+/** TE5.4: a refusal carries the lines to mark, so the gutter can point at them. */
+export type VoiceXmlReplaceResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly message: string; readonly issues?: readonly VoiceXmlIssue[] }
 
 export interface TrackEditorStaging {
   readonly laneId: Ref<number | null>
@@ -127,7 +139,7 @@ export interface TrackEditorStaging {
    * letting Gnaural.exe judge; only then does it reach staging, as this voice's delta and nothing else.
    */
   readonly readVoiceXml: (voiceId: number) => Promise<string>
-  readonly replaceVoiceXml: (voiceId: number, block: string) => Promise<{ ok: true } | { ok: false; message: string }>
+  readonly replaceVoiceXml: (voiceId: number, block: string) => Promise<VoiceXmlReplaceResult>
   /** TE2.3: replay the staged diff into the live model as ONE transaction. False = nothing done. */
   readonly apply: () => boolean
 }
@@ -864,32 +876,65 @@ function buildTrackEditorStaging(): TrackEditorStaging {
   async function readVoiceXml(voiceId: number): Promise<string> {
     const block = extractVoiceBlock(await stagedDocumentXml(), voiceId)
     if (block === null) throw new Error(`track-editor: voice ${voiceId} is not in the document`)
-    return block
+    // TE5.4 (owner): the service tags are the editor's own bookkeeping — hidden from the view and put
+    // back on the way in. What the user sees is what the owner listed: description, the three flags
+    // and the entries.
+    return stripServiceTags(block)
   }
 
   async function replaceVoiceXml(
     voiceId: number,
     block: string,
-  ): Promise<{ ok: true } | { ok: false; message: string }> {
+  ): Promise<VoiceXmlReplaceResult> {
     const filePath = audio.displayFilePath
     if (filePath === null || filePath === '') return { ok: false, message: 'no-file' }
 
+    // TE5.4: the editor's OWN checks first — Gnaural accepts things the editor cannot use (a stale
+    // entrycount, basefreq="abc", a negative duration), and each refusal carries the line the gutter
+    // must mark. Running them here rather than in the dialog keeps the rule in one place.
+    const issues = validateVoiceBlock(block)
+    if (issues.length > 0) return { ok: false, message: 'invalid', issues }
+
     // The block must still be THIS voice (owner: «только пришедший XML, относящийся к текущему
     // голосу»). Pasting another voice's block would edit a track the user is not looking at, and the
-    // draft delta would name the wrong voice.
+    // draft delta would name the wrong voice. An ABSENT id is fine — the view hides it, so the user
+    // normally never types one, and the merge below puts the original back.
     const pastedId = voiceBlockId(block)
-    if (pastedId === null) return { ok: false, message: 'not-a-voice-block' }
-    if (pastedId !== voiceId) return { ok: false, message: 'wrong-voice' }
+    if (pastedId !== null && pastedId !== voiceId) return { ok: false, message: 'wrong-voice' }
 
-    const candidate = replaceVoiceBlock(await stagedDocumentXml(), voiceId, block)
+    const documentXml = await stagedDocumentXml()
+    const original = extractVoiceBlock(documentXml, voiceId)
+    if (original === null) return { ok: false, message: 'voice-missing' }
+    const merged = mergeServiceTags(block, original)
+
+    const candidate = replaceVoiceBlock(documentXml, voiceId, merged.block)
     if (candidate === null) return { ok: false, message: 'voice-missing' }
+    // Where the block sits in the candidate document — Gnaural counts lines from the document's top.
+    const blockStartLine = candidate.slice(0, candidate.indexOf(merged.block)).split('\n').length
 
     // Gnaural.exe is the judge — the same binary that will have to read the file afterwards.
     let schedule: GnauralScheduleData
     try {
       schedule = await audioApi.validateEditorDocument({ path: filePath, content: candidate })
     } catch (error) {
-      return { ok: false, message: error instanceof Error ? error.message : String(error) }
+      // TE5.4: Gnaural names a line of the WHOLE document; the gutter needs one inside the user's
+      // text, so the block offset and the injected service lines come back off. An error outside the
+      // block yields no marker rather than a marker on an innocent line.
+      const text = error instanceof Error ? error.message : String(error)
+      const reported = /line\s+(\d+)/iu.exec(text)
+      const line = reported === null
+        ? null
+        : documentLineToBlockLine(
+            Number(reported[1]),
+            blockStartLine,
+            merged.injectedLines,
+            block.split('\n').length,
+          )
+      return {
+        ok: false,
+        message: text,
+        ...(line === null ? {} : { issues: [{ line, code: 'gnaural', params: { text } }] }),
+      }
     }
 
     const parsed = schedule.voices.find((v) => v.id === voiceId)
