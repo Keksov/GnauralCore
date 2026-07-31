@@ -255,7 +255,7 @@ import { useTrackEditorPanelState, useTrackEditorTarget } from '../stores/track-
 import { useTrackHistoryPanelState } from '../stores/track-history-panel'
 import { useSharedGtrackLanes } from '../composables/use-gtrack-lanes'
 import { useTrackEditorStaging, type TrackEditorVoiceRow } from '../composables/use-track-editor-staging'
-import { validateVoiceBlock, type VoiceXmlIssue } from '../composables/voice-xml-edit'
+import type { VoiceXmlIssue } from '../composables/voice-xml-edit'
 import { useAudioStore } from '../stores/audio'
 
 // TE2.2: mute is not a model field — it round-trips through AudioPage's voice-state patch, the same
@@ -434,11 +434,29 @@ const xmlMarkers = computed<readonly VoiceXmlMarker[]>(() =>
   xmlIssues.value.map((issue) => ({ line: issue.line, message: voiceXmlIssueText(issue) })),
 )
 
-// The editor's own rules run on every keystroke, so a stale entrycount or a bad number is marked
-// while typing rather than only on «Проверить и заменить». Gnaural's verdict can only come later.
+// TE5.5: the marks are Gnaural's own verdict, asked for on a pause in typing rather than on every
+// keystroke. `gnaural --validate-strict` costs ~12 ms measured, so a short debounce keeps the gutter
+// feeling live while the rules stay in ONE place (the FPC source) instead of being mirrored here.
+// A generation counter drops answers that arrive after the text has moved on.
+let lintTimer: ReturnType<typeof setTimeout> | null = null
+let lintSeq = 0
+
 watch(xmlText, (text) => {
-  xmlIssues.value = text.trim() === '' ? [] : validateVoiceBlock(text)
-  if (xmlIssues.value.length > 0) xmlError.value = ''
+  if (lintTimer !== null) clearTimeout(lintTimer)
+  const voiceId = xmlVoiceId.value
+  if (voiceId === null) return
+  const seq = ++lintSeq
+  lintTimer = setTimeout(() => {
+    void staging.lintVoiceXml(voiceId, text).then((issues) => {
+      if (seq !== lintSeq) return
+      xmlIssues.value = issues
+      if (issues.length > 0) xmlError.value = ''
+    })
+  }, 300)
+})
+
+onBeforeUnmount(() => {
+  if (lintTimer !== null) clearTimeout(lintTimer)
 })
 
 async function openVoiceXml(voiceId: number): Promise<void> {
@@ -465,12 +483,12 @@ function voiceXmlIssueText(issue: VoiceXmlIssue): string {
       return t('audio.trackEditorVoiceXmlEntryCount', { declared: p.declared ?? 0, actual: p.actual ?? 0 })
     case 'attr-not-a-number':
       return t('audio.trackEditorVoiceXmlNotANumber', { attr: p.attr ?? '', value: p.value ?? '' })
-    case 'negative-duration':
-      return t('audio.trackEditorVoiceXmlNegativeDuration')
-    case 'negative-freq':
-      return t('audio.trackEditorVoiceXmlNegativeFreq', { attr: p.attr ?? '' })
-    case 'volume-out-of-range':
-      return t('audio.trackEditorVoiceXmlVolumeRange', { attr: p.attr ?? '' })
+    case 'above-maximum':
+      return t('audio.trackEditorVoiceXmlAboveMax', { attr: p.attr ?? '', value: p.value ?? '', max: p.max ?? 0 })
+    case 'below-minimum':
+      return t('audio.trackEditorVoiceXmlBelowMin', { attr: p.attr ?? '', value: p.value ?? '', min: p.min ?? 0 })
+    case 'attr-missing':
+      return t('audio.trackEditorVoiceXmlAttrMissing', { attr: p.attr ?? '' })
     case 'no-entries':
       return t('audio.trackEditorVoiceXmlNoEntries')
     case 'no-entry':

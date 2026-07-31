@@ -9,7 +9,8 @@ uses
     GnauralSchedule,
     GnauralSynth,
     GnauralAudioOutput,
-    GnauralAudioWriter;
+    GnauralAudioWriter,
+    GnauralValidate;
 
 type
     {***************************************************************************
@@ -355,6 +356,7 @@ begin
     WriteLn('                 Exit code 2 = this schedule does not support ranged rendering.');
     WriteLn('  --convert-audio <input> <output>  Convert a source audio file to WAV or FLAC');
     WriteLn('  --dump-schedule <file.gnaural>  Dump calibrated schedule JSON to stdout');
+    WriteLn('  --validate-strict <file>        Strict check (entrycount, entry values); JSON to stdout');
     WriteLn('  --server       Start persistent Bun-controlled server mode');
     WriteLn;
     WriteLn('Examples:');
@@ -652,6 +654,7 @@ var
     serverMode: Boolean;
     rangeFormat: TFormatSettings;
     dumpScheduleMode: Boolean;
+    validateStrictMode: Boolean;
     rangeFirstFrame, rangeFrameCount: Int64;
     convertSourceFileName: string;
     convertTargetFileName: string;
@@ -663,6 +666,7 @@ begin
     FoutputFileName := '';
     FrangeMode := False;
     dumpScheduleMode := False;
+    validateStrictMode := False;
     // --range takes seconds with a '.' decimal separator regardless of the machine's locale.
     rangeFormat := DefaultFormatSettings;
     rangeFormat.DecimalSeparator := '.';
@@ -741,6 +745,8 @@ begin
         end
         else if arg = '--dump-schedule' then
             dumpScheduleMode := True
+        else if arg = '--validate-strict' then
+            validateStrictMode := True
         else if arg = '--server' then
             serverMode := True
         else if arg = '--log' then
@@ -770,6 +776,49 @@ begin
             Exit;
         end;
         Inc(i);
+    end;
+
+    { track-editor TE5.5 (owner 2026-07-31): the strict pass. Reading stays lenient — this
+      is opt-in, so the track editor can refuse hand-written XML that Gnaural would have
+      swallowed (a stale <entrycount>, basefreq="abc", a negative duration). It loads no
+      schedule and runs no generator: a DOM walk only, cheap enough to call while typing. }
+    if validateStrictMode then
+    begin
+        if serverMode then
+        begin
+            WriteLn(ErrOutput, 'ERROR: --validate-strict is not supported with --server.');
+            Result := 1;
+            Exit;
+        end;
+
+        if dumpScheduleMode then
+        begin
+            WriteLn(ErrOutput, 'ERROR: --validate-strict is not supported with --dump-schedule.');
+            Result := 1;
+            Exit;
+        end;
+
+        if fileName = '' then
+        begin
+            WriteLn(ErrOutput, 'ERROR: --validate-strict requires a .gnaural file.');
+            Result := 1;
+            Exit;
+        end;
+
+        try
+            if not FileExists(fileName) then
+                raise Exception.CreateFmt('File not found: %s', [fileName]);
+            WriteLn(validateGnauralFileToJson(fileName));
+        except
+            on E: Exception do
+            begin
+                { Malformed XML lands here with the reader's own line and position — the same
+                  text --dump-schedule produces, so callers keep one way of reading it. }
+                WriteLn(ErrOutput, 'ERROR: ', E.Message);
+                Result := 1;
+            end;
+        end;
+        Exit;
     end;
 
     if dumpScheduleMode then

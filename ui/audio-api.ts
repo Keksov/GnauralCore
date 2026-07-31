@@ -4,6 +4,7 @@ import type {
   AudioEditorSaveRequest,
   AudioEditorSaveResponse,
   AudioEditorValidateRequest,
+  AudioEditorValidateResponse,
   AudioScheduleVoicePatchRequest,
   AudioScheduleVoicePatchResponse,
   GnauralScheduleData,
@@ -145,11 +146,12 @@ export const audioApi = {
     })
   },
 
-  // track-editor TE5.1 (TE-D12): ask Gnaural.exe whether a CANDIDATE document parses, without writing
-  // it. Returns the parsed schedule, so the same round-trip both validates the user's XML and yields
-  // the voice to stage. A rejection arrives as a 400 carrying Gnaural's own diagnostic.
-  validateEditorDocument(request: AudioEditorValidateRequest, signal?: AbortSignal): Promise<GnauralScheduleData> {
-    return requestJson<GnauralScheduleData>('/api/audio/editor/validate', {
+  // track-editor TE5.1/TE5.5: ask Gnaural whether a CANDIDATE document is acceptable, without writing
+  // it. `gnaural --validate-strict` answers with the issues it found; `withSchedule` additionally
+  // parses it, which the editor asks for only when it is about to accept the text. Malformed XML — the
+  // one thing the strict pass cannot describe as an issue — arrives as a 400 with Gnaural's own words.
+  validateEditorDocument(request: AudioEditorValidateRequest, signal?: AbortSignal): Promise<AudioEditorValidateResponse> {
+    return requestJson<AudioEditorValidateResponse>('/api/audio/editor/validate', {
       method: 'POST',
       body: JSON.stringify(request),
       signal,

@@ -31,9 +31,9 @@ import {
 } from './gtrack-xml'
 import {
   documentLineToBlockLine,
+  issueLine,
   mergeServiceTags,
   stripServiceTags,
-  validateVoiceBlock,
   type VoiceXmlIssue,
 } from './voice-xml-edit'
 import { audioApi } from '../audio-api'
@@ -140,6 +140,11 @@ export interface TrackEditorStaging {
    */
   readonly readVoiceXml: (voiceId: number) => Promise<string>
   readonly replaceVoiceXml: (voiceId: number, block: string) => Promise<VoiceXmlReplaceResult>
+  /**
+   * TE5.5: the live pass behind the gutter markers — `gnaural --validate-strict` on the candidate,
+   * findings for this voice only, already placed on the lines of the text the user is editing.
+   */
+  readonly lintVoiceXml: (voiceId: number, block: string) => Promise<readonly VoiceXmlIssue[]>
   /** TE2.3: replay the staged diff into the live model as ONE transaction. False = nothing done. */
   readonly apply: () => boolean
 }
@@ -882,44 +887,64 @@ function buildTrackEditorStaging(): TrackEditorStaging {
     return stripServiceTags(block)
   }
 
-  async function replaceVoiceXml(
+  /**
+   * TE5.5: hand the candidate document to `gnaural --validate-strict` and bring back the findings for
+   * THIS voice, already placed on the lines of the user's text.
+   *
+   * `withSchedule` decides how much work Gnaural does: linting while the user types wants issues only,
+   * accepting the text also wants the parse (which runs the preparse generators). Both go through the
+   * same call so the editor can never mark one thing and accept another.
+   */
+  async function askGnaural(
     voiceId: number,
     block: string,
-  ): Promise<VoiceXmlReplaceResult> {
+    withSchedule: boolean,
+  ): Promise<
+    | { readonly kind: 'issues'; readonly issues: readonly VoiceXmlIssue[] }
+    | { readonly kind: 'rejected'; readonly message: string; readonly issues?: readonly VoiceXmlIssue[] }
+    | { readonly kind: 'ok'; readonly schedule?: GnauralScheduleData }
+  > {
     const filePath = audio.displayFilePath
-    if (filePath === null || filePath === '') return { ok: false, message: 'no-file' }
-
-    // TE5.4: the editor's OWN checks first — Gnaural accepts things the editor cannot use (a stale
-    // entrycount, basefreq="abc", a negative duration), and each refusal carries the line the gutter
-    // must mark. Running them here rather than in the dialog keeps the rule in one place.
-    const issues = validateVoiceBlock(block)
-    if (issues.length > 0) return { ok: false, message: 'invalid', issues }
-
-    // The block must still be THIS voice (owner: «только пришедший XML, относящийся к текущему
-    // голосу»). Pasting another voice's block would edit a track the user is not looking at, and the
-    // draft delta would name the wrong voice. An ABSENT id is fine — the view hides it, so the user
-    // normally never types one, and the merge below puts the original back.
-    const pastedId = voiceBlockId(block)
-    if (pastedId !== null && pastedId !== voiceId) return { ok: false, message: 'wrong-voice' }
+    if (filePath === null || filePath === '') return { kind: 'rejected', message: 'no-file' }
 
     const documentXml = await stagedDocumentXml()
     const original = extractVoiceBlock(documentXml, voiceId)
-    if (original === null) return { ok: false, message: 'voice-missing' }
+    if (original === null) return { kind: 'rejected', message: 'voice-missing' }
     const merged = mergeServiceTags(block, original)
 
     const candidate = replaceVoiceBlock(documentXml, voiceId, merged.block)
-    if (candidate === null) return { ok: false, message: 'voice-missing' }
+    if (candidate === null) return { kind: 'rejected', message: 'voice-missing' }
     // Where the block sits in the candidate document — Gnaural counts lines from the document's top.
     const blockStartLine = candidate.slice(0, candidate.indexOf(merged.block)).split('\n').length
 
-    // Gnaural.exe is the judge — the same binary that will have to read the file afterwards.
-    let schedule: GnauralScheduleData
     try {
-      schedule = await audioApi.validateEditorDocument({ path: filePath, content: candidate })
+      const answer = await audioApi.validateEditorDocument({ path: filePath, content: candidate, withSchedule })
+      // Other voices of the document may carry findings of their own (an old file with a stale
+      // entrycount, say). They are none of this panel's business — it edits one voice.
+      const mine = answer.issues.filter((issue) => issue.voiceId === voiceId)
+      if (mine.length > 0) {
+        return {
+          kind: 'issues',
+          issues: mine.map((issue) => ({
+            line: issueLine(block, issue),
+            code: issue.code,
+            params: {
+              ...(issue.attr === undefined ? {} : { attr: issue.attr }),
+              ...(issue.value === undefined ? {} : { value: issue.value }),
+              ...(issue.declared === undefined ? {} : { declared: issue.declared }),
+              ...(issue.actual === undefined ? {} : { actual: issue.actual }),
+              ...(issue.min === undefined ? {} : { min: issue.min }),
+              ...(issue.max === undefined ? {} : { max: issue.max }),
+            },
+          })),
+        }
+      }
+      return { kind: 'ok', ...(answer.schedule === undefined ? {} : { schedule: answer.schedule }) }
     } catch (error) {
-      // TE5.4: Gnaural names a line of the WHOLE document; the gutter needs one inside the user's
-      // text, so the block offset and the injected service lines come back off. An error outside the
-      // block yields no marker rather than a marker on an innocent line.
+      // Malformed XML — the one thing the strict pass cannot phrase as an issue. Gnaural names a line
+      // of the WHOLE document; the gutter needs one inside the user's text, so the block offset and the
+      // injected service lines come back off. An error outside the block yields no marker rather than a
+      // marker on an innocent line.
       const text = error instanceof Error ? error.message : String(error)
       const reported = /line\s+(\d+)/iu.exec(text)
       const line = reported === null
@@ -931,11 +956,44 @@ function buildTrackEditorStaging(): TrackEditorStaging {
             block.split('\n').length,
           )
       return {
-        ok: false,
+        kind: 'rejected',
         message: text,
         ...(line === null ? {} : { issues: [{ line, code: 'gnaural', params: { text } }] }),
       }
     }
+  }
+
+  /** TE5.5: the live pass — what the gutter shows while the user types. Never touches staging. */
+  async function lintVoiceXml(voiceId: number, block: string): Promise<readonly VoiceXmlIssue[]> {
+    if (block.trim() === '') return []
+    const answer = await askGnaural(voiceId, block, false)
+    if (answer.kind === 'issues') return answer.issues
+    if (answer.kind === 'rejected') return answer.issues ?? []
+    return []
+  }
+
+  async function replaceVoiceXml(
+    voiceId: number,
+    block: string,
+  ): Promise<VoiceXmlReplaceResult> {
+    // The block must still be THIS voice (owner: «только пришедший XML, относящийся к текущему
+    // голосу»). Pasting another voice's block would edit a track the user is not looking at, and the
+    // draft delta would name the wrong voice. An ABSENT id is fine — the view hides it, so the user
+    // normally never types one, and the merge puts the original back.
+    const pastedId = voiceBlockId(block)
+    if (pastedId !== null && pastedId !== voiceId) return { ok: false, message: 'wrong-voice' }
+
+    const answer = await askGnaural(voiceId, block, true)
+    if (answer.kind === 'issues') return { ok: false, message: 'invalid', issues: answer.issues }
+    if (answer.kind === 'rejected') {
+      return {
+        ok: false,
+        message: answer.message,
+        ...(answer.issues === undefined ? {} : { issues: answer.issues }),
+      }
+    }
+    const schedule = answer.schedule
+    if (schedule === undefined) return { ok: false, message: 'voice-missing-after-parse' }
 
     const parsed = schedule.voices.find((v) => v.id === voiceId)
     if (parsed === undefined) return { ok: false, message: 'voice-missing-after-parse' }
@@ -1047,6 +1105,7 @@ function buildTrackEditorStaging(): TrackEditorStaging {
     dismissParkedDraft,
     readVoiceXml,
     replaceVoiceXml,
+    lintVoiceXml,
     canUndo: computed<boolean>(() => {
       void stagingVersion.value
       return stagingModel.value?.canUndo ?? false

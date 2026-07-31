@@ -13,10 +13,11 @@
 // can mark it. Pure string work — Vue-free, `bun test` loads it, and the rules are tested rather than
 // remembered.
 //
-// The value rules are NOT invented here: they are the ones the point table already enforces on the
-// same fields (point-inspector-model.tableValuesToPointPatch clamps base/beat to >= 0 and the volumes
-// to 0..1). Gnaural itself is more permissive — it accepts basefreq="abc" and a negative duration
-// (measured in TE5.1) — which is exactly why the editor needs its own pass.
+// TE5.5 (owner: «Добавь --validate-strict в gnaural»): the RULES no longer live here. They are in the
+// FPC source (cli/core/GnauralValidate.pas), so they bind everything that writes .gnaural rather than
+// just this panel, and reading stays lenient because the strict pass is opt-in. What is left on this
+// side is the part that is genuinely the editor's: what to show, what to put back, and WHERE to draw an
+// issue Gnaural reported by voice and entry index.
 
 /** Tags the hatch hides from the user: identity and bookkeeping the editor maintains itself. */
 export const SERVICE_TAGS = ['id', 'type', 'voice_state', 'entrycount'] as const
@@ -24,7 +25,7 @@ export const SERVICE_TAGS = ['id', 'type', 'voice_state', 'entrycount'] as const
 export interface VoiceXmlIssue {
   /** 1-based line INSIDE the block the user is looking at. */
   readonly line: number
-  /** Stable code — the UI turns it into a localized message. */
+  /** Stable code from `gnaural --validate-strict` (or `gnaural` for its own parse error). */
   readonly code: string
   /** Numbers the message needs (counts, the offending attribute name…). */
   readonly params?: Readonly<Record<string, string | number>>
@@ -32,7 +33,6 @@ export interface VoiceXmlIssue {
 
 const tagLine = (tag: string): RegExp => new RegExp(`^\\s*<${tag}>[\\s\\S]*?</${tag}>\\s*$`, 'u')
 const ENTRY = /<entry\b[^>]*\/?>/giu
-const ATTR = (name: string): RegExp => new RegExp(`\\b${name}\\s*=\\s*"([^"]*)"`, 'u')
 
 /** The block as the user should see it: service tags dropped, everything else byte-identical. */
 export function stripServiceTags(block: string): string {
@@ -56,37 +56,38 @@ export interface MergedVoiceBlock {
 }
 
 /**
- * Put back what the view hides. A service tag the user typed themselves WINS and is kept as it is
- * (owner: «пусть сохраняются»); a missing one is taken from the original block. `<entrycount>` is the
- * exception in one direction only: it is always (re)written to the real number of entries, because the
- * owner asked for it to be generated rather than maintained by hand — a value the user typed is
- * checked first by validateVoiceBlock, so agreeing values stay agreeing.
+ * Put back what the view hides. A service tag the user typed themselves WINS and is kept exactly as it
+ * is (owner: «если пользователь вставит эти теги сам, то исключать их не нужно, пусть сохраняются»); a
+ * missing one is taken from the original block.
+ *
+ * `<entrycount>` follows the same rule, and that is deliberate. The owner asked for two things at once
+ * — «должен формироваться автоматически» and «пусть сохраняются» — and generating it ALWAYS would
+ * quietly repair a wrong value the user typed, so their other rule («entrycount должен соответствовать
+ * реальному числу записей entry») could never fire from the editor. So: absent ⇒ generated from the
+ * entries, present ⇒ kept, and then `gnaural --validate-strict` says whether it agrees. Typing the tag
+ * is taking responsibility for it; leaving it out is the normal path, and then it is simply right.
  */
 export function mergeServiceTags(userBlock: string, originalBlock: string): MergedVoiceBlock {
   const openMatch = /<voice\b[^>]*>/u.exec(userBlock)
   if (openMatch === null) return { block: userBlock, injectedLines: 0 }
   const insertAt = openMatch.index + openMatch[0].length
 
+  const userLines = userBlock.split('\n')
   const lines: string[] = []
   for (const tag of SERVICE_TAGS) {
-    if (tag === 'entrycount') continue
-    if (userBlock.split('\n').some((line) => tagLine(tag).test(line))) continue
+    if (userLines.some((line) => tagLine(tag).test(line))) continue
     const fromOriginal = originalBlock.split('\n').find((line) => tagLine(tag).test(line))
+    if (tag === 'entrycount') {
+      // Generated, not copied: the original's value counts the original's entries, not these.
+      lines.push(`<entrycount>${countEntries(userBlock)}</entrycount>`)
+      continue
+    }
     if (fromOriginal !== undefined) lines.push(fromOriginal.trim())
   }
 
-  // entrycount: drop whatever is there and write the counted value.
-  const withoutCount = userBlock
-    .split('\n')
-    .filter((line) => !tagLine('entrycount').test(line))
-    .join('\n')
-  const reopened = /<voice\b[^>]*>/u.exec(withoutCount)
-  const at = reopened === null ? insertAt : reopened.index + reopened[0].length
-  lines.push(`<entrycount>${countEntries(withoutCount)}</entrycount>`)
-
   const injected = lines.length === 0 ? '' : `\n${lines.join('\n')}`
   return {
-    block: withoutCount.slice(0, at) + injected + withoutCount.slice(at),
+    block: userBlock.slice(0, insertAt) + injected + userBlock.slice(insertAt),
     injectedLines: lines.length,
   }
 }
@@ -99,72 +100,28 @@ function lineOf(text: string, index: number): number {
 }
 
 /**
- * Everything the editor refuses that Gnaural would have swallowed. Returns ALL issues (the gutter can
- * mark several), each with a line inside `block`.
+ * TE5.5: where to draw an issue that `gnaural --validate-strict` reported.
+ *
+ * The rules themselves moved INTO Gnaural (owner: «Добавь --validate-strict в gnaural»), and it
+ * answers with the voice and the entry INDEX — its DOM reader carries no line numbers. Lines are this
+ * side's business, because this side has the text the user is looking at. Note the mapping runs on the
+ * USER's block, not the merged one: the service lines the merge injects shift nothing here, since an
+ * entry is found by counting `<entry` in the very text being marked.
  */
-export function validateVoiceBlock(block: string): readonly VoiceXmlIssue[] {
-  const issues: VoiceXmlIssue[] = []
-
-  if (/<voice\b[^>]*>/u.exec(block) === null || !block.includes('</voice>')) {
-    return [{ line: 1, code: 'not-a-voice-block' }]
+export function issueLine(block: string, issue: { readonly code: string; readonly entryIndex: number }): number {
+  if (issue.entryIndex >= 0) {
+    const entries = [...block.matchAll(ENTRY)]
+    const entry = entries[issue.entryIndex]
+    if (entry !== undefined) return lineOf(block, entry.index)
+    return 1
   }
-
-  const entriesMatch = /<entries\b[^>]*>([\s\S]*?)<\/entries>/u.exec(block)
-  if (entriesMatch === null) {
-    issues.push({ line: 1, code: 'no-entries' })
+  if (issue.code === 'entrycount-mismatch') {
+    const declared = /<entrycount>/u.exec(block)
+    if (declared !== null) return lineOf(block, declared.index)
   }
-
-  const count = countEntries(block)
-  if (entriesMatch !== null && count === 0) {
-    issues.push({ line: lineOf(block, entriesMatch.index), code: 'no-entry' })
-  }
-
-  // The owner's headline example: «entrycount должен соответствовать реальному числу записей entry».
-  const declared = /<entrycount>\s*(-?\d+)\s*<\/entrycount>/u.exec(block)
-  if (declared !== null && Number(declared[1]) !== count) {
-    issues.push({
-      line: lineOf(block, declared.index),
-      code: 'entrycount-mismatch',
-      params: { declared: Number(declared[1]), actual: count },
-    })
-  }
-
-  // Per-entry values, by the point table's own rules.
-  for (const entry of block.matchAll(ENTRY)) {
-    const line = lineOf(block, entry.index)
-    const text = entry[0]
-    const num = (name: string): number | null => {
-      const m = ATTR(name).exec(text)
-      if (m === null) return null
-      const value = Number(m[1])
-      if (m[1]!.trim() === '' || !Number.isFinite(value)) {
-        issues.push({ line, code: 'attr-not-a-number', params: { attr: name, value: m[1] ?? '' } })
-        return null
-      }
-      return value
-    }
-    const duration = num('duration')
-    const baseFreq = num('basefreq')
-    const beatFreq = num('beatfreq')
-    const volL = num('volume_left')
-    const volR = num('volume_right')
-    if (duration !== null && duration < 0) {
-      issues.push({ line, code: 'negative-duration', params: { value: duration } })
-    }
-    if (baseFreq !== null && baseFreq < 0) {
-      issues.push({ line, code: 'negative-freq', params: { attr: 'basefreq', value: baseFreq } })
-    }
-    if (beatFreq !== null && beatFreq < 0) {
-      issues.push({ line, code: 'negative-freq', params: { attr: 'beatfreq', value: beatFreq } })
-    }
-    for (const [attr, value] of [['volume_left', volL], ['volume_right', volR]] as const) {
-      if (value !== null && (value < 0 || value > 1)) {
-        issues.push({ line, code: 'volume-out-of-range', params: { attr, value } })
-      }
-    }
-  }
-
-  return issues
+  const entries = /<entries[\s>]/u.exec(block)
+  if (issue.code === 'no-entry' && entries !== null) return lineOf(block, entries.index)
+  return 1
 }
 
 /**

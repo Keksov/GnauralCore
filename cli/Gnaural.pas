@@ -10,6 +10,7 @@ uses
     GnauralSynth in 'core\GnauralSynth.pas',
     GnauralAudioOutput in 'core\GnauralAudioOutput.pas',
     GnauralWavWriter in 'core\GnauralWavWriter.pas',
+    GnauralValidate in 'core\GnauralValidate.pas',
     GnauralApp in 'core\GnauralApp.pas';
 
 var

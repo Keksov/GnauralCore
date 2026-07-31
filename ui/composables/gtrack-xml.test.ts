@@ -323,6 +323,31 @@ describe.if(HAS_EXE)('patchGnauralXml round-trip via Gnaural.exe (GT1.2 gate)', 
 // track-editor TE5.1 (TE-D12): the per-voice XML escape hatch. The rule the owner stated is that only
 // the CURRENT voice's XML takes part — so these pin both halves: what is shown is one voice's block,
 // and what is accepted must still be that same voice.
+// TE5.5 (owner: «entrycount… должен формироваться автоматически при сохранении файла»). Measured on
+// the owner's presets: 11 of 12 agree with their entries, and the one that does not is the file this
+// editor had been saving — because the patch rewrote <entries> and left the count behind.
+describe('entrycount follows the entries it counts (TE5.5)', () => {
+  // STANDARD_XML carries no <entrycount>, so the fixture adds one that is deliberately WRONG — the
+  // state the owner's file was in: a voice whose entries had grown under a stale count.
+  const withStaleCount = STANDARD_XML.replace('<entries>', '<entrycount>1</entrycount>\n    <entries>')
+
+  test('the tag is rewritten to the number of entries actually written', () => {
+    const model = new GTrackModel(standardXmlAsDump())
+    model.edit(() => model.setPointField(1, 1, 'baseFreq', 150))
+    const patched = patchGnauralXml(withStaleCount, model.schedule)
+    const voiceOne = patched.slice(patched.indexOf('<voice>'), patched.indexOf('</voice>'))
+    expect(voiceOne.match(/<entry /gu)?.length).toBe(3)
+    expect(voiceOne).toContain('<entrycount>3</entrycount>')
+    expect(voiceOne).not.toContain('<entrycount>1</entrycount>')
+  })
+
+  test('a voice without the tag does not gain one — this repairs, it does not add', () => {
+    const model = new GTrackModel(standardXmlAsDump())
+    model.edit(() => model.setPointField(1, 1, 'baseFreq', 150))
+    expect(patchGnauralXml(STANDARD_XML, model.schedule)).not.toContain('<entrycount>')
+  })
+})
+
 describe('voice blocks (TE5.1)', () => {
   test('extracts one voice with its tags, and nothing else', () => {
     const block = extractVoiceBlock(STANDARD_XML, 1)

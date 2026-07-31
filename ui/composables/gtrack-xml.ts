@@ -60,6 +60,8 @@ const VOICE_BLOCK = /<voice\b[^>]*>([\s\S]*?)<\/voice>/g
 const VOICE_ID = /<id>\s*(-?\d+)\s*<\/id>/
 // Match the <entries> block (open+close) or a self-closing empty <entries/>.
 const ENTRIES_BLOCK = /<entries\b[^>]*>([\s\S]*?)<\/entries>|<entries\b[^>]*\/>/
+/** TE5.5: the bookkeeping tag that must follow the entries it counts (M points -> M-1 entries). */
+const ENTRY_COUNT = /<entrycount>\s*-?\d*\s*<\/entrycount>/
 // A generator entry: <entry ... type="preparse" .../>.
 const PREPARSE_ENTRY = /<entry\b[^>]*\btype\s*=\s*["']preparse["']/
 
@@ -138,13 +140,19 @@ export function patchGnauralXml(
         : `<entries>\n${generated}\n${tagIndent}</entries>`
 
     let replaced = false
-    const newBody = body.replace(ENTRIES_BLOCK, () => {
+    let newBody = body.replace(ENTRIES_BLOCK, () => {
       replaced = true
       return replacement
     })
     if (!replaced) {
       throw new GTrackXmlError(`voice ${id}: no <entries> block found to patch`)
     }
+    // TE5.5 (owner: «entrycount… должен формироваться автоматически при сохранении файла»). Rewriting
+    // <entries> without it left the tag stale — measured on the owner's own presets: 11 of 12 agree,
+    // and the one that does not is the file this editor had been saving. Gnaural ignores the tag when
+    // reading, which is why nothing broke visibly; --validate-strict does not, and rightly so.
+    // A voice with no such tag stays without one — this repairs, it does not add.
+    newBody = newBody.replace(ENTRY_COUNT, () => `<entrycount>${Math.max(0, voice.points.length - 1)}</entrycount>`)
     patchedIds.add(id)
     return block.replace(body, newBody)
   })
