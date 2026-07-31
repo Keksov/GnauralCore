@@ -15,5 +15,10 @@
     "vue": "^3.5",
     "vue-i18n": "^10.0",
     "vue-router": "^4.5"
+  },
+  "//devDependencies": "TE4.8 (owner 2026-07-31): vue+pinia so `bun test ui` can BOOT the composable singletons, not just the Vue-free modules. Three rounds of phase-D defects (a TDZ at setup, an infinite resync loop, a banner reading the wrong list) were invisible to tests, vue-tsc and the bundler alike, and were each caught by a hand-run probe; this makes that probe a test. The host pins vue and pinia to ITS node_modules in quasar.config.ts, so the app still bundles exactly one copy of each.",
+  "devDependencies": {
+    "pinia": "^2.3",
+    "vue": "^3.5"
   }
 }
