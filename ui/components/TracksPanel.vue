@@ -90,19 +90,8 @@
           >
             <app-tooltip>{{ t('audio.gtrackAddLane') }}</app-tooltip>
           </q-btn>
-          <!-- GT3.4: save the gtrack edits back to the .gnaural (highlighted while dirty; Ctrl+S too). -->
-          <q-btn
-            v-if="audio.displayMode === 'gnaural'"
-            dense flat round size="sm"
-            icon="save"
-            :color="gtracks.dirty.value ? 'primary' : undefined"
-            :loading="savingEdits"
-            :disable="!gtracks.dirty.value || savingEdits"
-            :aria-label="t('audio.gtrackSave')"
-            @click="saveGtrackEdits"
-          >
-            <app-tooltip>{{ withHotkey(gtracks.dirty.value ? t('audio.gtrackSaveDirty') : t('audio.gtrackSave'), 'saveEdits') }}</app-tooltip>
-          </q-btn>
+          <!-- JF1.3 (JF-D3): the Save button and its dirty highlight are GONE — the file follows the
+               journal (write-through, JF1.1), so there is nothing for the user to persist by hand. -->
           <!-- GT11.14 (owner 2026-07-15): the Select/Add/Delete tool switcher was REMOVED — it
                duplicated gestures already available: Select = the default (plain drag moves a vertex),
                Add = Ctrl+click a curve, Delete = the Delete/Backspace hotkey on the selection. -->
@@ -2080,36 +2069,9 @@ function redoCapturedEdit(): boolean {
   return gtracks.lastEditStaged.value && trackEditorStaging.redo()
 }
 
-/**
- * TE4.5: Ctrl+S with unapplied track edits — «применить и сохранить» / «сохранить без них» / отмена.
- * Resolves true when the save should proceed (having applied the edits first, if that was chosen).
- */
-async function confirmSaveWithPendingEdits(): Promise<boolean> {
-  return new Promise<boolean>((resolve) => {
-    // Three outcomes do not fit two buttons, so the choice is a radio and Cancel means «отмена».
-    Dialog.create({
-      title: t('audio.trackEditorSaveTitle'),
-      message: t('audio.trackEditorSaveMessage', { count: trackEditorStaging.pendingCount.value }),
-      options: {
-        type: 'radio',
-        model: 'apply',
-        items: [
-          { label: t('audio.trackEditorSaveApply'), value: 'apply' },
-          { label: t('audio.trackEditorSaveWithout'), value: 'without' },
-        ],
-      },
-      ok: { label: t('audio.trackEditorSaveOk'), color: 'primary', noCaps: true },
-      cancel: { label: t('audio.exportCancel'), flat: true, noCaps: true },
-    })
-      .onOk((choice: string) => {
-        // «Сохранить без них» leaves the draft a draft and puts the live model on disk as it is.
-        if (choice === 'apply') trackEditorStaging.apply()
-        resolve(true)
-      })
-      .onCancel(() => resolve(false))
-      .onDismiss(() => resolve(false))
-  })
-}
+// JF1.3 (JF-D3): the TE-D10a(4) «применить и сохранить» dialog died with the manual Save — the
+// auto-write persists the LIVE model only, staged voices stay a draft, which is exactly what its
+// «сохранить без них» option did.
 
 // JF1.2 (JF-D9): the write-through save met an externally-changed file — the one situation that
 // must not resolve silently: either choice is destructive for somebody. Persistent, so an explicit
@@ -2795,52 +2757,12 @@ const trackEditorNav = computed(() => spectrogramNavRef.value ?? waveformNavRef.
 // AH1.3: the nav keys moved into TRACKS_HOTKEYS (the 'trackEditorNav' command) — the old
 // SPECTROGRAM_NAV_KEYS set matched by event.key alone, ignoring modifiers.
 
-// GT3.4 (GT-D3/D4/D5): save the in-memory gtrack edits back to the .gnaural file.
-//  1. fetch the CURRENT source XML (fresh mtime for optimistic concurrency + latest bytes),
-//  2. patch only the edited voices' <entries> (GT-D5), preserving generator/preparse voices
-//     detected from the XML — the client model doesn't flag them yet (that wiring is GT3.7), so
-//     without this they'd be irreversibly baked,
-//  3. save through the existing editor store (Gnaural.exe validation + atomic write + history),
-//  4. reload the schedule (rebuilds the model from the freshly-dumped file → clears dirty/undo)
-//     and force a WAV re-render so the waveform + spectrum reflect the saved edits.
-const savingEdits = ref(false)
-
-async function saveGtrackEdits(): Promise<void> {
-  if (audio.displayMode !== 'gnaural' || savingEdits.value) return
-  // TE4.5 (TE-D10a): saving writes the LIVE model. With a track captured by an open editor the graph
-  // shows its staged state, so a silent save would put on disk something other than what is on screen.
-  // Ask instead of guessing — and never make the answer implicit.
-  // TE4.5b: a PARKED draft (editor closed) deliberately does not ask. The graph is back on the live
-  // model then, so the file gets exactly what is on screen, and the draft is safe in its log — a dialog
-  // on every save would be noise, and «применить» would mean applying a draft the user has not yet
-  // chosen to bring back.
-  if (trackEditorStaging.pendingCount.value > 0 && !(await confirmSaveWithPendingEdits())) return
-  savingEdits.value = true
-  try {
-    // UG2.1 (undo-global-journal): SINGLE save path — gtracks.saveEdits() (PW5.6). It also arms the
-    // post-save history carry-over in buildModel; the inline copy this replaced bypassed that and
-    // silently dropped the undo history on every Ctrl+S. The same-path schedule change still
-    // triggers the reload-key/meta re-open watch above (GT7.4-R2), so wave/spectrum re-render.
-    const result = await gtracks.saveEdits()
-    if (result === 'skip') return
-    if (result === 'conflict') return // JF1.2: the arbitration dialog is already up
-    if (result === 'nochange') {
-      $q.notify({ type: 'info', message: t('audio.editorNoChanges') })
-      return
-    }
-    $q.notify({
-      type: 'positive',
-      message: result === 'saved' ? t('audio.editorSaved') : t('audio.editorNoChanges'),
-    })
-  } catch (error) {
-    $q.notify({
-      type: 'negative',
-      message: error instanceof Error ? error.message : t('audio.gtrackSaveFailed'),
-    })
-  } finally {
-    savingEdits.value = false
-  }
-}
+// JF1.3 (JF-D3): the manual Save flow (button, Ctrl+S, toasts, and the TE-D10a(4) «применить и
+// сохранить» dialog) is GONE — writes happen through the write-through scheduler (JF1.1), and the
+// dirty/undo bookkeeping that Save used to reset is handled by the post-save buildModel guards.
+// gtracks.saveEdits() itself remains the write engine; the direct calls left below only FLUSH the
+// debounce tail before a voice-state patch reloads the schedule with changed content — without the
+// flush that reload would race the pending write and raise a false JF1.2 conflict.
 
 // BK8a (owner 2026-07-13): per-voice playback mute, migrated from the removed "Воспроизведение"
 // tab's GnauralScheduleView. The muted flag is persisted in the .gnaural (voice_mute); AudioPage owns
@@ -2863,7 +2785,10 @@ async function onToggleLaneMuted(aLane: { voices: readonly { id: number }[] }): 
   forgetSolo()
   const nextMuted = !laneMuted(aLane)
   if (gtracks.dirty.value) {
-    await saveGtrackEdits()
+    // JF1.3: flush the write-through debounce tail before the patch's content-changing reload.
+    await gtracks.saveEdits().catch((error: unknown) => {
+      $q.notify({ type: 'negative', message: error instanceof Error ? error.message : t('audio.gtrackSaveFailed') })
+    })
     if (gtracks.dirty.value) return
   }
   emit('patch-voice-state-batch', aLane.voices.map((v) => ({ voiceId: v.id, muted: nextMuted })))
@@ -2885,10 +2810,13 @@ watch(() => audio.displayFilePath, forgetSolo)
 
 async function applyMutePatches(aPatches: readonly VoiceMutePatch[]): Promise<boolean> {
   if (aPatches.length === 0) return true
-  // Same guard as the mute button: the patch reloads the schedule, which would drop unsaved curve
-  // edits. If saving fails, the command is abandoned rather than half-applied (risk R4).
+  // Same guard as the mute button: the patch reloads the schedule with changed content, so the
+  // write-through debounce tail must land first (JF1.3). If the flush fails, the command is
+  // abandoned rather than half-applied (risk R4).
   if (gtracks.dirty.value) {
-    await saveGtrackEdits()
+    await gtracks.saveEdits().catch((error: unknown) => {
+      $q.notify({ type: 'negative', message: error instanceof Error ? error.message : t('audio.gtrackSaveFailed') })
+    })
     if (gtracks.dirty.value) return false
   }
   emit('patch-voice-state-batch', aPatches.map((p) => ({ voiceId: p.voiceId, muted: p.muted })))
@@ -3122,15 +3050,17 @@ const TRACKS_HOTKEYS: readonly HotkeyCommand<null>[] = [
     when: () => inspectorMode.value !== 'none',
     run: () => closeInspector(),
   },
-  // GT3.4: Ctrl/Cmd+S saves the gtrack edits. 'always' so it also fires while an inspector field is
-  // focused, and so the browser's Save-page dialog stays suppressed.
+  // JF1.3 (JF-D3): the manual Save is gone, but the Ctrl+S BINDING stays — matched keys are
+  // preventDefault'ed, which is what keeps the browser's own Save-page dialog suppressed. The run
+  // is now a silent flush of the write-through debounce tail: harmless for the muscle memory, no
+  // button, no toasts.
   {
     id: 'saveEdits',
     keys: [letterKey('s', { ctrl: true })],
     guard: 'always',
     titleKey: 'audio.hotkey_saveEdits',
     group: 'edit',
-    run: () => { void saveGtrackEdits() },
+    run: () => { void gtracks.saveEdits().catch(() => undefined) },
   },
   // GT3.2/GT10.24 (owner req. 73): undo/redo the gtrack edits. 'always' so Ctrl+Z undoes a
   // just-added node even when focus landed on a button (a lane gear, the eye) or an inspector field.
