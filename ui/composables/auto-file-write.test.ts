@@ -188,4 +188,56 @@ describe('JF1.1 write-through auto-save (real singletons)', () => {
     await Bun.sleep(400)
     expect(savedBodies.length).toBe(2)
   })
+
+  // JF1.2 (JF-D9): the two conflict detectors + both resolutions, on the same booted singletons.
+  test('external mtime → the write is held and the conflict raised; «оставить моё» overwrites', async () => {
+    const gtracks = useSharedGtrackLanes()
+    const baseline = savedBodies.length
+    mtime += 100 // an external program touched the file since our last write
+    gtracks.applyEditTransaction((m) => m.setPointField(0, 1, 'baseFreq', 151.5), 'point-edit')
+    scheduleJson = scheduleFixture(151.5)
+    await Bun.sleep(500)
+    expect(savedBodies.length).toBe(baseline) // no write happened
+    expect(gtracks.fileConflict.value).not.toBeNull()
+    expect(gtracks.dirty.value).toBe(true)
+    // further edits must not schedule writes while the conflict pends
+    gtracks.applyEditTransaction((m) => m.setPointField(0, 1, 'baseFreq', 152), 'point-edit')
+    scheduleJson = scheduleFixture(152)
+    await Bun.sleep(400)
+    expect(savedBodies.length).toBe(baseline)
+    gtracks.resolveFileConflict('keepMine')
+    await Bun.sleep(500)
+    expect(gtracks.fileConflict.value).toBeNull()
+    expect(savedBodies.length).toBe(baseline + 1)
+    expect(savedBodies[savedBodies.length - 1]!.content).toContain('basefreq="152"')
+    expect(gtracks.dirty.value).toBe(false)
+  })
+
+  test('an external reload while dirty is HELD; «перечитать» adopts the external state', async () => {
+    const gtracks = useSharedGtrackLanes()
+    const audio = useAudioStore() as unknown as Record<string, unknown>
+    const baseline = savedBodies.length
+    gtracks.applyEditTransaction((m) => m.setPointField(0, 1, 'baseFreq', 153.5), 'point-edit')
+    // an external write lands before the debounced save: new content arrives via the watcher reload
+    const external = scheduleFixture(190) as Record<string, unknown>
+    external.description = 'external edit'
+    scheduleJson = external
+    mtime += 100
+    await (audio.loadGnauralSchedule as (p: string, f: boolean) => Promise<void>)(FILE, true)
+    await nextTick()
+    expect(gtracks.fileConflict.value).not.toBeNull()
+    // the model kept OUR unwritten edit while the reload is held
+    const held = gtracks.voices.value.find((v) => v.id === 0)!
+    expect(held.points[1]!.baseFreq).toBe(153.5)
+    await Bun.sleep(400) // the pending auto-write fires into the suspension — nothing written
+    expect(savedBodies.length).toBe(baseline)
+    gtracks.resolveFileConflict('reload')
+    await nextTick()
+    expect(gtracks.fileConflict.value).toBeNull()
+    const adopted = gtracks.voices.value.find((v) => v.id === 0)!
+    expect(adopted.points[1]!.baseFreq).toBe(190)
+    expect(gtracks.dirty.value).toBe(false)
+    await Bun.sleep(400)
+    expect(savedBodies.length).toBe(baseline) // adopting the external state writes nothing
+  })
 })

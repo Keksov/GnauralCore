@@ -159,6 +159,13 @@ export interface GTrackAddPoint {
   readonly timeSec: number
 }
 
+/** JF1.2 (JF-D9): a detected external change to the current file, awaiting the owner's arbitration. */
+export interface GTrackFileConflict {
+  readonly path: string
+  /** The external schedule held back by buildModel; null when detected at save time (mtime moved). */
+  readonly pendingData: GnauralScheduleData | null
+}
+
 export interface ResolvedGTrackLane {
   readonly id: number
   /** VS4.1: checked display modes in canonical order (may be empty — such a lane is not rendered). */
@@ -861,7 +868,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     // JF1.1 (JF-D2): write-through — the file follows the journal. Any refresh that leaves the
     // model dirty schedules the debounced save; a refresh that reached the saved baseline (undo
     // back to it, markSaved) cancels nothing — the timer re-checks dirty when it fires.
-    if (dirty.value) scheduleAutoWrite()
+    // JF1.2: while a file conflict awaits arbitration, nothing schedules.
+    if (dirty.value && fileConflict.value === null) scheduleAutoWrite()
     const journalStart = perfNow()
     refreshPersistedIds(computePersistedJournal()) // UG4.1b: keep the doomed marking fresh
     perfLogVerbose('refreshEditState:computePersistedJournal', journalStart)
@@ -874,6 +882,32 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       perfLogVerbose('refreshEditState:syncUndoLog', syncStart)
     }
     perfLogVerbose('refreshEditState', perfStart, m === null ? {} : scheduleSize(m.schedule))
+  }
+
+  // JF1.2 (JF-D9): arbitration for an EXTERNAL change to the current file. Two detectors feed one
+  // state: buildModel holds a same-path reload that would drop unwritten edits, and saveEdits
+  // refuses to overwrite a file whose mtime moved outside our own writes. While a conflict is
+  // pending the auto-write stays suspended; the dialog (TracksPanel) calls resolveFileConflict.
+  const fileConflict = shallowRef<GTrackFileConflict | null>(null)
+  let lastKnownFileMtime: number | null = null
+  let adoptExternalReload = false
+  function resolveFileConflict(choice: 'reload' | 'keepMine'): void {
+    const conflict = fileConflict.value
+    if (conflict === null) return
+    fileConflict.value = null
+    lastKnownFileMtime = null // both outcomes adopt a fresh baseline at the next contact
+    if (choice === 'reload') {
+      adoptExternalReload = true
+      if (conflict.pendingData !== null) {
+        buildModel(conflict.pendingData)
+      } else {
+        void useAudioStore().loadGnauralSchedule(conflict.path, true)
+      }
+      return
+    }
+    // keepMine: the next write deliberately overwrites the external version. The patch runs over
+    // the freshly fetched document, so external changes OUTSIDE the model's voices still survive.
+    scheduleAutoWrite()
   }
 
   // JF1.1 (JF-D2): the write-through scheduler. Runs the SAME saveEdits path as the manual button
@@ -892,6 +926,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   async function runAutoWrite(): Promise<void> {
     const m = model.value
     if (m === null || filePath.value === null || !dirty.value) return
+    if (fileConflict.value !== null) return // JF1.2: suspended until the owner arbitrates
     // Mid-gesture states never reach the file: a save inside an open transaction or a point drag
     // would persist a half-state, and the post-save reload could race the drag's model reference.
     if (saving.value || m.inTransaction || dragTarget !== null) {
@@ -1460,6 +1495,19 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
         return
       }
     }
+
+    // JF1.2 (JF-D9): a same-path reload with EXTERNAL content while the model holds unwritten
+    // edits — rebuilding would drop them, and the pending auto-write would then overwrite the
+    // external version. Hold the reload (keep the model, stash the data) until the owner
+    // arbitrates; «перечитать» re-enters through adoptExternalReload.
+    if (data !== null && prev !== null && samePath && prev.isDirty && !adoptExternalReload) {
+      fileConflict.value = { path: path!, pendingData: data }
+      console.info('[undo-diag] buildModel: HELD — external change vs unwritten edits, conflict pending')
+      return
+    }
+    adoptExternalReload = false
+    fileConflict.value = null // a rebuild supersedes any pending arbitration (file switch / clean adopt)
+    lastKnownFileMtime = null
 
     // Genuine content change (file switch / external edit / preparse or voiceState overlay):
     // full rebuild. UG1.1: log what is lost; the disk journal may still be re-adopted below.
@@ -2503,7 +2551,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   // schedule (rebuilds the model at the saved baseline). useAudioStore is read at CALL time so the
   // pure composable stays creatable without an active Pinia (the unit tests do exactly that).
   const saving = ref(false)
-  async function saveEdits(): Promise<'saved' | 'unchanged' | 'nochange' | 'skip'> {
+  async function saveEdits(): Promise<'saved' | 'unchanged' | 'nochange' | 'skip' | 'conflict'> {
     const m = model.value
     const fp = filePath.value
     if (m === null || fp === null || saving.value) return 'skip'
@@ -2514,8 +2562,15 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       // JF1.1: the auto-write fires 250 ms after the last edit, so the file can be SWITCHED while
       // the fetch is in flight — patching the new model into the old document would cross files.
       if (model.value !== m || filePath.value !== fp) return 'skip'
+      // JF1.2 (JF-D9): the mtime moved outside our own writes — the file was changed externally.
+      // Overwriting it silently is the one forbidden outcome; hold the write, raise the dialog.
+      if (lastKnownFileMtime !== null && doc.modifiedAtMs !== lastKnownFileMtime) {
+        fileConflict.value = { path: fp, pendingData: null }
+        return 'conflict'
+      }
       const patched = patchGnauralXml(doc.content, m.schedule, { preserveVoiceIds: findPreparseVoiceIds(doc.content) })
       const res = await audioApi.saveEditorDocument({ path: fp, content: patched, expectedModifiedAtMs: doc.modifiedAtMs })
+      lastKnownFileMtime = res.modifiedAtMs // our own write moves the baseline (JF1.2)
       if (model.value !== m || filePath.value !== fp) return 'skip' // switched mid-save: the new file loads itself
       const audio = useAudioStore()
       // UG2.1: the reload below is our own save round-trip — arm buildModel to carry the undo
@@ -2540,6 +2595,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   return {
     saving,
     saveEdits,
+    fileConflict,
+    resolveFileConflict,
     selection,
     selectionForLane,
     selectPoint,

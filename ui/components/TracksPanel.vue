@@ -2111,6 +2111,23 @@ async function confirmSaveWithPendingEdits(): Promise<boolean> {
   })
 }
 
+// JF1.2 (JF-D9): the write-through save met an externally-changed file — the one situation that
+// must not resolve silently: either choice is destructive for somebody. Persistent, so an explicit
+// decision is required; transitions only (a pendingData refresh replaces the value, no new dialog).
+watch(() => gtracks.fileConflict.value, (conflict, prevConflict) => {
+  if (conflict === null || prevConflict !== null) return
+  const file = conflict.path.split(/[\\/]/).pop() ?? conflict.path
+  Dialog.create({
+    title: t('audio.fileConflictTitle'),
+    message: t('audio.fileConflictMessage', { file }),
+    persistent: true,
+    ok: { label: t('audio.fileConflictReload'), color: 'primary', noCaps: true },
+    cancel: { label: t('audio.fileConflictKeepMine'), flat: true, noCaps: true },
+  })
+    .onOk(() => gtracks.resolveFileConflict('reload'))
+    .onCancel(() => gtracks.resolveFileConflict('keepMine'))
+})
+
 function openTrackEditor(laneId: number): void {
   if (trackEditorPanel.open && trackEditorTargetRef.value === laneId) {
     trackEditorPanel.open = false
@@ -2806,6 +2823,7 @@ async function saveGtrackEdits(): Promise<void> {
     // triggers the reload-key/meta re-open watch above (GT7.4-R2), so wave/spectrum re-render.
     const result = await gtracks.saveEdits()
     if (result === 'skip') return
+    if (result === 'conflict') return // JF1.2: the arbitration dialog is already up
     if (result === 'nochange') {
       $q.notify({ type: 'info', message: t('audio.editorNoChanges') })
       return

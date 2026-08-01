@@ -579,6 +579,10 @@
     "tracksNoData": "Select an audio file to see its tracks — waveform and spectrum (plus Gnaural curves for .gnaural).",
     "editorSaved": "File saved.",
     "editorNoChanges": "There are no changes to save.",
+    "fileConflictTitle": "File changed on disk",
+    "fileConflictMessage": "{file}: the file was modified by another program. \"Reload file\" adopts the external version (your edits stay in the journal). \"Keep mine\" overwrites the file with the editor's current state.",
+    "fileConflictReload": "Reload file",
+    "fileConflictKeepMine": "Keep mine",
     "wsSendFailed": "Failed to send audio command to the server.",
     "transport": {
       "idle": "Idle",
