@@ -28,7 +28,9 @@ const SECTION_PUT_DEBOUNCE_MS = 500
 // pause. UG3.2c (undo-global-journal): the v3 journal is a KB-scale action log, and every debounced
 // millisecond is a window in which an AppCore exit loses the tail (the native window close does not
 // reliably fire beforeunload) -> write it almost immediately.
-const UNDO_PUT_DEBOUNCE_MS = 250
+// JF1.1: exported — the write-through file save (use-gtrack-lanes) runs on the same tick, so the
+// file and the journal advance in step instead of on two unrelated rhythms.
+export const UNDO_PUT_DEBOUNCE_MS = 250
 
 const currentProject = ref<ProjectInfo | null>(null)
 const openError = ref<string | null>(null)

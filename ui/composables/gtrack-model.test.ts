@@ -975,3 +975,49 @@ describe('point identity (undo-branch-merge P1/P2/P5)', () => {
     expect(model.currentSignature).toBe(sig3)
   })
 })
+
+// JF1.1: the dump prints point fields with FormatFloat('0.000') and the patcher writes toFixed(6),
+// so 1e-3 is the finest precision a value can round-trip through the file. Commit-time quantization
+// is what lets the write-through save land in buildModel's cheap markSaved guard.
+describe('JF1.1 file-precision quantization at commit', () => {
+  function twoVoiceData(): GnauralScheduleData {
+    const base = fixture([entry(0, 10), entry(10, 20)])
+    const v = base.voices[0]!
+    return { ...base, voiceCount: 2, voices: [v, { ...v, id: 8, description: 'other' }] }
+  }
+
+  test('mutated values quantize to 3 decimals; undo/redo round-trips the quantized step', () => {
+    const m = new GTrackModel(fixture([entry(0, 10), entry(10, 20)]))
+    m.edit(() => m.setPointField(7, 1, 'baseFreq', 123.456789))
+    expect(m.schedule.voices[0]!.points[1]!.baseFreq).toBe(123.457)
+    expect(m.historySteps.length).toBe(1)
+    expect(m.undo()).toBe(true)
+    expect(m.schedule.voices[0]!.points[1]!.baseFreq).toBe(200)
+    expect(m.redo()).toBe(true)
+    expect(m.schedule.voices[0]!.points[1]!.baseFreq).toBe(123.457)
+  })
+
+  test('a sub-quantum change commits as a no-op — no step, value unchanged, not dirty', () => {
+    const m = new GTrackModel(fixture([entry(0, 10), entry(10, 20)]))
+    m.edit(() => m.setPointField(7, 1, 'baseFreq', 200.0004))
+    expect(m.historySteps.length).toBe(0)
+    expect(m.canUndo).toBe(false)
+    expect(m.schedule.voices[0]!.points[1]!.baseFreq).toBe(200)
+    expect(m.isDirty).toBe(false)
+  })
+
+  test('every point field quantizes; an untouched voice keeps reference identity', () => {
+    const m = new GTrackModel(twoVoiceData())
+    const untouched = m.schedule.voices.find((v) => v.id === 8)!
+    m.edit(() => {
+      m.setPointField(7, 1, 'timeSec', 12.345678901)
+      m.setPointField(7, 1, 'volL', 0.777777)
+      m.setPointField(7, 1, 'beatFreqHalf', 2.718281828)
+    })
+    const p = m.schedule.voices.find((v) => v.id === 7)!.points[1]!
+    expect(p.timeSec).toBe(12.346)
+    expect(p.volL).toBe(0.778)
+    expect(p.beatFreqHalf).toBe(2.718)
+    expect(m.schedule.voices.find((v) => v.id === 8)).toBe(untouched)
+  })
+})

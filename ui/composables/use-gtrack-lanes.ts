@@ -27,6 +27,7 @@ import {
   readProjectUndoLogBranchesFor,
   readProjectUndoLogChainFor,
   setUndoLogAppendResultHandler,
+  UNDO_PUT_DEBOUNCE_MS,
   writeProjectSectionFor,
 } from './use-project'
 import { commitToStep, planUndoLogAdoption, snapshotSig, stepToCommitInput } from './undo-log-adoption'
@@ -857,6 +858,10 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     canRedo.value = m?.canRedo ?? false
     undoSteps.value = m === null ? [] : [...m.historySteps] // UG3.1: new ref -> panel re-renders
     undoCursor.value = m?.historyCursor ?? 0
+    // JF1.1 (JF-D2): write-through — the file follows the journal. Any refresh that leaves the
+    // model dirty schedules the debounced save; a refresh that reached the saved baseline (undo
+    // back to it, markSaved) cancels nothing — the timer re-checks dirty when it fires.
+    if (dirty.value) scheduleAutoWrite()
     const journalStart = perfNow()
     refreshPersistedIds(computePersistedJournal()) // UG4.1b: keep the doomed marking fresh
     perfLogVerbose('refreshEditState:computePersistedJournal', journalStart)
@@ -869,6 +874,36 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       perfLogVerbose('refreshEditState:syncUndoLog', syncStart)
     }
     perfLogVerbose('refreshEditState', perfStart, m === null ? {} : scheduleSize(m.schedule))
+  }
+
+  // JF1.1 (JF-D2): the write-through scheduler. Runs the SAME saveEdits path as the manual button
+  // (fetch document → patch → optimistic-mtime save → post-save reload through the buildModel
+  // guards) on the undo-log tick. Declared here, right after refreshEditState which calls it —
+  // everything it reads at RUN time (saving, dragTarget, saveEdits) is declared later in this
+  // factory, but the timer only fires after setup completes (see setup-order TDZ, TE4.8).
+  let autoWriteTimer: ReturnType<typeof setTimeout> | null = null
+  function scheduleAutoWrite(): void {
+    if (autoWriteTimer !== null) clearTimeout(autoWriteTimer)
+    autoWriteTimer = setTimeout(() => {
+      autoWriteTimer = null
+      void runAutoWrite()
+    }, UNDO_PUT_DEBOUNCE_MS)
+  }
+  async function runAutoWrite(): Promise<void> {
+    const m = model.value
+    if (m === null || filePath.value === null || !dirty.value) return
+    // Mid-gesture states never reach the file: a save inside an open transaction or a point drag
+    // would persist a half-state, and the post-save reload could race the drag's model reference.
+    if (saving.value || m.inTransaction || dragTarget !== null) {
+      scheduleAutoWrite()
+      return
+    }
+    try {
+      if ((await saveEdits()) === 'skip') scheduleAutoWrite()
+    } catch (error) {
+      // JF1.2 adds the conflict dialog; until then a failed write retries on the next change.
+      console.error('[gtrack] auto-write failed; will retry on the next change', error)
+    }
   }
 
   // UG4.1 (req 5) + VL-D6: the bounds come from the settings dialog; the default is «хранить
@@ -2476,8 +2511,12 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     saving.value = true
     try {
       const doc = await audioApi.fetchEditorDocument(fp)
+      // JF1.1: the auto-write fires 250 ms after the last edit, so the file can be SWITCHED while
+      // the fetch is in flight — patching the new model into the old document would cross files.
+      if (model.value !== m || filePath.value !== fp) return 'skip'
       const patched = patchGnauralXml(doc.content, m.schedule, { preserveVoiceIds: findPreparseVoiceIds(doc.content) })
       const res = await audioApi.saveEditorDocument({ path: fp, content: patched, expectedModifiedAtMs: doc.modifiedAtMs })
+      if (model.value !== m || filePath.value !== fp) return 'skip' // switched mid-save: the new file loads itself
       const audio = useAudioStore()
       // UG2.1: the reload below is our own save round-trip — arm buildModel to carry the undo
       // history over (post-save rebase) instead of dropping it.
@@ -2487,6 +2526,15 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     } finally {
       saving.value = false
     }
+  }
+
+  // JF1.1: best-effort flush on unload. Losing this write is safe by design — the journal replays
+  // to head at the next open and the write-through save rewrites the file — so no keepalive
+  // contortions for a possibly multi-hundred-KB document body.
+  if (typeof window !== 'undefined') {
+    window.addEventListener('pagehide', () => {
+      if (dirty.value && !saving.value) void saveEdits()
+    })
   }
 
   return {

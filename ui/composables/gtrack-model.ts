@@ -231,6 +231,45 @@ export function pointBalance(p: GTrackPoint): number {
 // The editable model with an undo/redo history and a dirty flag.
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// JF1.1 (journal-first JF-D2): the pipeline's precision quantum. The dump prints every point field
+// with FormatFloat('0.000') (GnauralSchedule.pas scheduleToJson) and the XML patcher writes
+// toFixed(6), so a model value finer than 1e-3 cannot survive the save → reload round trip — the
+// post-save rebuild would then fire on every write-through save. Quantizing the MUTATED voices at
+// commit makes the round trip exact (probe 2026-08-01: 300 accumulated 0.123 s segments round-trip
+// byte-exactly; unquantized drag floats drift on every field).
+// ---------------------------------------------------------------------------
+
+/** Round a point value to the precision the .gnaural pipeline can actually persist. */
+export function quantizeGnauralValue(value: number): number {
+  return Number.isFinite(value) ? Math.round(value * 1000) / 1000 : value
+}
+
+function quantizePointForFile(p: GTrackPoint): GTrackPoint {
+  const timeSec = quantizeGnauralValue(p.timeSec)
+  const baseFreq = quantizeGnauralValue(p.baseFreq)
+  const beatFreqHalf = quantizeGnauralValue(p.beatFreqHalf)
+  const volL = quantizeGnauralValue(p.volL)
+  const volR = quantizeGnauralValue(p.volR)
+  if (
+    timeSec === p.timeSec && baseFreq === p.baseFreq && beatFreqHalf === p.beatFreqHalf
+    && volL === p.volL && volR === p.volR
+  ) return p
+  return { ...p, timeSec, baseFreq, beatFreqHalf, volL, volR }
+}
+
+function quantizeVoiceForFile(v: GTrackVoice): GTrackVoice {
+  let points: GTrackPoint[] | null = null
+  for (let i = 0; i < v.points.length; i += 1) {
+    const q = quantizePointForFile(v.points[i]!)
+    if (q !== v.points[i]) {
+      if (points === null) points = [...v.points]
+      points[i] = q
+    }
+  }
+  return points === null ? v : { ...v, points }
+}
+
 /** BM-D3 (id-invariance): signatures are computed over an id-less projection whose JSON is
  *  byte-identical to the pre-id serialization — existing snapshot anchors and file-derived
  *  signatures keep converging. The explicit 5-field rebuild also pins the key order. */
@@ -738,6 +777,23 @@ export class GTrackModel {
     const perfStart = perfNow()
     const before = this.txnBefore
     this.txnBefore = null
+    // JF1.1: normalize the mutated voices to the file's precision BEFORE the no-op check, so a
+    // sub-quantum tweak (e.g. a 1e-4 drag) is dropped instead of committing a step the file cannot
+    // express. Only voices whose reference changed are touched — structural sharing stays intact.
+    {
+      const beforeById = new Map(before.voices.map((v) => [v.id, v]))
+      let voices: GTrackVoice[] | null = null
+      for (let i = 0; i < this.current.voices.length; i += 1) {
+        const v = this.current.voices[i]!
+        if (beforeById.get(v.id) === v) continue
+        const q = quantizeVoiceForFile(v)
+        if (q !== v) {
+          if (voices === null) voices = [...this.current.voices]
+          voices[i] = q
+        }
+      }
+      if (voices !== null) this.current = { ...this.current, voices }
+    }
     if (signature(before, 'commitEdit:before') === signature(this.current, 'commitEdit:after')) {
       perfLogVerbose(`commitEdit[${this.txnKind}] (no-op)`, perfStart, scheduleSize(this.current))
       return

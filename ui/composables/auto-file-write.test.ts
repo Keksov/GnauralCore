@@ -1,0 +1,191 @@
+// JF1.1 (journal-first JF-D2): write-through — the .gnaural file follows the journal. This is the
+// same singleton-boot harness as track-editor-staging.test.ts (bun isolates module registries per
+// test file, so the shared lanes singleton here is fresh): the real audio store, the real shared
+// lane model, fetch stubbed. It proves the client side of the contract end-to-end:
+//   - an edit schedules ONE debounced save (undo-log tick), a burst coalesces into one write;
+//   - the posted document is the patched XML carrying the QUANTIZED value (gtrack-model JF1.1);
+//   - the post-save reload lands in the cheap buildModel guard («content equals the edited state;
+//     markSaved») — history kept, model NOT rebuilt, dirty cleared — because quantization makes the
+//     round trip exact.
+// The server half (the file actually changing on disk, the watcher echo) is the live check on
+// PAUSE JF1.4.
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { createPinia, setActivePinia } from 'pinia'
+import { nextTick } from 'vue'
+
+import { useAudioStore } from '../stores/audio'
+import { useSharedGtrackLanes } from './use-gtrack-lanes'
+
+const FILE = 'C:/probe/auto-file-write.gnaural'
+
+/** Same wire shape as the staging harness: two voices, two segments each (3 points per voice). */
+function scheduleFixture(v0p1Base: number): unknown {
+  const segment = (id: number, index: number, startSec: number, endSec: number, over: Record<string, number> = {}): unknown => ({
+    startSec,
+    endSec,
+    durationSec: endSec - startSec,
+    baseFreqStart: 200 + id * 10,
+    baseFreqEnd: 200 + id * 10,
+    beatFreqHalfStart: 5 + index,
+    beatFreqHalfEnd: 6 + index,
+    volLStart: 1,
+    volLEnd: 1,
+    volRStart: 1,
+    volREnd: 1,
+    ...over,
+  })
+  const voice = (id: number, description: string, entries: unknown[]): unknown => ({
+    id,
+    type: 'binaural',
+    typeIndex: id,
+    description,
+    hidden: false,
+    muted: false,
+    mono: false,
+    color: null,
+    audioFilePath: '',
+    totalDurationSec: 60,
+    entryCount: 2,
+    entries,
+  })
+  return {
+    title: 'probe',
+    author: 'probe',
+    description: 'auto write-through smoke test',
+    totalTimeSec: 60,
+    loopCount: 1,
+    overallVolL: 1,
+    overallVolR: 1,
+    stereoSwap: false,
+    voiceCount: 2,
+    voices: [
+      voice(0, 'alpha', [
+        segment(0, 0, 0, 30, { baseFreqEnd: v0p1Base }),
+        segment(0, 1, 30, 60, { baseFreqStart: v0p1Base }),
+      ]),
+      voice(1, 'beta', [segment(1, 0, 0, 30), segment(1, 1, 30, 60)]),
+    ],
+  }
+}
+
+/** The document the editor "reads from disk" — voice ids must match the schedule for the patcher. */
+const DOC_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<gnaural>
+    <title>probe</title>
+    <loops>1</loops>
+    <overallvolume_left>1.0</overallvolume_left>
+    <overallvolume_right>1.0</overallvolume_right>
+    <stereoswap>0</stereoswap>
+    <voice>
+        <id>0</id>
+        <description>alpha</description>
+        <entrycount>2</entrycount>
+        <entries>
+            <entry duration="30" basefreq="200" beatfreq="10" volume_left="1" volume_right="1"/>
+            <entry duration="30" basefreq="200" beatfreq="12" volume_left="1" volume_right="1"/>
+        </entries>
+    </voice>
+    <voice>
+        <id>1</id>
+        <description>beta</description>
+        <entrycount>2</entrycount>
+        <entries>
+            <entry duration="30" basefreq="210" beatfreq="12" volume_left="1" volume_right="1"/>
+            <entry duration="30" basefreq="210" beatfreq="14" volume_left="1" volume_right="1"/>
+        </entries>
+    </voice>
+</gnaural>
+`
+
+// What /api/audio/schedule serves — the test moves it to the EDITED state before the debounced save
+// fires, standing in for the dump of the just-written file (quantization makes them equal).
+let scheduleJson: unknown = scheduleFixture(200)
+let mtime = 1000
+const savedBodies: { content: string; expectedModifiedAtMs: number }[] = []
+const buildModelDiag: string[] = []
+
+const originalFetch = globalThis.fetch
+const originalInfo = console.info
+
+beforeAll(() => {
+  console.info = (...args: unknown[]) => {
+    const line = args.map(String).join(' ')
+    if (line.includes('buildModel')) buildModelDiag.push(line)
+  }
+  globalThis.fetch = (async (input: unknown, init?: { method?: string; body?: string }) => {
+    const url = typeof input === 'string' ? input : String((input as { url?: string })?.url ?? '')
+    if (url.includes('/api/audio/editor/save')) {
+      const req = JSON.parse(init?.body ?? '{}') as { content: string; expectedModifiedAtMs: number }
+      savedBodies.push(req)
+      mtime += 1
+      return new Response(JSON.stringify({ filePath: FILE, changed: true, modifiedAtMs: mtime }), {
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    if (url.includes('/api/audio/editor?')) {
+      return new Response(JSON.stringify({ filePath: FILE, content: DOC_XML, modifiedAtMs: mtime }), {
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    if (url.includes('/api/audio/schedule')) {
+      return new Response(JSON.stringify(scheduleJson), { headers: { 'content-type': 'application/json' } })
+    }
+    // Undo-log / project-store transports degrade to "no persistence" — same as the staging harness.
+    throw new Error('auto-file-write.test: network disabled')
+  }) as typeof fetch
+})
+
+afterAll(() => {
+  globalThis.fetch = originalFetch
+  console.info = originalInfo
+})
+
+describe('JF1.1 write-through auto-save (real singletons)', () => {
+  test('an edit debounces into one quantized save; the reload hits the cheap markSaved guard', async () => {
+    setActivePinia(createPinia())
+    const audio = useAudioStore() as unknown as Record<string, unknown>
+    audio.selectedPath = FILE
+    audio.selectedNode = { path: FILE, fileKind: 'gnaural', name: 'probe.gnaural' }
+    await (audio.loadGnauralSchedule as (path: string) => Promise<void>)(FILE)
+
+    const gtracks = useSharedGtrackLanes()
+    await nextTick()
+    expect(gtracks.lanes.value.length).toBeGreaterThan(0)
+
+    // --- one edit with a drag-grade float -----------------------------------------------------
+    const ok = gtracks.applyEditTransaction((m) => m.setPointField(0, 1, 'baseFreq', 123.4567), 'point-edit')
+    expect(ok).toBe(true)
+    expect(gtracks.dirty.value).toBe(true)
+    // The "file" now dumps the edited (quantized) content once the save lands.
+    scheduleJson = scheduleFixture(123.457)
+
+    await Bun.sleep(700)
+    await nextTick()
+
+    expect(savedBodies.length).toBe(1)
+    expect(savedBodies[0]!.content).toContain('basefreq="123.457"')
+    expect(savedBodies[0]!.content).not.toContain('123.4567')
+    // Guard #2, not a rebuild: dirty cleared, the history step survived.
+    expect(gtracks.dirty.value).toBe(false)
+    expect(gtracks.canUndo.value).toBe(true)
+    expect(buildModelDiag.some((l) => l.includes('markSaved'))).toBe(true)
+    expect(buildModelDiag.some((l) => l.includes('model rebuilt'))).toBe(false)
+
+    // --- a burst coalesces into a single follow-up write --------------------------------------
+    gtracks.applyEditTransaction((m) => m.setPointField(0, 1, 'baseFreq', 150.1111), 'point-edit')
+    gtracks.applyEditTransaction((m) => m.setPointField(0, 1, 'baseFreq', 150.2222), 'point-edit')
+    gtracks.applyEditTransaction((m) => m.setPointField(0, 1, 'baseFreq', 150.3333), 'point-edit')
+    scheduleJson = scheduleFixture(150.333)
+
+    await Bun.sleep(700)
+    await nextTick()
+
+    expect(savedBodies.length).toBe(2)
+    expect(savedBodies[1]!.content).toContain('basefreq="150.333"')
+    expect(gtracks.dirty.value).toBe(false)
+
+    // --- clean state writes nothing -----------------------------------------------------------
+    await Bun.sleep(400)
+    expect(savedBodies.length).toBe(2)
+  })
+})
