@@ -415,7 +415,11 @@ function buildTrackEditorStaging(): TrackEditorStaging {
     // Memory wins: it is at least as new as the log, and it is all we have when a draft write failed.
     if (inMemory !== undefined) return inMemory
     const entry = await readVoiceDraftTip(filePath, voiceId)
-    if (entry === null || entry.payload.applied === true) return null
+    // 'applied' and 'dismissed' tips are closure markers, not drafts: both record the live state of
+    // their moment (state == anchor). JF1.4 приёмка (2026-08-02): a dismissed tip RESURRECTED as a
+    // banner once a later graph edit moved the document — classifyParkedDraft's draft==anchor drop
+    // now covers that too; this skip refuses to load a non-draft at all.
+    if (entry === null || entry.payload.applied === true || entry.payload.kind === 'dismissed') return null
     return { voiceId, state: entry.payload.voice, anchorHash: entry.payload.anchor.voiceHash, needsDecision: false }
   }
 

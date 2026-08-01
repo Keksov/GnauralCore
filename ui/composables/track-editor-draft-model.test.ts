@@ -46,6 +46,14 @@ describe('classifyParkedDraft (TE-D10a, ветка «редактор закры
     expect(classifyParkedDraft(77, 42, 77)).toBe('drop')
   })
 
+  test('an EDIT-FREE draft is dropped even when the document moved (JF1.4 приёмка, 2026-08-02)', () => {
+    // draft == anchor: a clean close, an editor undo back to clean, or a «Редактировать текущее»
+    // marker (its state IS the live of its moment). The owner moved a point with the editor closed
+    // and got the banner — this triple used to fall into 'ask'; restoring such a "draft" would only
+    // undo the graph edit.
+    expect(classifyParkedDraft(42, 42, 77)).toBe('drop')
+  })
+
   test('drop wins over restore when all three agree', () => {
     expect(classifyParkedDraft(42, 42, 42)).toBe('drop')
   })

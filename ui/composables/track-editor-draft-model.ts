@@ -67,7 +67,12 @@ export function voiceFingerprint(state: TrackDraftVoiceState): number {
  * TE4.5b (TE-D10a, ветка «редактор закрыт»): what to do with a PARKED draft when the editor comes back
  * to its track — the whole rule, as three comparisons.
  *
- *  - `drop`    — the draft says exactly what the document already says. Nothing to offer, no banner.
+ *  - `drop`    — the draft says exactly what the document already says, OR the draft carries no edits
+ *                of its own (draft == anchor): a clean close, an editor undo back to clean, or a
+ *                «Редактировать текущее» closure marker. Nothing to offer, no banner — restoring an
+ *                edit-free draft would only UNDO the graph edits made since (JF1.4 приёмка,
+ *                2026-08-02: точка сдвинута при закрытом редакторе → dismissed-верхушка воскресала
+ *                баннером, потому что этот случай падал в ask).
  *  - `restore` — the document has not moved since the draft was made, so there is only one truth: bring
  *                the edits back silently (owner req. 6 — a draft survives closing the editor and
  *                restarting the program).
@@ -86,6 +91,7 @@ export function classifyParkedDraft(
   liveHash: number,
 ): ParkedDraftDisposition {
   if (draftHash === liveHash) return 'drop'
+  if (draftHash === anchorHash) return 'drop' // edit-free draft: nothing to return to
   if (anchorHash === liveHash) return 'restore'
   return 'ask'
 }
