@@ -42,7 +42,6 @@ import type { PointTableAction, PointTableGroup } from './point-inspector-model'
 import {
   appendVoiceDraft,
   classifyParkedDraft,
-  readVoiceDraftTip,
   voiceFingerprint,
   type TrackDraftVoiceState,
 } from './track-editor-drafts'
@@ -353,8 +352,8 @@ function buildTrackEditorStaging(): TrackEditorStaging {
 
   /**
    * TE4.2 + TE4.5b: decide what happens to each of this track's parked drafts, now that the editor is
-   * back on it. The candidate is the state parked in memory this session, or — after a restart, or when
-   * a draft write failed — the tip of the voice's log. The three-way rule itself is Vue-free and tested
+   * back on it. The candidate is the state parked in memory THIS session (JF1.4 раунд 2: the log-tip
+   * fallback is retired — see candidateDraft). The three-way rule itself is Vue-free and tested
    * (classifyParkedDraft); this only feeds it and acts on the answer.
    */
   async function resolveDrafts(voiceIds: readonly number[]): Promise<void> {
@@ -374,7 +373,7 @@ function buildTrackEditorStaging(): TrackEditorStaging {
     for (const voiceId of voiceIds) {
       const live = liveVoiceState(voiceId)
       if (live === null) continue
-      const candidate = await candidateDraft(filePath, voiceId)
+      const candidate = candidateDraft(voiceId)
       if (superseded()) return
       if (!editorOpen.value) {
         build()
@@ -409,18 +408,17 @@ function buildTrackEditorStaging(): TrackEditorStaging {
     orphanVoices.value = voiceIds.filter((id) => !known.has(id))
   }
 
-  /** The state to weigh against the document: parked in memory this session, else the log's tip. */
-  async function candidateDraft(filePath: string, voiceId: number): Promise<ParkedVoiceDraft | null> {
-    const inMemory = parkedDrafts.value.find((d) => d.voiceId === voiceId)
-    // Memory wins: it is at least as new as the log, and it is all we have when a draft write failed.
-    if (inMemory !== undefined) return inMemory
-    const entry = await readVoiceDraftTip(filePath, voiceId)
-    // 'applied' and 'dismissed' tips are closure markers, not drafts: both record the live state of
-    // their moment (state == anchor). JF1.4 приёмка (2026-08-02): a dismissed tip RESURRECTED as a
-    // banner once a later graph edit moved the document — classifyParkedDraft's draft==anchor drop
-    // now covers that too; this skip refuses to load a non-draft at all.
-    if (entry === null || entry.payload.applied === true || entry.payload.kind === 'dismissed') return null
-    return { voiceId, state: entry.payload.voice, anchorHash: entry.payload.anchor.voiceHash, needsDecision: false }
+  /**
+   * The state to weigh against the document: what THIS SESSION parked — and nothing else. JF1.4
+   * (приёмка, раунд 2, 2026-08-02): the log-tip fallback is retired ahead of phase C. Journal-first
+   * has no cross-session drafts (the journal IS the history), and unapplied tips from old sessions
+   * kept resurrecting the banner honestly-but-unwantedly: «Вернуться к правкам» itself writes a new
+   * unapplied tip, so after ANY later graph edit the banner came back, forever (measured on the
+   * owner's wakeup.gnaural: a draft-return tip vs a moved document → 'ask' every reopen). The logs
+   * stay on disk and in the track-history panel; the whole parking machinery goes in phase C (JF-D11).
+   */
+  function candidateDraft(voiceId: number): ParkedVoiceDraft | null {
+    return parkedDrafts.value.find((d) => d.voiceId === voiceId) ?? null
   }
 
   /** Replace the parked set, forgetting the on-disk marks of the voices we have just decided about. */
@@ -500,33 +498,13 @@ function buildTrackEditorStaging(): TrackEditorStaging {
   }
 
   /**
-   * TE4.5b: one pass over the document's voices at load time, marking those whose log still holds an
-   * unapplied draft. Without it a track restored from a previous run would carry hidden changes with no
-   * warning icon until someone happened to open its editor.
+   * TE4.5b marked, at load time, the voices whose LOG still held an unapplied draft. Retired with
+   * the cross-session drafts (JF1.4 раунд 2 — see candidateDraft): old log entries are history, not
+   * pending work, so the warning icons follow only what THIS session parks, until phase C removes
+   * parking altogether. The function survives as the reset so file switches clear stale marks.
    */
-  let scannedPath: string | null = null
   async function scanDraftLogs(): Promise<void> {
-    const filePath = audio.displayFilePath
-    // The DOCUMENT's voices — liveSchedule, not the capture overlay: the scan asks what the file holds.
-    const known = gtracks.liveSchedule.value?.voices ?? []
-    if (filePath === null || filePath === '' || known.length === 0) return
-    if (filePath === scannedPath) return
-    scannedPath = filePath
-    const found = new Set<number>()
-    for (const voice of known) {
-      const entry = await readVoiceDraftTip(filePath, voice.id)
-      if (entry === null || entry.payload.applied === true) continue
-      const live = liveVoiceState(voice.id)
-      if (live === null) continue
-      const disposition = classifyParkedDraft(
-        voiceFingerprint(entry.payload.voice),
-        entry.payload.anchor.voiceHash,
-        voiceFingerprint(live),
-      )
-      if (disposition !== 'drop') found.add(voice.id)
-    }
-    // Another file was opened while we were reading — its own scan owns the marks.
-    if (audio.displayFilePath === filePath) knownDraftVoices.value = found
+    knownDraftVoices.value = new Set()
   }
 
   // TE4.4: the row-level «Применить» of the track-history panel. It writes into STAGING (never the
@@ -1055,7 +1033,6 @@ function buildTrackEditorStaging(): TrackEditorStaging {
   watch(() => gtracks.model.value, () => {
     parkedDrafts.value = []
     knownDraftVoices.value = new Set()
-    scannedPath = null
     build()
     if (editorOpen.value) void resolveDrafts(laneVoiceIds.value)
     void scanDraftLogs()
