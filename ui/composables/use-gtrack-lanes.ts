@@ -760,12 +760,13 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
           undoLogPositions = plan.positionCids
           synced = plan.journal.steps
           // undo-journal-earlier-history-gate EH-D1: the «Ранняя история…» pager is worth showing
-          // only if a commit older than the adopted window exists in the log. undoChain.commits is
-          // newest-first, so its last element is the oldest fetched commit; a non-null parent means
-          // there is genuinely earlier history to page into. null (root / GC graft root) = nothing
-          // older — hide the pager instead of showing a click that just makes it vanish.
-          const oldestCommit = undoChain.commits[undoChain.commits.length - 1]
-          deepUndoHasEarlier.value = oldestCommit !== undefined && oldestCommit.parent !== null
+          // only if a commit older than the adopted window exists in the log. JF7.1 fix: the old
+          // test («does the oldest FETCHED commit have a parent») answered "was the fetch cut", and
+          // the fetch is UNBOUNDED — it always reaches the log root, so the gate was false even
+          // with plenty of history below the window. The honest test is the ANCHOR's parent: the
+          // window starts at the anchor snapshot, so a non-null parent there IS the earlier history.
+          const anchorCommit = undoChain.commits.find((c) => c.cid === plan.anchorCid)
+          deepUndoHasEarlier.value = anchorCommit !== undefined && anchorCommit.parent !== null
           console.info(
             `[undo-diag] undo-log adopted: ${plan.journal.steps.length} steps, cursor ${plan.journal.cursor} (anchor ${plan.anchorCid})`,
           )
