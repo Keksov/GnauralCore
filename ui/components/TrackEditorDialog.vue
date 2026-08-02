@@ -22,35 +22,8 @@
         {{ t('audio.trackEditorNoTrack') }}
       </div>
       <template v-else>
-        <!-- TE4.5b (TE-D10a, ветка «редактор закрыт»): пока редактор был закрыт, трек правили в
-             графике — правки ушли в главный журнал, а отложенный черновик остался. Две истины, выбрать
-             может только владелец, поэтому баннер ПОСТОЯННЫЙ: он не закрывается сам и не имеет крестика,
-             а исчезает только по одной из двух кнопок. -->
-        <q-banner
-          v-if="conflictCount > 0"
-          dense
-          class="track-editor-dialog__banner bg-warning text-black"
-        >
-          <template #avatar>
-            <q-icon name="warning" />
-          </template>
-          {{ t('audio.trackEditorDraftConflict', { count: conflictCount }) }}
-          <template #action>
-            <!-- The primary action of this state: with the banner up nothing is staged yet, so
-                 «Применить» is necessarily disabled until the draft comes back (owner 2026-07-31). -->
-            <q-btn
-              dense unelevated no-caps
-              color="primary"
-              :label="t('audio.trackEditorDraftReturn')"
-              @click="onReturnToDraft"
-            />
-            <q-btn
-              dense flat no-caps
-              :label="t('audio.trackEditorDraftDismiss')"
-              @click="onDismissDraft"
-            />
-          </template>
-        </q-banner>
+        <!-- JF3.4 (JF-D11): the TE4.5b parked-draft banner is gone — the editor writes to the live
+             model (JF3.1), so drafts, parking and the two-truths conflict no longer exist. -->
         <!-- TE2.1 is the shell only: identity + duration. The voice bars (TE2.2), the point tables
              (phase C) and «Применить» (TE2.3) mount inside this body. -->
         <div class="track-editor-dialog__meta">
@@ -103,23 +76,14 @@
           >
             <app-tooltip>{{ t('audio.trackHistoryTitle') }}</app-tooltip>
           </q-btn>
-          <q-space />
-          <q-btn
-            dense
-            no-caps
-            color="primary"
-            icon="check"
-            :label="applyLabel"
-            :disable="!staging.hasPending.value"
-            @click="onApply"
-          />
+          <!-- JF3.4 (JF-D11): «Применить (N)» is gone — every edit is applied the moment it is made. -->
         </div>
         <q-separator />
         <!-- TE2.2 (owner req. 7): «редактор трека должен отображать список голосов — каждый голос
              сворачиваемый бар; в баре можно отредактировать название голоса, mute, mono».
-             Название и mono идут в staging (видны только здесь до «Применить»); mute применяется
-             сразу — он живёт не в модели, а в voiceState проекта, и общим undo не откатывается
-             (TE-D4). Изменённые поля помечены точкой. -->
+             JF3.1: название и mono правятся в ЖИВОЙ модели (журнал + файл сразу); mute применяется
+             так же сразу, но живёт не в модели, а в voiceState проекта, и общим undo не
+             откатывается (TE-D4). -->
         <div class="track-editor-dialog__voices">
           <q-expansion-item
             v-for="voice in staging.voices.value"
@@ -132,14 +96,10 @@
               <q-item-section>
                 <div class="track-editor-dialog__voice-title">
                   <span class="text-body2">{{ voiceLabel(voice) }}</span>
-                  <q-badge v-if="voice.descriptionChanged || voice.monoChanged || voice.pointsChanged > 0" color="primary" rounded />
                   <q-badge v-if="voice.preparse" color="grey-6" :label="t('audio.trackEditorGenerated')" />
                 </div>
                 <div class="text-caption text-grey-7">
                   {{ t('audio.trackEditorPoints', { count: voice.pointCount }) }}
-                  <span v-if="voice.pointsChanged > 0" class="text-primary">
-                    · {{ t('audio.trackEditorPointsChanged', { count: voice.pointsChanged }) }}
-                  </span>
                 </div>
               </q-item-section>
             </template>
@@ -395,30 +355,8 @@ function isVoiceMuted(voiceId: number): boolean {
   return audio.gnauralSchedule?.voices.find((v) => v.id === voiceId)?.muted ?? false
 }
 
-const applyLabel = computed<string>(() =>
-  staging.hasPending.value
-    ? t('audio.trackEditorApplyN', { count: staging.pendingCount.value })
-    : t('audio.trackEditorApply'),
-)
-
-function onApply(): void {
-  if (!staging.apply()) return
-  $q.notify({ type: 'positive', message: t('audio.trackEditorApplied'), timeout: 1500 })
-}
-
-// TE4.5b: the parked-draft banner. Its two buttons are the only way out of the conflict — nothing here
-// decides for the user, and nothing times out.
-const conflictCount = computed<number>(() => staging.conflictVoiceIds.value.length)
-
-function onReturnToDraft(): void {
-  const restored = staging.returnToParkedDraft()
-  if (restored === 0) return
-  $q.notify({ type: 'info', message: t('audio.trackEditorDraftReturned', { count: restored }), timeout: 2000 })
-}
-
-function onDismissDraft(): void {
-  staging.dismissParkedDraft()
-}
+// JF3.4 (JF-D11): «Применить», the parked-draft banner and their handlers are gone — the editor
+// writes to the live model (JF3.1), so there is nothing to apply and nothing to arbitrate.
 
 // TE5.1 (TE-D12): the per-voice XML hatch. Reading shows the block the editor would write; applying
 // hands the whole candidate document to Gnaural.exe and only then touches staging.
@@ -573,12 +511,6 @@ async function onApplyVoiceXml(): Promise<void> {
 .track-editor-dialog__meta-value {
   min-width: 0;
   overflow-wrap: anywhere;
-}
-
-/* TE4.5b: the banner is not sticky — it scrolls with the panel body, but it is also never dismissed by
-   anything other than its two buttons, so it cannot be scrolled away permanently. */
-.track-editor-dialog__banner {
-  flex: 0 0 auto;
 }
 
 /* TE5.1: the XML hatch wants width and a monospace body — a voice block is long and column-aligned. */

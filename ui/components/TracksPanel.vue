@@ -243,18 +243,8 @@
                   </q-list>
                 </q-menu>
               </q-btn>
-              <!-- TE4.5 (TE-D10a, owner): warning left of the track name whenever the track has
-                   UNAPPLIED changes — with the editor open and with it closed alike, so a hidden draft
-                   is never invisible. -->
-              <q-icon
-                v-if="trackHasPendingEdits(lane.voiceIds)"
-                name="warning"
-                color="warning"
-                size="18px"
-                class="tracks-panel__gtrack-header-warn"
-              >
-                <app-tooltip>{{ t('audio.trackEditorPendingWarning') }}</app-tooltip>
-              </q-icon>
+              <!-- JF3.4 (JF-D11): the TE4.5 warning icon is gone — with capture removed (JF3.1)
+                   there are no unapplied editor changes to warn about. -->
               <span
                 class="tracks-panel__gtrack-header-title"
                 :style="laneTitleStyle(lane)"
@@ -2041,16 +2031,9 @@ const trackEditorTarget = computed<number | null>(() => trackEditorTargetRef.val
 // панель, которую всегда видно, пока открыт редактор». Reopening the editor brings it back even if the
 // user closed it by hand meanwhile.
 const trackHistoryPanel = useTrackHistoryPanelState()
-// TE4.5: the warning marker. TE4.5b makes it a per-VOICE lookup instead of "the lane the editor happens
-// to target": a track keeps unapplied changes after its editor is closed (they are parked as a draft)
-// and across a restart (they are in the draft log), and the icon has to show in all three cases —
-// «иконка… всегда, пока у трека есть неприменённые правки» (TE-D10a p. 5). Voice ids are also the
-// identity TE-D18 needs once several editors coexist.
+// JF3.4: the TE4.5 per-voice pending lookup died with capture; the singleton is still needed by the
+// Ctrl+Z staging fallback below (inert since JF3.1, removed together with it in JF4.1).
 const trackEditorStaging = useTrackEditorStaging()
-function trackHasPendingEdits(voiceIds: readonly number[]): boolean {
-  const pending = trackEditorStaging.pendingVoiceIds.value
-  return pending.size > 0 && voiceIds.some((id) => pending.has(id))
-}
 /**
  * TE4.6 (TE-D13/TE-D20): Ctrl+Z pressed OUTSIDE the editor while the last edit went into a captured
  * track's staging. That edit never reached the project journal (TE-D10a p. 1), so undoing the journal
