@@ -1135,6 +1135,12 @@ watch(
   },
   { immediate: true },
 )
+// JF7.2: the summaries are cached for the file's lifetime, so a log that changed underneath (a
+// project deleted from Settings, another window) left a stale list on screen. Opening the section
+// is an explicit «show me the branches» — re-fetch then, no staleness to reason about.
+watch(branchesOpen, (open) => {
+  if (open && !source.undoBranchesLoading.value) void source.loadUndoBranches()
+})
 watch(() => source.undoBranches.value, (next) => {
   expandedBranchTip.value = null
   // BM1.5 (req 6): branches present -> show them right away; in the bottom mode that means the

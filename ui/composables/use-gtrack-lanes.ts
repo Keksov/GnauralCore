@@ -1029,6 +1029,36 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     return true
   }
 
+  /**
+   * JF7.2 (owner, 2026-08-02: «Я удалил проект wakeup через диалог в настройках и открыл wakeup
+   * снова. Откуда взялись данные для панели "Отменённые ветки (12)"?»): the project — and with it
+   * the whole server log — can vanish under a running client. Nothing told us: the file did not
+   * change, so the model is not rebuilt and restoreFromProject never re-runs, leaving the branch
+   * list, deep rows, tags and the position map describing a log that no longer exists.
+   *
+   * This drops every piece of state that MIRRORS the server log, keeping the model and its
+   * in-memory history: the next edit re-bootstraps the log from a fresh baseline.
+   */
+  function forgetServerJournalState(): void {
+    const key = filePath.value
+    if (key !== null) discardPendingUndoLogFor(key)
+    undoLogPositions = [null]
+    undoLogMainTip = null
+    undoLogLastSentHead = null
+    undoLogDeltasSinceSnapshot = 0
+    undoLogForkPending = false
+    deepUndoRows.value = []
+    deepUndoHasMore.value = false
+    deepUndoLoaded.value = false
+    deepUndoHasEarlier.value = false
+    deepUndoNextFrom = null
+    undoTags.value = {}
+    undoBranches.value = []
+    undoBranchesLoaded.value = false
+    undoBranchRowsByTip.value = new Map()
+    refreshEditState(false)
+  }
+
   function resetUndoLogSync(data: GnauralScheduleData | null): void {
     undoLogPositions = [null]
     undoLogMainTip = null
@@ -1214,7 +1244,11 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     try {
       const branches = await readProjectUndoLogBranchesFor(key)
       if (key !== filePath.value) return
-      undoBranches.value = branches ?? []
+      // JF7.2 (owner: «в журнале несколько пустых веток»): a branch made only of anchor snapshots
+      // has nothing to show — snapshots are storage machinery and never become rows (JF1.4 round
+      // 5), so listing such a tip offers an expander that opens empty. The server already counts
+      // them, so the filter costs nothing and the «Отменённые ветки (N)» badge becomes honest.
+      undoBranches.value = (branches ?? []).filter((b) => b.commits - b.snapshots > 0)
       undoBranchesLoaded.value = true
       undoBranchRowsByTip.value = new Map()
       perfLog('loadUndoBranches', perfStart, { branches: undoBranches.value.length })
@@ -2656,6 +2690,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     rollbackToCursor,
     clearUndoHistory,
     resetToInitialAndClearHistory,
+    forgetServerJournalState,
     persistedUndoStepIds,
     deepUndoRows,
     deepUndoHasMore,

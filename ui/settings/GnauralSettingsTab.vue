@@ -167,6 +167,8 @@ import { useI18n } from 'vue-i18n'
 import { audioApi, type AudioCacheSummary } from '../audio-api'
 import { projectApi } from '../project-api'
 import { useUndoJournalSettings, type UndoJournalSettings } from '../composables/use-undo-journal-settings'
+import { useSharedGtrackLanes } from '../composables/use-gtrack-lanes'
+import { useAudioStore } from '../stores/audio'
 import type { ProjectInfo, ProjectSettingsResponse } from '@protocol'
 
 const { t } = useI18n()
@@ -317,6 +319,20 @@ function relinkProject(project: ProjectInfo): void {
   })
 }
 
+/**
+ * JF7.2 (owner 2026-08-02): deleting a project deletes its undo log — but the editor is still
+ * showing that log's branches, tags and deep rows, and its position map still points at commits
+ * that no longer exist. The file itself did not change, so nothing else would ever notice. Tell the
+ * lane model to forget the server side of the journal when the deleted project is the open file's.
+ */
+function forgetJournalIfOpen(project: ProjectInfo): void {
+  const openPath = useAudioStore().displayFilePath
+  if (openPath === null || openPath === '') return
+  const same = (a: string, b: string): boolean =>
+    a.replace(/\\/g, '/').toLowerCase() === b.replace(/\\/g, '/').toLowerCase()
+  if (same(project.source.path, openPath)) useSharedGtrackLanes().forgetServerJournalState()
+}
+
 function deleteProject(project: ProjectInfo): void {
   $q.dialog({
     title: t('settings.projectsDelete'),
@@ -326,7 +342,10 @@ function deleteProject(project: ProjectInfo): void {
   }).onOk(() => {
     void projectApi
       .deleteProject(project.id)
-      .then(loadProjects)
+      .then(() => {
+        forgetJournalIfOpen(project)
+        return loadProjects()
+      })
       .catch((error: unknown) => {
         $q.notify({ type: 'negative', message: error instanceof Error ? error.message : 'Delete failed.' })
       })
@@ -345,6 +364,7 @@ function gcOrphans(): void {
     void (async () => {
       for (const orphan of orphans) {
         await projectApi.deleteProject(orphan.id).catch(() => undefined)
+        forgetJournalIfOpen(orphan)
       }
       await loadProjects()
     })()
