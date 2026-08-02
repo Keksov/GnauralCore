@@ -1512,6 +1512,9 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   let history = createGTrackHistory()
   let modelPath: string | null = null
   let postSaveReloadPath: string | null = null
+  // JF7.4: the id of the model's last history step when the save request went out — the honest test
+  // for «did the model move on while the save was in flight» (see the postSave branch below).
+  let postSaveStepId: string | null = null
 
   function buildModel(data: GnauralScheduleData | null): void {
     const path = filePath.value
@@ -1519,7 +1522,9 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     const samePath = prev !== null && path !== null && path === modelPath
     modelPath = path
     const postSave = samePath && postSaveReloadPath !== null && postSaveReloadPath === path
+    const postSaveStep = postSaveStepId
     postSaveReloadPath = null
+    postSaveStepId = null
 
     if (data !== null && prev !== null && samePath) {
       const newSig = scheduleContentSignature(data, preparseVoiceIds.value)
@@ -1551,6 +1556,21 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       // same session; steps swap whole voices, so they stay applicable). refreshEditState() then
       // re-persists the journal signed against the dump, so it survives a session restart too.
       if (postSave) {
+        // JF7.4 (owner, 2026-08-02: «подвигал точку, вышел, открыл заново — в журнале ничего нет»).
+        // The auto-write (JF1.1) fires every 250 ms, so an edit can land WHILE a save is in flight;
+        // its reload then carries a document that is one or more edits BEHIND the model. Rebuilding
+        // on it silently dropped those edits AND re-minted every point id (adoptPointIdsFrom copies
+        // positionally, and the counts no longer matched), after which the history steps — and the
+        // journal commits written from them — referenced ids that no state in the chain ever had.
+        // Measured on the owner's real log: a 'point-move' delta named a point absent from the
+        // replayed chain, so replay produced a phantom 87th point and adoption refused the journal.
+        // The model is the source of truth here: keep it, stay dirty, let the next write persist it.
+        const lastStepId = prev.historySteps[prev.historySteps.length - 1]?.id ?? null
+        if (lastStepId !== postSaveStep) {
+          console.info('[undo-diag] buildModel: post-save reload is BEHIND the model (an edit landed during the save) — model kept')
+          lastBuiltScheduleData = data
+          return
+        }
         model.value = new GTrackModel(data, preparseVoiceIds.value, history)
         // BM1.3 (BM-D2): the rebuilt model minted FRESH point ids while the carried history's
         // point-form deltas reference the previous model's — copy them over positionally
@@ -2632,6 +2652,10 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
         return 'conflict'
       }
       const patched = patchGnauralXml(doc.content, m.schedule, { preserveVoiceIds: findPreparseVoiceIds(doc.content) })
+      // JF7.4: the state the FILE will hold, named by the history step that produced it. Captured
+      // here, before the request goes out — an edit made while it is in flight moves the model past
+      // this id, and the reload must then keep the model instead of rebuilding on a stale document.
+      const patchedAtStepId = m.historySteps[m.historySteps.length - 1]?.id ?? null
       const res = await audioApi.saveEditorDocument({ path: fp, content: patched, expectedModifiedAtMs: doc.modifiedAtMs })
       lastKnownFileMtime = res.modifiedAtMs // our own write moves the baseline (JF1.2)
       if (model.value !== m || filePath.value !== fp) return 'skip' // switched mid-save: the new file loads itself
@@ -2639,6 +2663,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       // UG2.1: the reload below is our own save round-trip — arm buildModel to carry the undo
       // history over (post-save rebase) instead of dropping it.
       postSaveReloadPath = fp
+      postSaveStepId = patchedAtStepId // JF7.4
       await audio.loadGnauralSchedule(fp, true)
       return res.changed ? 'saved' : 'unchanged'
     } finally {

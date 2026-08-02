@@ -104,6 +104,11 @@ let mtime = 1000
 const savedBodies: { content: string; expectedModifiedAtMs: number }[] = []
 const buildModelDiag: string[] = []
 
+// JF7.4: lets a test park the save request and release it after another edit has landed.
+let holdSave = false
+let releaseHeld: (() => void) | null = null
+const releaseSave = (): void => { holdSave = false; releaseHeld?.(); releaseHeld = null }
+
 const originalFetch = globalThis.fetch
 const originalInfo = console.info
 
@@ -117,6 +122,12 @@ beforeAll(() => {
     if (url.includes('/api/audio/editor/save')) {
       const req = JSON.parse(init?.body ?? '{}') as { content: string; expectedModifiedAtMs: number }
       savedBodies.push(req)
+      // JF7.4: the stub must behave like a FILE — what the schedule endpoint serves next is what was
+      // just written. (Before this, the test set the served schedule by hand and a second save could
+      // legitimately reload stale content, which masked the very race being tested.)
+      const written = [...req.content.matchAll(/basefreq="([\d.]+)"/g)]
+      if (written.length >= 2) scheduleJson = scheduleFixture(Number(written[1]![1]))
+      if (holdSave) await new Promise<void>((resolve) => { releaseHeld = resolve })
       mtime += 1
       return new Response(JSON.stringify({ filePath: FILE, changed: true, modifiedAtMs: mtime }), {
         headers: { 'content-type': 'application/json' },
@@ -187,6 +198,37 @@ describe('JF1.1 write-through auto-save (real singletons)', () => {
     // --- clean state writes nothing -----------------------------------------------------------
     await Bun.sleep(400)
     expect(savedBodies.length).toBe(2)
+  })
+
+  // JF7.4 (owner, 2026-08-02: «подвигал точку, вышел, открыл заново — в журнале ничего нет»). The
+  // auto-write fires every 250 ms, so an edit lands WHILE a save is in flight and its reload carries
+  // a document one edit BEHIND the model. Rebuilding on it dropped that edit and re-minted every
+  // point id, after which the history steps — and the journal commits written from them — named ids
+  // no state in the chain ever had, and the journal could no longer be adopted at reopen.
+  test('an edit made DURING a save survives, and the point ids stay stable', async () => {
+    const gtracks = useSharedGtrackLanes()
+    const voiceId = 0
+    const idsBefore = gtracks.voices.value.find((v) => v.id === voiceId)!.points.map((p) => p.id)
+    const stepsBefore = gtracks.undoSteps.value.length
+
+    // The save's reload must carry the state as of the FIRST edit only.
+    gtracks.applyEditTransaction((m) => m.setPointField(voiceId, 1, 'baseFreq', 171.5), 'point-edit')
+    scheduleJson = scheduleFixture(171.5)
+    holdSave = true // the POST parks until we release it — the race window
+    await Bun.sleep(400) // the debounce fires and the save is now in flight
+
+    // …and the user edits again while it is in flight.
+    gtracks.applyEditTransaction((m) => m.setPointField(voiceId, 1, 'baseFreq', 172.75), 'point-edit')
+    releaseSave()
+    await Bun.sleep(600)
+    await nextTick()
+
+    // The second edit is still in the model (not clobbered by the stale reload)…
+    expect(gtracks.voices.value.find((v) => v.id === voiceId)!.points[1]!.baseFreq).toBe(172.75)
+    // …both edits are in the journal…
+    expect(gtracks.undoSteps.value.length).toBe(stepsBefore + 2)
+    // …and every point kept its identity, so the journal's deltas stay applicable.
+    expect(gtracks.voices.value.find((v) => v.id === voiceId)!.points.map((p) => p.id)).toEqual(idsBefore)
   })
 
   // JF1.2 (JF-D9): the two conflict detectors + both resolutions, on the same booted singletons.
