@@ -402,8 +402,9 @@ function diffVoicePoints(before: readonly GTrackPoint[], after: readonly GTrackP
 
 /** BM-D4: apply one side of a point delta to a point list. Delta'd ids are pulled out, the
  *  unchanged points keep their relative order, and the target-side points are spliced back at
- *  their recorded indexes — reconstructing the exact target array. */
-function applyPointsDeltaSide(points: readonly GTrackPoint[], deltas: readonly GTrackPointDelta[], side: 'before' | 'after'): GTrackPoint[] {
+ *  their recorded indexes — reconstructing the exact target array. Exported since JF3.3: the
+ *  track-history view walks steps backwards/forwards with it to reconstruct a voice's past state. */
+export function applyPointsDeltaSide(points: readonly GTrackPoint[], deltas: readonly GTrackPointDelta[], side: 'before' | 'after'): GTrackPoint[] {
   const touched = new Set(deltas.map((d) => d.id))
   const result = points.filter((p) => !touched.has(p.id))
   const placed = deltas

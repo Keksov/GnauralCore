@@ -1,34 +1,32 @@
-// track-editor TE4.4 (TE-D3/TE-D16): the track editor's DRAFT journal behind the same source contract
-// the main journal uses, so the companion panel IS the canonical UndoJournalPanel.
+// journal-first JF3.3 (JF-D4/JF-D12): the track history panel over the MAIN journal — «журнал
+// голоса/трека — производный вид общего журнала». No storage of its own any more: rows are the main
+// journal's steps projected onto the track's voices (track-history-view), the cursor is the global
+// cursor mapped into that projection, and «Применить» on a row is a COMPENSATING restore — one new
+// live entry (kind 'checkout', «Откат к версии»), history never rewritten. The draft-log reader this
+// replaces (TE4.4) goes away entirely in JF4.2; old draft logs stay on disk, untouched.
 //
-// What it supports and what it does not (declared, not emulated — TE-D16):
-//   * rows and their point-level changes — yes, synthesized from the draft chain (track-history-steps);
-//   * «Применить» on a row — yes: it restores the STAGING state that row recorded, which is how
-//     «вернуться к состоянию до применения» works (TE-D4);
-//   * branches, deep server history, tags, clearing — no. A draft log is a short linear list; those
-//     controls would be dead weight, and the discard path lives in the editor itself (TE4.5).
-import { computed, effectScope, ref, watch, type ComputedRef } from 'vue'
-import type { GTrackUndoStep } from './gtrack-model'
-import { useAudioStore } from '../stores/audio'
+// Capabilities (declared, not emulated — TE-D16): rows + point-level hover diffs + row restore — yes;
+// branches, deep server history, tags, clearing — no: those belong to the whole document and live in
+// the main journal panel.
+import { computed, effectScope, type ComputedRef } from 'vue'
 import { useSharedGtrackLanes } from './use-gtrack-lanes'
-import { readVoiceDraftChain, useDraftRevision, type TrackDraftEntry } from './track-editor-drafts'
-import { draftEntriesToSteps, mergeTrackHistorySteps } from './track-history-steps'
 import { useTrackEditorStaging } from './use-track-editor-staging'
+import {
+  filteredCursor,
+  filterStepsForVoices,
+  reconstructVoiceStates,
+  type TrackHistoryRow,
+  type TrackVoiceState,
+} from './track-history-view'
 import type { UndoJournalSource } from './undo-journal-source'
-
-const steps = ref<readonly GTrackUndoStep[]>([])
-const entriesByCid = new Map<string, { voiceId: number; entry: TrackDraftEntry }>()
-const loading = ref(false)
-let reloadSeq = 0
 
 let singleton: (UndoJournalSource & { readonly reload: () => Promise<void> }) | null = null
 
-/** The draft journal of the track the editor currently shows. */
+/** The main journal filtered to the track the editor currently shows. */
 export function useTrackHistorySource(): UndoJournalSource & { readonly reload: () => Promise<void> } {
   if (singleton !== null) return singleton
-  // A DETACHED scope, like useSharedGtrackLanes: the watch below must outlive the panel component that
-  // happened to ask for the source first. Registering it in that component's scope meant it died when
-  // the panel was closed, and a reopened panel got a singleton that never reloaded again.
+  // A DETACHED scope, like useSharedGtrackLanes: the computeds must outlive the panel component that
+  // happened to ask for the source first.
   const scope = effectScope(true)
   singleton = scope.run(() => buildTrackHistorySource()) ?? null
   if (singleton === null) throw new Error('useTrackHistorySource: initialisation failed')
@@ -36,74 +34,62 @@ export function useTrackHistorySource(): UndoJournalSource & { readonly reload: 
 }
 
 function buildTrackHistorySource(): UndoJournalSource & { readonly reload: () => Promise<void> } {
-  const audio = useAudioStore()
   const gtracks = useSharedGtrackLanes()
   const staging = useTrackEditorStaging()
 
-  const laneVoiceIds = computed<readonly number[]>(() => {
+  const laneVoiceIdSet = computed<ReadonlySet<number>>(() => {
     const id = staging.laneId.value
-    if (id === null) return []
-    return gtracks.lanes.value.find((l) => l.id === id)?.voiceIds ?? []
+    if (id === null) return new Set<number>()
+    return new Set(gtracks.lanes.value.find((l) => l.id === id)?.voiceIds ?? [])
   })
+  const rows = computed<readonly TrackHistoryRow[]>(() =>
+    filterStepsForVoices(gtracks.undoSteps.value, laneVoiceIdSet.value))
+  const cursor = computed<number>(() => filteredCursor(rows.value, gtracks.undoCursor.value))
 
-  async function reload(): Promise<void> {
-    const filePath = audio.displayFilePath
-    const voiceIds = laneVoiceIds.value
-    const seq = ++reloadSeq
-    if (filePath === null || filePath === '' || voiceIds.length === 0) {
-      steps.value = []
-      entriesByCid.clear()
-      return
+  /** The track voices' CURRENT states — the reconstruction's starting point. */
+  function currentStates(): Map<number, TrackVoiceState> {
+    const out = new Map<number, TrackVoiceState>()
+    const ids = laneVoiceIdSet.value
+    for (const v of gtracks.liveSchedule.value?.voices ?? []) {
+      if (ids.has(v.id)) out.set(v.id, { description: v.description, mono: v.mono, points: v.points })
     }
-    loading.value = true
-    try {
-      const perVoice: GTrackUndoStep[][] = []
-      const collected = new Map<string, { voiceId: number; entry: TrackDraftEntry }>()
-      for (const voiceId of voiceIds) {
-        const entries = await readVoiceDraftChain(filePath, voiceId)
-        for (const entry of entries) collected.set(entry.cid, { voiceId, entry })
-        perVoice.push(draftEntriesToSteps(entries, voiceId))
-      }
-      // A newer reload started while we were awaiting — its result wins.
-      if (seq !== reloadSeq) return
-      entriesByCid.clear()
-      for (const [cid, value] of collected) entriesByCid.set(cid, value)
-      steps.value = mergeTrackHistorySteps(perVoice)
-    } finally {
-      if (seq === reloadSeq) loading.value = false
-    }
+    return out
   }
-
-  // Reload when the editor retargets and when a draft commit has actually LANDED (draftRevision is
-  // bumped after the append resolves). Keying off the staging counter instead would race the async
-  // write and always show the log one commit behind.
-  const draftRevision = useDraftRevision()
-  watch([() => staging.laneId.value, draftRevision], () => { void reload() }, { immediate: true })
 
   const empty = <T>(value: T): ComputedRef<T> => computed(() => value)
 
-  singleton = {
-    id: 'track-draft',
-    // TE-D16: what a draft journal is not.
+  return {
+    id: 'track-history',
     capabilities: { branches: false, deepHistory: false, tags: false, clearing: false },
 
-    undoSteps: computed(() => steps.value),
-    // The tip IS the current state, so the cursor sits past every row: nothing is "undone" here.
-    undoCursor: computed(() => steps.value.length),
-    // Every row is on disk by definition — it came from the log.
-    persistedUndoStepIds: computed(() => new Set(steps.value.map((s) => s.id))),
-    undoLogCidAt: () => null,
+    undoSteps: computed(() => rows.value.map((r) => r.step)),
+    undoCursor: cursor,
+    // Rows ARE global steps, so the global persisted-id set answers for them directly.
+    persistedUndoStepIds: gtracks.persistedUndoStepIds,
+    undoLogCidAt: (position: number): string | null => {
+      const row = rows.value[position - 1]
+      return row === undefined ? null : gtracks.undoLogCidAt(row.globalPosition)
+    },
 
     /**
-     * «Применить» on a row: put the staging back to the state that row recorded. `steps` is oldest-first
-     * (the panel's contract) and the cursor counts up from the initial row, so cursor N is steps[N-1].
+     * «Применить» on a row (JF-D12): reconstruct the track voices at that position and write the
+     * difference as ONE new live entry. replaceVoicePoints refuses fewer than two points, so a
+     * degenerate reconstructed state keeps the current points instead of corrupting the voice.
      */
     rollbackToCursor: (target: number): boolean => {
-      const step = steps.value[target - 1] ?? steps.value[0]
-      if (step === undefined) return false
-      const found = entriesByCid.get(step.id)
-      if (found === undefined) return false
-      return staging.restoreVoiceState(found.voiceId, found.entry.payload.voice)
+      const view = rows.value
+      const clamped = Math.max(0, Math.min(Math.floor(target), view.length))
+      const from = cursor.value
+      if (clamped === from) return false
+      const states = reconstructVoiceStates(currentStates(), view, from, clamped)
+      if (states.size === 0) return false
+      return gtracks.applyEditTransaction((m) => {
+        for (const [voiceId, s] of states) {
+          m.setVoiceDescription(voiceId, s.description)
+          m.setVoiceMono(voiceId, s.mono)
+          if (s.points.length >= 2) m.replaceVoicePoints(voiceId, s.points.map((p) => ({ ...p })))
+        }
+      }, 'checkout')
     },
     clearUndoHistory: () => {},
 
@@ -112,7 +98,7 @@ function buildTrackHistorySource(): UndoJournalSource & { readonly reload: () =>
     deleteUndoTag: () => {},
 
     deepUndoRows: empty([]),
-    deepUndoLoading: computed(() => loading.value),
+    deepUndoLoading: empty(false),
     deepUndoLoaded: empty(true),
     deepUndoHasMore: empty(false),
     deepUndoHasEarlier: empty(false),
@@ -129,7 +115,7 @@ function buildTrackHistorySource(): UndoJournalSource & { readonly reload: () =>
     planUndoBranchMergeFor: async () => 'failed' as const,
     applyUndoBranchMergeFor: () => 'failed' as const,
 
-    reload,
+    // The derived view is fully reactive — nothing to load; kept for the dialog's mounted hook.
+    reload: async () => {},
   }
-  return singleton
 }
