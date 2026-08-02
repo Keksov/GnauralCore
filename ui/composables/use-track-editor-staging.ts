@@ -243,13 +243,9 @@ function buildTrackEditorStaging(): TrackEditorStaging {
 
   // ORDER MATTERS HERE (owner, 2026-07-30: the audio tab went blank with «Cannot access 'capturedIds'
   // before initialization»). Everything reactive this builder DECLARES comes first, and everything it
-  // REGISTERS — the capture adapter and the watches — comes last, at the bottom of the function.
-  //
-  // Why a `const` further down is not merely a style question: registering the capture adapter marks the
-  // lane model's `voices` computed dirty, so the very next read of it re-runs the overlay, which calls
-  // back in here for `capturedIds`. Any watch registered above that declaration performs that read while
-  // evaluating its source — `watch` runs the getter once to record the initial value — and lands in the
-  // temporal dead zone. A build cannot see this and a typecheck cannot either; only the running app can.
+  // REGISTERS — the watches — comes last, at the bottom of the function. (The capture adapter that
+  // originally made this ordering load-bearing is gone since JF3.1, but the discipline stays: a watch
+  // registered above a declaration reads it in the temporal dead zone, and only the running app sees it.)
 
   /** The voice ids of the edited lane, in the lane's own order. */
   const laneVoiceIds = computed<readonly number[]>(() => {
@@ -259,12 +255,11 @@ function buildTrackEditorStaging(): TrackEditorStaging {
   })
 
   /**
-   * TE4.5: the voices this editor OWNS right now — empty while the panel is closed, so capture ends the
-   * moment the editor is closed and the graph goes back to the live model (TE-D10a's second branch).
+   * JF3.1 (JF-D1, перенесён владельцем 2026-08-02): capture is GONE. The editor no longer owns
+   * voices — every edit, whichever surface makes it, goes to the live model, the journal and the
+   * write-through file. Always empty; the export survives until JF4.1 deletes the concept.
    */
-  const capturedIds = computed<ReadonlySet<number>>(() =>
-    editorOpen.value ? new Set(laneVoiceIds.value) : new Set<number>(),
-  )
+  const capturedIds = computed<ReadonlySet<number>>(() => new Set<number>())
 
   // TE4.6: through the reactive liveSchedule, not model.schedule. The model mutates in place, so a
   // computed reading it never re-ran when the document changed — the staged-vs-live diff (and therefore
@@ -302,32 +297,8 @@ function buildTrackEditorStaging(): TrackEditorStaging {
     return voice === undefined ? null : { description: voice.description, mono: voice.mono, points: voice.points }
   }
 
-  /**
-   * TE4.2: write one draft commit per staged operation. Fire-and-forget: the in-memory staging is the
-   * source of truth for this session, and a failed draft write must not swallow the user's edit.
-   */
-  function recordDraft(voiceIds: readonly number[], kind: string, label: string): void {
-    // The same path the shared gtracks singleton is built from (useSharedGtrackLanes passes
-    // audio.displayFilePath) — the draft log lives under that file's project.
-    const filePath = audio.displayFilePath
-    if (filePath === null || filePath === '') return
-    const atMs = Date.now()
-    for (const voiceId of voiceIds) {
-      const staged = stagedVoiceState(voiceId)
-      const live = liveVoiceState(voiceId)
-      if (staged === null) continue
-      void appendVoiceDraft(filePath, voiceId, {
-        kind,
-        label,
-        atMs,
-        anchor: {
-          mainCid: gtracks.undoLogCidAt(gtracks.undoCursor.value) ?? null,
-          voiceHash: live === null ? 0 : voiceFingerprint(live),
-        },
-        voice: { description: staged.description, mono: staged.mono, points: staged.points.map((p) => ({ ...p })) },
-      })
-    }
-  }
+  // JF3.1: recordDraft is gone with capture — the editor writes to the live model, so its edits live
+  // in the MAIN journal; the draft logs receive nothing new (they stay readable in the history panel).
 
   /**
    * Write one parked state into a model — the MUTATOR half only. It never opens a transaction of its
@@ -379,14 +350,12 @@ function buildTrackEditorStaging(): TrackEditorStaging {
         build()
         return
       }
-      if (candidate === null) {
-        console.info(`[draft-diag] resolve v${voiceId}: no session-parked draft`)
-        continue
-      }
-      const draftFp = voiceFingerprint(candidate.state)
-      const liveFp = voiceFingerprint(live)
-      const disposition = classifyParkedDraft(draftFp, candidate.anchorHash, liveFp)
-      console.info(`[draft-diag] resolve v${voiceId}: draft=${draftFp} anchor=${candidate.anchorHash} live=${liveFp} → ${disposition}${disposition === 'ask' ? ' (БАННЕР)' : ''}`)
+      if (candidate === null) continue
+      const disposition = classifyParkedDraft(
+        voiceFingerprint(candidate.state),
+        candidate.anchorHash,
+        voiceFingerprint(live),
+      )
       // 'drop': the draft says what the document already says (e.g. the tip right after «Применить»).
       if (disposition === 'drop') continue
       if (disposition === 'restore') {
@@ -454,11 +423,7 @@ function buildTrackEditorStaging(): TrackEditorStaging {
       // has actually moved under the draft, which only resolveDrafts can tell.
       changed.push({ voiceId: row.id, state, anchorHash: voiceFingerprint(live), needsDecision: false })
     }
-    if (changed.length === 0) {
-      console.info('[draft-diag] park: staging clean — nothing parked')
-      return
-    }
-    console.info(`[draft-diag] park: ${changed.map((d) => `v${d.voiceId} (draft=${voiceFingerprint(d.state)} anchor=${d.anchorHash})`).join(', ')} — правки, сделанные при ОТКРЫТОМ редакторе, ушли в черновик`)
+    if (changed.length === 0) return
     setParked(changed, changed.map((d) => d.voiceId))
     // Release the copy: from here the graph is the truth again and the resync watch follows it.
     build()
@@ -468,7 +433,6 @@ function buildTrackEditorStaging(): TrackEditorStaging {
   function returnToParkedDraft(): number {
     // Only what the banner offered: a parked draft of another track is not part of this decision.
     const offered = parkedDrafts.value.filter((d) => d.needsDecision)
-    console.info(`[draft-diag] «Вернуться к правкам»: ${offered.length} гол.`)
     let restored = 0
     for (const draft of offered) {
       // Through editStaging, so the return is itself a draft commit and a row in the track journal.
@@ -485,7 +449,6 @@ function buildTrackEditorStaging(): TrackEditorStaging {
    */
   function dismissParkedDraft(): number {
     const dismissed = parkedDrafts.value.filter((d) => d.needsDecision)
-    console.info(`[draft-diag] «Редактировать текущее»: снято ${dismissed.length} гол.`)
     parkedDrafts.value = parkedDrafts.value.filter((d) => !d.needsDecision)
     const filePath = audio.displayFilePath
     if (filePath !== null && filePath !== '') {
@@ -690,63 +653,46 @@ function buildTrackEditorStaging(): TrackEditorStaging {
 
   const hasPending = computed<boolean>(() => pendingCount.value > 0)
 
+  // JF3.1: the editor's action kinds mapped onto the journal's existing vocabulary, so its rows read
+  // like any other edit («Правка точек», «Точки добавлены»…) instead of the generic fallback.
+  const JOURNAL_KIND: Record<string, string> = {
+    'apply-row': 'point-edit',
+    'apply-row-time': 'point-move',
+    'apply-all-rows': 'point-edit',
+    'delete-rows': 'point-remove',
+    'insert-after': 'point-insert',
+    'append-point': 'point-insert',
+    'paste-rows': 'point-insert',
+  }
+
   /**
-   * The ONE funnel for staging mutations — and therefore the one place a draft entry is written.
-   *
-   * It records nothing when the transaction changed nothing (owner, 2026-07-30: focusing a point field
-   * and tabbing away used to add a «правка» row to the track journal). The model already drops
-   * signature-equal transactions, which is why the MAIN journal never showed such a row; the draft write
-   * sat outside that check and had to repeat it. Putting the write here instead of at each call site
-   * means no future operation can forget either the guard or the journal entry.
+   * The ONE funnel for the editor's mutations. JF3.1 (JF-D1, перенесён владельцем 2026-08-02): it
+   * writes to the LIVE model — the same path as the graph — so every gesture reaches the main
+   * journal and the write-through file at once. Staging stays a read-mirror (the resync watch
+   * rebuilds it from liveSchedule after each edit), drafts are no longer recorded, and nothing here
+   * can diverge, park or raise a banner. The name survives until JF4.1 renames the module.
    */
   function editStaging(
     kind: string,
     voiceIds: readonly number[],
     mutate: (model: GTrackModel) => void,
   ): boolean {
-    const staged = stagingModel.value
-    if (staged === null) return false
-    // "Did anything change?" = "did commitEdit push a step?", and it pushes one only for a transaction
-    // whose signature actually moved. Reading the last step's id is O(1); comparing full signatures
-    // would serialize the whole schedule twice on every blur. Ids are unique per step, so a new one
-    // means a real commit even if a truncated redo tail kept the array length the same.
-    const lastStepId = (): string | null => staged.historySteps[staged.historySteps.length - 1]?.id ?? null
-    const before = lastStepId()
-    // One transaction per gesture: the staging model keeps its own undo log, which TE4.6 turns into the
-    // editor's local Ctrl+Z (TE-D13).
-    staged.edit(() => mutate(staged), 'track-editor')
-    if (lastStepId() === before) return false
-
-    stagingDirty = true
-    stagingVersion.value += 1
-    if (voiceIds.length > 0) recordDraft(voiceIds, kind, draftLabelFor(kind))
-    return true
+    void voiceIds // routing died with capture — the live model is the only destination
+    return gtracks.applyEditTransaction((m) => mutate(m as unknown as GTrackModel), JOURNAL_KIND[kind] ?? kind)
   }
 
   /**
-   * TE4.6 (TE-D13): the editor's local undo/redo. The staging copy is a full GTrackModel with its own
-   * injected history, so this is the model's own cursor — the same semantics as the main undo, one
-   * document down. The NDJSON draft log stays what it always was: persistence and the panel's feed, not
-   * the undo mechanism.
-   *
-   * The move is journalled like any other staged change, and for the same reason: parking reuses the
-   * log's tip as the staged state, so a mutation the log never saw would be parked stale.
+   * JF3.1 (JF-D7): one document, one journal — the editor's Ctrl+Z IS the global undo. The local
+   * staging cursor died with capture; the buttons and hotkeys stay wired to this forward.
    */
   function moveStagedHistory(direction: 'undo' | 'redo'): boolean {
-    const staged = stagingModel.value
-    if (staged === null) return false
-    // The step that is about to be un/re-applied — read BEFORE the cursor moves, to know whose voices
-    // changed. Undo takes the step under the cursor, redo the one at it.
-    const step = staged.historySteps[direction === 'undo' ? staged.historyCursor - 1 : staged.historyCursor]
-    if (!(direction === 'undo' ? staged.undo() : staged.redo())) return false
-    // Cursor back at 0 means the copy is at its build state again: it is no longer "dirty", so the
-    // resync watch may follow the document again. Leaving the flag set would freeze the copy on a state
-    // the user has just undone away.
-    stagingDirty = staged.canUndo
-    stagingVersion.value += 1
-    const voiceIds = step === undefined ? [] : [...new Set(step.voices.map((v) => v.voiceId))]
-    const kind = direction === 'undo' ? 'editor-undo' : 'editor-redo'
-    if (voiceIds.length > 0) recordDraft(voiceIds, kind, draftLabelFor(kind))
+    if (direction === 'undo') {
+      if (!gtracks.canUndo.value) return false
+      gtracks.undoEdit()
+    } else {
+      if (!gtracks.canRedo.value) return false
+      gtracks.redoEdit()
+    }
     return true
   }
 
@@ -1014,23 +960,9 @@ function buildTrackEditorStaging(): TrackEditorStaging {
 
   // --- Registrations (see the ORDER MATTERS note at the top) ------------------------------------
 
-  // TE4.5 (TE-D10a): register this staging copy as the CAPTURE target of its track. From here on the
-  // graph renders and edits these voices through the staging model, and nothing they receive reaches
-  // the project journal until «Применить». Registration is push, not pull: the lane model must not know
-  // about the editor panel.
-  gtracks.setCaptureAdapter({
-    capturedVoiceIds: () => capturedIds.value,
-    stagedVoice: (voiceId) => stagingModel.value?.schedule.voices.find((v) => v.id === voiceId),
-    stagingModel: () => stagingModel.value,
-    revision: () => stagingVersion.value,
-    // A graph edit landed in staging: mark it dirty, refresh the derived views and log the draft, the
-    // same way an edit made inside the editor does.
-    touched: () => {
-      stagingDirty = true
-      stagingVersion.value += 1
-      recordDraft([...capturedIds.value], 'graph-edit', draftLabelFor('graph-edit'))
-    },
-  })
+  // JF3.1 (JF-D1): the capture adapter is NOT registered any more — the editor stopped owning its
+  // track. gtracks' captureRef stays null, so the overlay, editTarget routing and selection mixing
+  // guard are all inert until JF4.1 deletes them.
 
   // use-gtrack-lanes swaps the model INSTANCE when the schedule ref changes (another file, a reload
   // from disk) — plain edits mutate in place, so this fires on "the document underneath changed",
@@ -1095,14 +1027,9 @@ function buildTrackEditorStaging(): TrackEditorStaging {
     readVoiceXml,
     replaceVoiceXml,
     lintVoiceXml,
-    canUndo: computed<boolean>(() => {
-      void stagingVersion.value
-      return stagingModel.value?.canUndo ?? false
-    }),
-    canRedo: computed<boolean>(() => {
-      void stagingVersion.value
-      return stagingModel.value?.canRedo ?? false
-    }),
+    // JF3.1 (JF-D7): the editor's undo state IS the global journal's.
+    canUndo: computed<boolean>(() => gtracks.canUndo.value),
+    canRedo: computed<boolean>(() => gtracks.canRedo.value),
     undo: () => moveStagedHistory('undo'),
     redo: () => moveStagedHistory('redo'),
     pendingVoiceIds: computed<ReadonlySet<number>>(() => {

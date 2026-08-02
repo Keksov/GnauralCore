@@ -389,10 +389,6 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     // without this the key would silently undo some older, unrelated project step instead.
     lastEditStaged.value = staged
     if (staged) {
-      // [draft-diag] JF1.4 round 3: make the capture route VISIBLE — until phase C removes capture,
-      // an edit of a captured (open-editor) track goes to STAGING: live model, journal and the
-      // write-through file stay untouched until «Применить», and closing the editor PARKS it.
-      console.info('[draft-diag] edit routed to STAGING (track captured by the open editor) — live/journal/file untouched until «Применить»')
       captureRef.value?.touched()
       return
     }
