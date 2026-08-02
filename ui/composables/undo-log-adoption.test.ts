@@ -277,9 +277,9 @@ describe('planUndoLogAdoption — point ids survive the file round trip (JF7.8)'
   })
 })
 
-// JF7.9 (owner, 2026-08-02: «Опять вылезла надпись "Ранняя история", да к тому же ещё и пустая…
+// JF7.8 (owner, 2026-08-02: «Опять вылезла надпись "Ранняя история", да к тому же ещё и пустая…
 // У нас не может быть никакой ранней истории в принципе или я ошибаюсь?»).
-describe('undoLogHasEarlierHistory (JF7.9)', () => {
+describe('undoLogHasEarlierHistory (JF7.8)', () => {
   test('a complete fetch has nothing earlier — deltas below the anchor are already displayed', () => {
     const chain = [snapshotCommit('s1', 'd1', 'sig-file'), deltaCommit('d1', 's0'), snapshotCommit('s0', null, 'old')]
     expect(undoLogHasEarlierHistory(chain, false)).toBe(false)

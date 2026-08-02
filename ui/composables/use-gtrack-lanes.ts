@@ -783,18 +783,10 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
           synced = plan.journal.steps
           // undo-journal-earlier-history-gate EH-D1: the «Ранняя история…» pager shows ONLY when
           // the log really holds DISPLAYABLE history older than the adopted window — the owner's
-          // rule is «no button that discovers it has nothing to show».
-          // JF7.1 round 3 (owner: «Сейчас ты показываешь фейковую запись "Ранняя история", в ней
-          // ничего нет»): two wrong tests preceded this one. «Oldest FETCHED commit has a parent»
-          // answered "was the fetch cut" — and the fetch is unbounded, so it was always false;
-          // «the ANCHOR has a parent» counted anchor snapshots as content — but snapshots are
-          // storage machinery and are filtered out of the rows (JF1.4 round 5), so the pager opened
-          // empty. The honest test: is there a NON-snapshot commit below the anchor. The chain is
-          // newest-first and unbounded, so everything below the anchor's index is the earlier half.
-          // JF7.9 round 4 (owner: «Опять вылезла надпись "Ранняя история", да к тому же ещё и
-          // пустая… У нас не может быть никакой ранней истории в принципе?»). Right — see
-          // undoLogHasEarlierHistory: the window already holds every fetched delta, anchor or no
-          // anchor, so only a CUT fetch can leave something older to page in.
+          // rule is «no button that discovers it has nothing to show». Three anchor-relative tests
+          // failed that rule before JF7.8 settled it: the anchor says nothing about what the panel
+          // displays, because the adopted window carries EVERY fetched delta, below the anchor
+          // included. See undoLogHasEarlierHistory — only a CUT fetch leaves something to page in.
           deepUndoHasEarlier.value = undoLogHasEarlierHistory(undoChain.commits, undoChain.hasMore)
           journalDiag('OPEN: journal ADOPTED', {
             steps: plan.journal.steps.length,

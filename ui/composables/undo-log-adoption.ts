@@ -48,7 +48,7 @@ export function commitToStep(commit: ProjectUndoLogCommit): GTrackUndoStep | nul
   return { id: commit.cid, kind, label, atMs: commit.atMs, voices: voices as GTrackUndoStep['voices'] }
 }
 
-/** JF7.9 (owner, 2026-08-02: «Опять вылезла надпись "Ранняя история", да к тому же ещё и пустая…
+/** JF7.8 (owner, 2026-08-02: «Опять вылезла надпись "Ранняя история", да к тому же ещё и пустая…
  *  У нас не может быть никакой ранней истории в принципе или я ошибаюсь?»). Not in principle, no:
  *  the adopted window carries EVERY delta the fetch returned — including the ones below the anchor
  *  — so after a full fetch there is nothing older left to page in. Earlier history exists only when
@@ -98,11 +98,6 @@ export interface UndoLogAdoptionPlan {
  *  Returns null when no snapshot matches anywhere (external edit): the history window stays
  *  empty, the LOG stays intact (VL-D5). */
 /**
- * JF7.3: the position (and its anchor commit) whose replayed state equals `currentSig`, or null.
- * Starts at the OLDEST usable snapshot in the window — the bootstrap baseline for a normal log —
- * and redoes the deltas above it one at a time, exactly the way checkout reconstructs a state.
- */
-/**
  * JF7.5: WHY a replay failed, in one line — the step at which the chain stopped describing the file
  * (point count, ordering, first signature divergence). Filled by findCursorByReplay on refusal and
  * logged by the caller; the answer belongs in the trail, not in a scratch probe.
@@ -116,6 +111,9 @@ interface ReplayHit {
   readonly stateWithIds: GnauralScheduleData
 }
 
+/** JF7.3: the position (and its anchor commit) whose replayed state equals `currentSig`, or null —
+ *  a snapshot is restored and the deltas above it redone one at a time, exactly the way checkout
+ *  reconstructs a state. Which snapshot to start from is JF7.7's answer, below. */
 function findCursorByReplay(
   windowOldestFirst: readonly ProjectUndoLogCommit[],
   currentSig: string,
