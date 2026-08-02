@@ -80,6 +80,13 @@ export interface UndoLogAdoptionPlan {
  * Starts at the OLDEST usable snapshot in the window — the bootstrap baseline for a normal log —
  * and redoes the deltas above it one at a time, exactly the way checkout reconstructs a state.
  */
+/**
+ * JF7.5: WHY a replay failed, in one line — the step at which the chain stopped describing the file
+ * (point count, ordering, first signature divergence). Filled by findCursorByReplay on refusal and
+ * logged by the caller; the answer belongs in the trail, not in a scratch probe.
+ */
+export let lastReplayReport = ''
+
 function findCursorByReplay(
   windowOldestFirst: readonly ProjectUndoLogCommit[],
   currentSig: string,
@@ -124,10 +131,20 @@ function findCursorByReplay(
   if (steps.length === 0) return null
   if (!temp.adoptUndoJournal({ version: 3, currentSig: temp.currentSignature, cursor: 0, steps })) return null
   let cursor = basePosition
+  const pointCount = (): number => temp.schedule.voices.reduce((n, v) => n + v.points.length, 0)
+  const unsorted = (): number => temp.schedule.voices.filter((v) => v.points.some((p, i) => i > 0 && v.points[i - 1]!.timeSec > p.timeSec)).length
+  const trail: string[] = [`base=${pointCount()}pts`]
   while (temp.redo()) {
     cursor += 1
     if (temp.currentSignature === currentSig) return { cursor, anchorCid: base.cid }
+    const step = steps[cursor - basePosition - 1]
+    trail.push(`${step?.kind ?? '?'}→${pointCount()}pts${unsorted() > 0 ? '(UNSORTED)' : ''}`)
   }
+  // JF7.5: nothing matched — record the shape of the divergence for the trail.
+  let i = 0
+  const replayed = temp.currentSignature
+  while (i < replayed.length && i < currentSig.length && replayed[i] === currentSig[i]) i += 1
+  lastReplayReport = `${trail.join(' ')} | tip vs file: diffAt=${i} replayedLen=${replayed.length} fileLen=${currentSig.length}`
   return null
 }
 

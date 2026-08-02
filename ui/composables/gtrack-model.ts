@@ -270,6 +270,50 @@ function quantizeVoiceForFile(v: GTrackVoice): GTrackVoice {
   return points === null ? v : { ...v, points }
 }
 
+/**
+ * JF7.6: the .gnaural format is CYCLIC — a voice stores only its segments' STARTS, and the end of
+ * the last segment wraps to the first point (GnauralSchedule.pas:678-697). The last point's VALUES
+ * therefore do not exist in the file: whatever is written there, the dump brings back the first
+ * point's. Leaving the model free to disagree is what killed the journal — measured on the owner's
+ * wakeup.gnaural: an edit of the last point made the reload differ from the model, buildModel took
+ * the FULL REBUILD branch, the in-memory history was dropped and every point id was re-minted, so
+ * the journal's own deltas stopped applying to the chain and adoption refused the whole log.
+ *
+ * The model now holds the format's own invariant, so a save round-trip is exact. Editing the last
+ * point's values becomes possible only once the schedule is marked non-cyclic (JF-D16, phase A2) —
+ * that is the owner's chosen design, and this is the state until it lands.
+ */
+function mirrorCyclicTail(v: GTrackVoice): GTrackVoice {
+  const n = v.points.length
+  if (n < 2) return v
+  const first = v.points[0]!
+  const last = v.points[n - 1]!
+  if (
+    last.baseFreq === first.baseFreq && last.beatFreqHalf === first.beatFreqHalf
+    && last.volL === first.volL && last.volR === first.volR
+  ) return v
+  const points = [...v.points]
+  points[n - 1] = {
+    ...last,
+    baseFreq: first.baseFreq,
+    beatFreqHalf: first.beatFreqHalf,
+    volL: first.volL,
+    volR: first.volR,
+  }
+  return { ...v, points }
+}
+
+/** JF7.6: the schedule's duration is DERIVED (Gnaural: max voice duration) — the dump recomputes it,
+ *  so a model that kept the loaded value diverged from the file the moment a last point moved. */
+function scheduleDuration(voices: readonly GTrackVoice[]): number {
+  let total = 0
+  for (const v of voices) {
+    const last = v.points[v.points.length - 1]
+    if (last !== undefined && last.timeSec > total) total = last.timeSec
+  }
+  return total
+}
+
 /** BM-D3 (id-invariance): signatures are computed over an id-less projection whose JSON is
  *  byte-identical to the pre-id serialization — existing snapshot anchors and file-derived
  *  signatures keep converging. The explicit 5-field rebuild also pins the key order. */
@@ -787,13 +831,19 @@ export class GTrackModel {
       for (let i = 0; i < this.current.voices.length; i += 1) {
         const v = this.current.voices[i]!
         if (beforeById.get(v.id) === v) continue
-        const q = quantizeVoiceForFile(v)
+        // JF7.6: the same normalization the FILE would impose — quantize to the pipeline's precision
+        // and mirror the cyclic tail — so the save round-trip is exact and the reload is a cheap
+        // markSaved instead of a full rebuild.
+        const q = mirrorCyclicTail(quantizeVoiceForFile(v))
         if (q !== v) {
           if (voices === null) voices = [...this.current.voices]
           voices[i] = q
         }
       }
       if (voices !== null) this.current = { ...this.current, voices }
+      // JF7.6: duration follows the points (the dump recomputes it), so keep it derived.
+      const duration = scheduleDuration(this.current.voices)
+      if (duration !== this.current.totalTimeSec) this.current = { ...this.current, totalTimeSec: duration }
     }
     if (signature(before, 'commitEdit:before') === signature(this.current, 'commitEdit:after')) {
       perfLogVerbose(`commitEdit[${this.txnKind}] (no-op)`, perfStart, scheduleSize(this.current))

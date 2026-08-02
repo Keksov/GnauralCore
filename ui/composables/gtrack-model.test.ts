@@ -409,7 +409,10 @@ describe('gtrack model movePointCrossing (GT3.10 / GT-D16 crossover)', () => {
     expect(ni).toBe(2)
     const pts = model.schedule.voices[0]!.points
     expect(pts.map((p) => p.timeSec)).toEqual([0, 20, 25])
-    expect(pts[2]!.baseFreq).toBe(200) // the moved point kept its values
+    // JF7.6: a point dragged past the end BECOMES the cyclic tail, and the tail's values are the
+    // first point's — the file has nowhere else to keep them. Its own values return with the
+    // non-cyclic flag (JF-D16, phase A2).
+    expect(pts[2]!.baseFreq).toBe(pts[0]!.baseFreq)
   })
 
   test('crossing backwards past the previous neighbour works too', () => {
@@ -812,7 +815,9 @@ describe('replaceVoicePoints — the checkout primitive (VL5.1, undo-versioned-l
     const beforeSig = model.currentSignature
 
     model.edit(() => model.replaceVoicePoints(7, target), 'checkout')
-    expect(model.schedule.voices[0]!.points.map((p) => p.baseFreq)).toEqual([300, 301, 302])
+    // JF7.6: …[300, 301, 300] — the tail mirrors the first point (the cyclic format has no slot for
+    // its own values); everything else lands verbatim.
+    expect(model.schedule.voices[0]!.points.map((p) => p.baseFreq)).toEqual([300, 301, 300])
     expect(model.historySteps.length).toBe(1)
     expect(model.historySteps[0]!.kind).toBe('checkout')
     expect(model.historySteps[0]!.voices.length).toBe(1)
@@ -1004,6 +1009,31 @@ describe('JF1.1 file-precision quantization at commit', () => {
     expect(m.canUndo).toBe(false)
     expect(m.schedule.voices[0]!.points[1]!.baseFreq).toBe(200)
     expect(m.isDirty).toBe(false)
+  })
+
+  // JF7.6: the format's own invariants, held by the model so a save round-trip is EXACT. Measured on
+  // the owner's wakeup.gnaural: without them an edit of the last point (or a move of the longest
+  // voice's end) made the reload differ from the model, buildModel took the FULL REBUILD branch,
+  // the history was dropped and every point id re-minted — which is what left the journal empty.
+  test('the cyclic tail mirrors the first point — the file cannot hold its own last values', () => {
+    const m = new GTrackModel(fixture([entry(0, 10), entry(10, 20)]))
+    m.edit(() => m.setPointField(7, 0, 'baseFreq', 150)) // first point moves…
+    const pts = () => m.schedule.voices[0]!.points
+    expect(pts()[pts().length - 1]!.baseFreq).toBe(150) // …and the tail follows it
+    m.edit(() => m.setPointField(7, 2, 'volL', 0.25)) // editing the tail itself is not expressible
+    expect(pts()[2]!.volL).toBe(pts()[0]!.volL)
+    // Time is the tail's OWN value (it is the voice duration) — mirroring must not touch it.
+    m.edit(() => m.movePoint(7, 2, 33))
+    expect(pts()[2]!.timeSec).toBe(33)
+  })
+
+  test('the schedule duration is derived from the points (the dump recomputes it)', () => {
+    const m = new GTrackModel(fixture([entry(0, 10), entry(10, 20)]))
+    expect(m.schedule.totalTimeSec).toBe(20)
+    m.edit(() => m.movePoint(7, 2, 45))
+    expect(m.schedule.totalTimeSec).toBe(45)
+    m.edit(() => m.movePoint(7, 2, 30))
+    expect(m.schedule.totalTimeSec).toBe(30)
   })
 
   test('every point field quantizes; an untouched voice keeps reference identity', () => {

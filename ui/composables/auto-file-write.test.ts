@@ -59,11 +59,14 @@ function scheduleFixture(v0p1Base: number): unknown {
     stereoSwap: false,
     voiceCount: 2,
     voices: [
+      // JF7.6: a REAL dump wraps — the last segment ENDS on the first point's values (the cyclic
+      // format has no slot of its own). The fixture must obey that or it tests a state the pipeline
+      // cannot produce (it did, and that hid the mirror invariant).
       voice(0, 'alpha', [
         segment(0, 0, 0, 30, { baseFreqEnd: v0p1Base }),
-        segment(0, 1, 30, 60, { baseFreqStart: v0p1Base }),
+        segment(0, 1, 30, 60, { baseFreqStart: v0p1Base, beatFreqHalfEnd: 5 }),
       ]),
-      voice(1, 'beta', [segment(1, 0, 0, 30), segment(1, 1, 30, 60)]),
+      voice(1, 'beta', [segment(1, 0, 0, 30), segment(1, 1, 30, 60, { beatFreqHalfEnd: 5 })]),
     ],
   }
 }

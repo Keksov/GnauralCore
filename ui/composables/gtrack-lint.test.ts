@@ -186,13 +186,18 @@ describe('applyEndClickFix (GT10.26) — pure, on real tail shapes', () => {
     expect(m.canUndo).toBe(true) // one undo unit recorded
   })
 
-  test('long tail: inserts a fade point 0.1s before the end and zeroes the last', () => {
+  // JF7.6: the fix inserts its fade point, but the TAIL cannot hold silence — the .gnaural format is
+  // cyclic, so the last point's values are the first point's (GnauralSchedule.pas:678-697) and the
+  // model now holds that invariant (without it every such edit made the reload differ from the model,
+  // which is what emptied the journal). A real fade-out therefore needs the schedule marked
+  // non-cyclic — the owner's JF-D16, phase A2. Until then these assert the honest outcome.
+  test('long tail: inserts a fade point 0.1s before the end; the tail mirrors the first point', () => {
     const m = new GTrackModel(dumpWith([{ dur: 60, v0: 0.5, v1: 0.5 }]))
     const before = m.schedule.voices[0]!.points.length
     expect(applyEndClickFix(m, 7)).toBe(true)
     const pts = m.schedule.voices[0]!.points
     expect(pts.length).toBe(before + 1)
-    expect(pts[pts.length - 1]!.volL).toBe(0)
+    expect(pts[pts.length - 1]!.volL).toBe(pts[0]!.volL) // the tail is the cyclic wrap, not free
     expect(lintSchedule(m.schedule).some((d) => d.rule === 'end-click')).toBe(false)
   })
 
@@ -202,8 +207,8 @@ describe('applyEndClickFix (GT10.26) — pure, on real tail shapes', () => {
     ]))
     expect(applyEndClickFix(m, 7)).toBe(true)
     const pts = m.schedule.voices[0]!.points
-    for (const p of pts.slice(-3)) expect(Math.max(p.volL, p.volR)).toBe(0) // cluster + fade target silenced
-    expect(lintSchedule(m.schedule).some((d) => d.rule === 'end-click')).toBe(false)
+    for (const p of pts.slice(-3, -1)) expect(Math.max(p.volL, p.volR)).toBe(0) // the cluster is silenced
+    expect(pts[pts.length - 1]!.volL).toBe(pts[0]!.volL) // the tail mirrors (JF7.6)
   })
 
   test('loop-click fix aligns the seam and dirties the model', () => {

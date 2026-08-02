@@ -22,20 +22,22 @@ const now = (): number => (typeof performance !== 'undefined' ? performance.now(
 
 let buffer: string[] = []
 let flushTimer: ReturnType<typeof setTimeout> | null = null
-let resetPending = true // the first POST of a session truncates the file
+// JF7.5 round 2: the trail must NOT be truncated per session. The first run of this probe reset the
+// file when the app reopened — and the reopen is exactly the moment the journal is refused, so the
+// editing session that produced the broken chain was erased before it could be read. A banner
+// separates runs instead; the file is cleared by hand between investigations.
+let bannerPending = true
 
 function flush(): void {
   flushTimer = null
-  if (buffer.length === 0 && !resetPending) return
+  if (buffer.length === 0) return
   const lines = buffer
   buffer = []
-  const reset = resetPending
-  resetPending = false
   try {
     void fetch(ENDPOINT, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ lines, ...(reset ? { reset: true } : {}) }),
+      body: JSON.stringify({ lines }),
       keepalive: true, // the last lines of a session must survive the window closing
     }).catch(() => undefined)
   } catch {
@@ -49,6 +51,10 @@ function flush(): void {
  */
 export function journalDiag(aWhat: string, aFields?: Record<string, string | number | boolean | null>): void {
   if (!JOURNAL_DIAG_ENABLED) return
+  if (bannerPending) {
+    bannerPending = false
+    buffer.push(`\n===== UI session start ${new Date().toISOString()} =====`)
+  }
   const parts = aFields === undefined
     ? ''
     : ' ' + Object.entries(aFields).map(([k, v]) => `${k}=${String(v)}`).join(' ')

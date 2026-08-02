@@ -30,7 +30,7 @@ import {
   UNDO_PUT_DEBOUNCE_MS,
   writeProjectSectionFor,
 } from './use-project'
-import { commitToStep, planUndoLogAdoption, snapshotSig, stepToCommitInput } from './undo-log-adoption'
+import { commitToStep, lastReplayReport, planUndoLogAdoption, snapshotSig, stepToCommitInput } from './undo-log-adoption'
 import { canMergeBranch, planBranchMerge, resolveBranchMerge, type MergeChoice, type PlannedBranchMerge } from './undo-branch-merge'
 import { perfLog, perfLogVerbose, perfNow, scheduleSize, visibilityInfo } from './perf-log'
 import { selectionWouldMixCapture } from './track-capture-rule'
@@ -809,6 +809,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
             })
             .join(', ')
           journalDiag('OPEN: journal REFUSED — no chain state matches the file (journal shows empty)', {
+            replay: lastReplayReport === '' ? 'no usable base snapshot' : lastReplayReport,
             commits: undoChain.commits.length,
             hasMore: undoChain.hasMore,
             main: String(undoChain.refs.main),
