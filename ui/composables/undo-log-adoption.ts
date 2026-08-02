@@ -91,22 +91,35 @@ function findCursorByReplay(
   windowOldestFirst: readonly ProjectUndoLogCommit[],
   currentSig: string,
 ): { readonly cursor: number; readonly anchorCid: string } | null {
-  let basePosition = 0
-  let baseIndex = -1
+  // JF7.7 (owner's trail, 2026-08-02): try the NEWEST snapshot first and walk back. Starting at the
+  // oldest one replayed every delta ever written — and a log that predates JF7.6 contains deltas
+  // whose point ids no state in the chain ever had (they were re-minted by a full rebuild), so the
+  // replay drifted into phantom points and NOTHING matched, even though the newest baseline plus
+  // the edits above it describe the file exactly. Measured on the owner's log: replay from the
+  // oldest base reached 100 points against the file's 99; from the newest, one delta reaches it.
+  lastReplayReport = '' // the NEWEST attempt's report is the informative one — keep only that
+  const positions: number[] = []
   let position = 0
-  for (let i = 0; i < windowOldestFirst.length; i += 1) {
-    const commit = windowOldestFirst[i]!
-    if (commit.type === 'delta') {
-      position += 1
-      continue
-    }
-    if (snapshotSig(commit) === null) continue
-    baseIndex = i
-    basePosition = position
-    break
+  for (const commit of windowOldestFirst) {
+    positions.push(position)
+    if (commit.type === 'delta') position += 1
   }
-  const base = baseIndex < 0 ? null : windowOldestFirst[baseIndex]!
-  if (base === null) return null
+  for (let i = windowOldestFirst.length - 1; i >= 0; i -= 1) {
+    if (windowOldestFirst[i]!.type === 'delta' || snapshotSig(windowOldestFirst[i]!) === null) continue
+    const found = replayFromSnapshot(windowOldestFirst, i, positions[i]!, currentSig)
+    if (found !== null) return found
+  }
+  return null
+}
+
+/** JF7.7: one attempt — rebuild `baseIndex`'s snapshot and redo the deltas above it. */
+function replayFromSnapshot(
+  windowOldestFirst: readonly ProjectUndoLogCommit[],
+  baseIndex: number,
+  basePosition: number,
+  currentSig: string,
+): { readonly cursor: number; readonly anchorCid: string } | null {
+  const base = windowOldestFirst[baseIndex]!
 
   let temp: GTrackModel
   try {
@@ -144,7 +157,9 @@ function findCursorByReplay(
   let i = 0
   const replayed = temp.currentSignature
   while (i < replayed.length && i < currentSig.length && replayed[i] === currentSig[i]) i += 1
-  lastReplayReport = `${trail.join(' ')} | tip vs file: diffAt=${i} replayedLen=${replayed.length} fileLen=${currentSig.length}`
+  if (lastReplayReport === '') {
+    lastReplayReport = `from ${base.cid}: ${trail.join(' ')} | tip vs file: diffAt=${i} replayedLen=${replayed.length} fileLen=${currentSig.length}`
+  }
   return null
 }
 

@@ -155,6 +155,35 @@ describe('planUndoLogAdoption — replay when no snapshot matches (JF7.3)', () =
     expect(plan!.journal.steps.length).toBe(2)
   })
 
+  // JF7.7 (owner's trail, 2026-08-02): a log written before the JF7.6 invariants contains deltas
+  // whose point ids no state in the chain ever had, so a replay from the OLDEST snapshot drifts into
+  // phantom points and matches nothing — while the newest snapshot plus the edits above it describe
+  // the file exactly. The search therefore starts at the newest snapshot and walks back.
+  test('a corrupt older stretch does not block adoption from a newer snapshot', () => {
+    const { commits, sigAfterTwo } = chainWithEdits()
+    // A delta that references a point id from another model generation — exactly what a full rebuild
+    // used to produce. Inserted BELOW a fresh baseline of the final state.
+    const poisoned: ProjectUndoLogCommit = {
+      cid: 'd-poison', parent: commits[commits.length - 1]!.cid, type: 'delta', atMs: 4,
+      payload: {
+        kind: 'point-move', label: 'v',
+        voices: [{ voiceId: 7, description: 'voice', points: [{ id: 'from-another-generation', before: null, beforeIndex: null, after: { id: 'from-another-generation', timeSec: 5, baseFreq: 1, beatFreqHalf: 1, volL: 1, volR: 1 }, afterIndex: 1 }] }],
+      },
+      seq: 4,
+    }
+    const m = new GTrackModel(fileData())
+    m.edit(() => m.setPointField(7, 1, 'baseFreq', 250))
+    m.edit(() => m.setPointField(7, 1, 'volL', 0.5))
+    const fresh: ProjectUndoLogCommit = {
+      cid: 's-fresh', parent: 'd-poison', type: 'snapshot', atMs: 5,
+      payload: { sig: m.currentSignature, schedule: m.toScheduleWithIds() }, seq: 5,
+    }
+    const chain = [...commits, poisoned, fresh]
+    const plan = planUndoLogAdoption([...chain].reverse(), sigAfterTwo)
+    expect(plan).not.toBeNull()
+    expect(plan!.anchorCid).toBe('s-fresh') // anchored above the poison, not below it
+  })
+
   test('a file that the log never produced is still refused', () => {
     const { commits } = chainWithEdits()
     expect(planUndoLogAdoption([...commits].reverse(), 'sig-of-an-externally-edited-file')).toBeNull()
