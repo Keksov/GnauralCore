@@ -379,12 +379,14 @@ function buildTrackEditorStaging(): TrackEditorStaging {
         build()
         return
       }
-      if (candidate === null) continue
-      const disposition = classifyParkedDraft(
-        voiceFingerprint(candidate.state),
-        candidate.anchorHash,
-        voiceFingerprint(live),
-      )
+      if (candidate === null) {
+        console.info(`[draft-diag] resolve v${voiceId}: no session-parked draft`)
+        continue
+      }
+      const draftFp = voiceFingerprint(candidate.state)
+      const liveFp = voiceFingerprint(live)
+      const disposition = classifyParkedDraft(draftFp, candidate.anchorHash, liveFp)
+      console.info(`[draft-diag] resolve v${voiceId}: draft=${draftFp} anchor=${candidate.anchorHash} live=${liveFp} → ${disposition}${disposition === 'ask' ? ' (БАННЕР)' : ''}`)
       // 'drop': the draft says what the document already says (e.g. the tip right after «Применить»).
       if (disposition === 'drop') continue
       if (disposition === 'restore') {
@@ -452,7 +454,11 @@ function buildTrackEditorStaging(): TrackEditorStaging {
       // has actually moved under the draft, which only resolveDrafts can tell.
       changed.push({ voiceId: row.id, state, anchorHash: voiceFingerprint(live), needsDecision: false })
     }
-    if (changed.length === 0) return
+    if (changed.length === 0) {
+      console.info('[draft-diag] park: staging clean — nothing parked')
+      return
+    }
+    console.info(`[draft-diag] park: ${changed.map((d) => `v${d.voiceId} (draft=${voiceFingerprint(d.state)} anchor=${d.anchorHash})`).join(', ')} — правки, сделанные при ОТКРЫТОМ редакторе, ушли в черновик`)
     setParked(changed, changed.map((d) => d.voiceId))
     // Release the copy: from here the graph is the truth again and the resync watch follows it.
     build()
@@ -462,6 +468,7 @@ function buildTrackEditorStaging(): TrackEditorStaging {
   function returnToParkedDraft(): number {
     // Only what the banner offered: a parked draft of another track is not part of this decision.
     const offered = parkedDrafts.value.filter((d) => d.needsDecision)
+    console.info(`[draft-diag] «Вернуться к правкам»: ${offered.length} гол.`)
     let restored = 0
     for (const draft of offered) {
       // Through editStaging, so the return is itself a draft commit and a row in the track journal.
@@ -478,6 +485,7 @@ function buildTrackEditorStaging(): TrackEditorStaging {
    */
   function dismissParkedDraft(): number {
     const dismissed = parkedDrafts.value.filter((d) => d.needsDecision)
+    console.info(`[draft-diag] «Редактировать текущее»: снято ${dismissed.length} гол.`)
     parkedDrafts.value = parkedDrafts.value.filter((d) => !d.needsDecision)
     const filePath = audio.displayFilePath
     if (filePath !== null && filePath !== '') {
