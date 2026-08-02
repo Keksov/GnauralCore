@@ -6,7 +6,7 @@
 // of the TOPMOST commit representing position i on the server chain — a delta advances the
 // position, a snapshot/meta commit re-labels the current one (the state is unchanged, but the
 // next child must chain onto the newer commit).
-import type { ProjectUndoLogCommit, ProjectUndoLogCommitInput } from '@protocol'
+import type { GnauralScheduleData, ProjectUndoLogCommit, ProjectUndoLogCommitInput } from '@protocol'
 import { GTrackModel, createGTrackHistory, normalizeScheduleData } from './gtrack-model'
 import type { GTrackUndoJournal, GTrackUndoStep } from './gtrack-model'
 
@@ -48,6 +48,22 @@ export function commitToStep(commit: ProjectUndoLogCommit): GTrackUndoStep | nul
   return { id: commit.cid, kind, label, atMs: commit.atMs, voices: voices as GTrackUndoStep['voices'] }
 }
 
+/** JF7.9 (owner, 2026-08-02: «Опять вылезла надпись "Ранняя история", да к тому же ещё и пустая…
+ *  У нас не может быть никакой ранней истории в принципе или я ошибаюсь?»). Not in principle, no:
+ *  the adopted window carries EVERY delta the fetch returned — including the ones below the anchor
+ *  — so after a full fetch there is nothing older left to page in. Earlier history exists only when
+ *  the window is CUT: the fetch hit its limit, or the oldest commit still names a parent (a graft
+ *  boundary). The previous test («any non-snapshot commit below the anchor») counted rows the panel
+ *  was already showing, which is exactly why the pager opened empty. */
+export function undoLogHasEarlierHistory(
+  commitsNewestFirst: readonly ProjectUndoLogCommit[],
+  hasMore: boolean,
+): boolean {
+  if (hasMore) return true
+  const oldest = commitsNewestFirst[commitsNewestFirst.length - 1]
+  return oldest !== undefined && oldest.parent !== null
+}
+
 export function snapshotSig(commit: ProjectUndoLogCommit): string | null {
   if (commit.type !== 'snapshot' || !isRecord(commit.payload) || typeof commit.payload.sig !== 'string') {
     return null
@@ -61,6 +77,12 @@ export interface UndoLogAdoptionPlan {
   /** length = journal.steps.length + 1; entries may be null below a graft/fetch boundary. */
   readonly positionCids: (string | null)[]
   readonly anchorCid: string
+  /** JF7.8: the id-carrying schedule of the state at `journal.cursor` — the one the FILE equals.
+   *  The caller rebases the freshly-loaded model's point ids onto it, because a .gnaural file
+   *  stores no point ids (segmentsToPoints mints new ones on every open) while the log's deltas
+   *  address points BY id. Null only for a legacy id-less anchor. NOT the anchor's schedule: with
+   *  replay adoption (JF7.3) the cursor sits ABOVE the anchor, and those are different states. */
+  readonly stateWithIds: GnauralScheduleData | null
 }
 
 /** Map a fetched chain (newest-first, as GET returns it) onto a history window anchored at the
@@ -87,10 +109,17 @@ export interface UndoLogAdoptionPlan {
  */
 export let lastReplayReport = ''
 
+interface ReplayHit {
+  readonly cursor: number
+  readonly anchorCid: string
+  /** JF7.8: the replayed state itself, carrying the log's point ids — see UndoLogAdoptionPlan. */
+  readonly stateWithIds: GnauralScheduleData
+}
+
 function findCursorByReplay(
   windowOldestFirst: readonly ProjectUndoLogCommit[],
   currentSig: string,
-): { readonly cursor: number; readonly anchorCid: string } | null {
+): ReplayHit | null {
   // JF7.7 (owner's trail, 2026-08-02): try the NEWEST snapshot first and walk back. Starting at the
   // oldest one replayed every delta ever written — and a log that predates JF7.6 contains deltas
   // whose point ids no state in the chain ever had (they were re-minted by a full rebuild), so the
@@ -118,7 +147,7 @@ function replayFromSnapshot(
   baseIndex: number,
   basePosition: number,
   currentSig: string,
-): { readonly cursor: number; readonly anchorCid: string } | null {
+): ReplayHit | null {
   const base = windowOldestFirst[baseIndex]!
 
   let temp: GTrackModel
@@ -131,7 +160,9 @@ function replayFromSnapshot(
     return null
   }
   if (temp.currentSignature !== snapshotSig(base)) return null // foreign payload — do not guess
-  if (temp.currentSignature === currentSig) return { cursor: basePosition, anchorCid: base.cid }
+  if (temp.currentSignature === currentSig) {
+    return { cursor: basePosition, anchorCid: base.cid, stateWithIds: temp.toScheduleWithIds() }
+  }
 
   const steps: GTrackUndoStep[] = []
   for (let i = baseIndex + 1; i < windowOldestFirst.length; i += 1) {
@@ -149,7 +180,9 @@ function replayFromSnapshot(
   const trail: string[] = [`base=${pointCount()}pts`]
   while (temp.redo()) {
     cursor += 1
-    if (temp.currentSignature === currentSig) return { cursor, anchorCid: base.cid }
+    if (temp.currentSignature === currentSig) {
+      return { cursor, anchorCid: base.cid, stateWithIds: temp.toScheduleWithIds() }
+    }
     const step = steps[cursor - basePosition - 1]
     trail.push(`${step?.kind ?? '?'}→${pointCount()}pts${unsorted() > 0 ? '(UNSORTED)' : ''}`)
   }
@@ -203,6 +236,8 @@ export function planUndoLogAdoption(
       journal: { version: 3, currentSig, cursor, steps },
       positionCids,
       anchorCid: onChainAnchor.cid,
+      // The anchor's own sig IS the file's here, so the anchor's schedule is the cursor state.
+      stateWithIds: normalizeScheduleData((onChainAnchor.payload as { schedule?: unknown }).schedule),
     }
   }
 
@@ -220,6 +255,7 @@ export function planUndoLogAdoption(
       journal: { version: 3, currentSig, cursor: replayed.cursor, steps },
       positionCids,
       anchorCid: replayed.anchorCid,
+      stateWithIds: replayed.stateWithIds,
     }
   }
 
@@ -239,6 +275,8 @@ export function planUndoLogAdoption(
       journal: { version: 3, currentSig, cursor: anchorPosition, steps },
       positionCids,
       anchorCid: candidate.cid,
+      // Matched by its own sig, so this side snapshot IS the cursor state.
+      stateWithIds: normalizeScheduleData((candidate.payload as { schedule?: unknown }).schedule),
     }
   }
 

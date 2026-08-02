@@ -2,9 +2,9 @@
 import { describe, expect, test } from 'bun:test'
 
 import type { GnauralScheduleData, ProjectUndoLogCommit } from '@protocol'
-import { GTrackModel } from './gtrack-model'
+import { GTrackModel, createGTrackHistory, normalizeScheduleData } from './gtrack-model'
 import type { GTrackUndoStep } from './gtrack-model'
-import { commitToStep, planUndoLogAdoption, stepToCommitInput } from './undo-log-adoption'
+import { commitToStep, planUndoLogAdoption, stepToCommitInput, undoLogHasEarlierHistory } from './undo-log-adoption'
 
 const step = (id: string, atMs = 1): GTrackUndoStep => {
   return { id, kind: 'point-edit', label: 'voice', atMs, voices: [] }
@@ -107,20 +107,20 @@ describe('planUndoLogAdoption', () => {
 // are written only every K deltas — so no snapshot's signature matched the file and adoption refused
 // the WHOLE journal. The cursor is now found by replaying the base snapshot forward. These cases use
 // a REAL schedule + REAL model steps, because the replay runs the production model.
-describe('planUndoLogAdoption — replay when no snapshot matches (JF7.3)', () => {
-  const fileData = (): GnauralScheduleData => ({
-    title: 'T', author: 'A', description: 'D', totalTimeSec: 20, loopCount: 1,
-    overallVolL: 1, overallVolR: 1, stereoSwap: false, voiceCount: 1,
-    voices: [{
-      id: 7, type: 'tone', typeIndex: 0, description: 'v', hidden: false, muted: false, mono: false,
-      color: null, audioFilePath: '', totalDurationSec: 20, entryCount: 2,
-      entries: [
-        { startSec: 0, endSec: 10, durationSec: 10, baseFreqStart: 200, baseFreqEnd: 200, beatFreqHalfStart: 5, beatFreqHalfEnd: 5, volLStart: 1, volLEnd: 1, volRStart: 1, volREnd: 1 },
-        { startSec: 10, endSec: 20, durationSec: 10, baseFreqStart: 200, baseFreqEnd: 200, beatFreqHalfStart: 5, beatFreqHalfEnd: 5, volLStart: 1, volLEnd: 1, volRStart: 1, volREnd: 1 },
-      ],
-    }],
-  })
+const fileData = (): GnauralScheduleData => ({
+  title: 'T', author: 'A', description: 'D', totalTimeSec: 20, loopCount: 1,
+  overallVolL: 1, overallVolR: 1, stereoSwap: false, voiceCount: 1,
+  voices: [{
+    id: 7, type: 'tone', typeIndex: 0, description: 'v', hidden: false, muted: false, mono: false,
+    color: null, audioFilePath: '', totalDurationSec: 20, entryCount: 2,
+    entries: [
+      { startSec: 0, endSec: 10, durationSec: 10, baseFreqStart: 200, baseFreqEnd: 200, beatFreqHalfStart: 5, beatFreqHalfEnd: 5, volLStart: 1, volLEnd: 1, volRStart: 1, volREnd: 1 },
+      { startSec: 10, endSec: 20, durationSec: 10, baseFreqStart: 200, baseFreqEnd: 200, beatFreqHalfStart: 5, beatFreqHalfEnd: 5, volLStart: 1, volLEnd: 1, volRStart: 1, volREnd: 1 },
+    ],
+  }],
+})
 
+describe('planUndoLogAdoption — replay when no snapshot matches (JF7.3)', () => {
   /** A base snapshot + two real deltas, as the live session would have written them. */
   function chainWithEdits(): { commits: ProjectUndoLogCommit[]; sigAfterOne: string; sigAfterTwo: string } {
     const m = new GTrackModel(fileData())
@@ -187,5 +187,113 @@ describe('planUndoLogAdoption — replay when no snapshot matches (JF7.3)', () =
   test('a file that the log never produced is still refused', () => {
     const { commits } = chainWithEdits()
     expect(planUndoLogAdoption([...commits].reverse(), 'sig-of-an-externally-edited-file')).toBeNull()
+  })
+})
+
+// JF7.8 (owner, 2026-08-02: «Журнал появляется после перезапуска, но теперь в нём полная каша —
+// точки перепутаны местами»). A .gnaural file stores NO point ids, so a reload mints fresh ones
+// while the log's deltas address points BY id. Adoption therefore has to rebase the model onto the
+// ids of the state the FILE equals — which, since replay adoption (JF7.3), normally sits SEVERAL
+// DELTAS ABOVE the anchor snapshot. Rebasing against the anchor (the old code) fails its content
+// gate and silently leaves the ids foreign; then applyPointsDeltaSide matches nothing, removes
+// nothing and splices the recorded points back in — undo GROWS the voice and scrambles its order.
+describe('planUndoLogAdoption — point ids survive the file round trip (JF7.8)', () => {
+  /** A base snapshot + a real INSERT above it; `tipFile` is the file as a reload sees it. */
+  function chainWithInsert(): { commits: ProjectUndoLogCommit[]; tipFile: GnauralScheduleData; sigAtBase: string } {
+    const m = new GTrackModel(fileData())
+    const sigAtBase = m.currentSignature
+    const base: ProjectUndoLogCommit = {
+      cid: 's-base', parent: null, type: 'snapshot', atMs: 1,
+      payload: { sig: sigAtBase, schedule: m.toScheduleWithIds() }, seq: 1,
+    }
+    m.edit(() => m.insertPoint(7, 5))
+    const d1 = { ...stepToCommitInput(m.historySteps[0]!, 's-base'), seq: 2 } as ProjectUndoLogCommit
+    return { commits: [base, d1], tipFile: m.toSchedule(), sigAtBase }
+  }
+
+  const pointCount = (m: GTrackModel): number => m.schedule.voices.reduce((n, v) => n + v.points.length, 0)
+
+  test('undo after a reload REMOVES the inserted point instead of splicing a phantom one', () => {
+    const { commits, tipFile, sigAtBase } = chainWithInsert()
+    // the premise: a real file carries no ids at all, so the reload cannot inherit them
+    expect(tipFile.voices[0]!.entries.every((e) => e.pointId === undefined)).toBe(true)
+
+    const reloaded = new GTrackModel(tipFile, [], createGTrackHistory())
+    const plan = planUndoLogAdoption([...commits].reverse(), reloaded.currentSignature)
+    expect(plan).not.toBeNull()
+    expect(plan!.stateWithIds).not.toBeNull()
+    expect(reloaded.rebasePointIds(plan!.stateWithIds!)).toBe(true)
+    expect(reloaded.adoptUndoJournal(plan!.journal)).toBe(true)
+
+    const atTip = pointCount(reloaded)
+    expect(reloaded.undo()).toBe(true)
+    expect(pointCount(reloaded)).toBe(atTip - 1)
+    expect(reloaded.currentSignature).toBe(sigAtBase)
+  })
+
+  test('undo of a MOVE restores the point instead of growing the voice', () => {
+    // The owner's exact symptom. Without the rebase the recorded "before" point is spliced back in
+    // while the moved one stays put: measured 4 points -> 5 after a single undo, with a duplicate
+    // sitting at the old time. With it, undo lands back on the base state exactly.
+    const m = new GTrackModel(fileData())
+    const sigAtBase = m.currentSignature
+    const base: ProjectUndoLogCommit = {
+      cid: 's-base', parent: null, type: 'snapshot', atMs: 1,
+      payload: { sig: sigAtBase, schedule: m.toScheduleWithIds() }, seq: 1,
+    }
+    m.edit(() => m.movePoint(7, 1, 8))
+    const d1 = { ...stepToCommitInput(m.historySteps[0]!, 's-base'), seq: 2 } as ProjectUndoLogCommit
+
+    const reloaded = new GTrackModel(m.toSchedule(), [], createGTrackHistory())
+    const plan = planUndoLogAdoption([d1, base], reloaded.currentSignature)
+    expect(reloaded.rebasePointIds(plan!.stateWithIds!)).toBe(true)
+    expect(reloaded.adoptUndoJournal(plan!.journal)).toBe(true)
+
+    const atTip = pointCount(reloaded)
+    expect(reloaded.undo()).toBe(true)
+    expect(pointCount(reloaded)).toBe(atTip)
+    expect(reloaded.currentSignature).toBe(sigAtBase)
+  })
+
+  test('the ANCHOR snapshot is not a usable rebase reference once the file is above it', () => {
+    // Why the plan must carry the CURSOR state: the anchor describes a different state, so the
+    // model's content gate rejects it — which is how the ids stayed foreign and the track got
+    // scrambled. This is the regression, pinned.
+    const { commits, tipFile } = chainWithInsert()
+    const reloaded = new GTrackModel(tipFile, [], createGTrackHistory())
+    const anchorSchedule = normalizeScheduleData((commits[0]!.payload as { schedule: unknown }).schedule)
+    expect(anchorSchedule).not.toBeNull()
+    expect(reloaded.rebasePointIds(anchorSchedule!)).toBe(false)
+  })
+
+  test('the id-carrying cursor state is the TIP state, not the anchor state', () => {
+    const { commits } = chainWithInsert()
+    const tipModel = new GTrackModel(fileData())
+    tipModel.edit(() => tipModel.insertPoint(7, 5))
+    const plan = planUndoLogAdoption([...commits].reverse(), tipModel.currentSignature)
+    const anchorPoints = (commits[0]!.payload as { schedule: GnauralScheduleData }).schedule.voices[0]!.entries.length + 1
+    const statePoints = plan!.stateWithIds!.voices[0]!.entries.length + 1
+    expect(statePoints).toBe(anchorPoints + 1)
+  })
+})
+
+// JF7.9 (owner, 2026-08-02: «Опять вылезла надпись "Ранняя история", да к тому же ещё и пустая…
+// У нас не может быть никакой ранней истории в принципе или я ошибаюсь?»).
+describe('undoLogHasEarlierHistory (JF7.9)', () => {
+  test('a complete fetch has nothing earlier — deltas below the anchor are already displayed', () => {
+    const chain = [snapshotCommit('s1', 'd1', 'sig-file'), deltaCommit('d1', 's0'), snapshotCommit('s0', null, 'old')]
+    expect(undoLogHasEarlierHistory(chain, false)).toBe(false)
+  })
+
+  test('a CUT fetch does have earlier history', () => {
+    expect(undoLogHasEarlierHistory([deltaCommit('d9', 'd8')], true)).toBe(true)
+  })
+
+  test('a graft boundary — the oldest commit still names a parent — counts as earlier history', () => {
+    expect(undoLogHasEarlierHistory([deltaCommit('d9', 'cut-away')], false)).toBe(true)
+  })
+
+  test('an empty chain has nothing earlier', () => {
+    expect(undoLogHasEarlierHistory([], false)).toBe(false)
   })
 })

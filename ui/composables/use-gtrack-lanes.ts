@@ -30,7 +30,14 @@ import {
   UNDO_PUT_DEBOUNCE_MS,
   writeProjectSectionFor,
 } from './use-project'
-import { commitToStep, lastReplayReport, planUndoLogAdoption, snapshotSig, stepToCommitInput } from './undo-log-adoption'
+import {
+  commitToStep,
+  lastReplayReport,
+  planUndoLogAdoption,
+  snapshotSig,
+  stepToCommitInput,
+  undoLogHasEarlierHistory,
+} from './undo-log-adoption'
 import { canMergeBranch, planBranchMerge, resolveBranchMerge, type MergeChoice, type PlannedBranchMerge } from './undo-branch-merge'
 import { perfLog, perfLogVerbose, perfNow, scheduleSize, visibilityInfo } from './perf-log'
 import { selectionWouldMixCapture } from './track-capture-rule'
@@ -732,7 +739,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
         if (undoChain.commits.length > 0) void clearProjectUndoLogFor(key)
       } else if (undoChain.commits.length > 0) {
         let plan = planUndoLogAdoption(undoChain.commits, m.currentSignature)
-        let anchorPool: readonly ProjectUndoLogCommit[] = undoChain.commits
+        let rebaseRefused = false
         if (plan === null && undoChain.refs.head !== null && undoChain.refs.head !== undoChain.refs.main) {
           // VL5.2 round 2: the anchor may be a SIDE snapshot of a mid-history save — it lives
           // off the main line and is reachable only through the head ref.
@@ -740,21 +747,35 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
           if (reqId !== projectRestoreReqId || key !== filePath.value || m !== model.value) return
           if (headChain !== null && headChain.commits.length > 0) {
             plan = planUndoLogAdoption(undoChain.commits, m.currentSignature, headChain.commits)
-            anchorPool = [...undoChain.commits, ...headChain.commits]
           }
         }
         if (plan !== null) {
-          // BM1.3 (BM-D2): align the model's fresh point ids with the log's id space BEFORE the
-          // point-form deltas apply. A legacy id-less anchor leaves the ids fresh — force an
-          // id-carrying snapshot on the next edit so future restarts re-anchor cleanly.
-          const anchorCid = plan.anchorCid
-          const anchor = anchorPool.find((c) => c.cid === anchorCid)
-          const anchorSchedule = normalizeScheduleData((anchor?.payload as { schedule?: unknown } | undefined)?.schedule)
-          const anchorHasIds = anchorSchedule !== null && anchorSchedule.voices.some((v) => v.entries.some((e) => e.pointId !== undefined))
-          if (anchorSchedule !== null && anchorHasIds && m.rebasePointIds(anchorSchedule)) {
+          // BM1.3 (BM-D2) + JF7.8: align the model's fresh point ids with the log's id space BEFORE
+          // the point-form deltas apply. A .gnaural file stores NO point ids, so every open mints new
+          // ones (segmentsToPoints) while the log's deltas address points BY id.
+          // The reference is the state at the plan's CURSOR — not the anchor snapshot. Since replay
+          // adoption (JF7.3) the file normally sits several deltas ABOVE the anchor, so rebasing
+          // against the anchor failed its content gate and silently left the ids foreign. Then every
+          // undo removed NOTHING (no id matched) and spliced the recorded points back in, growing the
+          // voice and scrambling its order — the owner's «в нём полная каша, точки перепутаны
+          // местами» (2026-08-02). A journal that cannot address the model is worse than no journal:
+          // refuse it instead of letting it corrupt the track.
+          const state = plan.stateWithIds
+          const stateHasIds = state !== null && state.voices.some((v) => v.entries.some((e) => e.pointId !== undefined))
+          if (stateHasIds && m.rebasePointIds(state)) {
             undoLogBaseScheduleWithIds = m.toScheduleWithIds()
-          } else if (!anchorHasIds) {
+          } else if (!stateHasIds) {
+            // A legacy id-less anchor: its whole-voice deltas still apply. Force an id-carrying
+            // snapshot on the next edit so future restarts re-anchor cleanly.
             undoLogDeltasSinceSnapshot = UNDO_LOG_SNAPSHOT_EVERY
+          } else {
+            journalDiag('OPEN: journal REFUSED — point ids do not rebase onto the file state', {
+              anchor: plan.anchorCid,
+              cursor: plan.journal.cursor,
+              steps: plan.journal.steps.length,
+            })
+            plan = null
+            rebaseRefused = true
           }
         }
         if (plan !== null && m.adoptUndoJournal(plan.journal)) {
@@ -770,9 +791,11 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
           // storage machinery and are filtered out of the rows (JF1.4 round 5), so the pager opened
           // empty. The honest test: is there a NON-snapshot commit below the anchor. The chain is
           // newest-first and unbounded, so everything below the anchor's index is the earlier half.
-          const anchorIndex = undoChain.commits.findIndex((c) => c.cid === plan.anchorCid)
-          deepUndoHasEarlier.value = anchorIndex >= 0
-            && undoChain.commits.slice(anchorIndex + 1).some((c) => c.type !== 'snapshot')
+          // JF7.9 round 4 (owner: «Опять вылезла надпись "Ранняя история", да к тому же ещё и
+          // пустая… У нас не может быть никакой ранней истории в принципе?»). Right — see
+          // undoLogHasEarlierHistory: the window already holds every fetched delta, anchor or no
+          // anchor, so only a CUT fetch can leave something older to page in.
+          deepUndoHasEarlier.value = undoLogHasEarlierHistory(undoChain.commits, undoChain.hasMore)
           journalDiag('OPEN: journal ADOPTED', {
             steps: plan.journal.steps.length,
             cursor: plan.journal.cursor,
@@ -794,7 +817,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
             console.info(`[undo-diag] cursor restored to the left-off position ${leftOffPos} (head ${leftOffCid})`)
           }
           refreshEditState(false)
-        } else if (plan === null) {
+        } else if (plan === null && !rebaseRefused) {
           // undo-log-perf investigation (2026-07-22): the limit:300 fix needs live confirmation it
           // actually found the right anchor this time — print what got fetched and how close each
           // candidate snapshot's sig came, instead of guessing from a second silent refusal.
