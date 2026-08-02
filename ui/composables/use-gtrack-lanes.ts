@@ -35,6 +35,7 @@ import { canMergeBranch, planBranchMerge, resolveBranchMerge, type MergeChoice, 
 import { perfLog, perfLogVerbose, perfNow, scheduleSize, visibilityInfo } from './perf-log'
 import { selectionWouldMixCapture } from './track-capture-rule'
 import { clampFocus, focusAfterRemoval } from './lane-focus'
+import { journalDiag, sigDiff } from './journal-diag'
 
 // AH2.4 (AH-D14): focus-stop keys. A stop is either a lane or one of the two overall graphs, so the
 // stack's focus order can mix them; TracksPanel builds the full ordered list.
@@ -772,9 +773,13 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
           const anchorIndex = undoChain.commits.findIndex((c) => c.cid === plan.anchorCid)
           deepUndoHasEarlier.value = anchorIndex >= 0
             && undoChain.commits.slice(anchorIndex + 1).some((c) => c.type !== 'snapshot')
-          console.info(
-            `[undo-diag] undo-log adopted: ${plan.journal.steps.length} steps, cursor ${plan.journal.cursor} (anchor ${plan.anchorCid})`,
-          )
+          journalDiag('OPEN: journal ADOPTED', {
+            steps: plan.journal.steps.length,
+            cursor: plan.journal.cursor,
+            anchor: plan.anchorCid,
+            commits: undoChain.commits.length,
+            head: String(undoChain.refs.head),
+          })
           // BM1.4 (владелец, приёмка фазы 1): reopen at the LEFT-OFF position, not at the anchor.
           // The head ref marks where the session ended — replay the window to it, so an exit at an
           // undone middle comes back exactly there (the un-undone edits show again, dirty until
@@ -803,11 +808,14 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
               return `${c.cid}(seq=${c.seq},len=${s.length},diffAt=${i})`
             })
             .join(', ')
-          console.warn(
-            '[undo-diag] undo-log adoption refused: no snapshot matches the loaded file (external edit?) — the log itself is intact '
-            + `(fetched ${undoChain.commits.length} commits, hasMore=${undoChain.hasMore}, currentSig len=${sig.length}, `
-            + `snapshots checked: ${detail === '' ? 'none' : detail})`,
-          )
+          journalDiag('OPEN: journal REFUSED — no chain state matches the file (journal shows empty)', {
+            commits: undoChain.commits.length,
+            hasMore: undoChain.hasMore,
+            main: String(undoChain.refs.main),
+            head: String(undoChain.refs.head),
+            sigLen: sig.length,
+            snapshots: detail === '' ? 'none' : detail,
+          })
         }
       }
       undoLogReady = ready
@@ -866,6 +874,17 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     const perfStart = perfNow()
     const m = model.value
     const prevSteps = undoSteps.value
+    // JF7.5: the owner's ACTIONS as the model sees them — one line per committed gesture.
+    if (m !== null && m.historySteps.length !== prevSteps.length) {
+      const last = m.historySteps[m.historySteps.length - 1]
+      journalDiag('edit committed', {
+        kind: last?.kind ?? '-',
+        step: last?.id ?? '-',
+        steps: m.historySteps.length,
+        cursor: m.historyCursor,
+        was: prevSteps.length,
+      })
+    }
     dirty.value = m?.isDirty ?? false
     canUndo.value = m?.canUndo ?? false
     canRedo.value = m?.canRedo ?? false
@@ -936,10 +955,12 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     // Mid-gesture states never reach the file: a save inside an open transaction or a point drag
     // would persist a half-state, and the post-save reload could race the drag's model reference.
     if (saving.value || m.inTransaction || dragTarget !== null) {
+      journalDiag('auto-write postponed', { saving: saving.value, inTxn: m.inTransaction, dragging: dragTarget !== null })
       scheduleAutoWrite()
       return
     }
     try {
+      journalDiag('auto-write fires', { steps: m.historySteps.length, cursor: m.historyCursor })
       if ((await saveEdits()) === 'skip') scheduleAutoWrite()
     } catch (error) {
       // JF1.2 adds the conflict dialog; until then a failed write retries on the next change.
@@ -1177,7 +1198,19 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       }
       undoLogDeltasSinceSnapshot += steps.length - prefix
     }
-    if (batch.length > 0) queueProjectUndoLogCommitsFor(key, batch, { gc: undoLogGcPolicy() })
+    if (batch.length > 0) {
+      // JF7.5: what the journal is asked to persist for this edit — the client half of the pair the
+      // server logs on arrival.
+      journalDiag('journal queue', {
+        commits: batch.length,
+        kinds: batch.map((c) => c.type[0]).join(''),
+        first: batch[0]!.cid,
+        parent: String(batch[0]!.parent),
+        prefix,
+        steps: steps.length,
+      })
+      queueProjectUndoLogCommitsFor(key, batch, { gc: undoLogGcPolicy() })
+    }
 
     if (undoLogDeltasSinceSnapshot >= UNDO_LOG_SNAPSHOT_EVERY) {
       queueUndoLogSnapshot(m, m.currentSignature, m.toScheduleWithIds()) // BM1.3: anchors carry ids
@@ -1533,7 +1566,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       // (UG1.1). Content equal to the model's saved base means there is nothing to rebuild: keep
       // the model, its unsaved edits and its history.
       if (newSig === prev.savedSignature) {
-        console.info('[undo-diag] buildModel: skip — content equals the model base (edits+history kept)')
+        journalDiag('buildModel: skip — dump equals the model BASE (edits+history kept)', { steps: prev.historySteps.length, cursor: prev.historyCursor, dirty: prev.isDirty })
         return
       }
       // The file caught up with the edited state byte-exactly (save round-trip without float
@@ -1548,7 +1581,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
         // Anchors still land every UNDO_LOG_SNAPSHOT_EVERY deltas — enough for checkout/adoption.
         lastBuiltScheduleData = data
         undoLogBaseScheduleWithIds = prev.toScheduleWithIds()
-        console.info('[undo-diag] buildModel: skip — content equals the edited state; markSaved')
+        journalDiag('buildModel: skip — dump equals the EDITED state; markSaved', { steps: prev.historySteps.length, cursor: prev.historyCursor })
         return
       }
       // Our own save round-trip WITH float drift (the dump reformats numbers): rebuild on the dump
@@ -1567,7 +1600,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
         // The model is the source of truth here: keep it, stay dirty, let the next write persist it.
         const lastStepId = prev.historySteps[prev.historySteps.length - 1]?.id ?? null
         if (lastStepId !== postSaveStep) {
-          console.info('[undo-diag] buildModel: post-save reload is BEHIND the model (an edit landed during the save) — model kept')
+          journalDiag('buildModel: post-save reload BEHIND the model — model kept (JF7.4)', { savedAtStep: String(postSaveStep), lastStep: String(lastStepId) })
           lastBuiltScheduleData = data
           return
         }
@@ -1583,7 +1616,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
         // burst a "save", and the every-K policy already keeps checkout/adoption anchored.
         lastBuiltScheduleData = data
         undoLogBaseScheduleWithIds = model.value.toScheduleWithIds()
-        console.info('[undo-diag] buildModel: post-save rebase — history carried over, dump is the new base')
+        journalDiag('buildModel: post-save REBASE — new model on the dump, history carried', { steps: model.value.historySteps.length, cursor: model.value.historyCursor })
         return
       }
     }
@@ -1594,7 +1627,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     // arbitrates; «перечитать» re-enters through adoptExternalReload.
     if (data !== null && prev !== null && samePath && prev.isDirty && !adoptExternalReload) {
       fileConflict.value = { path: path!, pendingData: data }
-      console.info('[undo-diag] buildModel: HELD — external change vs unwritten edits, conflict pending')
+      journalDiag('buildModel: HELD — external change vs unwritten edits (conflict raised)', { steps: prev.historySteps.length })
       return
     }
     adoptExternalReload = false
@@ -1604,10 +1637,19 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     // Genuine content change (file switch / external edit / preparse or voiceState overlay):
     // full rebuild. UG1.1: log what is lost; the disk journal may still be re-adopted below.
     if (prev !== null) {
-      console.info(
-        `[undo-diag] buildModel: model rebuilt (prev: canUndo=${prev.canUndo} canRedo=${prev.canRedo} dirty=${prev.isDirty})`
-        + ' — in-memory undo history dropped, journal re-adoption pending',
-      )
+      // JF7.5: THE branch that drops the in-memory history and re-mints every point id — the one
+      // that has been eating the journal. Log why the dump matched neither the saved nor the edited
+      // state, so the answer lands in the trail instead of in the next round of guessing.
+      const dumpSig = data === null ? '' : scheduleContentSignature(data, preparseVoiceIds.value)
+      journalDiag('buildModel: FULL REBUILD — history dropped, point ids re-minted', {
+        canUndo: prev.canUndo,
+        canRedo: prev.canRedo,
+        dirty: prev.isDirty,
+        steps: prev.historySteps.length,
+        cursor: prev.historyCursor,
+        vsSaved: sigDiff(dumpSig, prev.savedSignature),
+        vsCurrent: sigDiff(dumpSig, prev.currentSignature),
+      })
     }
     history = createGTrackHistory()
     resetUndoLogSync(data) // VL4.2: a fresh file = a fresh position map; restoreFromProject re-arms it
@@ -2657,6 +2699,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       // this id, and the reload must then keep the model instead of rebuilding on a stale document.
       const patchedAtStepId = m.historySteps[m.historySteps.length - 1]?.id ?? null
       const res = await audioApi.saveEditorDocument({ path: fp, content: patched, expectedModifiedAtMs: doc.modifiedAtMs })
+      journalDiag('file written', { changed: res.changed, atStep: String(patchedAtStepId), mtime: res.modifiedAtMs, wasMtime: doc.modifiedAtMs })
       lastKnownFileMtime = res.modifiedAtMs // our own write moves the baseline (JF1.2)
       if (model.value !== m || filePath.value !== fp) return 'skip' // switched mid-save: the new file loads itself
       const audio = useAudioStore()
