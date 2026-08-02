@@ -105,7 +105,6 @@ const DOC_XML = `<?xml version="1.0" encoding="UTF-8"?>
 let scheduleJson: unknown = scheduleFixture(200)
 let mtime = 1000
 const savedBodies: { content: string; expectedModifiedAtMs: number }[] = []
-const buildModelDiag: string[] = []
 
 // JF7.4: lets a test park the save request and release it after another edit has landed.
 let holdSave = false
@@ -116,10 +115,7 @@ const originalFetch = globalThis.fetch
 const originalInfo = console.info
 
 beforeAll(() => {
-  console.info = (...args: unknown[]) => {
-    const line = args.map(String).join(' ')
-    if (line.includes('buildModel')) buildModelDiag.push(line)
-  }
+  console.info = () => { /* the singletons narrate; the assertions read state, not text (JF7.8) */ }
   globalThis.fetch = (async (input: unknown, init?: { method?: string; body?: string }) => {
     const url = typeof input === 'string' ? input : String((input as { url?: string })?.url ?? '')
     if (url.includes('/api/audio/editor/save')) {
@@ -166,6 +162,12 @@ describe('JF1.1 write-through auto-save (real singletons)', () => {
     await nextTick()
     expect(gtracks.lanes.value.length).toBeGreaterThan(0)
 
+    const pointIds = (): string[] =>
+      (gtracks.model.value?.schedule.voices ?? []).flatMap((v) => v.points.map((p) => p.id))
+    const modelBefore = gtracks.model.value
+    const idsBefore = pointIds()
+    expect(idsBefore.length).toBeGreaterThan(0)
+
     // --- one edit with a drag-grade float -----------------------------------------------------
     const ok = gtracks.applyEditTransaction((m) => m.setPointField(0, 1, 'baseFreq', 123.4567), 'point-edit')
     expect(ok).toBe(true)
@@ -182,8 +184,12 @@ describe('JF1.1 write-through auto-save (real singletons)', () => {
     // Guard #2, not a rebuild: dirty cleared, the history step survived.
     expect(gtracks.dirty.value).toBe(false)
     expect(gtracks.canUndo.value).toBe(true)
-    expect(buildModelDiag.some((l) => l.includes('markSaved'))).toBe(true)
-    expect(buildModelDiag.some((l) => l.includes('model rebuilt'))).toBe(false)
+    // JF7.8: assert the guard by BEHAVIOUR, not by a trace line — the trail is switched off in daily
+    // use, and keying on it made this check pass vacuously the moment the flag flipped. A full
+    // rebuild constructs a new model and re-mints every point id (that id churn is what broke the
+    // journal in the first place); the markSaved guard keeps the very same points.
+    expect(gtracks.model.value).toBe(modelBefore)
+    expect(pointIds()).toEqual(idsBefore)
 
     // --- a burst coalesces into a single follow-up write --------------------------------------
     gtracks.applyEditTransaction((m) => m.setPointField(0, 1, 'baseFreq', 150.1111), 'point-edit')

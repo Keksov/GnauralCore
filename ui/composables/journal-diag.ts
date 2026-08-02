@@ -9,9 +9,12 @@
 //
 // PURE instrumentation: never changes behaviour, never throws into the app.
 //
-// Flip OFF once the journal questions close — same discipline as RESYNTH_DIAG_ENABLED and
-// PERF_LOG_ENABLED: a live probe costs real time in daily use.
-export const JOURNAL_DIAG_ENABLED = true
+// OFF since the owner accepted the fix chain live (2026-08-03: «журнал переживает перезапуск
+// программы без потерь»). Same discipline as RESYNTH_DIAG_ENABLED and PERF_LOG_ENABLED: a live
+// probe costs real time in daily use. The call sites STAY — flip this to true (and its server twin
+// JOURNAL_SRV_DIAG_ENABLED in MindWaveCore/server/server.ts) to get the whole trail back, which is
+// what turned three days of guessing into a one-run diagnosis.
+export const JOURNAL_DIAG_ENABLED = false
 
 const TAG = '[journal]'
 const ENDPOINT = '/api/ui-diag'
