@@ -10,7 +10,6 @@ function makeApi(): { api: PointInspectorApi; calls: unknown[][] } {
   const rec = (name: string) => (...args: unknown[]): void => { calls.push([name, ...args]) }
   const api: PointInspectorApi = {
     commitForm: rec('commitForm'),
-    setAutosave: rec('setAutosave'),
     deleteCurrentPoint: rec('deleteCurrentPoint'),
     addPointRight: rec('addPointRight'),
     undo: rec('undo'),
@@ -32,7 +31,6 @@ describe('applyPointInspectorAction (PI3.1)', () => {
 
   const cases: ReadonlyArray<readonly [PointInspectorAction, unknown[]]> = [
     [{ kind: 'apply', values: form }, ['commitForm', form]],
-    [{ kind: 'set-autosave', on: true }, ['setAutosave', true]],
     [{ kind: 'delete-point' }, ['deleteCurrentPoint']],
     [{ kind: 'add-point-right' }, ['addPointRight']],
     [{ kind: 'undo' }, ['undo']],

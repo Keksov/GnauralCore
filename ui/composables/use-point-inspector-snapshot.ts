@@ -63,7 +63,6 @@ export function usePointInspectorSnapshot(): ComputedRef<PointInspectorSnapshot>
       multiCount: gtracks.multiSelection.value.size,
       canUndo: gtracks.canUndo.value,
       canRedo: gtracks.canRedo.value,
-      autosave: gtracks.pointAutosave.value,
       mono: inspector.pointDialogVoiceMono.value,
       hasNext: inspector.pointDialogHasNext.value,
       form,

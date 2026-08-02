@@ -46,7 +46,6 @@ export interface PointInspectorSnapshot {
   readonly multiCount: number
   readonly canUndo: boolean
   readonly canRedo: boolean
-  readonly autosave: boolean
   // Single mode:
   readonly mono: boolean
   readonly hasNext: boolean
@@ -66,7 +65,6 @@ export interface PointRowValues {
 
 export type PointInspectorAction =
   | { readonly kind: 'apply'; readonly values: PointFormValues }
-  | { readonly kind: 'set-autosave'; readonly on: boolean }
   | { readonly kind: 'delete-point' }
   | { readonly kind: 'add-point-right' }
   | { readonly kind: 'undo' }
@@ -112,7 +110,7 @@ export interface PointClipboardEntry {
 export type PointTableAction = Extract<
   PointInspectorAction,
   {
-    kind: 'set-autosave' | 'apply-row' | 'apply-row-time' | 'apply-all-rows'
+    kind: 'apply-row' | 'apply-row-time' | 'apply-all-rows'
       | 'delete-rows' | 'insert-after' | 'append-point' | 'paste-rows'
   }
 >

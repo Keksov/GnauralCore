@@ -150,7 +150,6 @@
               <div class="track-editor-dialog__table">
                 <point-table-view
                   :groups="staging.voiceGroups(voice.id)"
-                  :autosave="true"
                   hide-footer
                   :default-checked="false"
                   @action="staging.applyTableAction"

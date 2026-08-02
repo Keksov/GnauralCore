@@ -25,7 +25,6 @@ const EMPTY_SNAPSHOT: PointInspectorSnapshot = {
   multiCount: 0,
   canUndo: false,
   canRedo: false,
-  autosave: false,
   mono: false,
   hasNext: false,
   form: null,

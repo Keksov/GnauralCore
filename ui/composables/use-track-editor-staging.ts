@@ -646,8 +646,6 @@ function buildTrackEditorStaging(): TrackEditorStaging {
           if (next !== null) m.replaceVoicePoints(action.voiceId, next)
         })
         break
-      case 'set-autosave':
-        break
     }
   }
 

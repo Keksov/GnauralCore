@@ -124,31 +124,31 @@
                 <td class="point-table__col-num" data-step-field="timeSec" :data-step-row="`${row.voiceId}:${row.pointIndex}`">
                   <q-input
                     v-model.number="row.timeSec" dense borderless type="number" input-class="text-right" :step="fieldStep('0.01')" min="0"
-                    @blur="autosaveRowTime(row)" @keyup.enter="autosaveRowTime(row)"
+                    @blur="commitRowTimeNow(row)" @keyup.enter="commitRowTimeNow(row)"
                   />
                 </td>
                 <td class="point-table__col-num" data-step-field="baseFreq" :data-step-row="`${row.voiceId}:${row.pointIndex}`">
                   <q-input
                     v-model.number="row.baseFreq" dense borderless type="number" input-class="text-right" :step="fieldStep('0.1')" min="0"
-                    @blur="autosaveRow(row)" @keyup.enter="autosaveRow(row)"
+                    @blur="commitRowNow(row)" @keyup.enter="commitRowNow(row)"
                   />
                 </td>
                 <td class="point-table__col-num" data-step-field="beatFreq" :data-step-row="`${row.voiceId}:${row.pointIndex}`">
                   <q-input
                     v-model.number="row.beatFreq" dense borderless type="number" input-class="text-right" :step="fieldStep('0.1')" min="0"
-                    @blur="autosaveRow(row)" @keyup.enter="autosaveRow(row)"
+                    @blur="commitRowNow(row)" @keyup.enter="commitRowNow(row)"
                   />
                 </td>
                 <td class="point-table__col-num" data-step-field="volL" :data-step-row="`${row.voiceId}:${row.pointIndex}`">
                   <q-input
                     v-model.number="row.volL" dense borderless type="number" input-class="text-right" :step="fieldStep('0.01')" min="0" max="1"
-                    @blur="autosaveRow(row)" @keyup.enter="autosaveRow(row)"
+                    @blur="commitRowNow(row)" @keyup.enter="commitRowNow(row)"
                   />
                 </td>
                 <td class="point-table__col-num" data-step-field="volR" :data-step-row="`${row.voiceId}:${row.pointIndex}`">
                   <q-input
                     v-model.number="row.volR" dense borderless type="number" input-class="text-right" :step="fieldStep('0.01')" min="0" max="1"
-                    @blur="autosaveRow(row)" @keyup.enter="autosaveRow(row)"
+                    @blur="commitRowNow(row)" @keyup.enter="commitRowNow(row)"
                   />
                 </td>
               </tr>
@@ -159,22 +159,9 @@
     </div>
     <template v-if="!hideFooter">
     <q-separator />
-    <!-- PGS6.1: footer — Autosave + Apply together on the left (Apply only when autosave off),
-         then a spacer, «Удалить выбранные» pinned far right. TE3.3: the per-track editor hides this
-         footer — it has ONE «Применить» for the whole track, and nothing there is live until it is
-         pressed, so an autosave checkbox and a second Apply would both be lies. -->
+    <!-- PGS6.1: footer — «Удалить выбранные» pinned far right. JF3.5 (JF-D6): the Autosave checkbox
+         and its companion Apply are gone — every cell commits on blur/Enter, on both surfaces. -->
     <div class="point-table__actions">
-      <q-checkbox
-        :model-value="autosave" dense
-        :label="t('audio.gtrackAutosave')"
-        @update:model-value="(v) => emit('action', { kind: 'set-autosave', on: v === true })"
-      />
-      <q-btn
-        v-if="!autosave"
-        dense unelevated no-caps color="primary"
-        :label="t('audio.spectrogramZoomApply')"
-        @click="applyAllRows"
-      />
       <q-space />
       <q-btn
         dense flat no-caps color="negative" icon="delete"
@@ -213,7 +200,6 @@ const props = defineProps<{
   readonly groups: readonly PointTableGroup[]
   /** Commit a cell as soon as it is left. The track editor passes true: «immediately» means «into
    *  staging» there, and its own «Применить» is what reaches the live model (TE-D4). */
-  readonly autosave: boolean
   /** Hide the autosave/Apply/delete footer — see the template comment (TE3.3). */
   readonly hideFooter?: boolean
   /** Checked state for rows appearing the first time; the editor opens with nothing selected. */
@@ -258,13 +244,13 @@ function rowValues(row: TableRowBuf): PointRowValues {
   return { baseFreq: Number(row.baseFreq) || 0, beatFreq: Number(row.beatFreq) || 0, volL: Number(row.volL) || 0, volR: Number(row.volR) || 0 }
 }
 
-function autosaveRow(row: TableRowBuf): void {
-  if (props.autosave) emit('action', { kind: 'apply-row', voiceId: row.voiceId, pointIndex: row.pointIndex, values: rowValues(row) })
+function commitRowNow(row: TableRowBuf): void {
+  emit('action', { kind: 'apply-row', voiceId: row.voiceId, pointIndex: row.pointIndex, values: rowValues(row) })
 }
 
 // TE3.2: the time cell commits on its own action — commitRow's patch is value-only by contract.
-function autosaveRowTime(row: TableRowBuf): void {
-  if (props.autosave) {
+function commitRowTimeNow(row: TableRowBuf): void {
+  {
     emit('action', { kind: 'apply-row-time', voiceId: row.voiceId, pointIndex: row.pointIndex, timeSec: Number(row.timeSec) || 0 })
   }
 }
@@ -314,12 +300,10 @@ function stepColumn(field: ValueField, direction: 1 | -1, ev: Event): void {
     const rec = row as unknown as Record<string, number>
     rec[field] = stepFieldValue(Number(rec[field]), field, direction, big)
   }
-  if (props.autosave) {
-    emit('action', {
-      kind: 'apply-all-rows',
-      rows: affected.map((r) => ({ voiceId: r.voiceId, pointIndex: r.pointIndex, values: rowValues(r) })),
-    })
-  }
+  emit('action', {
+    kind: 'apply-all-rows',
+    rows: affected.map((r) => ({ voiceId: r.voiceId, pointIndex: r.pointIndex, values: rowValues(r) })),
+  })
 }
 
 // ---- group SET: sticky bulk-input row (PGS5.1 / PGS6.1 / PGS9.1) --------------------------------
@@ -353,7 +337,7 @@ function commitRows(affected: readonly TableRowBuf[]): void {
 
 function onBulkCommit(field: ValueField): void {
   const affected = writeBulkToBuffer(field)
-  if (affected !== null && props.autosave) commitRows(affected)
+  if (affected !== null) commitRows(affected)
 }
 
 // ---- TE3.4: Excel operations -------------------------------------------------------------------
@@ -508,8 +492,8 @@ const { altBigStep, fieldStep } = useFieldBigStep((field, rowKey, direction) => 
   const rec = row as unknown as Record<string, number>
   rec[field] = ctrlStepValue(Number(rec[field]), field, direction)
   // TE3.2: the time cell is stepable too, and commits through its own action.
-  if (field === 'timeSec') autosaveRowTime(row)
-  else autosaveRow(row)
+  if (field === 'timeSec') commitRowTimeNow(row)
+  else commitRowNow(row)
   return true
 })
 </script>

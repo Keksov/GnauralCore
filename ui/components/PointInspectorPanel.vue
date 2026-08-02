@@ -18,7 +18,6 @@ const inspector = usePointInspector()
 
 const api: PointInspectorApi = {
   commitForm: inspector.commitForm,
-  setAutosave: inspector.setAutosave,
   deleteCurrentPoint: inspector.deleteCurrentPointFromDialog,
   addPointRight: inspector.addPointToRight,
   undo: inspector.undoWithFocus,

@@ -190,9 +190,6 @@ function buildPointInspector() {
       { timeSec: Math.max(0, Number(values.timeSec) || 0), ...toValuePatch(values) },
     )
   }
-  function setAutosave(on: boolean): void {
-    gtracks.setPointAutosave(on)
-  }
   function commitRow(voiceId: number, pointIndex: number, values: PointRowValues): void {
     gtracks.setPointValues({ voiceId, pointIndex }, toValuePatch(values))
   }
@@ -277,7 +274,6 @@ function buildPointInspector() {
     addPointToRight,
     // PI3.2: value-taking commit methods for the remote-control applier
     commitForm,
-    setAutosave,
     commitRow,
     commitRowTime,
     commitAllRows,

@@ -2255,18 +2255,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     try { localStorage.setItem(STORAGE_BASE_SCALE_KEY, mode) } catch { /* ignore */ }
   }
 
-  // GT3.12 (GT-D18, owner req. 28): "Autosave" — when on, the point inspector applies every field
-  // edit immediately instead of waiting for an explicit Apply. Persisted editor property.
-  const STORAGE_POINT_AUTOSAVE_KEY = 'mindwave-gtrack-point-autosave'
-  function loadPointAutosave(): boolean {
-    // GT10.7 (owner req. 51): autosave is ON by default; only an explicit '0' turns it off.
-    try { return localStorage.getItem(STORAGE_POINT_AUTOSAVE_KEY) !== '0' } catch { return true }
-  }
-  const pointAutosave = ref<boolean>(loadPointAutosave())
-  function setPointAutosave(v: boolean): void {
-    pointAutosave.value = v
-    try { localStorage.setItem(STORAGE_POINT_AUTOSAVE_KEY, v ? '1' : '0') } catch { /* ignore */ }
-  }
+  // JF3.5 (JF-D6): the persisted «autosave» property is gone — a field commits on blur/Enter on
+  // every surface, and the journal makes an unwanted value cheap to take back.
 
   // GT11.14 (owner 2026-07-15): the point-tool state (Select/Add/Delete + its persisted
   // 'mindwave-gtrack-point-tool' key) was REMOVED — the tools duplicated existing gestures, and a
@@ -2716,8 +2706,6 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     setPointDragMode,
     baseScaleMode,
     setBaseScaleMode,
-    pointAutosave,
-    setPointAutosave,
     deletePointAt,
     multiSelection,
     isMultiSelected,

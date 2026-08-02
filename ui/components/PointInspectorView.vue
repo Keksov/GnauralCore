@@ -37,7 +37,6 @@
     <point-table-view
       v-else-if="snapshot.mode === 'table'"
       :groups="snapshot.groups"
-      :autosave="snapshot.autosave"
       @action="(a) => emit('action', a)"
     />
 
@@ -47,32 +46,32 @@
         <span data-step-field="timeSec" style="display: contents">
           <q-input
             v-model.number="form.timeSec" dense outlined type="number" :step="fieldStep('0.01')" min="0"
-            :label="t('audio.gtrackPointTime')" @blur="autosaveForm" @keyup.enter="autosaveForm"
+            :label="t('audio.gtrackPointTime')" @blur="commitForm" @keyup.enter="commitForm"
           />
         </span>
         <span data-step-field="baseFreq" style="display: contents">
           <q-input
             v-model.number="form.baseFreq" dense outlined type="number" :step="fieldStep('0.1')" min="0"
-            :label="t('audio.gtrackPointBase')" @blur="autosaveForm" @keyup.enter="autosaveForm"
+            :label="t('audio.gtrackPointBase')" @blur="commitForm" @keyup.enter="commitForm"
           />
         </span>
         <span data-step-field="beatFreq" style="display: contents">
           <q-input
             v-model.number="form.beatFreq" dense outlined type="number" :step="fieldStep('0.1')" min="0"
-            :label="t('audio.gtrackPointBeat')" @blur="autosaveForm" @keyup.enter="autosaveForm"
+            :label="t('audio.gtrackPointBeat')" @blur="commitForm" @keyup.enter="commitForm"
           />
         </span>
         <div class="point-inspector-panel__vol-row">
           <span data-step-field="volL" style="display: contents">
             <q-input
               v-model.number="form.volL" dense outlined type="number" :step="fieldStep('0.01')" min="0" max="1"
-              :label="t('audio.gtrackPointVolL')" @blur="autosaveForm" @keyup.enter="autosaveForm"
+              :label="t('audio.gtrackPointVolL')" @blur="commitForm" @keyup.enter="commitForm"
             />
           </span>
           <span data-step-field="volR" style="display: contents">
             <q-input
               v-model.number="form.volR" dense outlined type="number" :step="fieldStep('0.01')" min="0" max="1"
-              :label="t('audio.gtrackPointVolR')" @blur="autosaveForm" @keyup.enter="autosaveForm"
+              :label="t('audio.gtrackPointVolR')" @blur="commitForm" @keyup.enter="commitForm"
             />
           </span>
         </div>
@@ -81,34 +80,25 @@
           :model-value="Number(volume.toFixed(3))" dense outlined type="number" :step="fieldStep('0.01')" min="0" max="1"
           :label="t('audio.gtrackMode_volume')"
           @update:model-value="(v) => setVolume(Number(v) || 0)"
-          @blur="autosaveForm" @keyup.enter="autosaveForm"
+          @blur="commitForm" @keyup.enter="commitForm"
         />
         <template v-if="!snapshot.mono">
           <div class="text-caption text-grey">{{ t('audio.gtrackMode_balance') }}: {{ balance.toFixed(2) }}</div>
           <div class="point-inspector-panel__balance-slider">
             <q-slider
               :model-value="balance" :min="-1" :max="1" :step="0.01" dense
-              @update:model-value="(v) => setBalance(v ?? 0)" @change="autosaveForm"
+              @update:model-value="(v) => setBalance(v ?? 0)" @change="commitForm"
             />
           </div>
         </template>
-        <q-checkbox
-          :model-value="snapshot.autosave" dense
-          :label="t('audio.gtrackAutosave')"
-          @update:model-value="(v) => emit('action', { kind: 'set-autosave', on: v === true })"
-        />
       </div>
       <q-separator />
       <div class="point-inspector-panel__actions">
         <q-btn dense flat no-caps color="negative" icon="delete" :label="t('audio.gtrackDeletePoint')" @click="emit('action', { kind: 'delete-point' })" />
         <q-btn dense flat no-caps icon="add" :label="t('audio.gtrackAddPointRight')" :disable="!snapshot.hasNext" @click="emit('action', { kind: 'add-point-right' })" />
         <q-space />
-        <q-btn
-          v-if="!snapshot.autosave"
-          dense unelevated no-caps color="primary"
-          :label="t('audio.spectrogramZoomApply')"
-          @click="applyForm"
-        />
+        <!-- JF3.5 (JF-D6): the «автосохранение» checkbox and this Apply are gone — a field commits
+             on blur/Enter, exactly like a table row (owner: «пусть поведение будет однообразно»). -->
       </div>
     </template>
   </div>
@@ -176,11 +166,9 @@ function setBalance(b: number): void {
 function formValues(): PointFormValues {
   return { timeSec: Number(form.timeSec) || 0, baseFreq: Number(form.baseFreq) || 0, beatFreq: Number(form.beatFreq) || 0, volL: Number(form.volL) || 0, volR: Number(form.volR) || 0 }
 }
-function applyForm(): void {
+/** JF3.5 (JF-D6): every field commits on blur/Enter — the journal makes an unwanted value cheap. */
+function commitForm(): void {
   emit('action', { kind: 'apply', values: formValues() })
-}
-function autosaveForm(): void {
-  if (props.snapshot.autosave) applyForm()
 }
 
 // ---- Alt+Arrow big-step (GT10.22) --------------------------------------------------------------
@@ -191,7 +179,7 @@ const { fieldStep } = useFieldBigStep((field, rowKey, direction) => {
   if (rowKey !== null) return false
   const rec = form as unknown as Record<string, number>
   rec[field] = ctrlStepValue(Number(rec[field]), field, direction)
-  autosaveForm()
+  commitForm()
   return true
 })
 </script>

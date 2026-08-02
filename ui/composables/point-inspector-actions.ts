@@ -14,7 +14,6 @@ import type {
 export interface PointInspectorApi {
   /** Commit the single-point form to the current target (one undo unit). */
   readonly commitForm: (values: PointFormValues) => void
-  readonly setAutosave: (on: boolean) => void
   readonly deleteCurrentPoint: () => void
   readonly addPointRight: () => void
   readonly undo: () => void
@@ -35,9 +34,6 @@ export function applyPointInspectorAction(action: PointInspectorAction, api: Poi
   switch (action.kind) {
     case 'apply':
       api.commitForm(action.values)
-      break
-    case 'set-autosave':
-      api.setAutosave(action.on)
       break
     case 'delete-point':
       api.deleteCurrentPoint()
