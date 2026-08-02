@@ -470,7 +470,7 @@
             <q-item-section avatar class="undo-journal-panel__icon">
               <q-icon name="delete_sweep" size="18px" />
             </q-item-section>
-            <q-item-section>{{ t('audio.undoRowActionsClearBefore') }}</q-item-section>
+            <q-item-section>{{ rowActionsClearLabel }}</q-item-section>
           </q-item>
         </div>
         <div :title="rowActionsCanTag ? undefined : t('audio.undoRowActionsTagsUnavailable')">
@@ -1046,14 +1046,23 @@ const rowActionsCanApply = computed<boolean>(() => {
   return row.deepCid !== null || row.cursor !== source.undoCursor.value
 })
 
-/** Clearing older history walks the in-memory window (a window row above position 0) — and, since
- *  JF7.1, the INITIAL row too: there it prunes the server's early history below the window. */
+/**
+ * Two different actions share this menu slot, because to the user they are the same gesture —
+ * «сделать эту строку началом отсчёта»:
+ *   * a window row  → forget the journal entries OLDER than it (the original UG3.2 action);
+ *   * «Исходное состояние» → JF7.1 (owner 2026-08-02, «хочу вернуть всё как было и стереть историю
+ *     правок»): restore that state AND wipe the journal whole. Available while there is a journal
+ *     to wipe; the early-history question the previous round chased is unrelated to it.
+ */
+const rowActionsIsInitialRow = computed<boolean>(() => rowActionsRow.value?.cursor === 0 && rowActionsRow.value.deepCid === null)
 const rowActionsCanClearBefore = computed<boolean>(() => {
   const row = rowActionsRow.value
   if (row === null || row.deepCid !== null) return false
   if (row.cursor > 0) return true
-  return source.capabilities.clearing && source.deepUndoHasEarlier.value
+  return source.capabilities.clearing && source.undoSteps.value.length > 0
 })
+const rowActionsClearLabel = computed<string>(() =>
+  rowActionsIsInitialRow.value ? t('audio.undoRowActionsResetInitial') : t('audio.undoRowActionsClearBefore'))
 
 /** Tagging needs the row's server-side commit — absent until the log has synced this step. */
 const rowActionsCanTag = computed<boolean>(() => selectedCid.value !== null)
@@ -1071,19 +1080,16 @@ async function rowActionsApply(): Promise<void> {
 
 function rowActionsClearBefore(): void {
   if (!rowActionsCanClearBefore.value) return
-  // JF7.1 (владелец: «гибнут вместе с ранней историей»): on the initial row the action prunes the
-  // server log BELOW the window — early history with its branches and tags — so the confirm names
-  // exactly that; window rows keep the old in-window semantics.
-  const isBelowWindow = rowActionsRow.value?.cursor === 0
+  const isInitial = rowActionsIsInitialRow.value
   Dialog.create({
-    title: t('audio.undoRowActionsClearBefore'),
-    message: t(isBelowWindow ? 'audio.undoRowActionsClearBelowConfirm' : 'audio.undoRowActionsClearBeforeConfirm'),
+    title: rowActionsClearLabel.value,
+    message: t(isInitial ? 'audio.undoRowActionsResetInitialConfirm' : 'audio.undoRowActionsClearBeforeConfirm'),
     ok: { label: t('audio.undoJournalClearAllYes'), color: 'negative', flat: true, noCaps: true },
     cancel: { label: t('audio.undoJournalClearAllNo'), flat: true, noCaps: true },
   }).onOk(() => {
     rowActionsOpen.value = false
-    if (isBelowWindow) {
-      void source.clearUndoHistoryBelow()
+    if (isInitial) {
+      source.resetToInitial()
       return
     }
     clearBeforeSelection()

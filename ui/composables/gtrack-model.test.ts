@@ -14,7 +14,6 @@ import {
   pointVolume,
   pointsToSegments,
   scheduleContentSignature,
-  scheduleWithIdsAtPosition,
   isPointsDelta,
   segmentsToPoints,
   trimUndoJournal,
@@ -1005,17 +1004,6 @@ describe('JF1.1 file-precision quantization at commit', () => {
     expect(m.canUndo).toBe(false)
     expect(m.schedule.voices[0]!.points[1]!.baseFreq).toBe(200)
     expect(m.isDirty).toBe(false)
-  })
-
-  test('JF7.1 scheduleWithIdsAtPosition: position 0 restores the pre-edit payload, the cursor reproduces the current one', () => {
-    const m = new GTrackModel(fixture([entry(0, 10), entry(10, 20)]))
-    const before = m.toScheduleWithIds()
-    m.edit(() => m.setPointField(7, 1, 'baseFreq', 250))
-    m.edit(() => m.setVoiceDescription(7, 'renamed'))
-    const at0 = scheduleWithIdsAtPosition(m.schedule, m.historySteps, m.historyCursor, 0)
-    expect(JSON.stringify(at0)).toBe(JSON.stringify(before)) // ids and values both round-trip
-    const atCursor = scheduleWithIdsAtPosition(m.schedule, m.historySteps, m.historyCursor, m.historyCursor)
-    expect(JSON.stringify(atCursor)).toBe(JSON.stringify(m.toScheduleWithIds()))
   })
 
   test('every point field quantizes; an untouched voice keeps reference identity', () => {

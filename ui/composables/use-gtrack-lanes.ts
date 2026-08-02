@@ -9,7 +9,7 @@ import type { GnauralScheduleData, ProjectUndoLogBranch, ProjectUndoLogCommit, P
 
 import { audioApi } from '../audio-api'
 import { useAudioStore } from '../stores/audio'
-import { GTrackModel, clampPointTime, createGTrackHistory, normalizeScheduleData, scheduleContentSignature, scheduleWithIdsAtPosition, trimUndoJournal, type GTrackPoint, type GTrackSchedule, type GTrackUndoJournal, type GTrackUndoStep, type GTrackVoice } from './gtrack-model'
+import { GTrackModel, clampPointTime, createGTrackHistory, normalizeScheduleData, scheduleContentSignature, trimUndoJournal, type GTrackPoint, type GTrackSchedule, type GTrackUndoJournal, type GTrackUndoStep, type GTrackVoice } from './gtrack-model'
 import { useUndoJournalSettings } from './use-undo-journal-settings'
 import { GTRACK_MODES, pointValue, valuePatchForMode, type GTrackBaseScale, type GTrackMode } from './gtrack-render'
 import { findPreparseVoiceIds, patchGnauralXml } from './gtrack-xml'
@@ -759,14 +759,19 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
         if (plan !== null && m.adoptUndoJournal(plan.journal)) {
           undoLogPositions = plan.positionCids
           synced = plan.journal.steps
-          // undo-journal-earlier-history-gate EH-D1: the «Ранняя история…» pager is worth showing
-          // only if a commit older than the adopted window exists in the log. JF7.1 fix: the old
-          // test («does the oldest FETCHED commit have a parent») answered "was the fetch cut", and
-          // the fetch is UNBOUNDED — it always reaches the log root, so the gate was false even
-          // with plenty of history below the window. The honest test is the ANCHOR's parent: the
-          // window starts at the anchor snapshot, so a non-null parent there IS the earlier history.
-          const anchorCommit = undoChain.commits.find((c) => c.cid === plan.anchorCid)
-          deepUndoHasEarlier.value = anchorCommit !== undefined && anchorCommit.parent !== null
+          // undo-journal-earlier-history-gate EH-D1: the «Ранняя история…» pager shows ONLY when
+          // the log really holds DISPLAYABLE history older than the adopted window — the owner's
+          // rule is «no button that discovers it has nothing to show».
+          // JF7.1 round 3 (owner: «Сейчас ты показываешь фейковую запись "Ранняя история", в ней
+          // ничего нет»): two wrong tests preceded this one. «Oldest FETCHED commit has a parent»
+          // answered "was the fetch cut" — and the fetch is unbounded, so it was always false;
+          // «the ANCHOR has a parent» counted anchor snapshots as content — but snapshots are
+          // storage machinery and are filtered out of the rows (JF1.4 round 5), so the pager opened
+          // empty. The honest test: is there a NON-snapshot commit below the anchor. The chain is
+          // newest-first and unbounded, so everything below the anchor's index is the earlier half.
+          const anchorIndex = undoChain.commits.findIndex((c) => c.cid === plan.anchorCid)
+          deepUndoHasEarlier.value = anchorIndex >= 0
+            && undoChain.commits.slice(anchorIndex + 1).some((c) => c.type !== 'snapshot')
           console.info(
             `[undo-diag] undo-log adopted: ${plan.journal.steps.length} steps, cursor ${plan.journal.cursor} (anchor ${plan.anchorCid})`,
           )
@@ -1008,39 +1013,19 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   }
 
   /**
-   * JF7.1 (владелец, 2026-08-02: «гибнут вместе с ранней историей»): «Очистить журнал до этой
-   * записи» on the «Исходное состояние» row — delete EVERYTHING below the in-memory window from the
-   * server log (early history with its branches and tags), then re-seed the log as: a fresh baseline
-   * snapshot of position 0's state + every window delta. The window and the current undo survive
-   * untouched; position 0's state is reconstructed by walking the window's deltas backwards.
+   * JF7.1 (владелец, 2026-08-02): «Я написал руками gnaural файл, загрузил его в редактор,
+   * поредактировал и после этого хочу вернуть "всё как было" и стереть историю правок» — ONE action
+   * on the «Исходное состояние» row: put the state back to position 0 (write-through then rewrites
+   * the file with the original content) and wipe the journal whole — in memory and on the server,
+   * branches and tags included. `undoLogBaseScheduleWithIds` is re-pinned to the restored state, so
+   * the next edit bootstraps its baseline snapshot from THIS state rather than from the edited one.
    */
-  async function clearUndoHistoryBelowWindow(): Promise<boolean> {
-    const key = filePath.value
+  function resetToInitialAndClearHistory(): boolean {
     const m = model.value
-    if (key === null || m === null || !undoLogReady) return false
-    discardPendingUndoLogFor(key)
-    await clearProjectUndoLogFor(key)
-    // Re-arm the sync in place — undoLogReady stays TRUE (resetUndoLogSync is for file switches,
-    // where restoreFromProject re-arms it; here the very next sync must run).
-    undoLogPositions = [null]
-    undoLogMainTip = null
-    undoLogLastSentHead = null
-    undoLogDeltasSinceSnapshot = 0
-    undoLogForkPending = false
-    undoLogBaseScheduleWithIds = scheduleWithIdsAtPosition(m.schedule, m.historySteps, m.historyCursor, 0)
-    deepUndoRows.value = []
-    deepUndoHasMore.value = false
-    deepUndoLoaded.value = false
-    deepUndoHasEarlier.value = false
-    deepUndoNextFrom = null
-    undoTags.value = {}
-    undoBranches.value = []
-    undoBranchesLoaded.value = false
-    undoBranchRowsByTip.value = new Map()
-    // prevSteps=[] forces a full re-append: bootstrap baseline (position 0) + all window deltas;
-    // the head ref follows the cursor inside syncUndoLog.
-    syncUndoLog(m, [])
-    refreshEditState(false) // refresh the doomed-marking etc. without a second (no-op) sync
+    if (m === null || m.inTransaction) return false
+    rollbackToCursor(0)
+    undoLogBaseScheduleWithIds = m.toScheduleWithIds()
+    clearUndoHistory('all')
     return true
   }
 
@@ -2567,6 +2552,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       deepUndoRows.value = []
       deepUndoHasMore.value = false
       deepUndoLoaded.value = false
+      deepUndoHasEarlier.value = false // JF7.1: nothing is left below the window either
       deepUndoNextFrom = null
       undoTags.value = {}
       undoBranches.value = []
@@ -2669,7 +2655,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     undoCursor,
     rollbackToCursor,
     clearUndoHistory,
-    clearUndoHistoryBelowWindow,
+    resetToInitialAndClearHistory,
     persistedUndoStepIds,
     deepUndoRows,
     deepUndoHasMore,
