@@ -1200,7 +1200,11 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     const chain = await readProjectUndoLogChainFor(key, { from: tip, limit: branch.commits })
     if (chain === null || key !== filePath.value) return
     const next = new Map(undoBranchRowsByTip.value)
-    next.set(tip, chain.commits.map(deepRowOfCommit))
+    // JF1.4 round 5 (owner: «какой в них смысл для пользователя?»): anchor snapshots are storage
+    // machinery — a snapshot sits at the SAME position as its neighbouring delta, so checking out
+    // either gives the identical state. They stay in the log (checkout/adoption read them) but are
+    // not events and are not shown.
+    next.set(tip, chain.commits.filter((c) => c.type !== 'snapshot').map(deepRowOfCommit))
     undoBranchRowsByTip.value = next
   }
 
@@ -1235,7 +1239,9 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       const commits = firstLoad ? chain.commits.slice(1) : chain.commits
       const last = commits[commits.length - 1] ?? (firstLoad ? chain.commits[0] : undefined)
       deepUndoNextFrom = last === undefined ? null : last.parent
-      deepUndoRows.value = [...deepUndoRows.value, ...commits.map(deepRowOfCommit)]
+      // JF1.4 round 5: snapshots are hidden from the view (same state as the neighbouring delta),
+      // but the pagination above walks the UNfiltered chain — a snapshot-heavy page must not stall.
+      deepUndoRows.value = [...deepUndoRows.value, ...commits.filter((c) => c.type !== 'snapshot').map(deepRowOfCommit)]
       deepUndoHasMore.value = deepUndoNextFrom !== null
       deepUndoLoaded.value = true
     } finally {

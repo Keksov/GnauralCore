@@ -119,7 +119,6 @@
     "undoKind_track-editor-apply": "Track edit",
     "undoKind_track-editor-apply_plural": "Track edit",
     "undoJournalDeepLoad": "Earlier history…",
-    "undoJournalSnapshot": "Anchor snapshot (technical)",
     "undoJournalImported": "Legacy journal import",
     "undoJournalTags": "Tags of the selected row",
     "undoJournalTagAdd": "Add",

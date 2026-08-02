@@ -842,9 +842,8 @@ const deepRows = computed<JournalRow[]>(() => {
       cursor: -1,
       deepCid: row.cid,
       icon: KIND_ICONS[row.kind] ?? KIND_ICONS[row.type] ?? 'edit',
-      title: row.type === 'snapshot'
-        ? t('audio.undoJournalSnapshot')
-        : row.type === 'meta' ? t('audio.undoJournalImported') : kindLabel(row.kind, pc > 1),
+      // JF1.4 round 5: snapshot rows are filtered out at the source (storage machinery, not events).
+      title: row.type === 'meta' ? t('audio.undoJournalImported') : kindLabel(row.kind, pc > 1),
       subtitle: row.label,
       time: formatTime(row.atMs),
       atMs: row.atMs,
@@ -1151,9 +1150,7 @@ const branchGroups = computed<BranchGroup[]>(() => {
           cursor: -1,
           deepCid: row.cid,
           icon: KIND_ICONS[row.kind] ?? KIND_ICONS[row.type] ?? 'edit',
-          title: row.type === 'snapshot'
-            ? t('audio.undoJournalSnapshot')
-            : row.type === 'meta' ? t('audio.undoJournalImported') : kindLabel(row.kind, pc > 1),
+          title: row.type === 'meta' ? t('audio.undoJournalImported') : kindLabel(row.kind, pc > 1),
           subtitle: row.label,
           time: formatTime(row.atMs),
           atMs: row.atMs,
