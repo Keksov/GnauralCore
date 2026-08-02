@@ -1466,11 +1466,13 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       if (newSig === prev.currentSignature) {
         prev.markSaved()
         refreshEditState()
-        // VL4.2 (VL-D5): a save is the natural anchor — snapshot the saved state (eagerly).
-        // BM1.3: the payload carries the model's point ids (the dump is id-less).
+        // JF1.4 (owner, 2026-08-02): the VL4.2 eager save-anchor snapshot is GONE. It made sense
+        // while «Сохранить» was a deliberate user action; under write-through every gesture burst
+        // "saves", so the eager anchor wrote a FULL-schedule snapshot per burst (and per undo step
+        // via the mid-history side branch), flooding the log with «Сохранение (снапшот)» rows.
+        // Anchors still land every UNDO_LOG_SNAPSHOT_EVERY deltas — enough for checkout/adoption.
         lastBuiltScheduleData = data
         undoLogBaseScheduleWithIds = prev.toScheduleWithIds()
-        queueUndoLogSnapshot(prev, prev.savedSignature, undoLogBaseScheduleWithIds)
         console.info('[undo-diag] buildModel: skip — content equals the edited state; markSaved')
         return
       }
@@ -1487,10 +1489,10 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
         selection.value = null
         syncSchedule()
         refreshEditState()
-        // VL4.2 (VL-D5): the dump IS the saved state — snapshot it as the new anchor (eagerly).
+        // JF1.4: no eager save-anchor here either (see the guard above) — write-through made every
+        // burst a "save", and the every-K policy already keeps checkout/adoption anchored.
         lastBuiltScheduleData = data
         undoLogBaseScheduleWithIds = model.value.toScheduleWithIds()
-        queueUndoLogSnapshot(model.value, model.value.savedSignature, undoLogBaseScheduleWithIds)
         console.info('[undo-diag] buildModel: post-save rebase — history carried over, dump is the new base')
         return
       }

@@ -119,7 +119,7 @@
     "undoKind_track-editor-apply": "Правка трека",
     "undoKind_track-editor-apply_plural": "Правка трека",
     "undoJournalDeepLoad": "Ранняя история…",
-    "undoJournalSnapshot": "Сохранение (снапшот)",
+    "undoJournalSnapshot": "Опорный снимок (служебный)",
     "undoJournalImported": "Импорт прежнего журнала",
     "undoJournalTags": "Метки выделенной строки",
     "undoJournalTagAdd": "Добавить",
