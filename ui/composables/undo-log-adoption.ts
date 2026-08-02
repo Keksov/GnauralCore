@@ -7,6 +7,7 @@
 // position, a snapshot/meta commit re-labels the current one (the state is unchanged, but the
 // next child must chain onto the newer commit).
 import type { ProjectUndoLogCommit, ProjectUndoLogCommitInput } from '@protocol'
+import { GTrackModel, createGTrackHistory, normalizeScheduleData } from './gtrack-model'
 import type { GTrackUndoJournal, GTrackUndoStep } from './gtrack-model'
 
 export interface UndoLogDeltaPayload {
@@ -74,6 +75,62 @@ export interface UndoLogAdoptionPlan {
  *
  *  Returns null when no snapshot matches anywhere (external edit): the history window stays
  *  empty, the LOG stays intact (VL-D5). */
+/**
+ * JF7.3: the position (and its anchor commit) whose replayed state equals `currentSig`, or null.
+ * Starts at the OLDEST usable snapshot in the window — the bootstrap baseline for a normal log —
+ * and redoes the deltas above it one at a time, exactly the way checkout reconstructs a state.
+ */
+function findCursorByReplay(
+  windowOldestFirst: readonly ProjectUndoLogCommit[],
+  currentSig: string,
+): { readonly cursor: number; readonly anchorCid: string } | null {
+  let basePosition = 0
+  let baseIndex = -1
+  let position = 0
+  for (let i = 0; i < windowOldestFirst.length; i += 1) {
+    const commit = windowOldestFirst[i]!
+    if (commit.type === 'delta') {
+      position += 1
+      continue
+    }
+    if (snapshotSig(commit) === null) continue
+    baseIndex = i
+    basePosition = position
+    break
+  }
+  const base = baseIndex < 0 ? null : windowOldestFirst[baseIndex]!
+  if (base === null) return null
+
+  let temp: GTrackModel
+  try {
+    // BM1.3: older anchors stored the editable (points) shape — normalizeScheduleData takes both.
+    const schedule = normalizeScheduleData((base.payload as { schedule?: unknown }).schedule)
+    if (schedule === null) return null
+    temp = new GTrackModel(schedule, [], createGTrackHistory())
+  } catch {
+    return null
+  }
+  if (temp.currentSignature !== snapshotSig(base)) return null // foreign payload — do not guess
+  if (temp.currentSignature === currentSig) return { cursor: basePosition, anchorCid: base.cid }
+
+  const steps: GTrackUndoStep[] = []
+  for (let i = baseIndex + 1; i < windowOldestFirst.length; i += 1) {
+    const commit = windowOldestFirst[i]!
+    if (commit.type !== 'delta') continue
+    const step = commitToStep(commit)
+    if (step === null) return null
+    steps.push(step)
+  }
+  if (steps.length === 0) return null
+  if (!temp.adoptUndoJournal({ version: 3, currentSig: temp.currentSignature, cursor: 0, steps })) return null
+  let cursor = basePosition
+  while (temp.redo()) {
+    cursor += 1
+    if (temp.currentSignature === currentSig) return { cursor, anchorCid: base.cid }
+  }
+  return null
+}
+
 export function planUndoLogAdoption(
   commitsNewestFirst: readonly ProjectUndoLogCommit[],
   currentSig: string,
@@ -114,6 +171,23 @@ export function planUndoLogAdoption(
       journal: { version: 3, currentSig, cursor, steps },
       positionCids,
       anchorCid: onChainAnchor.cid,
+    }
+  }
+
+  // JF7.3 (owner, 2026-08-02: «вношу изменения… закрываю программу, захожу обратно — журнал правок
+  // пуст»). Adoption used to REQUIRE a snapshot whose payload signature equals the file, because
+  // that snapshot named the cursor. Under write-through the file is at the chain's TIP after every
+  // gesture, while anchors are written only every K deltas — so nothing matched and the whole
+  // journal was refused. The cursor is now found by REPLAY instead: rebuild the base snapshot's
+  // state and walk the deltas forward until the state IS the file. Same guarantee as before (the
+  // journal is adopted only onto a state the log actually produces), without needing an anchor at
+  // the tip.
+  const replayed = findCursorByReplay(window, currentSig)
+  if (replayed !== null) {
+    return {
+      journal: { version: 3, currentSig, cursor: replayed.cursor, steps },
+      positionCids,
+      anchorCid: replayed.anchorCid,
     }
   }
 
