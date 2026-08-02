@@ -9,7 +9,7 @@ import type { GnauralScheduleData, ProjectUndoLogBranch, ProjectUndoLogCommit, P
 
 import { audioApi } from '../audio-api'
 import { useAudioStore } from '../stores/audio'
-import { GTrackModel, clampPointTime, createGTrackHistory, normalizeScheduleData, scheduleContentSignature, trimUndoJournal, type GTrackPoint, type GTrackSchedule, type GTrackUndoJournal, type GTrackUndoStep, type GTrackVoice } from './gtrack-model'
+import { GTrackModel, clampPointTime, createGTrackHistory, normalizeScheduleData, scheduleContentSignature, scheduleWithIdsAtPosition, trimUndoJournal, type GTrackPoint, type GTrackSchedule, type GTrackUndoJournal, type GTrackUndoStep, type GTrackVoice } from './gtrack-model'
 import { useUndoJournalSettings } from './use-undo-journal-settings'
 import { GTRACK_MODES, pointValue, valuePatchForMode, type GTrackBaseScale, type GTrackMode } from './gtrack-render'
 import { findPreparseVoiceIds, patchGnauralXml } from './gtrack-xml'
@@ -1006,6 +1006,43 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     return Object.keys(policy).length > 0 ? policy : undefined
   }
 
+  /**
+   * JF7.1 (владелец, 2026-08-02: «гибнут вместе с ранней историей»): «Очистить журнал до этой
+   * записи» on the «Исходное состояние» row — delete EVERYTHING below the in-memory window from the
+   * server log (early history with its branches and tags), then re-seed the log as: a fresh baseline
+   * snapshot of position 0's state + every window delta. The window and the current undo survive
+   * untouched; position 0's state is reconstructed by walking the window's deltas backwards.
+   */
+  async function clearUndoHistoryBelowWindow(): Promise<boolean> {
+    const key = filePath.value
+    const m = model.value
+    if (key === null || m === null || !undoLogReady) return false
+    discardPendingUndoLogFor(key)
+    await clearProjectUndoLogFor(key)
+    // Re-arm the sync in place — undoLogReady stays TRUE (resetUndoLogSync is for file switches,
+    // where restoreFromProject re-arms it; here the very next sync must run).
+    undoLogPositions = [null]
+    undoLogMainTip = null
+    undoLogLastSentHead = null
+    undoLogDeltasSinceSnapshot = 0
+    undoLogForkPending = false
+    undoLogBaseScheduleWithIds = scheduleWithIdsAtPosition(m.schedule, m.historySteps, m.historyCursor, 0)
+    deepUndoRows.value = []
+    deepUndoHasMore.value = false
+    deepUndoLoaded.value = false
+    deepUndoHasEarlier.value = false
+    deepUndoNextFrom = null
+    undoTags.value = {}
+    undoBranches.value = []
+    undoBranchesLoaded.value = false
+    undoBranchRowsByTip.value = new Map()
+    // prevSteps=[] forces a full re-append: bootstrap baseline (position 0) + all window deltas;
+    // the head ref follows the cursor inside syncUndoLog.
+    syncUndoLog(m, [])
+    refreshEditState(false) // refresh the doomed-marking etc. without a second (no-op) sync
+    return true
+  }
+
   function resetUndoLogSync(data: GnauralScheduleData | null): void {
     undoLogPositions = [null]
     undoLogMainTip = null
@@ -1100,13 +1137,20 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
         // Baseline (VL-D5): the first delta of an empty/foreign log chains onto a snapshot of
         // the LOADED file state, which itself chains onto the server main tip (or roots).
         // BM1.3: the id-annotated twin is preferred — the deltas above reference those ids.
+        // JF7.1: the sig is computed FROM the payload (snapshotSig readers match it against file
+        // content) — m.savedSignature described the SAVED state, which equals the payload only in
+        // the fresh-open case; after the below-window prune the payload is position 0's state.
         const baseCid = `s${Date.now().toString(36)}-base`
+        const baseSchedule = undoLogBaseScheduleWithIds ?? lastBuiltScheduleData
         batch.push({
           cid: baseCid,
           parent: undoLogMainTip,
           type: 'snapshot',
           atMs: Date.now(),
-          payload: { sig: m.savedSignature, schedule: undoLogBaseScheduleWithIds ?? lastBuiltScheduleData },
+          payload: {
+            sig: baseSchedule === null ? m.savedSignature : scheduleContentSignature(baseSchedule as GnauralScheduleData, preparseVoiceIds.value),
+            schedule: baseSchedule,
+          },
         })
         undoLogPositions[0] = baseCid
       }
@@ -2624,6 +2668,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     undoCursor,
     rollbackToCursor,
     clearUndoHistory,
+    clearUndoHistoryBelowWindow,
     persistedUndoStepIds,
     deepUndoRows,
     deepUndoHasMore,

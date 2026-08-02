@@ -1046,10 +1046,13 @@ const rowActionsCanApply = computed<boolean>(() => {
   return row.deepCid !== null || row.cursor !== source.undoCursor.value
 })
 
-/** Clearing older history walks the in-memory window, so it needs a window row above position 0. */
+/** Clearing older history walks the in-memory window (a window row above position 0) — and, since
+ *  JF7.1, the INITIAL row too: there it prunes the server's early history below the window. */
 const rowActionsCanClearBefore = computed<boolean>(() => {
   const row = rowActionsRow.value
-  return row !== null && row.deepCid === null && row.cursor > 0
+  if (row === null || row.deepCid !== null) return false
+  if (row.cursor > 0) return true
+  return source.capabilities.clearing && source.deepUndoHasEarlier.value
 })
 
 /** Tagging needs the row's server-side commit — absent until the log has synced this step. */
@@ -1068,13 +1071,21 @@ async function rowActionsApply(): Promise<void> {
 
 function rowActionsClearBefore(): void {
   if (!rowActionsCanClearBefore.value) return
+  // JF7.1 (владелец: «гибнут вместе с ранней историей»): on the initial row the action prunes the
+  // server log BELOW the window — early history with its branches and tags — so the confirm names
+  // exactly that; window rows keep the old in-window semantics.
+  const isBelowWindow = rowActionsRow.value?.cursor === 0
   Dialog.create({
     title: t('audio.undoRowActionsClearBefore'),
-    message: t('audio.undoRowActionsClearBeforeConfirm'),
+    message: t(isBelowWindow ? 'audio.undoRowActionsClearBelowConfirm' : 'audio.undoRowActionsClearBeforeConfirm'),
     ok: { label: t('audio.undoJournalClearAllYes'), color: 'negative', flat: true, noCaps: true },
     cancel: { label: t('audio.undoJournalClearAllNo'), flat: true, noCaps: true },
   }).onOk(() => {
     rowActionsOpen.value = false
+    if (isBelowWindow) {
+      void source.clearUndoHistoryBelow()
+      return
+    }
     clearBeforeSelection()
   })
 }

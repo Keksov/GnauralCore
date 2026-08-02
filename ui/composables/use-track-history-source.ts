@@ -92,6 +92,7 @@ function buildTrackHistorySource(): UndoJournalSource & { readonly reload: () =>
       }, 'checkout')
     },
     clearUndoHistory: () => {},
+    clearUndoHistoryBelow: async () => false,
 
     undoTags: empty<Readonly<Record<string, string>>>({}),
     setUndoTag: () => {},

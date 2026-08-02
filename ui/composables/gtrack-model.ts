@@ -423,6 +423,34 @@ export function scheduleContentSignature(data: GnauralScheduleData, preparseIds:
   return signature(scheduleToEditable(data, new Set(preparseIds)), 'scheduleContentSignature')
 }
 
+/** JF7.1 (очистка ранней истории): the id-carrying schedule as it stood at history `position` — the
+ *  current state walked backwards through the steps' before-sides (or forwards through after-sides
+ *  when the target sits in the redo tail). Whole-voice deltas restore every voice field (incl. the
+ *  preparse flag); compact deltas restore points only, which is all they ever change. */
+export function scheduleWithIdsAtPosition(
+  schedule: GTrackSchedule,
+  steps: readonly GTrackUndoStep[],
+  cursor: number,
+  position: number,
+): GnauralScheduleData {
+  const target = Math.max(0, Math.min(Math.floor(position), steps.length))
+  let voices = schedule.voices
+  const swap = (delta: GTrackStepVoiceDelta, side: 'before' | 'after'): void => {
+    voices = voices.map((v) => {
+      if (v.id !== delta.voiceId) return v
+      if (isPointsDelta(delta)) return { ...v, points: applyPointsDeltaSide(v.points, delta.points, side) }
+      const whole = side === 'before' ? delta.before : delta.after
+      return { ...whole, points: whole.points.map((p) => ({ ...p })) }
+    })
+  }
+  if (target < cursor) {
+    for (let i = cursor - 1; i >= target; i -= 1) for (const d of steps[i]!.voices) swap(d, 'before')
+  } else {
+    for (let i = cursor; i < target; i += 1) for (const d of steps[i]!.voices) swap(d, 'after')
+  }
+  return editableToSchedule({ ...schedule, voices }, true)
+}
+
 /** UG3.2b (undo-global-journal, req 12): a human-oriented diff of one step — WHICH points changed
  *  and HOW (was/became), for the operations-panel hover tooltip. Pure and bounded. Same-length
  *  point lists are paired by index (field edits, clamp moves); a length change is resolved as

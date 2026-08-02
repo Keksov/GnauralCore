@@ -48,6 +48,9 @@ export interface UndoJournalSource {
   readonly undoLogCidAt: (position: number) => string | null
   readonly rollbackToCursor: (target: number) => boolean
   readonly clearUndoHistory: (mode: 'all' | 'before' | 'redo-tail', cursorPos?: number) => void
+  /** JF7.1: «Очистить до этой записи» on the INITIAL row — prune everything below the window
+   *  (early history with its branches and tags), keeping the window and the current undo. */
+  readonly clearUndoHistoryBelow: () => Promise<boolean>
 
   // ---- tags -----------------------------------------------------------------------------------
   readonly undoTags: Ref<Readonly<Record<string, string>>> | ComputedRef<Readonly<Record<string, string>>>
@@ -90,6 +93,7 @@ export function useMainUndoJournalSource(): UndoJournalSource {
     undoLogCidAt: gtracks.undoLogCidAt,
     rollbackToCursor: gtracks.rollbackToCursor,
     clearUndoHistory: gtracks.clearUndoHistory,
+    clearUndoHistoryBelow: gtracks.clearUndoHistoryBelowWindow,
     undoTags: gtracks.undoTags,
     setUndoTag: gtracks.setUndoTag,
     deleteUndoTag: gtracks.deleteUndoTag,
