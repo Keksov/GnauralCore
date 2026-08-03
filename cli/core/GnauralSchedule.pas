@@ -101,6 +101,13 @@ private
     FoverallVolLeft         : Double;
     FoverallVolRight        : Double;
     FstereoSwap             : Boolean;
+    { journal-first JF-D16 (owner 2026-08-02, requirement 11): a schedule is CYCLIC by default —
+      the last entry's end wraps to the first point, which is why the last point has no stored
+      values at all and a fade at the end of a schedule is impossible. <mindwave_cyclic>0</...>
+      turns the wrap off: the last entry is then a terminal zero-duration one, its start IS the
+      last point's values, and the entry before it interpolates INTO them. Absent tag (every file
+      written before this) or 1 = on = byte-for-byte the old behaviour. }
+    Fcyclic                 : Boolean;
     FvoiceCount             : Integer;
     Fvoices                 : array of TVoice;
 
@@ -139,6 +146,7 @@ public
     property OverallVolLeft : Double  read FoverallVolLeft;
     property OverallVolRight: Double  read FoverallVolRight;
     property StereoSwap     : Boolean read FstereoSwap;
+    property Cyclic         : Boolean read Fcyclic;
     property VoiceCount     : Integer read FvoiceCount;
     property BaseDir        : string  read FbaseDir;
     end;
@@ -249,6 +257,7 @@ begin
     FoverallVolLeft := 1.0;
     FoverallVolRight := 1.0;
     FstereoSwap := False;
+    Fcyclic := True;
     FvoiceCount := 0;
     SetLength(Fvoices, 0);
 end;
@@ -679,8 +688,18 @@ begin
     begin
         // Gnaural interpolates each entry toward the next one, wrapping the
         // last entry back to the first to keep the schedule cyclic.
+        //
+        // JF-D16: with <mindwave_cyclic>0</mindwave_cyclic> the last entry is TERMINAL instead —
+        // its own end, so its (zero-duration) start values are where the entry before it
+        // interpolates to. That is what makes a fade at the end of a schedule audible at all;
+        // under the wrap the last point's values are not stored anywhere and are silently lost.
         if j + 1 >= n then
-            e := 0
+        begin
+            if Fcyclic then
+                e := 0
+            else
+                e := j;
+        end
         else
             e := j + 1;
 
@@ -820,6 +839,7 @@ begin
         FoverallVolLeft := 1.0;
         FoverallVolRight := 1.0;
         FstereoSwap := False;
+        Fcyclic := True; // JF-D16: absent tag = the historical, cyclic behaviour
 
         node := root.FirstChild;
         while node <> nil do
@@ -841,6 +861,8 @@ begin
                     FoverallVolRight := parseFloat(UTF8Encode(node.TextContent))
                 else if s = 'stereoswap' then
                     FstereoSwap := UTF8Encode(node.TextContent) <> '0'
+                else if s = 'mindwave_cyclic' then
+                    Fcyclic := Trim(UTF8Encode(node.TextContent)) <> '0'
                 else if s = 'voice' then
                     parseVoiceNode(node, sourceFilePath);
             end;
@@ -883,6 +905,11 @@ begin
         jsonStream.WriteString(',"overallVolL":' + jsonLogFloat3(FoverallVolLeft));
         jsonStream.WriteString(',"overallVolR":' + jsonLogFloat3(FoverallVolRight));
         jsonStream.WriteString(',"stereoSwap":' + jsonBool(FstereoSwap));
+        // JF-D16 (signature compatibility): the field appears ONLY when the wrap is off. Every
+        // schedule written before this flag existed is cyclic, so their dumps — and therefore
+        // every signature computed from them, in files and in journals alike — stay byte-identical.
+        if not Fcyclic then
+            jsonStream.WriteString(',"cyclic":false');
         jsonStream.WriteString(',"voiceCount":' + IntToStr(FvoiceCount));
         jsonStream.WriteString(',"voices":[');
 

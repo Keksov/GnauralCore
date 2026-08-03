@@ -175,14 +175,18 @@ end;
 {*******************************************************************************
 * validateVoiceNode
 *******************************************************************************}
-procedure validateVoiceNode(aIssues: TIssueList; aVoiceNode: TDOMNode; aVoiceIndex: Integer);
+procedure validateVoiceNode(aIssues: TIssueList; aVoiceNode: TDOMNode; aVoiceIndex: Integer;
+    aCyclic: Boolean);
 var
     voiceId, declared, actual: Integer;
-    declaredText, entryType: string;
+    declaredText, entryType, lastDuration: string;
     entriesNode, en: TDOMNode;
-    entry: TDOMElement;
+    entry, lastEntry: TDOMElement;
     entryIndex: Integer;
+    fmt: TFormatSettings;
+    durationValue: Double;
 begin
+    lastEntry := nil;
     voiceId := StrToIntDef(getChildText(aVoiceNode, 'id'), aVoiceIndex);
 
     entriesNode := findChildElement(aVoiceNode, 'entries');
@@ -201,6 +205,7 @@ begin
         begin
             Inc(actual);
             entry := TDOMElement(en);
+            lastEntry := entry;
             entryType := Trim(string(entry.GetAttribute('type')));
 
             // A generator ("preparse") or an external-input entry carries entirely
@@ -225,6 +230,21 @@ begin
     if actual = 0 then
         aIssues.AddIssue(issueJson(voiceId, -1, 'no-entry', ''));
 
+    // journal-first JF-D16: with the wrap off, the LAST entry is the terminal one — it exists to
+    // carry the last point's values, and its own duration is time nobody plays. A non-zero one is
+    // a flat tail the author almost certainly did not mean; under the wrap (the default) there is
+    // no terminal entry at all, so the rule does not apply.
+    if (not aCyclic) and (lastEntry <> nil) then
+    begin
+        fmt := DefaultFormatSettings;
+        fmt.DecimalSeparator := '.';
+        fmt.ThousandSeparator := #0;
+        lastDuration := Trim(string(lastEntry.GetAttribute('duration')));
+        if TryStrToFloat(lastDuration, durationValue, fmt) and (durationValue <> 0.0) then
+            aIssues.AddIssue(issueJson(voiceId, entryIndex - 1, 'noncyclic-tail-not-terminal',
+                '"attr":"duration","value":"' + jsonEscape(lastDuration) + '"'));
+    end;
+
     // The owner's headline rule: «entrycount должен соответствовать реальному числу
     // записей entry внутри entries». An ABSENT tag is fine — the editor generates it.
     declaredText := getChildText(aVoiceNode, 'entrycount');
@@ -246,7 +266,8 @@ var
     root, node: TDOMNode;
     issues: TIssueList;
     voiceIndex, i: Integer;
-    body: string;
+    body, cyclicText: string;
+    cyclic: Boolean;
 begin
     doc := nil;
     issues := TIssueList.Create;
@@ -254,14 +275,28 @@ begin
         ReadXMLFile(doc, aFilePath);
         root := doc.DocumentElement;
         voiceIndex := 0;
+        cyclic := True; // JF-D16: absent tag = cyclic, the historical behaviour
         if root <> nil then
         begin
+            // The flag governs a per-voice rule below, so it is read BEFORE the voices — the tag
+            // may legally sit after them.
+            cyclicText := Trim(getChildText(root, 'mindwave_cyclic'));
+            if cyclicText <> '' then
+            begin
+                if (cyclicText <> '0') and (cyclicText <> '1') then
+                    // A schedule-level issue: no voice, no entry.
+                    issues.AddIssue(issueJson(-1, -1, 'cyclic-flag-invalid',
+                        '"attr":"mindwave_cyclic","value":"' + jsonEscape(cyclicText) + '"'))
+                else
+                    cyclic := cyclicText <> '0';
+            end;
+
             node := root.FirstChild;
             while node <> nil do
             begin
                 if (node.NodeType = ELEMENT_NODE) and (string(node.NodeName) = 'voice') then
                 begin
-                    validateVoiceNode(issues, node, voiceIndex);
+                    validateVoiceNode(issues, node, voiceIndex, cyclic);
                     Inc(voiceIndex);
                 end;
                 node := node.NextSibling;
