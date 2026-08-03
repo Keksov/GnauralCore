@@ -101,7 +101,7 @@
           <q-btn
             v-if="audio.displayMode === 'gnaural'"
             dense flat round size="sm"
-            icon="tune"
+            icon="adjust"
             :color="pointInspectorPanel.open ? 'primary' : undefined"
             :aria-label="t('audio.gtrackPointDialog')"
             :aria-expanded="pointInspectorPanel.open"

@@ -10,7 +10,7 @@
   <PanelWindow
     :state="panel"
     :title="title"
-    icon="tune"
+    icon="adjust"
     :bridge-state="snapshot"
     @panel-event="onBridgedEvent"
     @close="onClose"
