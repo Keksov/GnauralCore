@@ -8,7 +8,7 @@
 // next child must chain onto the newer commit).
 import type { GnauralScheduleData, ProjectUndoLogCommit, ProjectUndoLogCommitInput } from '@protocol'
 import { GTrackModel, createGTrackHistory, normalizeScheduleData } from './gtrack-model'
-import type { GTrackUndoJournal, GTrackUndoStep } from './gtrack-model'
+import type { GTrackPoint, GTrackUndoJournal, GTrackUndoStep } from './gtrack-model'
 
 export interface UndoLogDeltaPayload {
   readonly kind: string
@@ -194,28 +194,29 @@ function replayFromSnapshot(
   return null
 }
 
-export function planUndoLogAdoption(
-  commitsNewestFirst: readonly ProjectUndoLogCommit[],
-  currentSig: string,
-  sideCommitsNewestFirst: readonly ProjectUndoLogCommit[] = [],
-): UndoLogAdoptionPlan | null {
-  const onChainAnchor = commitsNewestFirst.find((commit) => snapshotSig(commit) === currentSig)
+interface WindowMap {
+  /** oldest-first, as positions are counted */
+  readonly window: readonly ProjectUndoLogCommit[]
+  readonly steps: GTrackUndoStep[]
+  readonly positionCids: (string | null)[]
+  readonly positionByCid: Map<string, number>
+  /** positionAfter[i] = the position commit i leaves behind (a delta advances it, a snapshot does not) */
+  readonly positionAfter: number[]
+}
 
-  const window = [...commitsNewestFirst].reverse() // oldest-first
+/** The window's position bookkeeping, shared by both planners. Null when a delta payload is foreign:
+ *  it poisons the mapping, and guessing is worse than refusing (the log itself is untouched). */
+function mapWindow(commitsNewestFirst: readonly ProjectUndoLogCommit[]): WindowMap | null {
+  const window = [...commitsNewestFirst].reverse()
   const steps: GTrackUndoStep[] = []
   const positionCids: (string | null)[] = [window[0]?.parent ?? null]
   const positionByCid = new Map<string, number>()
+  const positionAfter: number[] = []
   let position = 0
-  let cursor = -1
-
   for (const commit of window) {
     if (commit.type === 'delta') {
       const step = commitToStep(commit)
-      if (step === null) {
-        // A foreign delta payload poisons the position mapping — refuse the whole adoption
-        // rather than guess (the log itself is untouched).
-        return null
-      }
+      if (step === null) return null
       steps.push(step)
       position += 1
       positionCids[position] = commit.cid
@@ -224,10 +225,22 @@ export function planUndoLogAdoption(
       positionCids[position] = commit.cid
     }
     positionByCid.set(commit.cid, position)
-    if (onChainAnchor !== undefined && commit.cid === onChainAnchor.cid) {
-      cursor = position
-    }
+    positionAfter.push(position)
   }
+  return { window, steps, positionCids, positionByCid, positionAfter }
+}
+
+export function planUndoLogAdoption(
+  commitsNewestFirst: readonly ProjectUndoLogCommit[],
+  currentSig: string,
+  sideCommitsNewestFirst: readonly ProjectUndoLogCommit[] = [],
+): UndoLogAdoptionPlan | null {
+  const onChainAnchor = commitsNewestFirst.find((commit) => snapshotSig(commit) === currentSig)
+
+  const map = mapWindow(commitsNewestFirst)
+  if (map === null) return null
+  const { window, steps, positionCids, positionByCid } = map
+  const cursor = onChainAnchor === undefined ? -1 : positionByCid.get(onChainAnchor.cid) ?? -1
 
   if (onChainAnchor !== undefined && cursor >= 0) {
     return {
@@ -279,4 +292,95 @@ export function planUndoLogAdoption(
   }
 
   return null
+}
+
+/** JF7.11: rebuild the state a POSITION holds, carrying the log's point ids. Starts at the newest
+ *  snapshot at or below it and redoes forward — the same move as checkout. */
+function replayToPosition(map: WindowMap, targetPosition: number): GTrackModel | null {
+  const { window, positionAfter } = map
+  for (let i = window.length - 1; i >= 0; i -= 1) {
+    const base = window[i]!
+    const sig = snapshotSig(base)
+    if (sig === null || positionAfter[i]! > targetPosition) continue
+    const schedule = normalizeScheduleData((base.payload as { schedule?: unknown }).schedule)
+    if (schedule === null) continue
+    let temp: GTrackModel
+    try {
+      temp = new GTrackModel(schedule, [], createGTrackHistory())
+    } catch {
+      continue
+    }
+    if (temp.currentSignature !== sig) continue // foreign payload — do not guess
+    if (positionAfter[i] === targetPosition) return temp
+
+    const steps: GTrackUndoStep[] = []
+    for (let k = i + 1; k < window.length && positionAfter[k]! <= targetPosition; k += 1) {
+      if (window[k]!.type !== 'delta') continue
+      const step = commitToStep(window[k]!)
+      if (step === null) return null
+      steps.push(step)
+    }
+    if (steps.length === 0) continue
+    if (!temp.adoptUndoJournal({ version: 3, currentSig: temp.currentSignature, cursor: 0, steps })) continue
+    let cursor = positionAfter[i]!
+    while (cursor < targetPosition && temp.redo()) cursor += 1
+    if (cursor === targetPosition) return temp
+  }
+  return null
+}
+
+export interface ExternalChangeAdoption {
+  /** chain steps up to the log's own position + ONE step carrying the outside change */
+  readonly journal: GTrackUndoJournal
+  readonly positionCids: (string | null)[]
+  /** the file's content carrying the LOG's point ids — rebase the live model onto it first */
+  readonly stateWithIds: GnauralScheduleData
+  /** the steps already on the server: hand this to the sync as `prevSteps` so only the new one is appended */
+  readonly syncedSteps: readonly GTrackUndoStep[]
+  readonly externalStep: GTrackUndoStep
+}
+
+/** JF7.11 (owner, 2026-08-03: «Разве изменения из XML не читаются, как журналируемые действия?»).
+ *  They do now. When the file matches NO state of the chain, the difference between the state the
+ *  log left off at and the file IS an edit — made outside the program — so it is recorded as one
+ *  journal step instead of detaching the whole history.
+ *
+ *  The gate is absolute: replaying that step from the log's own state must reproduce the file
+ *  EXACTLY (signature equality). A change the step model cannot express — a voice added or removed,
+ *  schedule metadata edited — fails it, and the caller falls back to detaching. That keeps the
+ *  invariant everything else rests on: the journal reproduces the file, or it is not adopted. */
+export function planExternalChangeAdoption(
+  commitsNewestFirst: readonly ProjectUndoLogCommit[],
+  fileVoices: readonly { readonly id: number; readonly points: readonly GTrackPoint[] }[],
+  fileSig: string,
+  headCid: string | null,
+  kind = 'external',
+): ExternalChangeAdoption | null {
+  const map = mapWindow(commitsNewestFirst)
+  if (map === null) return null
+  const targetPosition = headCid === null ? map.steps.length : map.positionByCid.get(headCid) ?? map.steps.length
+  const temp = replayToPosition(map, targetPosition)
+  if (temp === null || temp.currentSignature === fileSig) return null // nothing to attribute
+
+  // Reuse the log's ids positionally so the step is a DIFF, not a wholesale replace: a hand-edited
+  // value then shows up as one changed point instead of «every point rewritten».
+  const idsByVoice = new Map(temp.schedule.voices.map((v) => [v.id, v.points.map((p) => p.id)]))
+  temp.edit(() => {
+    for (const voice of fileVoices) {
+      const ids = idsByVoice.get(voice.id)
+      if (ids === undefined) continue // a voice the log never had — the gate below refuses this plan
+      temp.replaceVoicePoints(voice.id, voice.points.map((p, i) => (ids[i] === undefined ? p : { ...p, id: ids[i]! })))
+    }
+  }, kind)
+
+  const externalStep = temp.historySteps[temp.historySteps.length - 1]
+  if (externalStep === undefined || temp.currentSignature !== fileSig) return null // THE GATE
+  const steps = [...map.steps.slice(0, targetPosition), externalStep]
+  return {
+    journal: { version: 3, currentSig: fileSig, cursor: steps.length, steps },
+    positionCids: map.positionCids,
+    stateWithIds: temp.toScheduleWithIds(),
+    syncedSteps: map.steps.slice(0, targetPosition),
+    externalStep,
+  }
 }

@@ -4,7 +4,7 @@ import { describe, expect, test } from 'bun:test'
 import type { GnauralScheduleData, ProjectUndoLogCommit } from '@protocol'
 import { GTrackModel, createGTrackHistory, normalizeScheduleData } from './gtrack-model'
 import type { GTrackUndoStep } from './gtrack-model'
-import { commitToStep, planUndoLogAdoption, stepToCommitInput, undoLogHasEarlierHistory } from './undo-log-adoption'
+import { commitToStep, planExternalChangeAdoption, planUndoLogAdoption, stepToCommitInput, undoLogHasEarlierHistory } from './undo-log-adoption'
 
 const step = (id: string, atMs = 1): GTrackUndoStep => {
   return { id, kind: 'point-edit', label: 'voice', atMs, voices: [] }
@@ -274,6 +274,84 @@ describe('planUndoLogAdoption — point ids survive the file round trip (JF7.8)'
     const anchorPoints = (commits[0]!.payload as { schedule: GnauralScheduleData }).schedule.voices[0]!.entries.length + 1
     const statePoints = plan!.stateWithIds!.voices[0]!.entries.length + 1
     expect(statePoints).toBe(anchorPoints + 1)
+  })
+})
+
+// JF7.11 (owner, 2026-08-03: «Разве изменения из XML не читаются, как журналируемые действия?»).
+// A file edited outside the program matches no state of its chain. Instead of detaching the whole
+// history, the difference between the state the log left off at and the file is recorded as ONE
+// step — but only when replaying that step reproduces the file EXACTLY.
+describe('planExternalChangeAdoption (JF7.11)', () => {
+  /** A base snapshot + one real delta, as a session would have written them. */
+  function chain(): { commits: ProjectUndoLogCommit[]; tipModel: GTrackModel; tipCid: string } {
+    const m = new GTrackModel(fileData())
+    const base: ProjectUndoLogCommit = {
+      cid: 's-base', parent: null, type: 'snapshot', atMs: 1,
+      payload: { sig: m.currentSignature, schedule: m.toScheduleWithIds() }, seq: 1,
+    }
+    m.edit(() => m.setPointField(7, 1, 'baseFreq', 250))
+    const d1 = { ...stepToCommitInput(m.historySteps[0]!, 's-base'), seq: 2 } as ProjectUndoLogCommit
+    return { commits: [base, d1], tipModel: m, tipCid: d1.cid }
+  }
+
+  /** The file as a reload sees it (no point ids), after a hand edit in the XML. */
+  function handEdited(tip: GTrackModel, field: 'baseFreq' | 'volL', value: number): GTrackModel {
+    const edited = new GTrackModel(tip.toSchedule())
+    edited.edit(() => edited.setPointField(7, 1, field, value))
+    return new GTrackModel(edited.toSchedule())
+  }
+
+  test('a hand-edited value becomes ONE step on top of the journal', () => {
+    const { commits, tipModel, tipCid } = chain()
+    const file = handEdited(tipModel, 'baseFreq', 177.5)
+    expect(planUndoLogAdoption([...commits].reverse(), file.currentSignature)).toBeNull() // today's refusal
+
+    const ext = planExternalChangeAdoption([...commits].reverse(), file.schedule.voices, file.currentSignature, tipCid)
+    expect(ext).not.toBeNull()
+    expect(ext!.journal.steps.length).toBe(2) // the chain's own step + the outside one
+    expect(ext!.journal.cursor).toBe(2)
+    expect(ext!.externalStep.kind).toBe('external')
+    expect(ext!.syncedSteps.length).toBe(1) // only the new step is appended to the log
+    // the step is a DIFF, not a wholesale replace: exactly one point changed
+    const delta = ext!.externalStep.voices[0]!
+    expect('points' in delta ? delta.points.length : -1).toBe(1)
+  })
+
+  test('the live model adopts it and can undo back to the pre-external state', () => {
+    const { commits, tipModel, tipCid } = chain()
+    const sigBefore = tipModel.currentSignature
+    const file = handEdited(tipModel, 'baseFreq', 177.5)
+    const ext = planExternalChangeAdoption([...commits].reverse(), file.schedule.voices, file.currentSignature, tipCid)!
+
+    expect(file.rebasePointIds(ext.stateWithIds)).toBe(true)
+    expect(file.adoptUndoJournal(ext.journal)).toBe(true)
+    expect(file.undo()).toBe(true)
+    expect(file.currentSignature).toBe(sigBefore) // back to what the journal recorded
+    expect(file.redo()).toBe(true)
+    expect(file.schedule.voices[0]!.points[1]!.baseFreq).toBe(177.5)
+  })
+
+  test('a file the log already describes is not attributed to anyone', () => {
+    const { commits, tipModel, tipCid } = chain()
+    const same = new GTrackModel(tipModel.toSchedule())
+    expect(planExternalChangeAdoption([...commits].reverse(), same.schedule.voices, same.currentSignature, tipCid)).toBeNull()
+  })
+
+  test('a change the step model cannot express is REFUSED, not guessed at', () => {
+    // A voice ADDED outside the program: a step carries per-voice deltas only, so replaying it from
+    // the log's state cannot produce a file with a voice the log never had. The strict gate refuses
+    // and the caller falls back to detaching — the real signature is used, so the gate is the only
+    // thing that can reject this.
+    const { commits, tipCid } = chain()
+    const twoVoiceData = fileData()
+    const withExtraVoice: GnauralScheduleData = {
+      ...twoVoiceData,
+      voiceCount: 2,
+      voices: [...twoVoiceData.voices, { ...twoVoiceData.voices[0]!, id: 99, description: 'added outside' }],
+    }
+    const file = new GTrackModel(withExtraVoice)
+    expect(file.schedule.voices.length).toBe(2)
+    expect(planExternalChangeAdoption([...commits].reverse(), file.schedule.voices, file.currentSignature, tipCid)).toBeNull()
   })
 })
 

@@ -5,7 +5,7 @@
 
 import { computed, effectScope, nextTick, ref, shallowRef, watch, type Ref } from 'vue'
 
-import type { GnauralScheduleData, ProjectUndoLogBranch, ProjectUndoLogCommit, ProjectUndoLogCommitInput, ProjectUndoLogGcPolicy } from '@protocol'
+import type { GnauralScheduleData, ProjectUndoLogBranch, ProjectUndoLogChainResponse, ProjectUndoLogCommit, ProjectUndoLogCommitInput, ProjectUndoLogGcPolicy } from '@protocol'
 
 import { audioApi } from '../audio-api'
 import { useAudioStore } from '../stores/audio'
@@ -33,6 +33,7 @@ import {
 import {
   commitToStep,
   lastReplayReport,
+  planExternalChangeAdoption,
   planUndoLogAdoption,
   snapshotSig,
   stepToCommitInput,
@@ -693,6 +694,42 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     lanes.value = restored !== null ? restored : defaultLanes()
   }
 
+  /**
+   * JF7.11 (owner, 2026-08-03: «Разве изменения из XML не читаются, как журналируемые действия?»).
+   * They are now. The file opened with content the chain never produced — someone edited the XML
+   * outside the program — so the difference between the state the log left off at and the file is
+   * recorded as ONE step «Правка вне программы», silently (owner's choice: the same silence with
+   * which an outside edit is picked up while the editor is open). The history continues, the file is
+   * NOT rewritten (it already holds this state), and the step can be undone like any other.
+   *
+   * Returns the steps already on the server (hand them to the sync as `prevSteps`, so only the new
+   * one is appended), or null when the change cannot be expressed as a step — then the caller keeps
+   * the old behaviour and detaches.
+   */
+  type ExternalChangeModelView = Pick<
+    GTrackModel,
+    'schedule' | 'currentSignature' | 'rebasePointIds' | 'adoptUndoJournal' | 'toScheduleWithIds'
+  >
+
+  function adoptExternalChange(m: ExternalChangeModelView, undoChain: ProjectUndoLogChainResponse): readonly GTrackUndoStep[] | null {
+    const ext = planExternalChangeAdoption(undoChain.commits, m.schedule.voices, m.currentSignature, undoChain.refs.head)
+    if (ext === null) return null
+    // The state carries the LOG's ids and the FILE's content (gate-verified equal), so this rebase
+    // passes its content gate and puts the model into the log's id space — JF7.8's lesson.
+    if (!m.rebasePointIds(ext.stateWithIds) || !m.adoptUndoJournal(ext.journal)) return null
+    undoLogPositions = ext.positionCids
+    undoLogBaseScheduleWithIds = m.toScheduleWithIds()
+    deepUndoHasEarlier.value = undoLogHasEarlierHistory(undoChain.commits, undoChain.hasMore)
+    journalDiag('OPEN: external change journaled', {
+      steps: ext.journal.steps.length,
+      cursor: ext.journal.cursor,
+      changedVoices: ext.externalStep.voices.length,
+      head: String(undoChain.refs.head),
+    })
+    refreshEditState(false)
+    return ext.syncedSteps
+  }
+
   // PR2.1 (PR-D11): the project section wins over the synchronous localStorage restore; a file whose
   // project has no section yet gets a one-time migration seeded from localStorage. Guarded by a
   // request id so a fast file switch never applies a stale response.
@@ -743,6 +780,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       } else if (undoChain.commits.length > 0) {
         let plan = planUndoLogAdoption(undoChain.commits, m.currentSignature)
         let rebaseRefused = false
+        let externalSynced: readonly GTrackUndoStep[] | null = null
         if (plan === null && undoChain.refs.head !== null && undoChain.refs.head !== undoChain.refs.main) {
           // VL5.2 round 2: the anchor may be a SIDE snapshot of a mid-history save — it lives
           // off the main line and is reachable only through the head ref.
@@ -815,6 +853,10 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
           // in the journal, one «вперёд» away, instead of being silently re-applied over a file the
           // owner may have edited on purpose.
           refreshEditState(false)
+        } else if (plan === null && !rebaseRefused && (externalSynced = adoptExternalChange(m, undoChain)) !== null) {
+          // JF7.11: the file is not on the chain, but the difference IS an edit — made outside the
+          // program. It became one journal step; the history continues instead of detaching.
+          synced = externalSynced
         } else if (plan === null && !rebaseRefused) {
           // undo-log-perf investigation (2026-07-22): the limit:300 fix needs live confirmation it
           // actually found the right anchor this time — print what got fetched and how close each

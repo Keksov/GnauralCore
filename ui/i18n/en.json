@@ -116,6 +116,7 @@
     "undoKind_fix-preparse": "Generator fixed",
     "undoKind_lint-fix": "Auto-fix",
     "undoKind_checkout": "Checkout",
+    "undoKind_external": "Edited outside the program",
     "undoKind_track-editor-apply": "Track edit",
     "undoKind_track-editor-apply_plural": "Track edit",
     "undoJournalDeepLoad": "Earlier history…",

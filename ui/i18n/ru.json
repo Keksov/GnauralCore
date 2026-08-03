@@ -116,6 +116,7 @@
     "undoKind_fix-preparse": "Фиксация генератора",
     "undoKind_lint-fix": "Авто-исправление",
     "undoKind_checkout": "Откат к версии",
+    "undoKind_external": "Правка вне программы",
     "undoKind_track-editor-apply": "Правка трека",
     "undoKind_track-editor-apply_plural": "Правка трека",
     "undoJournalDeepLoad": "Ранняя история…",
