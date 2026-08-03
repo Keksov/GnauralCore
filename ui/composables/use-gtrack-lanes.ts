@@ -9,7 +9,7 @@ import type { GnauralScheduleData, ProjectUndoLogBranch, ProjectUndoLogChainResp
 
 import { audioApi } from '../audio-api'
 import { useAudioStore } from '../stores/audio'
-import { GTrackModel, clampPointTime, createGTrackHistory, normalizeScheduleData, scheduleContentSignature, trimUndoJournal, type GTrackPoint, type GTrackSchedule, type GTrackUndoJournal, type GTrackUndoStep, type GTrackVoice } from './gtrack-model'
+import { GTrackModel, clampPointTime, createGTrackHistory, normalizeScheduleData, scheduleContentSignature, trimUndoJournal, type GTrackPoint, type GTrackSchedule, type GTrackScheduleMeta, type GTrackUndoJournal, type GTrackUndoStep, type GTrackVoice } from './gtrack-model'
 import { useUndoJournalSettings } from './use-undo-journal-settings'
 import { GTRACK_MODES, pointValue, valuePatchForMode, type GTrackBaseScale, type GTrackMode } from './gtrack-render'
 import { findPreparseVoiceIds, patchGnauralXml } from './gtrack-xml'
@@ -2136,7 +2136,21 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
    *  voice capture and never staged: it is one edit on the live model, one journal step, one write. */
   const cyclic = computed(() => scheduleRef.value?.cyclic ?? true)
   function setCyclic(value: boolean): boolean {
-    return applyEditTransaction((m) => (m as unknown as GTrackModel).setCyclic(value), 'cyclic')
+    return setScheduleMeta({ cyclic: value })
+  }
+
+  /** JF6.4: the «Свойства расписания» dialog's read and write paths. A patch of several fields is
+   *  ONE transaction, so the dialog's «Применить» is one journal row and one file write. */
+  const scheduleMeta = computed<GTrackScheduleMeta | null>(() => {
+    const s = scheduleRef.value
+    if (s === null) return null
+    return {
+      title: s.title, author: s.author, description: s.description, loopCount: s.loopCount,
+      overallVolL: s.overallVolL, overallVolR: s.overallVolR, stereoSwap: s.stereoSwap, cyclic: s.cyclic,
+    }
+  })
+  function setScheduleMeta(patch: Partial<GTrackScheduleMeta>): boolean {
+    return applyEditTransaction((m) => (m as unknown as GTrackModel).setScheduleMeta(patch), 'schedule-props')
   }
   /**
    * track-editor TE3.2 (TE-D7): set a point's TIME from a table cell. GT3.15 kept time out of the
@@ -2898,10 +2912,12 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     // changes, and reading model.schedule is not reactive at all (the model mutates in place), so the
     // diff would silently freeze at whatever the document said when the copy was built.
     liveSchedule: scheduleRef as Readonly<typeof scheduleRef>,
-    // JF6.2 (JF-D16): the document's cyclic flag and the one way to change it — a normal edit, so it
-    // lands in the journal as its own step and write-through carries it to the file.
+    // JF6.2 (JF-D16) + JF6.4: the document's own properties and the one way to change them — a
+    // normal edit, so they land in the journal as a step and write-through carries them to the file.
     cyclic,
     setCyclic,
+    scheduleMeta,
+    setScheduleMeta,
     lastEditStaged,
     areVoicesCaptured,
     isVoiceCaptured,

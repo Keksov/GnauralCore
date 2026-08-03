@@ -59,6 +59,35 @@ export function serializeVoiceEntries(voice: GTrackVoice, indent: string, cyclic
   return lines.join('\n')
 }
 
+/** JF6.4: escape a text value for an XML element body. The schedule's title/author/description are
+ *  free text the owner types, so `&`, `<` and `>` must not be able to break the document. */
+function escapeXmlText(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+/** JF6.4: the schedule's own properties, written back into their tags. Only tags the document
+ *  ALREADY has are rewritten — the patcher repairs, it never invents structure (the same rule
+ *  <entrycount> follows). A missing tag means the file never carried that property, and Gnaural
+ *  reads it as its default either way. */
+function applyScheduleMeta(xml: string, schedule: GTrackSchedule): string {
+  const fields: readonly [string, string][] = [
+    ['title', escapeXmlText(schedule.title)],
+    ['author', escapeXmlText(schedule.author)],
+    ['schedule_description', escapeXmlText(schedule.description)],
+    ['loops', String(schedule.loopCount)],
+    ['overallvolume_left', formatXmlNumber(schedule.overallVolL)],
+    ['overallvolume_right', formatXmlNumber(schedule.overallVolR)],
+    ['stereoswap', schedule.stereoSwap ? '1' : '0'],
+  ]
+  let result = xml
+  for (const [tag, value] of fields) {
+    // Non-greedy body, and only the FIRST occurrence: <title> is a schedule-level tag, but a voice
+    // has its own <description>, so anchoring on the schedule's own tag names matters.
+    result = result.replace(new RegExp(`<${tag}>[\\s\\S]*?</${tag}>`), `<${tag}>${value}</${tag}>`)
+  }
+  return result
+}
+
 /** JF-D16: the document-level flag tag. Off writes it; ON removes it, so a schedule that goes back
  *  to cyclic is a vanilla .gnaural file again — the tag is ours and must not linger. */
 function applyCyclicTag(xml: string, cyclic: boolean): string {
@@ -184,7 +213,7 @@ export function patchGnauralXml(
       throw new GTrackXmlError(`voice ${v.id} from the schedule was not found in the source XML`)
     }
   }
-  return applyCyclicTag(result, schedule.cyclic)
+  return applyCyclicTag(applyScheduleMeta(result, schedule), schedule.cyclic)
 }
 
 // --- track-editor TE5.1 (TE-D12): the per-voice XML escape hatch ------------------------------------

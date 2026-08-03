@@ -133,6 +133,19 @@
           >
             <app-tooltip>{{ t('audio.tracksListPanel') }}</app-tooltip>
           </q-btn>
+          <!-- JF6.4 (owner 2026-08-03): «Свойства расписания» — RIGHT of «Список треков», by the
+               owner's placement. Only meaningful for a gnaural schedule, like the journal toggle. -->
+          <q-btn
+            v-if="audio.displayMode === 'gnaural'"
+            dense flat round size="sm"
+            icon="tune"
+            :color="schedulePropsPanel.open ? 'primary' : undefined"
+            :aria-label="t('audio.schedulePropsTitle')"
+            :aria-expanded="schedulePropsPanel.open"
+            @click="schedulePropsPanel.open = !schedulePropsPanel.open"
+          >
+            <app-tooltip>{{ t('audio.schedulePropsTitle') }}</app-tooltip>
+          </q-btn>
           <!-- AH7.1 (audacity-hotkeys, AH-D12, owner 2026-07-29): keyboard-shortcut help — RIGHTMOST
                in the toolbar. The list is GENERATED from the command table, so a binding can never be
                in the editor but missing from the help. Ctrl+/ opens the same menu. -->
@@ -1122,6 +1135,7 @@ import GTrackView from './GTrackView.vue'
 import TrackStatusBar from './TrackStatusBar.vue'
 import { autoPickFormat, TIME_FORMATS, type TimeFormat } from '../composables/time-format'
 import { useTracksListPanelState } from '../stores/track-list-panel'
+import { useSchedulePropsPanelState } from '../stores/schedule-props-panel'
 import { useUndoJournalPanelState } from '../stores/undo-journal-panel'
 import { usePointInspectorPanelState } from '../stores/point-inspector-panel'
 import { useOverallSpectrumOverridesStore } from '../stores/overall-spectrum-overrides'
@@ -1309,6 +1323,8 @@ const showGtracks = computed(() => audio.displayMode === 'gnaural' && gtracks.vi
 // PW5.6c: «Список треков» is hosted at the AudioPage level (dockable full editor height, cross-tab);
 // this shared store is toggled by the header button below.
 const tracksListPanel = useTracksListPanelState()
+// JF6.4: �!2>9AB20 @0A?8A0=8O�  the toolbar toggle right of �!?8A>: B@5:>2�.
+const schedulePropsPanel = useSchedulePropsPanelState()
 // UG3.1: «Журнал операций» — the same AudioPage-hosted pattern; the toolbar button only toggles.
 const undoJournalPanel = useUndoJournalPanelState()
 // PI2.3 (point-inspector-panel): the «Параметры точки» panel is AudioPage-hosted; this toggle

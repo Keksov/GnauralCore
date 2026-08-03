@@ -16,6 +16,18 @@ uses
 var
     app: TGnauralApp;
 begin
+    // journal-first JF6.4 (2026-08-04): every string this program handles is UTF-8, and it must say
+    // so. Without this, `UTF8Encode(node.TextContent)` assigned into a plain AnsiString is CONVERTED
+    // to the machine's ANSI codepage — so a Cyrillic <title>/<schedule_description>/voice name came
+    // out of --dump-schedule as mojibake (measured: «проверка кириллицы» -> «РїСЂРѕРІ…»), and
+    // anything outside that codepage was lost outright. It went unnoticed because the editor only
+    // ever touched POINTS; the «Свойства расписания» dialog makes the text editable, so the round
+    // trip has to be exact. SetTextCodePage pins the same for stdout/stderr, whether the handle is a
+    // console or (as under the server) a pipe.
+    SetMultiByteConversionCodePage(CP_UTF8);
+    SetTextCodePage(Output, CP_UTF8);
+    SetTextCodePage(ErrOutput, CP_UTF8);
+
     app := nil;
     try
         ExitCode := 0;

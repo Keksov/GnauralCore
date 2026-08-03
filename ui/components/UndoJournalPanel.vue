@@ -654,6 +654,8 @@ const KIND_ICONS: Record<string, string> = {
   'external': 'insert_drive_file',
   // JF6.2: the document's cyclic flag.
   'cyclic': 'loop',
+  // JF6.4: the «Свойства расписания» dialog's edits.
+  'schedule-props': 'tune',
   // TE2.3 (track-editor): «Применить» lands as ONE step of this kind, whatever it contains.
   'track-editor-apply': 'edit_note',
   'merge': 'call_merge',

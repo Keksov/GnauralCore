@@ -416,13 +416,31 @@ export const isPointsDelta = (delta: GTrackStepVoiceDelta): delta is GTrackVoice
 /** UG2.2 (undo-global-journal, UG-D2): a step is a COMMIT — voice deltas plus metadata for the
  *  operations panel (kind + label) and a stable id + timestamp as the groundwork for a future
  *  git-like version model (the linear log is the "main branch" special case). */
+/** JF6.4: the schedule's own properties — everything the «Свойства расписания» dialog edits.
+ *  `totalTimeSec` is NOT here: it is derived from the points (JF7.6) and nobody may type it. */
+export interface GTrackScheduleMeta {
+  readonly title: string
+  readonly author: string
+  readonly description: string
+  readonly loopCount: number
+  readonly overallVolL: number
+  readonly overallVolR: number
+  readonly stereoSwap: boolean
+  readonly cyclic: boolean
+}
+
+export const SCHEDULE_META_FIELDS: readonly (keyof GTrackScheduleMeta)[] = [
+  'title', 'author', 'description', 'loopCount', 'overallVolL', 'overallVolR', 'stereoSwap', 'cyclic',
+]
+
 /** JF6.2 (JF-D16): a DOCUMENT-level change. The editor's steps have always been per-voice; the
- *  cyclic flag is the first property that belongs to the schedule itself. Kept as its own optional
- *  field so every step ever written stays readable and every reader that only cares about voices
- *  keeps working untouched. */
+ *  cyclic flag was the first property that belongs to the schedule itself, and JF6.4 widened it to
+ *  the rest of them. Kept as its own optional field so every step ever written stays readable and
+ *  every reader that only cares about voices keeps working untouched. Only the CHANGED keys are
+ *  recorded — a step that renamed the author says nothing about the volumes. */
 export interface GTrackScheduleDelta {
-  readonly before: { readonly cyclic: boolean }
-  readonly after: { readonly cyclic: boolean }
+  readonly before: Partial<GTrackScheduleMeta>
+  readonly after: Partial<GTrackScheduleMeta>
 }
 
 export interface GTrackUndoStep {
@@ -926,11 +944,20 @@ export class GTrackModel {
         if (points.length > 0) deltas.push({ voiceId: bv.id, description: av.description, points })
       }
     }
-    // JF6.2 (JF-D16): the document-level part of the transaction. Today only the cyclic flag can
-    // change here; it is the reason a step may legitimately carry no voice delta at all.
-    const scheduleDelta: GTrackScheduleDelta | undefined = before.cyclic === this.current.cyclic
-      ? undefined
-      : { before: { cyclic: before.cyclic }, after: { cyclic: this.current.cyclic } }
+    // JF6.2/JF6.4 (JF-D16): the document-level part of the transaction — the reason a step may
+    // legitimately carry no voice delta at all. Only the keys that actually moved are recorded.
+    const metaBefore: Partial<GTrackScheduleMeta> = {}
+    const metaAfter: Partial<GTrackScheduleMeta> = {}
+    let metaChanged = false
+    for (const key of SCHEDULE_META_FIELDS) {
+      if (before[key] === this.current[key]) continue
+      metaChanged = true
+      ;(metaBefore as Record<string, unknown>)[key] = before[key]
+      ;(metaAfter as Record<string, unknown>)[key] = this.current[key]
+    }
+    const scheduleDelta: GTrackScheduleDelta | undefined = metaChanged
+      ? { before: metaBefore, after: metaAfter }
+      : undefined
     if (deltas.length === 0 && scheduleDelta === undefined) {
       perfLogVerbose(`commitEdit[${this.txnKind}] (metadata-only, no delta)`, perfStart, scheduleSize(this.current))
       return // signatures differed only in schedule metadata? nothing per-voice
@@ -1044,9 +1071,19 @@ export class GTrackModel {
    *  change them — commitEdit re-mirrors the tail, and that lands in the same step, so one undo
    *  restores both the flag and the values it overwrote. */
   public setCyclic(cyclic: boolean): void {
+    this.setScheduleMeta({ cyclic })
+  }
+
+  /** JF6.4: the «Свойства расписания» dialog's write path — any subset of the document's own
+   *  properties, in one transaction, so a dialog that changes three fields is ONE journal step. */
+  public setScheduleMeta(patch: Partial<GTrackScheduleMeta>): void {
     this.ensureOpen()
-    if (cyclic === this.current.cyclic) return
-    this.current = { ...this.current, cyclic }
+    let next = this.current
+    for (const key of SCHEDULE_META_FIELDS) {
+      const value = patch[key]
+      if (value !== undefined && value !== next[key]) next = { ...next, [key]: value }
+    }
+    this.current = next
   }
 
   /** Set one numeric field of a point. */
@@ -1230,11 +1267,16 @@ export class GTrackModel {
   /** Swap a step's voices into `current` (undo -> before, redo -> after), producing a fresh top-level
    *  reference so the Vue layer re-reads. */
   private applyDelta(step: GTrackUndoStep, side: 'before' | 'after'): void {
-    // JF6.2: the document-level part first — a step may carry ONLY this (a cyclic flip that changed
-    // no point), so it must not sit behind the voices guard below.
+    // JF6.2/JF6.4: the document-level part first — a step may carry ONLY this (a flag flip or a
+    // renamed author changes no point), so it must not sit behind the voices guard below.
     if (step.schedule !== undefined) {
-      const cyclic = side === 'before' ? step.schedule.before.cyclic : step.schedule.after.cyclic
-      if (cyclic !== this.current.cyclic) this.current = { ...this.current, cyclic }
+      const patch = side === 'before' ? step.schedule.before : step.schedule.after
+      let next = this.current
+      for (const key of SCHEDULE_META_FIELDS) {
+        const value = patch[key]
+        if (value !== undefined && value !== next[key]) next = { ...next, [key]: value }
+      }
+      this.current = next
     }
     if (step.voices.length === 0) return
     const byVoice = new Map(step.voices.map((d) => [d.voiceId, d]))

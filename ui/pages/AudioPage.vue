@@ -151,6 +151,12 @@
         />
       </Teleport>
 
+      <!-- JF6.4: «Свойства расписания» — the document's own properties (description, loops, overall
+           volume, the cyclic flag). Same dock-wrap; it talks to the shared gtracks singleton. -->
+      <Teleport to="body" :disabled="!schedulePropsFloating">
+        <ScheduleSettingsDialog v-if="schedulePropsPanel.open" />
+      </Teleport>
+
       <!-- PI2.3 (point-inspector-panel): «Параметры точки» — the same dock-wrap. It talks to the
            shared use-point-inspector singleton directly (nothing to plumb); its toolbar toggle
            lives in the Треки tab header. Detach off in Phase 2 (PI-D2). -->
@@ -301,7 +307,9 @@ import { writeVoiceStatePatches } from '../composables/use-voice-state'
 import { useAudioStore } from '../stores/audio'
 import { useFileOpenPanelState } from '../stores/file-open-panel'
 import { useTracksListPanelState } from '../stores/track-list-panel'
+import { useSchedulePropsPanelState } from '../stores/schedule-props-panel'
 import TrackListDialog from '../components/TrackListDialog.vue'
+import ScheduleSettingsDialog from '../components/ScheduleSettingsDialog.vue'
 import { usePointInspectorPanelState } from '../stores/point-inspector-panel'
 import PointInspectorDialog from '../components/PointInspectorDialog.vue'
 import { useSpectrumSettingsPanelState } from '../stores/spectrum-settings-panel'
@@ -415,6 +423,9 @@ const fsFloating = computed<boolean>(() => filePanel.mode === 'floating')
 // FULL editor height and persists across tabs (its toggle button lives in the Треки tab header).
 const tracksListPanel = useTracksListPanelState()
 const tracksListFloating = computed<boolean>(() => tracksListPanel.mode === 'floating')
+// JF6.4: �!2>9AB20 @0A?8A0=8O� joins the same dock-wrap.
+const schedulePropsPanel = useSchedulePropsPanelState()
+const schedulePropsFloating = computed<boolean>(() => schedulePropsPanel.mode === 'floating')
 // PI2.3 (point-inspector-panel): «Параметры точки» joins the same dock-wrap (full editor height,
 // shared dock, survives tab switches — TracksPanel, where its toggle lives, is destroyed per switch).
 const pointInspectorPanel = usePointInspectorPanelState()
@@ -489,16 +500,17 @@ const menuModel = computed<MenuNode[]>(() => [
         run: openExportDialog,
         disabled: () => !canExportCurrentFile.value,
       },
-      // JF6.2 (JF-D16): a property of the DOCUMENT, so it lives with the document's own commands
-      // rather than in a per-lane settings popover. The icon carries the state — menuModel is a
-      // computed, so it follows the flag (and its undo) without any extra wiring.
+      // JF6.4 (owner 2026-08-03): the document's properties — including the cyclic flag, which
+      // briefly lived here as a bare menu item until the owner asked for a proper dialog: «Т.к. у
+      // нас ещё нет диалога с общими свойствами расписания… нужно создать этот диалог, там и будет
+      // этот флажок». The toolbar button right of «Список треков» is the primary way in; this menu
+      // entry is the same panel, reachable from the document's own menu.
       {
-        id: 'file.cyclic',
-        labelKey: 'audio.menuCyclicSchedule',
-        icon: gtracks.cyclic.value ? 'check_box' : 'check_box_outline_blank',
-        run: () => { gtracks.setCyclic(!gtracks.cyclic.value) },
+        id: 'file.props',
+        labelKey: 'audio.schedulePropsTitle',
+        icon: 'tune',
+        run: () => { schedulePropsPanel.open = true },
         disabled: () => gtracks.liveSchedule.value === null,
-        noMru: true,
       },
     ],
   },

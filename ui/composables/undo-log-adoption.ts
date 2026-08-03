@@ -8,7 +8,7 @@
 // next child must chain onto the newer commit).
 import type { GnauralScheduleData, ProjectUndoLogCommit, ProjectUndoLogCommitInput } from '@protocol'
 import { GTrackModel, createGTrackHistory, normalizeScheduleData } from './gtrack-model'
-import type { GTrackPoint, GTrackUndoJournal, GTrackUndoStep } from './gtrack-model'
+import type { GTrackPoint, GTrackScheduleDelta, GTrackScheduleMeta, GTrackUndoJournal, GTrackUndoStep } from './gtrack-model'
 
 export interface UndoLogDeltaPayload {
   readonly kind: string
@@ -44,6 +44,31 @@ export function stepToCommitInput(step: GTrackUndoStep, parent: string | null): 
   }
 }
 
+/** JF6.4: the document-level delta, filtered to the fields the model knows and their real types. */
+const SCHEDULE_META_TYPES: Readonly<Record<string, 'string' | 'number' | 'boolean'>> = {
+  title: 'string', author: 'string', description: 'string', loopCount: 'number',
+  overallVolL: 'number', overallVolR: 'number', stereoSwap: 'boolean', cyclic: 'boolean',
+}
+
+function readScheduleMetaSide(raw: Record<string, unknown>): Partial<GTrackScheduleMeta> {
+  const out: Record<string, unknown> = {}
+  for (const [key, type] of Object.entries(SCHEDULE_META_TYPES)) {
+    const value = raw[key]
+    if (typeof value === type) out[key] = value
+  }
+  return out as Partial<GTrackScheduleMeta>
+}
+
+function readScheduleDelta(
+  before: Record<string, unknown>,
+  after: Record<string, unknown>,
+): GTrackScheduleDelta | undefined {
+  const b = readScheduleMetaSide(before)
+  const a = readScheduleMetaSide(after)
+  if (Object.keys(b).length === 0 && Object.keys(a).length === 0) return undefined
+  return { before: b, after: a }
+}
+
 /** Best-effort inverse of stepToCommitInput; null when the payload is not a delta of ours. */
 export function commitToStep(commit: ProjectUndoLogCommit): GTrackUndoStep | null {
   if (commit.type !== 'delta' || !isRecord(commit.payload)) {
@@ -53,11 +78,12 @@ export function commitToStep(commit: ProjectUndoLogCommit): GTrackUndoStep | nul
   if (typeof kind !== 'string' || typeof label !== 'string' || !Array.isArray(voices)) {
     return null
   }
-  // JF6.2: the document-level part is optional and only trusted when it is shaped like one — an
-  // unrecognized payload must not silently become a flag flip.
+  // JF6.2/JF6.4: the document-level part is optional and only trusted when it is shaped like one —
+  // an unrecognized payload must not silently become a property change. Each side is filtered to
+  // the known fields with the right primitive type; anything else is dropped, and a delta left with
+  // nothing on either side is treated as absent.
   const scheduleDelta = isRecord(schedule) && isRecord(schedule.before) && isRecord(schedule.after)
-    && typeof schedule.before.cyclic === 'boolean' && typeof schedule.after.cyclic === 'boolean'
-    ? { before: { cyclic: schedule.before.cyclic }, after: { cyclic: schedule.after.cyclic } }
+    ? readScheduleDelta(schedule.before, schedule.after)
     : undefined
   return {
     id: commit.cid,
