@@ -53,7 +53,19 @@
             />
           </div>
         </div>
-        <div class="row q-col-gutter-sm q-mt-xs">
+        <!-- JF-D16 + owner 2026-08-04 («Поля "Повторов" и "Циклическое расписание" должны находиться
+             рядом»): both answer the same question — how the schedule REPEATS — so the flag sits
+             directly under the loop count, with nothing between them. -->
+        <q-toggle
+          class="q-mt-xs"
+          dense
+          data-testid="schedule-props-cyclic"
+          :model-value="meta.cyclic"
+          :label="t('audio.menuCyclicSchedule')"
+          @update:model-value="(v: boolean) => patch({ cyclic: v })"
+        />
+        <div class="text-caption text-grey-7 q-mt-xs">{{ t('audio.schedulePropsCyclicHint') }}</div>
+        <div class="row q-col-gutter-sm q-mt-sm">
           <div class="col">
             <q-input
               dense outlined
@@ -80,16 +92,6 @@
           :label="t('audio.schedulePropsStereoSwap')"
           @update:model-value="(v: boolean) => patch({ stereoSwap: v })"
         />
-        <!-- JF-D16: the flag this dialog was created to house (owner: «там и будет этот флажок»). -->
-        <q-toggle
-          class="q-mt-xs"
-          dense
-          data-testid="schedule-props-cyclic"
-          :model-value="meta.cyclic"
-          :label="t('audio.menuCyclicSchedule')"
-          @update:model-value="(v: boolean) => patch({ cyclic: v })"
-        />
-        <div class="text-caption text-grey-7 q-mt-xs">{{ t('audio.schedulePropsCyclicHint') }}</div>
       </template>
     </div>
   </PanelWindow>
