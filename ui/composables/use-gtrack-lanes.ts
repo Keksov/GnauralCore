@@ -735,6 +735,9 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       undoTags.value = { ...undoChain.refs.tags } // VL-D9: the named refs feed the panel badges
       let synced: readonly GTrackUndoStep[] = []
       let ready = true
+      // JF7.10: the file's own signature, taken BEFORE anything touches the model — the one thing
+      // that answers «показывает ли редактор файл или что-то из журнала» without interpretation.
+      const fileSig = m.currentSignature
       if (undoJournalSettings.value.clearOnClose) {
         if (undoChain.commits.length > 0) void clearProjectUndoLogFor(key)
       } else if (undoChain.commits.length > 0) {
@@ -796,18 +799,21 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
             head: String(undoChain.refs.head),
           })
           // BM1.4 (владелец, приёмка фазы 1): reopen at the LEFT-OFF position, not at the anchor.
-          // The head ref marks where the session ended — replay the window to it, so an exit at an
-          // undone middle comes back exactly there (the un-undone edits show again, dirty until
-          // saved). A head outside the window keeps the anchor position.
-          const leftOffCid = undoChain.refs.head
-          const leftOffPos = leftOffCid === null ? -1 : plan.positionCids.indexOf(leftOffCid)
-          if (leftOffPos >= 0 && leftOffPos !== m.historyCursor) {
-            let guard = m.historySteps.length + 1
-            while (m.historyCursor < leftOffPos && guard-- > 0 && m.redo()) { /* forward to the left-off state */ }
-            while (m.historyCursor > leftOffPos && guard-- > 0 && m.undo()) { /* or back down to it */ }
-            syncSchedule()
-            console.info(`[undo-diag] cursor restored to the left-off position ${leftOffPos} (head ${leftOffCid})`)
-          }
+          // JF7.10 (owner, 2026-08-03): the walk to the head ref is GONE — THE FILE WINS.
+          //
+          // BM1.4 replayed the window to `refs.head` on open, so an exit at an undone middle came
+          // back exactly there. That predates write-through: since JF1.1 an undo WRITES the file
+          // too (the trail shows «auto-write fires … cursor=7» → «file written»), so the file
+          // already holds the left-off state and adoption lands the cursor on it by itself — the
+          // walk is a no-op in every normal reopen. The one case where it did move the model is the
+          // case where it must not: the file changed since we wrote it, adoption matched some other
+          // position, and the walk then silently replaced the FILE's content with the journal's —
+          // «в редакторе молча отобразятся старые параметры из журнала, а не новые из файла».
+          //
+          // What the walk used to heal — a crash inside the 250 ms debounce, where the file is one
+          // step behind the log — heals better without it: the un-written tail stays REDOABLE, shown
+          // in the journal, one «вперёд» away, instead of being silently re-applied over a file the
+          // owner may have edited on purpose.
           refreshEditState(false)
         } else if (plan === null && !rebaseRefused) {
           // undo-log-perf investigation (2026-07-22): the limit:300 fix needs live confirmation it
@@ -835,6 +841,14 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
         }
       }
       undoLogReady = ready
+      // JF7.10 (owner, 2026-08-03): the decisive line. showsFile=false means the editor is NOT
+      // displaying the file it just loaded — whatever moved it, cursor/steps/dirty name it.
+      journalDiag('OPEN: after restore', {
+        cursor: m.historyCursor,
+        steps: m.historySteps.length,
+        dirty: m.isDirty,
+        showsFile: m.currentSignature === fileSig,
+      })
       // BM1.5 (req 6): the toolbar icon indicates branch PRESENCE — load the summaries eagerly
       // (panel open or not), so branches show the moment the journal opens.
       if (ready) void loadUndoBranches()

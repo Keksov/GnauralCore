@@ -9,12 +9,13 @@
 //
 // PURE instrumentation: never changes behaviour, never throws into the app.
 //
-// OFF since the owner accepted the fix chain live (2026-08-03: «журнал переживает перезапуск
-// программы без потерь»). Same discipline as RESYNTH_DIAG_ENABLED and PERF_LOG_ENABLED: a live
-// probe costs real time in daily use. The call sites STAY — flip this to true (and its server twin
-// JOURNAL_SRV_DIAG_ENABLED in MindWaveCore/server/server.ts) to get the whole trail back, which is
-// what turned three days of guessing into a one-run diagnosis.
-export const JOURNAL_DIAG_ENABLED = false
+// Back ON for ONE scenario (owner, 2026-08-03): «при закрытой программе отредактировать XML, потом
+// открыть программу — в редакторе молча старые параметры из журнала, а не новые из файла». Measured
+// offline, that file matches NO state of its chain, so adoption must refuse it and the editor must
+// show the file — the trail has to say what actually happens at that open. Flip back to false (with
+// its server twin JOURNAL_SRV_DIAG_ENABLED in MindWaveCore/server/server.ts) once it has answered.
+// Same discipline as RESYNTH_DIAG_ENABLED and PERF_LOG_ENABLED: a live probe costs real time.
+export const JOURNAL_DIAG_ENABLED = true
 
 const TAG = '[journal]'
 const ENDPOINT = '/api/ui-diag'
