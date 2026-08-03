@@ -14,6 +14,9 @@ export interface UndoLogDeltaPayload {
   readonly kind: string
   readonly label: string
   readonly voices: GTrackUndoStep['voices']
+  /** JF6.2: present only for a document-level change (the cyclic flag). Absent everywhere else,
+   *  including in every commit written before it existed. */
+  readonly schedule?: GTrackUndoStep['schedule']
 }
 
 export interface UndoLogSnapshotPayload {
@@ -32,7 +35,12 @@ export function stepToCommitInput(step: GTrackUndoStep, parent: string | null): 
     parent,
     type: 'delta',
     atMs: step.atMs,
-    payload: { kind: step.kind, label: step.label, voices: step.voices } satisfies UndoLogDeltaPayload,
+    payload: {
+      kind: step.kind,
+      label: step.label,
+      voices: step.voices,
+      ...(step.schedule === undefined ? {} : { schedule: step.schedule }),
+    } satisfies UndoLogDeltaPayload,
   }
 }
 
@@ -41,11 +49,24 @@ export function commitToStep(commit: ProjectUndoLogCommit): GTrackUndoStep | nul
   if (commit.type !== 'delta' || !isRecord(commit.payload)) {
     return null
   }
-  const { kind, label, voices } = commit.payload
+  const { kind, label, voices, schedule } = commit.payload
   if (typeof kind !== 'string' || typeof label !== 'string' || !Array.isArray(voices)) {
     return null
   }
-  return { id: commit.cid, kind, label, atMs: commit.atMs, voices: voices as GTrackUndoStep['voices'] }
+  // JF6.2: the document-level part is optional and only trusted when it is shaped like one — an
+  // unrecognized payload must not silently become a flag flip.
+  const scheduleDelta = isRecord(schedule) && isRecord(schedule.before) && isRecord(schedule.after)
+    && typeof schedule.before.cyclic === 'boolean' && typeof schedule.after.cyclic === 'boolean'
+    ? { before: { cyclic: schedule.before.cyclic }, after: { cyclic: schedule.after.cyclic } }
+    : undefined
+  return {
+    id: commit.cid,
+    kind,
+    label,
+    atMs: commit.atMs,
+    voices: voices as GTrackUndoStep['voices'],
+    ...(scheduleDelta === undefined ? {} : { schedule: scheduleDelta }),
+  }
 }
 
 /** JF7.8 (owner, 2026-08-02: «Опять вылезла надпись "Ранняя история", да к тому же ещё и пустая…

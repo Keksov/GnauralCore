@@ -489,6 +489,17 @@ const menuModel = computed<MenuNode[]>(() => [
         run: openExportDialog,
         disabled: () => !canExportCurrentFile.value,
       },
+      // JF6.2 (JF-D16): a property of the DOCUMENT, so it lives with the document's own commands
+      // rather than in a per-lane settings popover. The icon carries the state — menuModel is a
+      // computed, so it follows the flag (and its undo) without any extra wiring.
+      {
+        id: 'file.cyclic',
+        labelKey: 'audio.menuCyclicSchedule',
+        icon: gtracks.cyclic.value ? 'check_box' : 'check_box_outline_blank',
+        run: () => { gtracks.setCyclic(!gtracks.cyclic.value) },
+        disabled: () => gtracks.liveSchedule.value === null,
+        noMru: true,
+      },
     ],
   },
   // MR4.1 (owner 2026-07-15): no Ctrl+P shortcut — that combination belongs to the print dialog.

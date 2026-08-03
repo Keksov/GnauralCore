@@ -2131,6 +2131,13 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     perfLog('applyEditTransaction', perfStart, scheduleSize(m.schedule))
     return true
   }
+
+  /** JF6.2 (JF-D16): «Циклическое расписание» — a DOCUMENT-level property, so it is not routed by
+   *  voice capture and never staged: it is one edit on the live model, one journal step, one write. */
+  const cyclic = computed(() => scheduleRef.value?.cyclic ?? true)
+  function setCyclic(value: boolean): boolean {
+    return applyEditTransaction((m) => (m as unknown as GTrackModel).setCyclic(value), 'cyclic')
+  }
   /**
    * track-editor TE3.2 (TE-D7): set a point's TIME from a table cell. GT3.15 kept time out of the
    * table because a crossover move reindexes the points and desyncs the "voiceId:pointIndex" keys.
@@ -2891,6 +2898,10 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     // changes, and reading model.schedule is not reactive at all (the model mutates in place), so the
     // diff would silently freeze at whatever the document said when the copy was built.
     liveSchedule: scheduleRef as Readonly<typeof scheduleRef>,
+    // JF6.2 (JF-D16): the document's cyclic flag and the one way to change it — a normal edit, so it
+    // lands in the journal as its own step and write-through carries it to the file.
+    cyclic,
+    setCyclic,
     lastEditStaged,
     areVoicesCaptured,
     isVoiceCaptured,

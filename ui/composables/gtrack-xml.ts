@@ -15,7 +15,7 @@
 //
 // Pure string transformation (no DOM), so it runs in the browser (Save) and under bun (tests).
 
-import type { GTrackSchedule, GTrackVoice } from './gtrack-model'
+import type { GTrackPoint, GTrackSchedule, GTrackVoice } from './gtrack-model'
 import { pointBeatFreq } from './gtrack-model'
 
 export class GTrackXmlError extends Error {}
@@ -38,21 +38,40 @@ function escapeXmlAttr(value: string): string {
  * Generate the `<entry .../>` nodes for one voice from its points (M+1 points -> M entries).
  * Each entry line is prefixed with `indent`. Returns an empty string when the voice has < 2 points.
  */
-export function serializeVoiceEntries(voice: GTrackVoice, indent: string): string {
+export function serializeVoiceEntries(voice: GTrackVoice, indent: string, cyclic = true): string {
   const pts = voice.points
   const lines: string[] = []
+  const entry = (p: GTrackPoint, duration: number): string =>
+    `${indent}<entry ` +
+    `duration="${formatXmlNumber(duration)}"` +
+    ` basefreq="${formatXmlNumber(p.baseFreq)}"` +
+    ` beatfreq="${formatXmlNumber(pointBeatFreq(p))}"` +
+    ` volume_left="${formatXmlNumber(p.volL)}"` +
+    ` volume_right="${formatXmlNumber(p.volR)}"/>`
   for (let k = 0; k < pts.length - 1; k += 1) {
-    const p = pts[k]!
-    const duration = pts[k + 1]!.timeSec - p.timeSec
-    const attrs =
-      `duration="${formatXmlNumber(duration)}"` +
-      ` basefreq="${formatXmlNumber(p.baseFreq)}"` +
-      ` beatfreq="${formatXmlNumber(pointBeatFreq(p))}"` +
-      ` volume_left="${formatXmlNumber(p.volL)}"` +
-      ` volume_right="${formatXmlNumber(p.volR)}"`
-    lines.push(`${indent}<entry ${attrs}/>`)
+    lines.push(entry(pts[k]!, pts[k + 1]!.timeSec - pts[k]!.timeSec))
   }
+  // JF-D16: with the wrap OFF the last point gets an entry of its own — zero-duration, so it costs
+  // no time, and its values are what the previous entry now interpolates INTO. That is the whole
+  // mechanism: under the wrap those values have nowhere to live and are lost on save.
+  const last = pts[pts.length - 1]
+  if (!cyclic && last !== undefined) lines.push(entry(last, 0))
   return lines.join('\n')
+}
+
+/** JF-D16: the document-level flag tag. Off writes it; ON removes it, so a schedule that goes back
+ *  to cyclic is a vanilla .gnaural file again — the tag is ours and must not linger. */
+function applyCyclicTag(xml: string, cyclic: boolean): string {
+  const existing = /[ \t]*<mindwave_cyclic>[\s\S]*?<\/mindwave_cyclic>[ \t]*\r?\n?/
+  if (cyclic) return xml.replace(existing, '')
+  if (existing.test(xml)) return xml.replace(existing, (m) => m.replace(/>[\s\S]*?</, '>0<'))
+  // Insert above the first voice, matching its indentation.
+  const firstVoice = /([ \t]*)<voice\b/.exec(xml)
+  if (firstVoice === null) return xml
+  const indent = firstVoice[1] ?? ''
+  return xml.slice(0, firstVoice.index) +
+    `${indent}<mindwave_cyclic>0</mindwave_cyclic>\n` +
+    xml.slice(firstVoice.index)
 }
 
 // Match one voice block (voices do not nest in the .gnaural format, so a lazy body is safe).
@@ -133,7 +152,7 @@ export function patchGnauralXml(
 
     const entryIndent = detectEntryIndent(body)
     const tagIndent = detectEntriesTagIndent(body)
-    const generated = serializeVoiceEntries(voice, entryIndent)
+    const generated = serializeVoiceEntries(voice, entryIndent, schedule.cyclic)
     const replacement =
       generated === ''
         ? `<entries></entries>`
@@ -152,7 +171,10 @@ export function patchGnauralXml(
     // and the one that does not is the file this editor had been saving. Gnaural ignores the tag when
     // reading, which is why nothing broke visibly; --validate-strict does not, and rightly so.
     // A voice with no such tag stays without one — this repairs, it does not add.
-    newBody = newBody.replace(ENTRY_COUNT, () => `<entrycount>${Math.max(0, voice.points.length - 1)}</entrycount>`)
+    // JF-D16: off writes one entry MORE than the cyclic form (the terminal one), and the tag counts
+    // entries, not points.
+    const entryCount = Math.max(0, voice.points.length - (schedule.cyclic ? 1 : 0))
+    newBody = newBody.replace(ENTRY_COUNT, () => `<entrycount>${entryCount}</entrycount>`)
     patchedIds.add(id)
     return block.replace(body, newBody)
   })
@@ -162,7 +184,7 @@ export function patchGnauralXml(
       throw new GTrackXmlError(`voice ${v.id} from the schedule was not found in the source XML`)
     }
   }
-  return result
+  return applyCyclicTag(result, schedule.cyclic)
 }
 
 // --- track-editor TE5.1 (TE-D12): the per-voice XML escape hatch ------------------------------------

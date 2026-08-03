@@ -652,6 +652,8 @@ const KIND_ICONS: Record<string, string> = {
   'checkout': 'history',
   // JF7.11: a change that arrived through the FILE, not through the editor.
   'external': 'insert_drive_file',
+  // JF6.2: the document's cyclic flag.
+  'cyclic': 'loop',
   // TE2.3 (track-editor): «Применить» lands as ONE step of this kind, whatever it contains.
   'track-editor-apply': 'edit_note',
   'merge': 'call_merge',

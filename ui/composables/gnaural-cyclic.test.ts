@@ -9,6 +9,9 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import type { GnauralScheduleData } from '@protocol'
+import { GTrackModel } from './gtrack-model'
+import { patchGnauralXml } from './gtrack-xml'
 
 const EXE = resolve(import.meta.dir, '..', '..', 'cli', 'build', 'x64', 'Gnaural.exe')
 const HAS_EXE = existsSync(EXE)
@@ -91,6 +94,87 @@ describe.if(HAS_EXE)('gnaural <mindwave_cyclic> (JF6.1)', () => {
     const on = await dump('', 'on2')
     expect(off.voices[0]!.entries[0]).toEqual(on.voices[0]!.entries[0]) // only the tail differs
     expect(off.voices[0]!.entries.length).toBe(on.voices[0]!.entries.length)
+  })
+})
+
+// JF6.2: the TS half. The point of the whole flag is that with the wrap OFF an edit to the LAST
+// point survives the save — under the wrap it is silently replaced by the first point's values
+// (JF7.6's mirrorCyclicTail, which is what the file itself does). Driven through the real pipeline:
+// model -> patchGnauralXml -> Gnaural.exe -> model.
+describe.if(HAS_EXE)('cyclic flag: model <-> file round trip (JF6.2)', () => {
+  let dir = ''
+  beforeAll(() => { dir = mkdtempSync(join(tmpdir(), 'gnaural-cyclic-rt-')) })
+  afterAll(() => { if (dir !== '') rmSync(dir, { recursive: true, force: true }) })
+
+  const reload = async (xml: string, name: string): Promise<GTrackModel> => {
+    const path = join(dir, `${name}.gnaural`)
+    writeFileSync(path, xml)
+    const child = Bun.spawn([EXE, '--dump-schedule', path], { stdout: 'pipe', stderr: 'pipe' })
+    const [out, err, code] = await Promise.all([
+      new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
+    ])
+    if (code !== 0) throw new Error(`dump exit ${code}: ${err}`)
+    return new GTrackModel(JSON.parse(out) as GnauralScheduleData)
+  }
+
+  test('under the WRAP an edit to the last point is lost — the reason the flag exists', async () => {
+    const source = FILE('')
+    const m = await reload(source, 'wrap-src')
+    const voice = m.schedule.voices[0]!
+    m.edit(() => m.setPointField(voice.id, voice.points.length - 1, 'volL', 0))
+    const back = await reload(patchGnauralXml(source, m.schedule), 'wrap-out')
+    const lastPoint = back.schedule.voices[0]!.points
+    expect(lastPoint[lastPoint.length - 1]!.volL).toBe(1) // mirrored back to the first point's value
+  })
+
+  test('with the wrap OFF the same edit survives the file', async () => {
+    const source = FILE('\n  <mindwave_cyclic>0</mindwave_cyclic>')
+    const m = await reload(source, 'off-src')
+    expect(m.schedule.cyclic).toBe(false)
+    const voice = m.schedule.voices[0]!
+    const lastIndex = voice.points.length - 1
+    expect(voice.points[lastIndex]!.baseFreq).toBe(300) // the terminal entry IS the last point
+    m.edit(() => m.setPointField(voice.id, lastIndex, 'volL', 0.25))
+
+    const patched = patchGnauralXml(source, m.schedule)
+    expect(patched).toContain('<mindwave_cyclic>0</mindwave_cyclic>')
+    const back = await reload(patched, 'off-out')
+    const points = back.schedule.voices[0]!.points
+    expect(points.length).toBe(lastIndex + 1) // no ghost point appeared
+    expect(points[lastIndex]!.volL).toBe(0.25)
+    expect(back.currentSignature).toBe(m.currentSignature) // the round trip is exact
+  })
+
+  test('turning the wrap back ON removes the tag and re-mirrors the tail, in ONE undoable step', async () => {
+    const m = await reload(FILE('\n  <mindwave_cyclic>0</mindwave_cyclic>'), 'flip-src')
+    const before = m.currentSignature
+    m.edit(() => m.setCyclic(true), 'cyclic')
+    expect(m.schedule.cyclic).toBe(true)
+    expect(m.historySteps.length).toBe(1)
+    expect(m.historySteps[0]!.schedule).toEqual({ before: { cyclic: false }, after: { cyclic: true } })
+    const points = m.schedule.voices[0]!.points
+    expect(points[points.length - 1]!.baseFreq).toBe(points[0]!.baseFreq) // tail mirrored by the wrap
+    expect(m.undo()).toBe(true)
+    expect(m.schedule.cyclic).toBe(false)
+    expect(m.currentSignature).toBe(before) // flag AND the values it overwrote come back together
+  })
+
+  test('the signature of a cyclic schedule does not move (compatibility)', async () => {
+    const m = await reload(FILE(''), 'sig-cyclic')
+    expect(m.currentSignature).not.toContain('"cyclic":') // as a KEY: the fixture's title is "cyclic"
+    const off = await reload(FILE('\n  <mindwave_cyclic>0</mindwave_cyclic>'), 'sig-off')
+    expect(off.currentSignature).toContain('"cyclic":false')
+  })
+
+  test('a file written with the wrap off and then flipped back on is vanilla again', async () => {
+    const source = FILE('\n  <mindwave_cyclic>0</mindwave_cyclic>')
+    const m = await reload(source, 'vanilla-src')
+    m.edit(() => m.setCyclic(true), 'cyclic')
+    const patched = patchGnauralXml(source, m.schedule)
+    expect(patched).not.toContain('mindwave_cyclic')
+    const back = await reload(patched, 'vanilla-out')
+    expect(back.schedule.cyclic).toBe(true)
+    expect(back.currentSignature).toBe(m.currentSignature)
   })
 })
 

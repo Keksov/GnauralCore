@@ -65,6 +65,9 @@ export interface GTrackSchedule {
   overallVolL: number
   overallVolR: number
   stereoSwap: boolean
+  /** JF-D16: false = no wrap, the last point is literal (see segmentsToPoints/pointsToSegments).
+   *  Kept OUT of the signature while true — see signature() — so existing files do not move. */
+  cyclic: boolean
   voices: GTrackVoice[]
 }
 
@@ -77,7 +80,7 @@ const POINT_FIELDS: readonly GTrackPointField[] = ['timeSec', 'baseFreq', 'beatF
 /** Convert a voice's segment list (from the dump) into the point list used by the editor.
  *  BM-D2: point ids come from the optional entry fields when present (a log snapshot written by
  *  toScheduleWithIds) and are generated fresh otherwise (a plain file parse). */
-export function segmentsToPoints(entries: readonly GnauralScheduleEntry[]): GTrackPoint[] {
+export function segmentsToPoints(entries: readonly GnauralScheduleEntry[], cyclic = true): GTrackPoint[] {
   if (entries.length === 0) return []
   const points: GTrackPoint[] = entries.map((e) => ({
     id: e.pointId ?? newPointId(),
@@ -87,6 +90,10 @@ export function segmentsToPoints(entries: readonly GnauralScheduleEntry[]): GTra
     volL: e.volLStart,
     volR: e.volRStart,
   }))
+  // JF-D16: with the wrap OFF the file's last entry is TERMINAL — its start already IS the last
+  // point, so there is nothing to synthesize. Under the wrap the last point exists only as the last
+  // entry's END (the file stores no values for it), and that is the point this appends.
+  if (!cyclic) return points
   const last = entries[entries.length - 1]!
   points.push({
     id: last.endPointId ?? newPointId(),
@@ -100,7 +107,7 @@ export function segmentsToPoints(entries: readonly GnauralScheduleEntry[]): GTra
 }
 
 /** Convert an editor point list back into the segment representation (M points -> M-1 segments). */
-export function pointsToSegments(points: readonly GTrackPoint[]): GnauralScheduleEntry[] {
+export function pointsToSegments(points: readonly GTrackPoint[], cyclic = true): GnauralScheduleEntry[] {
   const segments: GnauralScheduleEntry[] = []
   for (let k = 0; k < points.length - 1; k += 1) {
     const a = points[k]!
@@ -119,23 +126,45 @@ export function pointsToSegments(points: readonly GTrackPoint[]): GnauralSchedul
       volREnd: b.volR,
     })
   }
+  // JF-D16: with the wrap OFF the last point needs a home of its own — a terminal, zero-duration
+  // entry whose start IS that point. Vanilla Gnaural plays it identically (the approach to the
+  // final values lives in the previous entry, and a zero-length wrap is inaudible), so only the
+  // flag tag is ours; the entries stay a plain .gnaural file.
+  const last = points[points.length - 1]
+  if (!cyclic && last !== undefined) {
+    segments.push({
+      startSec: last.timeSec,
+      endSec: last.timeSec,
+      durationSec: 0,
+      baseFreqStart: last.baseFreq,
+      baseFreqEnd: last.baseFreq,
+      beatFreqHalfStart: last.beatFreqHalf,
+      beatFreqHalfEnd: last.beatFreqHalf,
+      volLStart: last.volL,
+      volLEnd: last.volL,
+      volRStart: last.volR,
+      volREnd: last.volR,
+    })
+  }
   return segments
 }
 
 /** BM-D2: the id-carrying twin of pointsToSegments — used ONLY for log snapshot payloads, never
  *  for the file/XML/audio paths (P5: those stay byte-identical to the id-less world). */
-export function pointsToSegmentsWithIds(points: readonly GTrackPoint[]): GnauralScheduleEntry[] {
-  const segments = pointsToSegments(points)
+export function pointsToSegmentsWithIds(points: readonly GTrackPoint[], cyclic = true): GnauralScheduleEntry[] {
+  const segments = pointsToSegments(points, cyclic)
   for (let k = 0; k < segments.length; k += 1) {
     segments[k] = { ...segments[k]!, pointId: points[k]!.id }
   }
-  if (segments.length > 0) {
+  // Under the wrap the last point has no entry of its own, so its id rides on the last entry's END.
+  // With the wrap off it owns the terminal entry, and the loop above already stamped it.
+  if (cyclic && segments.length > 0) {
     segments[segments.length - 1] = { ...segments[segments.length - 1]!, endPointId: points[points.length - 1]!.id }
   }
   return segments
 }
 
-function voiceToEditable(voice: GnauralScheduleVoice, preparseIds: ReadonlySet<number>): GTrackVoice {
+function voiceToEditable(voice: GnauralScheduleVoice, preparseIds: ReadonlySet<number>, cyclic = true): GTrackVoice {
   return {
     id: voice.id,
     type: voice.type,
@@ -144,7 +173,7 @@ function voiceToEditable(voice: GnauralScheduleVoice, preparseIds: ReadonlySet<n
     mono: voice.mono,
     color: voice.color,
     audioFilePath: voice.audioFilePath,
-    points: segmentsToPoints(voice.entries),
+    points: segmentsToPoints(voice.entries, cyclic),
     preparse: preparseIds.has(voice.id),
   }
 }
@@ -159,7 +188,8 @@ function scheduleToEditable(data: GnauralScheduleData, preparseIds: ReadonlySet<
     overallVolL: data.overallVolL,
     overallVolR: data.overallVolR,
     stereoSwap: data.stereoSwap,
-    voices: data.voices.map((v) => voiceToEditable(v, preparseIds)),
+    cyclic: data.cyclic ?? true, // JF-D16: absent = cyclic, the historical behaviour
+    voices: data.voices.map((v) => voiceToEditable(v, preparseIds, data.cyclic ?? true)),
   }
 }
 
@@ -179,7 +209,9 @@ export function cloneSchedule(schedule: GTrackSchedule): GTrackSchedule {
  *  Pass withPointIds ONLY when building a log snapshot payload (identity survives the restart). */
 export function editableToSchedule(schedule: GTrackSchedule, withPointIds = false): GnauralScheduleData {
   const voices: GnauralScheduleVoice[] = schedule.voices.map((v) => {
-    const entries = withPointIds ? pointsToSegmentsWithIds(v.points) : pointsToSegments(v.points)
+    const entries = withPointIds
+      ? pointsToSegmentsWithIds(v.points, schedule.cyclic)
+      : pointsToSegments(v.points, schedule.cyclic)
     const totalDurationSec = v.points.length > 0 ? v.points[v.points.length - 1]!.timeSec : 0
     return {
       id: v.id,
@@ -205,6 +237,9 @@ export function editableToSchedule(schedule: GTrackSchedule, withPointIds = fals
     overallVolL: schedule.overallVolL,
     overallVolR: schedule.overallVolR,
     stereoSwap: schedule.stereoSwap,
+    // JF-D16: emitted ONLY when off, matching the dump — an always-present field would move every
+    // existing signature (scheduleContentSignature runs this shape through scheduleToEditable).
+    ...(schedule.cyclic ? {} : { cyclic: false }),
     voiceCount: voices.length,
     voices,
   }
@@ -319,8 +354,14 @@ function scheduleDuration(voices: readonly GTrackVoice[]): number {
  *  signatures keep converging. The explicit 5-field rebuild also pins the key order. */
 function signature(schedule: GTrackSchedule, tag = 'signature'): string {
   const start = perfNow()
+  // JF-D16 (signature compatibility): `cyclic` joins the signature ONLY when it is off. Destructuring
+  // it out leaves every other key in its original order, so a cyclic schedule — which is every file
+  // written before the flag existed — produces the exact same JSON it always did, and no stored
+  // signature (file anchors, journal snapshots) moves. Off is new, so its key order is free.
+  const { cyclic, ...rest } = schedule
+  const base = cyclic ? rest : { ...rest, cyclic: false }
   const result = JSON.stringify({
-    ...schedule,
+    ...base,
     voices: schedule.voices.map((v) => ({
       ...v,
       points: v.points.map((p) => ({
@@ -375,12 +416,23 @@ export const isPointsDelta = (delta: GTrackStepVoiceDelta): delta is GTrackVoice
 /** UG2.2 (undo-global-journal, UG-D2): a step is a COMMIT — voice deltas plus metadata for the
  *  operations panel (kind + label) and a stable id + timestamp as the groundwork for a future
  *  git-like version model (the linear log is the "main branch" special case). */
+/** JF6.2 (JF-D16): a DOCUMENT-level change. The editor's steps have always been per-voice; the
+ *  cyclic flag is the first property that belongs to the schedule itself. Kept as its own optional
+ *  field so every step ever written stays readable and every reader that only cares about voices
+ *  keeps working untouched. */
+export interface GTrackScheduleDelta {
+  readonly before: { readonly cyclic: boolean }
+  readonly after: { readonly cyclic: boolean }
+}
+
 export interface GTrackUndoStep {
   readonly id: string
   readonly kind: string
   readonly label: string
   readonly atMs: number
   readonly voices: readonly GTrackStepVoiceDelta[]
+  /** Absent in every step written before JF6.2, and in every step that touches only voices. */
+  readonly schedule?: GTrackScheduleDelta
 }
 
 /** project-store PR2.2 (PR-D8) + UC-D3/UC-D5 + UG-D3: the persistable undo history, v3 — a compact
@@ -827,14 +879,22 @@ export class GTrackModel {
     // express. Only voices whose reference changed are touched — structural sharing stays intact.
     {
       const beforeById = new Map(before.voices.map((v) => [v.id, v]))
+      // JF6.2: turning the wrap back ON re-imposes the mirror on EVERY voice, not just the edited
+      // ones — the flag is a document-level change, and the values it overwrites must land in the
+      // same step, so one undo brings back both the flag and the tail it replaced.
+      const cyclicFlipped = before.cyclic !== this.current.cyclic
       let voices: GTrackVoice[] | null = null
       for (let i = 0; i < this.current.voices.length; i += 1) {
         const v = this.current.voices[i]!
-        if (beforeById.get(v.id) === v) continue
+        if (!cyclicFlipped && beforeById.get(v.id) === v) continue
         // JF7.6: the same normalization the FILE would impose — quantize to the pipeline's precision
         // and mirror the cyclic tail — so the save round-trip is exact and the reload is a cheap
         // markSaved instead of a full rebuild.
-        const q = mirrorCyclicTail(quantizeVoiceForFile(v))
+        // JF-D16: the tail mirror is exactly what the WRAP does. With the wrap off the last point is
+        // literal and stored in its own terminal entry, so mirroring it would destroy the very edit
+        // the flag exists to make possible.
+        const quantized = quantizeVoiceForFile(v)
+        const q = this.current.cyclic ? mirrorCyclicTail(quantized) : quantized
         if (q !== v) {
           if (voices === null) voices = [...this.current.voices]
           voices[i] = q
@@ -866,7 +926,12 @@ export class GTrackModel {
         if (points.length > 0) deltas.push({ voiceId: bv.id, description: av.description, points })
       }
     }
-    if (deltas.length === 0) {
+    // JF6.2 (JF-D16): the document-level part of the transaction. Today only the cyclic flag can
+    // change here; it is the reason a step may legitimately carry no voice delta at all.
+    const scheduleDelta: GTrackScheduleDelta | undefined = before.cyclic === this.current.cyclic
+      ? undefined
+      : { before: { cyclic: before.cyclic }, after: { cyclic: this.current.cyclic } }
+    if (deltas.length === 0 && scheduleDelta === undefined) {
       perfLogVerbose(`commitEdit[${this.txnKind}] (metadata-only, no delta)`, perfStart, scheduleSize(this.current))
       return // signatures differed only in schedule metadata? nothing per-voice
     }
@@ -885,6 +950,7 @@ export class GTrackModel {
         .join(', '),
       atMs,
       voices: deltas,
+      ...(scheduleDelta === undefined ? {} : { schedule: scheduleDelta }),
     })
     this.history.cursor = this.history.steps.length
     this.recomputeDirty()
@@ -970,6 +1036,17 @@ export class GTrackModel {
     this.ensureOpen()
     this.assertEditable(voiceId)
     this.replaceVoice(voiceId, (voice) => ({ ...voice, mono }))
+  }
+
+  /** JF6.2 (JF-D16): the schedule's own cyclic flag — the first DOCUMENT-level edit the model has.
+   *  Turning the wrap OFF changes nothing about the points: the last one simply stops being a
+   *  mirror of the first and starts being stored (as a terminal entry). Turning it back ON does
+   *  change them — commitEdit re-mirrors the tail, and that lands in the same step, so one undo
+   *  restores both the flag and the values it overwrote. */
+  public setCyclic(cyclic: boolean): void {
+    this.ensureOpen()
+    if (cyclic === this.current.cyclic) return
+    this.current = { ...this.current, cyclic }
   }
 
   /** Set one numeric field of a point. */
@@ -1153,6 +1230,12 @@ export class GTrackModel {
   /** Swap a step's voices into `current` (undo -> before, redo -> after), producing a fresh top-level
    *  reference so the Vue layer re-reads. */
   private applyDelta(step: GTrackUndoStep, side: 'before' | 'after'): void {
+    // JF6.2: the document-level part first — a step may carry ONLY this (a cyclic flip that changed
+    // no point), so it must not sit behind the voices guard below.
+    if (step.schedule !== undefined) {
+      const cyclic = side === 'before' ? step.schedule.before.cyclic : step.schedule.after.cyclic
+      if (cyclic !== this.current.cyclic) this.current = { ...this.current, cyclic }
+    }
     if (step.voices.length === 0) return
     const byVoice = new Map(step.voices.map((d) => [d.voiceId, d]))
     this.current = {
