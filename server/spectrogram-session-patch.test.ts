@@ -92,6 +92,23 @@ describe.skipIf(!canRun)("a Save patches the live analysis instead of re-renderi
       const first = await open("o1")
       expect(first.patchedWindows).toBeUndefined() // nothing to compare against yet
 
+      // JF8.4: look at the graph BEFORE editing it. This is what a human does, and it is the whole
+      // difference between the two runs of this test: the tile now sits in the session's own
+      // per-analysis cache, which onGetTile answers from before the worker is ever asked. A patch
+      // that leaves it there serves the pre-edit pixels back — «спектр перерисовывается, но никаких
+      // изменений на нём вообще нет» (owner, 2026-08-04). Fetched at the SAME coordinates the
+      // assertions below use, or the cache would not be hit and the test would prove nothing.
+      const preEditLook = await session.handle({
+        type: "spectrogram:get-tile",
+        requestId: "pre",
+        analysisId: first.analysis.analysisId,
+        timeStartSec: 24,
+        timeEndSec: 30,
+        zoom: 0,
+        viewBinCount: 128,
+      })
+      expect(preEditLook.type).toBe("spectrogram:tile")
+
       // Edit in place, exactly as a Save does, and re-open.
       await writeFile(schedulePath, schedule(0.95), "utf8")
       const second = await open("o2")
@@ -139,6 +156,10 @@ describe.skipIf(!canRun)("a Save patches the live analysis instead of re-renderi
         ["across the start seam", Math.max(0, window.startSec - 2), window.startSec + 2],
         ["across the end seam", window.endSec - 2, window.endSec + 2],
         ["outside the edit", window.endSec + 3, 47],
+        // JF8.4: the same coordinates that were fetched BEFORE the edit — served from the session's
+        // per-analysis cache unless the patch dropped it. Without the fix this is the one row that
+        // fails, and it fails with the pre-edit picture, which is exactly what the owner saw.
+        ["the stretch looked at before the edit", 24, 30],
       ]
       for (const [label, from, to] of windows) {
         const [patched, expected] = [await sessionTile(from, to), await truthTile(from, to)]

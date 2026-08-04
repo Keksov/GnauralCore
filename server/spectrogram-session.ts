@@ -604,6 +604,23 @@ export class SpectrogramSession {
         endSec: frameToSec(interval.endFrame),
       }))
       live.patchedWindows = windows
+      // JF8.4 (owner 2026-08-04: «спектр перерисовывается, но никаких изменений на нём вообще нет.
+      // Только переоткрытие файла отображает новый спектр»). A patch reuses the analysisId, and
+      // onGetTile answers from THIS analysis' own tile cache before the worker is ever asked. Those
+      // tiles were computed from the pre-edit samples, so the client's re-request for exactly the
+      // recomputed stretch was served the old pixels — the picture could not change until a full
+      // re-open minted a new id with an empty cache. Drop what the patch invalidated, and only that:
+      // the tiles outside the windows are still correct, and keeping them is the point of this path.
+      const secPerFrame = live.info.frameCount > 0 ? live.info.durationSec / live.info.frameCount : 0
+      let dropped = 0
+      for (const [tileKey, tile] of [...live.tiles]) {
+        const startSec = tile.frameStart * secPerFrame
+        const endSec = (tile.frameStart + tile.frameCount) * secPerFrame
+        if (windows.some((each) => startSec < each.endSec && endSec > each.startSec)) {
+          live.tiles.delete(tileKey)
+          dropped += 1
+        }
+      }
       this.rememberRevision(revKey, {
         analysisId: live.analysisId,
         renderInputXml: currentXml,
@@ -615,7 +632,7 @@ export class SpectrogramSession {
 
       this.diag(
         `patch solo=${solote} ms=${Date.now() - started} ranges=${patchedRanges.join(",")} ` +
-        `windows=${windows.length}`,
+        `windows=${windows.length} tilesDropped=${dropped}/${dropped + live.tiles.size}`,
       )
       return {
         type: "spectrogram:opened",
