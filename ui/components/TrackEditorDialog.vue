@@ -213,7 +213,7 @@ import {
 import { useTrackEditorPanelState, useTrackEditorTarget } from '../stores/track-editor-panel'
 import { useTrackHistoryPanelState } from '../stores/track-history-panel'
 import { useSharedGtrackLanes } from '../composables/use-gtrack-lanes'
-import { useTrackEditorStaging, type TrackEditorVoiceRow } from '../composables/use-track-editor-staging'
+import { useTrackEditor, type TrackEditorVoiceRow } from '../composables/use-track-editor'
 import type { VoiceXmlIssue } from '../composables/voice-xml-edit'
 import { useAudioStore } from '../stores/audio'
 
@@ -229,7 +229,7 @@ const panel = useTrackEditorPanelState()
 const historyPanel = useTrackHistoryPanelState()
 const targetLaneId = useTrackEditorTarget()
 const gtracks = useSharedGtrackLanes()
-const staging = useTrackEditorStaging()
+const staging = useTrackEditor()
 const audio = useAudioStore()
 
 const lane = computed(() => {
@@ -278,16 +278,13 @@ const durationLabel = computed<string>(() => {
 // on a lane); TE-D10 turns the dirty-staging case into a draft handover in phase D.
 watch(targetLaneId, (id) => staging.retarget(id), { immediate: true })
 
-// JF4.1: this used to declare CAPTURE — while the panel was mounted its track belonged to the editor
-// and the graph rendered and edited a staging copy. Capture is gone; the open state is still reported
-// because parked drafts are only resolved while the editor is on screen (a closed editor must not
-// resurrect a draft behind the user's back).
+// JF4.1/JF4.2: this used to declare CAPTURE (the panel owned its track and edited a staging copy) and
+// to report its open state so parked drafts could be resolved. Both are gone: the editor is a view of
+// the live model, and closing it takes nothing with it.
 onMounted(() => {
-  staging.setEditorOpen(true)
   window.addEventListener('keydown', onEditorKeyDown)
 })
 onBeforeUnmount(() => {
-  staging.setEditorOpen(false)
   window.removeEventListener('keydown', onEditorKeyDown)
   // TE4.4 (TE-D3): «панель, которую всегда видно, пока открыт редактор» — so it closes with the editor
   // however the editor was closed. TracksPanel only covered its own toggle; the panel's X button and

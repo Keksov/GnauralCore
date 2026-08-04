@@ -13,9 +13,6 @@
     :allow-detach="false"
   >
     <div class="track-history-dialog__body">
-      <div v-if="orphanNote !== ''" class="track-history-dialog__note text-caption text-orange-8">
-        {{ orphanNote }}
-      </div>
       <UndoJournalPanel :source="source" />
     </div>
   </PanelWindow>
@@ -28,13 +25,13 @@ import PanelWindow from '@panel/PanelWindow.vue'
 import UndoJournalPanel from './UndoJournalPanel.vue'
 import { useTrackHistoryPanelState } from '../stores/track-history-panel'
 import { useTrackHistorySource } from '../composables/use-track-history-source'
-import { useTrackEditorStaging } from '../composables/use-track-editor-staging'
+import { useTrackEditor } from '../composables/use-track-editor'
 import { useSharedGtrackLanes } from '../composables/use-gtrack-lanes'
 
 const { t } = useI18n()
 const panel = useTrackHistoryPanelState()
 const source = useTrackHistorySource()
-const staging = useTrackEditorStaging()
+const staging = useTrackEditor()
 const gtracks = useSharedGtrackLanes()
 
 const trackName = computed<string>(() => {
@@ -59,11 +56,6 @@ const panelTitle = computed<string>(() =>
 // The panel can be closed and reopened at any time, and its rows must never be older than the log.
 onMounted(() => { void source.reload() })
 
-const orphanNote = computed<string>(() =>
-  staging.orphanVoiceIds.value.length === 0
-    ? ''
-    : t('audio.trackHistoryOrphans', { ids: staging.orphanVoiceIds.value.join(', ') }),
-)
 </script>
 
 <style scoped>

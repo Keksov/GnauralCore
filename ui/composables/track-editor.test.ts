@@ -1,9 +1,8 @@
-// track-editor JF3.1 (JF-D1, перенесён владельцем 2026-08-02): capture is GONE — the editor writes to
-// the LIVE model through the same funnel as the graph. This is the successor of the TE4.8 phase-D
-// smoke test (which walked capture/park/banner flows that no longer exist): the same harness — real
-// audio store, real shared lane model, real editor singleton, fetch stubbed — now asserts the NEW
-// contract, including the owner's exact banner repro from the JF1.4 acceptance (edit with the editor
-// open → close → edit in the graph → reopen → NO banner).
+// JF4.2: the editor is a VIEW of the live model — no staging copy, no drafts, no parking. This is the
+// successor of the TE4.8 phase-D smoke test and of its JF3.1 rewrite: same harness (real audio store,
+// real shared lane model, real editor singleton, fetch stubbed), asserting what is left — the
+// singletons boot, a table edit is a live edit with a journal step, the editor follows edits made
+// elsewhere, and its undo IS the global undo.
 //
 // The schedule fetch is the only stubbed endpoint; everything else throws («network disabled»), which
 // also exercises the auto-write failure path (JF1.1 catches and retries — tolerated noise here).
@@ -13,7 +12,7 @@ import { nextTick } from 'vue'
 
 import { useAudioStore } from '../stores/audio'
 import { useSharedGtrackLanes } from './use-gtrack-lanes'
-import { useTrackEditorStaging } from './use-track-editor-staging'
+import { useTrackEditor } from './use-track-editor'
 
 const FILE = 'C:/probe/track-editor-staging.gnaural'
 
@@ -86,14 +85,13 @@ describe('track editor on the live model (JF3.1 smoke — the singletons must BO
     await (audio.loadGnauralSchedule as (path: string) => Promise<void>)(FILE)
 
     const gtracks = useSharedGtrackLanes()
-    const staging = useTrackEditorStaging()
+    const staging = useTrackEditor()
     await nextTick()
 
     const lane = gtracks.lanes.value[0]
     expect(lane).toBeDefined()
     const voiceId = lane!.voiceIds[0]!
     staging.retarget(lane!.id)
-    staging.setEditorOpen(true)
     await nextTick()
 
     // --- 1) a table edit inside the editor lands in the LIVE model and the MAIN journal -----------
@@ -108,12 +106,10 @@ describe('track editor on the live model (JF3.1 smoke — the singletons must BO
     expect(liveVoice.points[1]!.baseFreq).toBe(123.457) // quantized (JF1.1), in the LIVE model
     expect(gtracks.canUndo.value).toBe(true) // the MAIN journal took the step
     expect(gtracks.undoSteps.value[gtracks.undoSteps.value.length - 1]!.kind).toBe('point-edit')
-    // Nothing staged, nothing pending: «Применить» has no reason to exist any more.
-    expect(staging.pendingCount.value).toBe(0)
-    expect(staging.hasPending.value).toBe(false)
 
-    // --- 2) the owner's JF1.4 repro: edit with the editor OPEN → close → edit in the graph →
-    //        reopen. Under capture this parked a draft and raised the banner; now it must not. ------
+    // --- 2) the editor FOLLOWS the document: an edit made elsewhere (the graph) while the editor is
+    //        open must show through immediately. Under staging this needed a resync watch and, when
+    //        the copy was dirty, produced the parked draft the owner kept meeting. ------------------
     staging.applyTableAction({
       kind: 'apply-row',
       voiceId,
@@ -121,18 +117,12 @@ describe('track editor on the live model (JF3.1 smoke — the singletons must BO
       values: { baseFreq: 150.5, beatFreq: 12, volL: 0.9, volR: 0.9 },
     })
     await nextTick()
-    staging.setEditorOpen(false) // park() must find a CLEAN mirror — nothing to park
-    await nextTick()
     const moved = gtracks.applyEditTransaction((m) => m.setPointField(voiceId, 1, 'baseFreq', 160.25), 'point-edit')
     expect(moved).toBe(true)
-    staging.setEditorOpen(true)
     await nextTick()
-    await Bun.sleep(20) // resolveDrafts is async; give it a beat
-    await nextTick()
-    expect(staging.conflictVoiceIds.value.length).toBe(0) // NO banner
-    expect(staging.pendingVoiceIds.value.size).toBe(0) // no warning icons either
-    // The editor mirrors the live document — including the edit made while it was closed.
     expect(gtracks.voices.value.find((v) => v.id === voiceId)!.points[1]!.baseFreq).toBe(160.25)
+    // The editor row is the same number — one model, one truth.
+    expect(staging.voiceGroups(voiceId)[0]!.rows[1]!.baseFreq).toBe(160.25)
 
     // --- 3) the editor's undo IS the global undo (JF-D7) ------------------------------------------
     expect(staging.canUndo.value).toBe(gtracks.canUndo.value)
@@ -147,6 +137,6 @@ describe('track editor on the live model (JF3.1 smoke — the singletons must BO
     staging.setVoiceDescription(voiceId, 'alpha renamed')
     await nextTick()
     expect(gtracks.voices.value.find((v) => v.id === voiceId)!.description).toBe('alpha renamed')
-    expect(staging.pendingCount.value).toBe(0)
+    expect(staging.voices.value.find((row) => row.id === voiceId)!.description).toBe('alpha renamed')
   })
 })

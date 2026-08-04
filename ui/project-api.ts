@@ -107,14 +107,10 @@ export const projectApi = {
   // undo-versioned-log VL4.1 (VL-D4): the append-only commit log transport (/api/projects/undo-log*).
   fetchUndoLogChain(
     id: string,
-    // TE4.1 (TE-D15): `log` selects a named DRAFT log of the project; absent = the main undo log.
-    options: { from?: string; limit?: number; untilType?: ProjectUndoLogCommitType; log?: string } = {},
+    options: { from?: string; limit?: number; untilType?: ProjectUndoLogCommitType } = {},
     signal?: AbortSignal,
   ): Promise<ProjectUndoLogChainResponse> {
     const search = new URLSearchParams({ id })
-    if (options.log !== undefined && options.log !== '') {
-      search.set('log', options.log)
-    }
     if (options.from !== undefined) {
       search.set('from', options.from)
     }
@@ -177,22 +173,19 @@ export const projectApi = {
     })
   },
 
-  /** TE4.1: `log` clears a named DRAFT log; absent = the project's main undo log. The two live in
+  /** JF4.2: the project has ONE undo log; the `log` selector died with the draft journals. The
    *  different directories, so clearing the main history never drops unapplied drafts. */
-  async clearUndoLog(id: string, signal?: AbortSignal, log?: string): Promise<void> {
+  async clearUndoLog(id: string, signal?: AbortSignal): Promise<void> {
     await requestJson<null>('/api/projects/undo-log/clear', {
       method: 'POST',
-      body: JSON.stringify(log === undefined || log === '' ? { id } : { id, log }),
+      body: JSON.stringify({ id }),
       signal,
     })
   },
 
   // undo-orphan-branches (OB-D5): abandoned lines of the log — list and targeted deletion.
-  fetchUndoLogBranches(id: string, signal?: AbortSignal, log?: string): Promise<ProjectUndoLogBranchesResponse> {
+  fetchUndoLogBranches(id: string, signal?: AbortSignal): Promise<ProjectUndoLogBranchesResponse> {
     const search = new URLSearchParams({ id })
-    if (log !== undefined && log !== '') {
-      search.set('log', log)
-    }
     return requestJson<ProjectUndoLogBranchesResponse>(`/api/projects/undo-log/branches?${search.toString()}`, {
       method: 'GET',
       cache: 'no-store',

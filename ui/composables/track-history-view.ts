@@ -3,9 +3,9 @@
 // the track's voices, and «Применить» on a row is a COMPENSATING restore — a new live edit that
 // brings those voices back to the row's state, never a rewrite of history.
 //
-// Vue-free on purpose (the same split as track-editor-draft-model): the projection, the cursor
-// mapping and the state reconstruction are the whole rule, so they are tested here; the source
-// (use-track-history-source) only feeds them and acts on the answers.
+// Vue-free on purpose: the projection, the cursor mapping and the state reconstruction are the whole
+// rule, so they are tested here; the source (use-track-history-source) only feeds them and acts on
+// the answers.
 import {
   applyPointsDeltaSide,
   isPointsDelta,

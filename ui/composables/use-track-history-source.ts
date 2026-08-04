@@ -10,7 +10,7 @@
 // the main journal panel.
 import { computed, effectScope, type ComputedRef } from 'vue'
 import { useSharedGtrackLanes } from './use-gtrack-lanes'
-import { useTrackEditorStaging } from './use-track-editor-staging'
+import { useTrackEditor } from './use-track-editor'
 import {
   filteredCursor,
   filterStepsForVoices,
@@ -35,7 +35,7 @@ export function useTrackHistorySource(): UndoJournalSource & { readonly reload: 
 
 function buildTrackHistorySource(): UndoJournalSource & { readonly reload: () => Promise<void> } {
   const gtracks = useSharedGtrackLanes()
-  const staging = useTrackEditorStaging()
+  const staging = useTrackEditor()
 
   const laneVoiceIdSet = computed<ReadonlySet<number>>(() => {
     const id = staging.laneId.value
