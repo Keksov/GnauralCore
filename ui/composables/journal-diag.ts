@@ -15,7 +15,12 @@
 // it answered «журнал пуст после перезапуска» and «старые параметры вместо файла» in one run each,
 // after days of reasoning from code had produced only partial diagnoses.
 // Same discipline as RESYNTH_DIAG_ENABLED and PERF_LOG_ENABLED: a live probe costs real time.
-export const JOURNAL_DIAG_ENABLED = false
+//
+// ON again 2026-08-04 (JF8.1): the graphs redraw twice after a point move and show the PREVIOUS
+// state, and the owner suspects the write-through save (JF-D2). That is this trail's half of the
+// question — WHEN the debounced write fires, what mtime the file got, and which buildModel branch
+// the reload took — read together with the resynth trail in the same file.
+export const JOURNAL_DIAG_ENABLED = true
 
 const TAG = '[journal]'
 const ENDPOINT = '/api/ui-diag'

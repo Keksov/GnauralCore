@@ -16,6 +16,10 @@ import { audioApi } from '../audio-api'
 import { closeCurrentProject, openProjectForFile } from '../composables/use-project'
 import { applyProjectVoiceState } from '../composables/use-voice-state'
 import { playRegionAction, regionSurvivesSeek, type PlayRegion } from '../composables/play-region'
+// JF8.1: the schedule reload is the START of every graph redraw — the reload key each view watches
+// is bumped from it. Which reload this is (our own post-save one, or the server file watcher
+// answering that same write) is the difference between one redraw and two, so the trail says so.
+import { resynthDiag, RESYNTH_DIAG_ENABLED } from '../composables/resynth-diag'
 
 // SF20: recent files (most-recent first, cap 5) for the toolbar quick-pick dropdown.
 // Replaces the old single "restore last selected path" (which auto-loaded on tab open).
@@ -390,8 +394,17 @@ export const useAudioStore = defineStore('audio', () => {
     gnauralScheduleCache.value = { ...gnauralScheduleCache.value, [filePath]: { ...current, voices } }
   }
 
-  async function loadGnauralSchedule(filePath: string, force = false): Promise<void> {
+  // JF8.1: `aSource` names WHO asked for this reload. It is diagnostics only — nothing branches on
+  // it — but with write-through (JF-D2) one edit produces two reloads (our own post-save one and the
+  // server watcher answering that same write), and a trail that cannot tell them apart cannot say
+  // which redraw belongs to which.
+  async function loadGnauralSchedule(filePath: string, force = false, aSource = 'unknown'): Promise<void> {
     const cachedSchedule = gnauralScheduleCache.value[filePath]
+    resynthDiag('store', 'schedule reload requested', {
+      src: aSource,
+      force,
+      cached: cachedSchedule !== undefined,
+    })
     if (!force && cachedSchedule !== undefined) {
       if (displayMode.value === 'gnaural' && displayFilePath.value === filePath && remoteDurationSec.value <= 0) {
         remoteDurationSec.value = cachedSchedule.totalTimeSec
@@ -421,6 +434,17 @@ export const useAudioStore = defineStore('audio', () => {
         return
       }
 
+      // JF8.1: whether this reload actually brought NEW content is what decides if the graphs
+      // redraw at all (TracksPanel bumps the reload keys on content, not on identity — owner
+      // 2026-07-15). Guarded by the flag: the comparison is a full stringify of the schedule.
+      if (RESYNTH_DIAG_ENABLED) {
+        const before = cachedSchedule === undefined ? null : JSON.stringify(cachedSchedule)
+        resynthDiag('store', 'schedule reload done', {
+          src: aSource,
+          contentChanged: before !== JSON.stringify(schedule),
+          voices: schedule.voices.length,
+        })
+      }
       setGnauralSchedule(filePath, schedule, 'load fetch')
 
       if (
@@ -941,7 +965,10 @@ export const useAudioStore = defineStore('audio', () => {
   }
 
   function handleScheduleChanged(event: AudioScheduleChangedEvent): void {
-    void loadGnauralSchedule(event.filePath, true)
+    // JF8.1: the server's file watcher saw the .gnaural change. Since write-through (JF-D2) that is
+    // usually OUR OWN save coming back ~300 ms later — a second, unbidden reload of a file we just
+    // wrote ourselves.
+    void loadGnauralSchedule(event.filePath, true, 'ws-watcher')
   }
 
   function handleExit(event: AudioExitEvent): void {

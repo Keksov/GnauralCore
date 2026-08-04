@@ -1323,7 +1323,7 @@ const showGtracks = computed(() => audio.displayMode === 'gnaural' && gtracks.vi
 // PW5.6c: «Список треков» is hosted at the AudioPage level (dockable full editor height, cross-tab);
 // this shared store is toggled by the header button below.
 const tracksListPanel = useTracksListPanelState()
-// JF6.4: �!2>9AB20 @0A?8A0=8O�  the toolbar toggle right of �!?8A>: B@5:>2�.
+// JF6.4: �!2>9AB20 @0A?8A0=8O�  the toolbar toggle right of �!?8A>: B@5:>2�.
 const schedulePropsPanel = useSchedulePropsPanelState()
 // UG3.1: «Журнал операций» — the same AudioPage-hosted pattern; the toolbar button only toggles.
 const undoJournalPanel = useUndoJournalPanelState()
@@ -1555,6 +1555,12 @@ watch(() => audio.gnauralSchedule, (schedule) => {
         .join(',') || 'none',
     })
     void openMetaAnalysis(path, true)
+  } else if (path !== null && path === lastSchedulePath) {
+    // JF8.1: a reload that brought the SAME content bumps nothing — no reload key, no re-render.
+    // Since write-through the server's watcher answers our own save with exactly such a reload, so
+    // this line is what separates «the second wave did nothing» from «the second wave redrew
+    // everything»: if the graphs still blank after it, the cause is not the schedule content.
+    resynthDiag('panel', 'schedule reloaded, content IDENTICAL (no reload keys bumped)')
   }
   lastSchedulePath = path
 })
@@ -1573,6 +1579,16 @@ watch(hasSpectrogramData, (has) => {
 const renderPending = computed(
   () => metaRendering.value && !hasSpectrogramData.value && audio.spectrogramError === null,
 )
+// JF8.1: THIS is «песочные часы» — the owner's second symptom names it directly. It can only be true
+// when the headless meta analysis lost its frame (hasSpectrogramData went false), which openMetaAnalysis
+// is supposed to prevent on a same-path reload via keepFrame (IR5.4). Logging the transition, with the
+// two inputs that produce it, turns «the hourglass appeared» into a locatable moment in the trail.
+watch(renderPending, (pending) => {
+  resynthDiag('panel', pending ? 'HOURGLASS on (renderPending)' : 'hourglass off', {
+    metaRendering: metaRendering.value,
+    hasData: hasSpectrogramData.value,
+  })
+})
 // SF9.2: independent per-track heights; length is kept in sync with the track count
 // (1 mono / 2 stereo) by a watch below. Resized by the divider + bottom handle.
 const spectrogramTrackHeights = ref<number[]>(loadStoredSpectrogramTrackHeights())

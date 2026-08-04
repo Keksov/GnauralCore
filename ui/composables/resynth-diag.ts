@@ -20,7 +20,17 @@
 // the duplicated chunk synthesis, the background renders competing with the ranged ones, the broken
 // chunk cache, and finally that a pink-noise schedule now takes the ranged path (0 declines).
 // Flip to true and reload to get it back; the /api/ui-diag sink stays wired.
-export const RESYNTH_DIAG_ENABLED = false
+//
+// ON again 2026-08-04 (journal-first JF8.1, owner: «если подвинуть точку на графике… 1. только что
+// сделанное обновление не отображается… 2. сначала перерисовывается нужный фрагмент, а потом
+// появляются песочные часы и перерисовывается весь график целиком. Есть подозрение, что на это
+// повлиял наш новый способ сохранять сразу в файл»). This is the SAME shape the trail was written
+// for (IR6.1), on a path that has since grown a new joint: write-through (JF-D2) means an edit now
+// reaches the disk on its own, and the server's file watcher answers OUR OWN write with a second
+// reload. Which of the two waves each redraw belongs to, and which file content each render was fed,
+// cannot be seen by eye — hence the trail, extended for this round with the reload SOURCE (post-save
+// vs watcher), the hourglass transition, and the render input identity on the server.
+export const RESYNTH_DIAG_ENABLED = true
 
 const TAG = '[resynth]'
 const ENDPOINT = '/api/ui-diag'

@@ -2,7 +2,7 @@ import { existsSync } from "node:fs"
 import { mkdtemp, readFile, rm, stat, unlink, writeFile } from "node:fs/promises"
 import { createHash, randomUUID } from "node:crypto"
 import { tmpdir } from "node:os"
-import { dirname, join, resolve } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 
 import { gnauralAudibleFingerprint } from "./gnaural-audible-scope"
 import { resolveGnauralExecutablePath } from "./gnaural-path"
@@ -67,6 +67,14 @@ export interface SpectrogramAudioSourceOptions {
    * which is what every test and non-project caller wants).
    */
   readonly projectMuteMap?: (aFilePath: string) => Promise<ReadonlyMap<number, boolean>>
+  /**
+   * JF8.1: one line per acquire, into the same trail SpectrogramSession writes to (IR7.2). This is
+   * the only place that knows WHICH BYTES a picture was made from — the file's mtime and the audible
+   * fingerprint at the moment of the render. The owner's «только что сделанное обновление не
+   * отображается» is precisely a question about that identity, and it cannot be answered from the
+   * client side, where the file is a path and nothing more.
+   */
+  readonly diag?: (aLine: string) => void
 }
 
 export interface SpectrogramWavHandle {
@@ -229,6 +237,7 @@ export class SpectrogramAudioSource {
   private readonly statFile: StatFileFn
   private readonly wavCache?: SpectrogramWavCacheFn
   private readonly projectMuteMap: (aFilePath: string) => Promise<ReadonlyMap<number, boolean>>
+  private readonly diag: (aLine: string) => void
   private readonly cache = new Map<string, CacheEntry>()
 
   constructor(aOptions: SpectrogramAudioSourceOptions = {}) {
@@ -243,6 +252,7 @@ export class SpectrogramAudioSource {
     this.statFile = aOptions.statFile ?? defaultStatFile
     this.wavCache = aOptions.wavCache
     this.projectMuteMap = aOptions.projectMuteMap ?? (async () => new Map())
+    this.diag = aOptions.diag ?? ((): void => undefined)
   }
 
   /**
@@ -286,6 +296,16 @@ export class SpectrogramAudioSource {
     const key = `${aFileKind}:${resolvedPath}:${mtimeMs}:solo=${solo.join(",")}:${contentHash}`
 
     let entry = this.cache.get(key)
+    const live = entry !== undefined
+    // JF8.1: the identity of the bytes this acquisition will draw. `mtime` + `bytes` say WHICH
+    // version of the file was read; `fp` (the audible fingerprint) says which render it maps to —
+    // an unchanged fp after an edit means the picture legitimately did not move, a changed one that
+    // it should have. `live=1` is a re-use of an in-memory entry, so no render happens at all.
+    this.diag(
+      `source acquire ${basename(resolvedPath)} kind=${aFileKind} solo=${solo.join(",") || "mix"}` +
+        ` mtime=${mtimeMs} bytes=${renderInputXml?.length ?? 0}` +
+        ` fp=${(audibleFingerprint ?? contentHash).slice(0, 10)} live=${live ? 1 : 0}`,
+    )
     if (entry === undefined) {
       entry = await this.createEntry(resolvedPath, aFileKind, solo, audibleFingerprint)
       this.cache.set(key, entry)

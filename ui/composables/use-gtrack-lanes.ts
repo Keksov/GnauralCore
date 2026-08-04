@@ -998,7 +998,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       if (conflict.pendingData !== null) {
         buildModel(conflict.pendingData)
       } else {
-        void useAudioStore().loadGnauralSchedule(conflict.path, true)
+        void useAudioStore().loadGnauralSchedule(conflict.path, true, 'conflict-reload')
       }
       return
     }
@@ -2800,7 +2800,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       // history over (post-save rebase) instead of dropping it.
       postSaveReloadPath = fp
       postSaveStepId = patchedAtStepId // JF7.4
-      await audio.loadGnauralSchedule(fp, true)
+      await audio.loadGnauralSchedule(fp, true, 'post-save')
       return res.changed ? 'saved' : 'unchanged'
     } finally {
       saving.value = false
