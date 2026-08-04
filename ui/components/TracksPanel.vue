@@ -1151,7 +1151,6 @@ import {
   writeTrackEditorTargetMemo,
 } from '../composables/track-editor-target-memo'
 import { useTrackHistoryPanelState } from '../stores/track-history-panel'
-import { useTrackEditorStaging } from '../composables/use-track-editor-staging'
 import { toAnalysisParams, toRenderOptions } from '../composables/spectrogram-settings'
 import { useSpectrogram } from '../composables/use-spectrogram'
 import { resynthDiag, resynthDiagMark } from '../composables/resynth-diag'
@@ -2063,26 +2062,10 @@ const trackEditorTarget = computed<number | null>(() => trackEditorTargetRef.val
 // панель, которую всегда видно, пока открыт редактор». Reopening the editor brings it back even if the
 // user closed it by hand meanwhile.
 const trackHistoryPanel = useTrackHistoryPanelState()
-// JF3.4: the TE4.5 per-voice pending lookup died with capture; the singleton is still needed by the
-// Ctrl+Z staging fallback below (inert since JF3.1, removed together with it in JF4.1).
-const trackEditorStaging = useTrackEditorStaging()
-/**
- * TE4.6 (TE-D13/TE-D20): Ctrl+Z pressed OUTSIDE the editor while the last edit went into a captured
- * track's staging. That edit never reached the project journal (TE-D10a p. 1), so undoing the journal
- * would take back some older, unrelated step while the change the user just made stayed on screen.
- * Undo has to mean "take back the last thing I did", so it goes to the staging instead.
- *
- * Only the LAST edit's destination decides. With track A's editor open and the user editing track B in
- * the graph, B's edit went to the journal and Ctrl+Z must undo B — not A's staged work. Once the staging
- * has nothing left to undo, false falls the key through to the project journal, which is the natural
- * continuation rather than a dead end.
- */
-function undoCapturedEdit(): boolean {
-  return gtracks.lastEditStaged.value && trackEditorStaging.undo()
-}
-function redoCapturedEdit(): boolean {
-  return gtracks.lastEditStaged.value && trackEditorStaging.redo()
-}
+// JF4.1: Ctrl+Z used to consult the track editor's own staging history first — an edit made in a
+// captured track never reached the project journal, so undoing the journal would have taken back some
+// older, unrelated step while the change on screen stayed. One journal, one undo: the key goes
+// straight to it.
 
 // JF1.3 (JF-D3): the TE-D10a(4) «применить и сохранить» dialog died with the manual Save — the
 // auto-write persists the LIVE model only, staged voices stay a draft, which is exactly what its
@@ -3084,11 +3067,10 @@ const TRACKS_HOTKEYS: readonly HotkeyCommand<null>[] = [
     id: 'undo',
     keys: [letterKey('z', { ctrl: true })],
     guard: 'always',
-    // TE4.6 (TE-D13): inside the per-track editor Ctrl+Z walks ITS staging history instead.
     surfaces: MAIN_SURFACE,
     titleKey: 'audio.hotkey_undo',
     group: 'edit',
-    run: () => { if (!undoCapturedEdit()) undoWithFocus() },
+    run: () => { undoWithFocus() },
   },
   {
     id: 'redo',
@@ -3097,7 +3079,7 @@ const TRACKS_HOTKEYS: readonly HotkeyCommand<null>[] = [
     surfaces: MAIN_SURFACE,
     titleKey: 'audio.hotkey_redo',
     group: 'edit',
-    run: () => { if (!redoCapturedEdit()) redoWithFocus() },
+    run: () => { redoWithFocus() },
   },
   // GT10.22: Alt+Arrow big-step lives in PointInspectorView (its own window listener) so it works in
   // the detached child too (PI3.2); the host does not handle inspector-field steps.

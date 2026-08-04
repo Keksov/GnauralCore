@@ -224,9 +224,10 @@ function buildPointInspector() {
         live.replaceVoicePoints(voiceId, next)
         touched = true
       }
-      // TE4.5: the third argument routes this transaction by capture — a group operation over a
-      // captured track's voices lands in its staging copy instead of the project journal (TE-D10a).
-    }, kind, [...perVoice.keys()])
+      // JF4.1: a third argument used to route this transaction by capture — a group operation over a
+      // captured track's voices landed in its staging copy instead of the project journal. One model,
+      // one journal: there is nothing left to route.
+    }, kind)
     return ok && touched
   }
   function groupRefs(refs: readonly { readonly voiceId: number; readonly pointIndex: number }[]): Map<number, number[]> {

@@ -41,7 +41,6 @@ import {
 } from './undo-log-adoption'
 import { canMergeBranch, planBranchMerge, resolveBranchMerge, type MergeChoice, type PlannedBranchMerge } from './undo-branch-merge'
 import { perfLog, perfLogVerbose, perfNow, scheduleSize, visibilityInfo } from './perf-log'
-import { selectionWouldMixCapture } from './track-capture-rule'
 import { clampFocus, focusAfterRemoval } from './lane-focus'
 import { journalDiag, sigDiff } from './journal-diag'
 
@@ -58,22 +57,12 @@ export function laneIdOfFocusStop(aStop: string | null): number | null {
 
 /** VL5.1 (undo-versioned-log): a pre-window history row for the panel — a commit older than the
  *  in-memory undo window, living only in the log. Delta rows carry the mapped step (tooltips). */
-/**
- * track-editor TE4.5 (TE-D10a): how an open per-track editor tells the lane model that it owns a track.
- * Registered by the editor via setCaptureAdapter — the lane model must not import the editor.
- */
-export interface GTrackCaptureAdapter {
-  /** Voice ids of the tracks whose editor is open right now. */
-  readonly capturedVoiceIds: () => ReadonlySet<number>
-  /** The staged version of a captured voice, for rendering. */
-  readonly stagedVoice: (voiceId: number) => GTrackVoice | undefined
-  /** The staging model those voices are edited in. */
-  readonly stagingModel: () => GTrackModel | null
-  /** Reactive revision — read by the render overlay so it recomputes on every staged change. */
-  readonly revision: () => number
-  /** Called after the lane ops mutate the staging model, so the editor refreshes and logs a draft. */
-  readonly touched: () => void
-}
+// JF4.1 (JF-D3): track CAPTURE is gone. An open per-track editor used to OWN its track — the graph
+// rendered and edited a staging copy, and nothing reached the project journal until «Применить».
+// Since JF3.x every surface edits the one live model and every edit is a journal step, so the adapter
+// (GTrackCaptureAdapter), the routing (editTarget/afterEdit), the render overlay and the
+// mixed-selection refusal had no destination left but the live model — dead branches pretending to be
+// a second mode. Removed with phase D.
 
 export interface GTrackDeepUndoRow {
   readonly cid: string
@@ -304,19 +293,10 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   function syncSchedule(): void {
     scheduleRef.value = model.value !== null ? model.value.schedule : null
   }
-  // TE4.5 (TE-D10a): the ONE place capture becomes visible. Everything that renders a track — the lane
-  // resolution, the graphs, voiceById and every snapshot built from them — reads this, so overlaying a
-  // captured track's STAGED voices here makes the graph show unapplied edits without a second render
-  // path. Edits do not go through here (the ops address a model directly), so this stays render-only.
-  const voices = computed<readonly GTrackVoice[]>(() => {
-    const base = scheduleRef.value?.voices ?? []
-    const capture = captureRef.value
-    if (capture === null) return base
-    void capture.revision() // recompute when the staging copy changes
-    const captured = capture.capturedVoiceIds()
-    if (captured.size === 0) return base
-    return base.map((voice) => (captured.has(voice.id) ? capture.stagedVoice(voice.id) ?? voice : voice))
-  })
+  // Everything that renders a track — the lane resolution, the graphs, voiceById and every snapshot
+  // built from them — reads this. JF4.1: it used to overlay a captured track's STAGED voices on top,
+  // which is how the graph showed unapplied edits; with capture gone there is one truth to render.
+  const voices = computed<readonly GTrackVoice[]>(() => scheduleRef.value?.voices ?? [])
   // durationSec is ONE loop (totalTimeSec) — the width of the Tracks axis; the whole stack (curves,
   // wave, spectrum) is drawn one loop wide, since every loop is identical. loopCount/fullDurationSec
   // describe the actual playback session (TP2.1): the server plays totalTimeSec x max(1, loopCount),
@@ -356,63 +336,14 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     return voices.value.find((v) => v.id === id)
   }
 
-  // ---- TE4.5 (TE-D10a): track CAPTURE by an open per-track editor -------------------------------
-  // While a track's editor is open the track is CAPTURED: the graph both renders and edits that
-  // track's staging copy, and nothing of it reaches the project journal until «Применить». The editor
-  // registers itself here instead of this composable importing it — the dependency must not point
-  // from the shared lane model at a panel.
-  const captureRef = shallowRef<GTrackCaptureAdapter | null>(null)
-  function setCaptureAdapter(adapter: GTrackCaptureAdapter | null): void {
-    captureRef.value = adapter
-  }
-  /** TE4.6: did the last edit land in a captured track's staging rather than in the project journal? */
-  const lastEditStaged = ref(false)
-
-  // `model` is a deep ref, so Vue unwraps the class instance structurally; every routed op must speak
-  // that shape, not the nominal class (see the same note at applyEditTransaction).
-  type RoutedModel = NonNullable<typeof model.value>
-  /**
-   * The model an edit of these voices belongs to. Null = refuse: either there is no model, or the
-   * voices MIX a captured track with an uncaptured one, which TE-D10a forbids (one gesture cannot land
-   * in two journals). An empty voice list means "not addressed to a track" and goes to the live model.
-   */
-  function editTarget(voiceIds: readonly number[]): { readonly m: RoutedModel; readonly staged: boolean } | null {
-    const live = model.value
-    const capture = captureRef.value
-    if (capture !== null && voiceIds.length > 0) {
-      const captured = capture.capturedVoiceIds()
-      const hits = voiceIds.filter((id) => captured.has(id)).length
-      if (hits === voiceIds.length) {
-        const staged = capture.stagingModel()
-        return staged === null ? null : { m: staged, staged: true }
-      }
-      if (hits > 0) return null // mixed captured/uncaptured — refused
-    }
-    return live === null ? null : { m: live, staged: false }
-  }
-
-  /** Post-edit refresh for whichever model was touched. */
-  function afterEdit(staged: boolean): void {
-    // TE4.6: remember WHICH journal took the edit. Ctrl+Z pressed outside the editor must take back the
-    // last thing the user actually did, and a captured edit did not go to the project journal at all —
-    // without this the key would silently undo some older, unrelated project step instead.
-    lastEditStaged.value = staged
-    if (staged) {
-      captureRef.value?.touched()
-      return
-    }
+  // JF4.1: `editTarget(voiceIds)` used to answer «which model does an edit of these voices belong
+  // to» — the live one, or an open editor's staging copy, or nothing at all when a gesture mixed a
+  // captured track with an uncaptured one. There is one model now, so the ops read `model.value`
+  // directly and `afterEdit` collapses into the two lines it always ended with.
+  /** Post-edit refresh: the graph re-reads the schedule, the journal takes the step. */
+  function afterEdit(): void {
     syncSchedule()
     refreshEditState()
-  }
-
-  /** True when every one of these voices is captured (used by the selection rule). */
-  function areVoicesCaptured(voiceIds: readonly number[]): boolean {
-    const captured = captureRef.value?.capturedVoiceIds()
-    if (captured === undefined || captured.size === 0) return false
-    return voiceIds.every((id) => captured.has(id))
-  }
-  function isVoiceCaptured(voiceId: number): boolean {
-    return captureRef.value?.capturedVoiceIds().has(voiceId) ?? false
   }
 
   // VS4.1 (VS-D5): a lane with NO checked modes is hidden from the stack (and listed with the
@@ -1010,7 +941,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   // JF1.1 (JF-D2): the write-through scheduler. Runs the SAME saveEdits path as the manual button
   // (fetch document → patch → optimistic-mtime save → post-save reload through the buildModel
   // guards) on the undo-log tick. Declared here, right after refreshEditState which calls it —
-  // everything it reads at RUN time (saving, dragTarget, saveEdits) is declared later in this
+  // everything it reads at RUN time (saving, dragging, saveEdits) is declared later in this
   // factory, but the timer only fires after setup completes (see setup-order TDZ, TE4.8).
   let autoWriteTimer: ReturnType<typeof setTimeout> | null = null
   function scheduleAutoWrite(): void {
@@ -1026,8 +957,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     if (fileConflict.value !== null) return // JF1.2: suspended until the owner arbitrates
     // Mid-gesture states never reach the file: a save inside an open transaction or a point drag
     // would persist a half-state, and the post-save reload could race the drag's model reference.
-    if (saving.value || m.inTransaction || dragTarget !== null) {
-      journalDiag('auto-write postponed', { saving: saving.value, inTxn: m.inTransaction, dragging: dragTarget !== null })
+    if (saving.value || m.inTransaction || dragging) {
+      journalDiag('auto-write postponed', { saving: saving.value, inTxn: m.inTransaction, dragging })
       scheduleAutoWrite()
       return
     }
@@ -1999,23 +1930,11 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   function isMultiSelected(voiceId: number, pointIndex: number): boolean {
     return multiSelection.value.has(multiSelectionKey(voiceId, pointIndex))
   }
-  /**
-   * TE4.5 (TE-D10a): a multi-selection may not MIX a captured track's voices with uncaptured ones — one
-   * gesture cannot land in two journals. Adding such a point starts a fresh selection at it instead of
-   * silently building something the commit would later refuse.
-   */
-  function selectionWouldMix(voiceId: number, current: ReadonlySet<string>): boolean {
-    const captured = captureRef.value?.capturedVoiceIds()
-    if (captured === undefined) return false
-    return selectionWouldMixCapture(voiceId, current, captured)
-  }
+  // JF4.1: a multi-selection used to be refused when it MIXED a captured track's voices with
+  // uncaptured ones — one gesture could not land in two journals. There is one journal now, so any
+  // selection is commitable and the rule (with its own module) is gone.
   function toggleMultiSelect(voiceId: number, pointIndex: number): void {
     const key = multiSelectionKey(voiceId, pointIndex)
-    if (selectionWouldMix(voiceId, multiSelection.value)) {
-      multiSelection.value = new Set([key])
-      multiAnchor.value = { voiceId, pointIndex }
-      return
-    }
     const next = new Set(multiSelection.value)
     // GT10.42 (owner 2026-07-12): seed the current single selection so the FIRST Ctrl/Shift-click
     // already makes two selected points (opening the table), instead of needing a third click.
@@ -2045,11 +1964,6 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     }
     const voice = voiceById(voiceId)
     if (voice === undefined) return
-    if (selectionWouldMix(voiceId, multiSelection.value)) {
-      multiSelection.value = new Set([multiSelectionKey(voiceId, pointIndex)])
-      multiAnchor.value = { voiceId, pointIndex }
-      return
-    }
     const lo = Math.min(anchor.pointIndex, pointIndex)
     const hi = Math.max(anchor.pointIndex, pointIndex)
     const next = new Set(multiSelection.value)
@@ -2085,8 +1999,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     ref_: GTrackPointRef,
     patch: { baseFreq: number; beatFreqHalf: number; volL: number; volR: number },
   ): boolean {
-    const target = editTarget([ref_.voiceId])
-    const m = target?.m ?? null
+    const m = model.value
     if (m === null || !m.isVoiceEditable(ref_.voiceId)) return false
     const perfStart = perfNow()
     try {
@@ -2094,7 +2007,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     } catch {
       return false
     }
-    afterEdit(target!.staged)
+    afterEdit()
     perfLog('setPointValues', perfStart, scheduleSize(m.schedule))
     return true
   }
@@ -2112,14 +2025,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   function applyEditTransaction(
     mutate: (aModel: LiveGTrackModel) => void,
     kind: string,
-    // TE4.5: pass the voices an operation addresses to have it routed by capture. Omitted = the LIVE
-    // model on purpose — the track editor's own «Применить» writes there BECAUSE its voices are
-    // captured, and routing it would send the apply straight back into staging.
-    voiceIds?: readonly number[],
   ): boolean {
-    const target = voiceIds === undefined ? null : editTarget(voiceIds)
-    if (voiceIds !== undefined && target === null) return false
-    const m = (target?.m ?? model.value) as LiveGTrackModel | null
+    const m = model.value
     if (m === null) return false
     const perfStart = perfNow()
     try {
@@ -2127,7 +2034,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     } catch {
       return false
     }
-    afterEdit(target?.staged ?? false)
+    afterEdit()
     perfLog('applyEditTransaction', perfStart, scheduleSize(m.schedule))
     return true
   }
@@ -2161,8 +2068,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
    * floored at 0 — the first point has no lower neighbour to clamp against.
    */
   function setPointTime(ref_: GTrackPointRef, timeSec: number): boolean {
-    const target = editTarget([ref_.voiceId])
-    const m = target?.m ?? null
+    const m = model.value
     if (m === null || !m.isVoiceEditable(ref_.voiceId)) return false
     if (!Number.isFinite(timeSec)) return false
     const perfStart = perfNow()
@@ -2171,7 +2077,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     } catch {
       return false
     }
-    afterEdit(target!.staged)
+    afterEdit()
     perfLog('setPointTime', perfStart, scheduleSize(m.schedule))
     return true
   }
@@ -2184,8 +2090,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   function setMultiplePointValues(
     edits: ReadonlyArray<{ ref: GTrackPointRef; patch: { baseFreq: number; beatFreqHalf: number; volL: number; volR: number }; timeSec?: number }>,
   ): boolean {
-    const target = editTarget([...new Set(edits.map((e) => e.ref.voiceId))])
-    const m = target?.m ?? null
+    const m = model.value
     if (m === null || edits.length === 0) return false
     const perfStart = perfNow()
     try {
@@ -2201,7 +2106,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     } catch {
       return false
     }
-    afterEdit(target!.staged)
+    afterEdit()
     perfLog('setMultiplePointValues', perfStart, { ...scheduleSize(m.schedule), edits: edits.length })
     return true
   }
@@ -2365,14 +2270,15 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   // (dirty / canUndo / canRedo / refreshEditState are declared above the schedule watch.)
 
   /** Begin a drag transaction for a vertex (no-op if the voice is not editable, e.g. preparse). */
-  // TE4.5: the drag holds ONE transaction across begin/move/end, so the target model is resolved once
-  // and remembered — a captured track's drag runs entirely inside its staging copy.
-  let dragTarget: { readonly m: RoutedModel; readonly staged: boolean } | null = null
+  // The drag holds ONE transaction across begin/move/end. JF4.1: it used to remember WHICH model the
+  // gesture was routed to; with capture gone that is always the live one, and what still matters is
+  // only that a drag is in progress — the debounced write must not persist a half-gesture (JF1.1).
+  let dragging = false
   function beginPointDrag(ref_: GTrackPointRef): boolean {
-    const target = editTarget([ref_.voiceId])
-    if (target === null || !target.m.isVoiceEditable(ref_.voiceId)) return false
-    dragTarget = target
-    target.m.beginEdit('point-move')
+    const m = model.value
+    if (m === null || !m.isVoiceEditable(ref_.voiceId)) return false
+    dragging = true
+    m.beginEdit('point-move')
     return true
   }
   // GT3.10 (GT-D16): point-drag mode is a persisted EDITOR SETTING (owner req. 18): 'clamp' keeps
@@ -2499,7 +2405,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
 
   /** Live-move the dragged vertex: time per the drag mode (clamp/crossover), value per the lane mode. */
   function dragPoint(ref_: GTrackPointRef, timeSec: number, modeValue: number, mode: GTrackMode): void {
-    const m = dragTarget?.m ?? model.value
+    const m = model.value
     if (m === null || !m.inTransaction) return
     // MSR-D3: group drag takes over when the grabbed vertex is part of a ≥2 multi-selection.
     if (multiSelection.value.size >= 2 && multiSelection.value.has(multiSelectionKey(ref_.voiceId, ref_.pointIndex))) {
@@ -2533,7 +2439,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
    * voice's other lanes (a Beat lane shows 2·beatFreqHalf) automatically. Time/index are untouched.
    */
   function dragPointBeat(ref_: GTrackPointRef, beatFreqHalf: number): void {
-    const m = dragTarget?.m ?? model.value
+    const m = model.value
     if (m === null || !m.inTransaction) return
     const voice = m.schedule.voices.find((v) => v.id === ref_.voiceId)
     const p = voice?.points[ref_.pointIndex]
@@ -2549,7 +2455,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
    * updates automatically. Time/index untouched. A mono voice or silence yields an empty patch.
    */
   function dragPointBalance(ref_: GTrackPointRef, balance: number): void {
-    const m = dragTarget?.m ?? model.value
+    const m = model.value
     if (m === null || !m.inTransaction) return
     const voice = m.schedule.voices.find((v) => v.id === ref_.voiceId)
     const p = voice?.points[ref_.pointIndex]
@@ -2559,20 +2465,18 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   }
   function endPointDrag(): void {
     resetGroupDrag() // MSR-D3: end of the gesture — drop the block snapshot
-    const target = dragTarget
-    const m = target?.m ?? model.value
-    dragTarget = null
+    const m = model.value
+    dragging = false
     if (m === null || !m.inTransaction) return
     const perfStart = perfNow()
     m.commitEdit()
-    afterEdit(target?.staged ?? false)
+    afterEdit()
     perfLog('endPointDrag', perfStart, scheduleSize(m.schedule))
   }
   function cancelPointDrag(): void {
     resetGroupDrag() // MSR-D3: gesture aborted — drop the block snapshot
-    const target = dragTarget
-    const m = target?.m ?? model.value
-    dragTarget = null
+    const m = model.value
+    dragging = false
     if (m === null || !m.inTransaction) return
     m.cancelEdit()
     syncSchedule()
@@ -2905,12 +2809,10 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     allLanesHidden,
     model,
     applyEditTransaction,
-    // TE4.5 (TE-D10a): track capture by an open per-track editor.
-    setCaptureAdapter,
-    // TE4.6: the LIVE schedule, without the capture overlay `voices` applies. The track editor needs it
-    // to diff staged-vs-live: reading `voices` would compare a captured voice with itself and report no
-    // changes, and reading model.schedule is not reactive at all (the model mutates in place), so the
-    // diff would silently freeze at whatever the document said when the copy was built.
+    // The schedule as a reactive ref. Reading model.schedule instead is NOT reactive (the model
+    // mutates in place), so anything watching it would freeze at whatever the document said when it
+    // was built. JF4.1: `voices` used to overlay a captured track's staged copy on top of this, which
+    // is why the two were separate; they now describe the same thing from the same source.
     liveSchedule: scheduleRef as Readonly<typeof scheduleRef>,
     // JF6.2 (JF-D16) + JF6.4: the document's own properties and the one way to change them — a
     // normal edit, so they land in the journal as a step and write-through carries them to the file.
@@ -2918,9 +2820,6 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     setCyclic,
     scheduleMeta,
     setScheduleMeta,
-    lastEditStaged,
-    areVoicesCaptured,
-    isVoiceCaptured,
     lanes,
     voices,
     durationSec,

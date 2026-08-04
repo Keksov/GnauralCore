@@ -118,9 +118,7 @@ export interface TrackEditorStaging {
    * track-history panel does. Returns false when there is no staging or the voice is not in it.
    */
   readonly restoreVoiceState: (voiceId: number, state: TrackDraftVoiceState) => boolean
-  /** TE4.5: voices captured by the open editor — empty when it is closed. */
-  readonly capturedVoiceIds: ComputedRef<ReadonlySet<number>>
-  /** TE4.5: the editor panel reports its open state; capture follows it. */
+  /** The editor panel reports its open state; parked drafts are resolved only while it is open. */
   readonly setEditorOpen: (open: boolean) => void
   /**
    * TE4.6 (TE-D13): the editor's OWN undo/redo — the cursor of the staging model's history, not the
@@ -242,10 +240,11 @@ function buildTrackEditorStaging(): TrackEditorStaging {
   const audio = useAudioStore()
 
   // ORDER MATTERS HERE (owner, 2026-07-30: the audio tab went blank with «Cannot access 'capturedIds'
-  // before initialization»). Everything reactive this builder DECLARES comes first, and everything it
-  // REGISTERS — the watches — comes last, at the bottom of the function. (The capture adapter that
-  // originally made this ordering load-bearing is gone since JF3.1, but the discipline stays: a watch
-  // registered above a declaration reads it in the temporal dead zone, and only the running app sees it.)
+  // before initialization» — a ref the capture adapter needed, declared below the watch that read it).
+  // Everything reactive this builder DECLARES comes first, and everything it REGISTERS — the watches —
+  // comes last, at the bottom of the function. Capture itself is gone (JF3.1/JF4.1), but the discipline
+  // stays: a watch registered above a declaration reads it in the temporal dead zone, and only the
+  // running app sees it — no test, no typecheck and no build will.
 
   /** The voice ids of the edited lane, in the lane's own order. */
   const laneVoiceIds = computed<readonly number[]>(() => {
@@ -253,13 +252,6 @@ function buildTrackEditorStaging(): TrackEditorStaging {
     if (id === null) return []
     return gtracks.lanes.value.find((l) => l.id === id)?.voiceIds ?? []
   })
-
-  /**
-   * JF3.1 (JF-D1, перенесён владельцем 2026-08-02): capture is GONE. The editor no longer owns
-   * voices — every edit, whichever surface makes it, goes to the live model, the journal and the
-   * write-through file. Always empty; the export survives until JF4.1 deletes the concept.
-   */
-  const capturedIds = computed<ReadonlySet<number>>(() => new Set<number>())
 
   // TE4.6: through the reactive liveSchedule, not model.schedule. The model mutates in place, so a
   // computed reading it never re-ran when the document changed — the staged-vs-live diff (and therefore
@@ -1014,7 +1006,6 @@ function buildTrackEditorStaging(): TrackEditorStaging {
     voiceGroups,
     applyTableAction,
     restoreVoiceState,
-    capturedVoiceIds: capturedIds,
     setEditorOpen,
     // TE4.8-fix2: the BANNER's model — only drafts the user still has to decide about, never every
     // parked one. A parked draft with no conflict comes back by itself and must stay silent.

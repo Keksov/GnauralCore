@@ -278,9 +278,10 @@ const durationLabel = computed<string>(() => {
 // on a lane); TE-D10 turns the dirty-staging case into a draft handover in phase D.
 watch(targetLaneId, (id) => staging.retarget(id), { immediate: true })
 
-// TE4.5 (TE-D10a): while this panel is mounted its track is CAPTURED — the graph renders and edits the
-// staging copy. Capture ends with the panel, which is what switches TE-D10a to its «редактор закрыт»
-// branch (правки из графика снова идут в главный журнал).
+// JF4.1: this used to declare CAPTURE — while the panel was mounted its track belonged to the editor
+// and the graph rendered and edited a staging copy. Capture is gone; the open state is still reported
+// because parked drafts are only resolved while the editor is on screen (a closed editor must not
+// resurrect a draft behind the user's back).
 onMounted(() => {
   staging.setEditorOpen(true)
   window.addEventListener('keydown', onEditorKeyDown)
