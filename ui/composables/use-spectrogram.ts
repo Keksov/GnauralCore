@@ -556,13 +556,19 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
         },
       })
     }
+    // JF8.1: count the requests BEFORE handing them over — tilePump() shifts them off THIS array as
+    // it dispatches, so reading items.length afterwards reported only what was still queued. It
+    // printed «fetch=0 stale=1», which reads as «a stale tile was never re-requested» and is the
+    // exact opposite of what happened. An instrument that can lie about the thing it was built to
+    // measure is worse than none.
+    const requested = items.length
     tileScheduleInstance(instanceId, items)
     assembleVisibleTiles()
     // IR6.1: `fetch` vs `have` is the whole story of a partial redraw — a Save that only refetches a
     // few tiles out of many is the good path; fetch == plan means nothing was kept.
     resynthDiag(diagId, 'refetch', {
       plan: reqs.length,
-      fetch: items.length,
+      fetch: requested,
       stale, // of `fetch`, how many are being REPLACED (drawn blurred meanwhile) vs never seen
       have: tiles.value.length,
       cached: cache.size,

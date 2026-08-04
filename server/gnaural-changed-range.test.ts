@@ -43,9 +43,14 @@ function voice(aId: number, aPoints: readonly Point[], aType = 0, aMute = "0"): 
       ` volume_left="${p.vol}" volume_right="${p.vol}"/>`
     )
   })
+  // JF8.1: <entrycount> is part of the real format (it is in every .gnaural Gnaural itself writes,
+  // and the editor keeps it current — TE5.5). This fixture used to omit it, so the insert/delete
+  // tests below ran against a shape that does not exist on disk and passed while the real thing
+  // fell back to a full render on every inserted point.
   return (
     `<voice><id>${aId}</id><type>${aType}</type><description>v${aId}</description>` +
     `<voice_mute>${aMute}</voice_mute><voice_mono>0</voice_mono>` +
+    `<entrycount>${entries.length}</entrycount>` +
     `<entries>${entries.join("")}</entries></voice>`
   )
 }
@@ -164,6 +169,24 @@ describe("computeChangedRange (incremental-resynth IR3.1)", () => {
     expect(result.graphIntervals).toHaveLength(1)
     expect(result.graphIntervals[0]!.startFrame).toBeLessThanOrEqual(atSec(20))
     expect(result.graphIntervals[0]!.endFrame).toBeGreaterThanOrEqual(atSec(30))
+  })
+
+  test("JF8.1: a bumped <entrycount> is bookkeeping, not a settings change", () => {
+    // MEASURED on the owner's wakeup.gnaural (2026-08-04): every inserted point came back as
+    // «voice 0: settings outside the entries changed» — a full re-render with the tile caches
+    // dropped, i.e. the hourglass and the whole-graph redraw — because <entrycount> lives OUTSIDE
+    // <entries> and moved 48 -> 49. Moving a point left it alone and patched in place, which is
+    // exactly the asymmetry the owner described. Stated as its own test so the reason cannot be
+    // lost in the insert test above: the count MUST NOT decide the answer.
+    const inserted = [...BASE_POINTS.slice(0, 3), point(25, 210), ...BASE_POINTS.slice(3)]
+    const before = schedule([voice(0, BASE_POINTS)])
+    const after = schedule([voice(0, inserted)])
+    expect(before).toContain("<entrycount>4</entrycount>")
+    expect(after).toContain("<entrycount>5</entrycount>")
+    expect(computeChangedRange(before, after).kind).toBe("range")
+    // And the count on its own — with identical entries — is not a change at all.
+    expect(computeChangedRange(before, before.replace("<entrycount>4<", "<entrycount>9<")))
+      .toEqual({ kind: "none" })
   })
 
   test("deleting a point reports a range that CONTAINS the merged segment", () => {

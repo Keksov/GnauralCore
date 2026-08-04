@@ -70,20 +70,33 @@ function escapeXmlText(value: string): string {
  *  <entrycount> follows). A missing tag means the file never carried that property, and Gnaural
  *  reads it as its default either way. */
 function applyScheduleMeta(xml: string, schedule: GTrackSchedule): string {
-  const fields: readonly [string, string][] = [
-    ['title', escapeXmlText(schedule.title)],
-    ['author', escapeXmlText(schedule.author)],
-    ['schedule_description', escapeXmlText(schedule.description)],
-    ['loops', String(schedule.loopCount)],
-    ['overallvolume_left', formatXmlNumber(schedule.overallVolL)],
-    ['overallvolume_right', formatXmlNumber(schedule.overallVolR)],
-    ['stereoswap', schedule.stereoSwap ? '1' : '0'],
+  // `numeric` fields are compared as NUMBERS before being rewritten (JF8.1). Gnaural writes
+  // `<overallvolume_left>1.0`, we would write `1` — the same value, a different string. Rewriting it
+  // anyway made every first save of a file change a schedule-level tag, and the server's resynth
+  // planner compares those tags as TEXT (computeChangedRange) — so it refused the localized patch and
+  // sent the whole graph through a full re-render with the tile caches dropped. Measured in the
+  // uitest sandbox, 2026-08-04. Beyond that: a patcher has no business reformatting numbers the owner
+  // never touched.
+  const fields: readonly (readonly [string, string, boolean])[] = [
+    ['title', escapeXmlText(schedule.title), false],
+    ['author', escapeXmlText(schedule.author), false],
+    ['schedule_description', escapeXmlText(schedule.description), false],
+    ['loops', String(schedule.loopCount), true],
+    ['overallvolume_left', formatXmlNumber(schedule.overallVolL), true],
+    ['overallvolume_right', formatXmlNumber(schedule.overallVolR), true],
+    ['stereoswap', schedule.stereoSwap ? '1' : '0', true],
   ]
   let result = xml
-  for (const [tag, value] of fields) {
+  for (const [tag, value, numeric] of fields) {
     // Non-greedy body, and only the FIRST occurrence: <title> is a schedule-level tag, but a voice
     // has its own <description>, so anchoring on the schedule's own tag names matters.
-    result = result.replace(new RegExp(`<${tag}>[\\s\\S]*?</${tag}>`), `<${tag}>${value}</${tag}>`)
+    const found = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`).exec(result)
+    if (found === null) continue
+    const existing = found[1] ?? ''
+    if (existing === value) continue
+    if (numeric && Number(existing.trim()) === Number(value)) continue // same number, other spelling
+    result = result.slice(0, found.index) + `<${tag}>${value}</${tag}>` +
+      result.slice(found.index + found[0].length)
   }
   return result
 }

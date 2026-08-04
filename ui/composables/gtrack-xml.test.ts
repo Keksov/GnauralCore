@@ -132,6 +132,28 @@ describe('patchGnauralXml (GT1.2)', () => {
     expect(out.match(/<entries>/g)?.length).toBe(2)
   })
 
+  test('JF8.1: правка точки не трогает теги расписания (сервер сравнивает их дословно)', () => {
+    // Измерено в песочнице 2026-08-04: patchGnauralXml переписывал <overallvolume_left>1.0 в 1 —
+    // то же значение, другая запись. Серверный computeChangedRange сравнивает глобальные теги ТЕКСТОМ
+    // и отвечал «schedule-level tags changed», отказываясь от локального патча: весь график шёл на
+    // полную перерисовку с обнулением кеша плиток. Проверяем ровно то, что сравнивает сервер.
+    const globals = (aXml: string): string => aXml.replace(/<voice\b[^>]*>[\s\S]*?<\/voice>/g, '')
+    const xml = STANDARD_XML
+      .replace('<overallvolume_left>0.85</overallvolume_left>', '<overallvolume_left>0.850</overallvolume_left>')
+      .replace('<overallvolume_right>0.85</overallvolume_right>', '<overallvolume_right>0.8500</overallvolume_right>')
+    const model = new GTrackModel(standardXmlAsDump())
+    model.edit(() => model.setPointField(1, 1, 'baseFreq', 150))
+    const out = patchGnauralXml(xml, model.schedule)
+    expect(out).toContain('basefreq="150"') // правка точки записана…
+    expect(globals(out)).toBe(globals(xml)) // …а теги расписания не тронуты ни на байт
+
+    // Проверка может упасть: настоящая правка свойства всё так же доходит до файла.
+    model.edit(() => model.setScheduleMeta({ overallVolL: 0.5 }), 'schedule-props')
+    const edited = patchGnauralXml(xml, model.schedule)
+    expect(edited).toContain('<overallvolume_left>0.5</overallvolume_left>')
+    expect(edited).toContain('<overallvolume_right>0.8500</overallvolume_right>') // соседний — нет
+  })
+
   test('bakes a preparse voice into concrete per-point entries', () => {
     // Hand-build a 2-point model for voice 0 (preparse has no usable dump here).
     const model = new GTrackModel({

@@ -122,6 +122,15 @@ const ENTRIES_BODY = /<entries\b[^>]*>([\s\S]*?)<\/entries>/
 const ENTRIES_ANY = /<entries\b[^>]*>[\s\S]*?<\/entries>|<entries\b[^>]*\/>/
 const ENTRY_TAG = /<entry\b[^>]*>/g
 const PREPARSE_ENTRY = /<entry\b[^>]*\btype\s*=\s*["']preparse["']/
+// JF8.1 (MEASURED on the owner's wakeup.gnaural, 2026-08-04): <entrycount> is the format's own
+// bookkeeping — the number of entries — and it sits OUTSIDE <entries>, so it landed in the `shell`
+// that is compared verbatim below. Inserting or deleting a point changes it (48 -> 49), and the
+// whole edit was declared "settings outside the entries changed" -> a full re-render with the tile
+// caches dropped: the hourglass and the whole-graph redraw the owner reported. Moving a point left
+// it alone, which is exactly why moving patched in place and inserting did not.
+// Dropping it from the comparison is safe: it carries no sound of its own, and the entries it counts
+// are compared entry by entry right below, including the render-length check.
+const ENTRY_COUNT = /<entrycount>[\s\S]*?<\/entrycount>/
 
 const attr = (aEntry: string, aName: string): number => {
   const match = new RegExp(`\\b${aName}\\s*=\\s*["']([^"']*)["']`).exec(aEntry)
@@ -160,8 +169,10 @@ function parseSchedule(aXml: string): ParsedSchedule {
       // An unreadable type is assumed to carry phase — the conservative direction.
       carriesPhase: typeMatch === null || PHASE_CARRYING_TYPES.has(Number(typeMatch[1])),
       // Compare the voice's non-entry settings verbatim: a mute/type/PCM-path change is not a
-      // localized edit, and normalizing it away would hide that.
-      shell: block.replace(ENTRIES_ANY, "<entries/>"),
+      // localized edit, and normalizing it away would hide that. The one exception is <entrycount>
+      // (JF8.1) — it is DERIVED from the entries, so comparing it says nothing the entry comparison
+      // does not already say, and it made every insert/delete look like a settings change.
+      shell: block.replace(ENTRIES_ANY, "<entries/>").replace(ENTRY_COUNT, "<entrycount/>"),
       entries: parseEntries(block),
       rawEntries: body === null ? "" : body[1]!,
     })
