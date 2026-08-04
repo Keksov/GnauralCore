@@ -128,6 +128,21 @@ export function mergeBands(aBands: readonly StaleBand[]): StaleBand[] {
 }
 
 /**
+ * JF8.3 (owner 2026-08-04: «не уходит блюр с пересчитанного фрагмента»): how many of the tiles
+ * ACTUALLY ON SCREEN are still waiting for their recomputed pixels.
+ *
+ * The effect above is lifted when this reaches zero, and the set it is asked about matters. The tile
+ * cache holds more than the view shows — other zoom levels, stretches that were scrolled past — and
+ * `refetch()` only ever re-requests what the CURRENT view plans. So a stale tile outside the view is
+ * never replaced while it sits there, and asking the whole cache «is anything still stale?» left the
+ * grain up for good after an edit: the visible fragment was sharp again, blurred by a tile nobody
+ * was looking at. Measured in the owner's own trail — `refetch plan=3 fetch=1 stale=1 … cached=5`:
+ * two tiles marked, one of them off-view and therefore never re-requested.
+ */
+export const visibleStaleCount = (aVisibleTiles: readonly { readonly stale?: boolean }[]): number =>
+  aVisibleTiles.reduce((count, tile) => count + (tile.stale === true ? 1 : 0), 0)
+
+/**
  * A ~12 fps ticker that runs ONLY while something is stale. Deliberately not per-frame: the grain is
  * a progress hint, and the machine is busy synthesizing audio while it shows.
  */

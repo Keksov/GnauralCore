@@ -11,6 +11,7 @@ import type {
 
 import type { AudioPeak } from './audio-model'
 import { nextDiagId, resynthDiag } from './resynth-diag'
+import { visibleStaleCount } from './spectrogram-stale'
 import { useWsService } from './use-ws'
 import {
   DEFAULT_TILE_CACHE_SIZE,
@@ -287,17 +288,26 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
       if (pending === undefined) return
       pendingTiles.delete(aMessage.requestId)
       cache.set(pending.key, aMessage.tile) // no `stale` -> replaces the marked one
-      // IR8.6: the blur is driven by staleWindows now (per-window, not per-tile), so it has to be
-      // lifted when the last recomputed tile lands. Only for instances that actually hold tiles —
-      // the waveform has none and clears its own windows when its peaks arrive.
-      if (staleWindows.value.length > 0 && cache.size > 0) {
-        const stillStale = cache.findBest((tile) => (tile.stale === true ? 1 : null))
-        if (stillStale === undefined) clearStaleWindows()
-      }
       // Always re-assemble: a tile fetched under an earlier view/seq (e.g. before a
       // canvas resize bumped viewBinCount) still belongs in the current plan via the
       // binCount fallback, so it must persist rather than only the newest tile showing.
       assembleVisibleTiles()
+      // IR8.6: the blur is driven by staleWindows now (per-window, not per-tile), so it has to be
+      // lifted when the last recomputed tile lands. Only for instances that actually hold tiles —
+      // the waveform has none and clears its own windows when its peaks arrive.
+      // JF8.3: ask the tiles ON SCREEN, not the whole cache — a stale tile outside the view is never
+      // re-requested (refetch plans the visible ones only), so it held the grain up for good. Hence
+      // the re-assemble moved ABOVE this check: the answer is about the picture just assembled.
+      if (staleWindows.value.length > 0 && cache.size > 0) {
+        const stillStale = visibleStaleCount(tiles.value)
+        if (stillStale === 0) {
+          clearStaleWindows()
+          resynthDiag(diagId, 'blur lifted (visible tiles fresh)', { cached: cache.size })
+        } else if (pendingTiles.size === 0) {
+          // Nothing left in flight and the grain is still up — the state the owner reported.
+          resynthDiag(diagId, 'blur HELD with nothing in flight', { visibleStale: stillStale, cached: cache.size })
+        }
+      }
       updateLoading()
       return
     }

@@ -1,6 +1,27 @@
 import { describe, expect, test } from 'bun:test'
 
-import { mergeBands } from './spectrogram-stale'
+import { mergeBands, visibleStaleCount } from './spectrogram-stale'
+
+describe('visibleStaleCount (JF8.3)', () => {
+  // Владелец 2026-08-04: «после двиганья точки не уходит блюр с пересчитанного фрагмента».
+  // Ответ зависит от того, у КАКОГО набора спрашивать: перезапрашиваются только видимые плитки,
+  // поэтому устаревшая плитка вне экрана не заменится никогда — и держала эффект навсегда.
+  const tile = (aStale: boolean): { stale?: boolean } => (aStale ? { stale: true } : {})
+
+  test('плитка вне экрана не держит блюр: считаем только нарисованное', () => {
+    // Ровно случай из следа владельца: помечено 2 плитки, в плане видимых — одна.
+    const visible = [tile(false), tile(false), tile(false)]
+    expect(visibleStaleCount(visible)).toBe(0) // блюр снимается, хотя в кеше устаревшая ещё лежит
+  })
+
+  test('пока видимая плитка ждёт пересчёта, блюр остаётся', () => {
+    expect(visibleStaleCount([tile(false), tile(true), tile(false)])).toBe(1)
+  })
+
+  test('пустой экран — считать нечего', () => {
+    expect(visibleStaleCount([])).toBe(0)
+  })
+})
 
 describe('mergeBands (IR7.1)', () => {
   test('merges touching and overlapping bands', () => {
