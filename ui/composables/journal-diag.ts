@@ -20,7 +20,12 @@
 // state, and the owner suspects the write-through save (JF-D2). That is this trail's half of the
 // question — WHEN the debounced write fires, what mtime the file got, and which buildModel branch
 // the reload took — read together with the resynth trail in the same file.
-export const JOURNAL_DIAG_ENABLED = true
+//
+// OFF again 2026-08-04, same day (owner accepted JF8.2…JF8.4). Its half of that round was the
+// alibi: every edit committed once, wrote once, and reloaded twice (ours, then the file watcher
+// answering it) — which is what ruled the write-through path OUT and moved the search to the render
+// side, where all three causes turned out to be.
+export const JOURNAL_DIAG_ENABLED = false
 
 const TAG = '[journal]'
 const ENDPOINT = '/api/ui-diag'

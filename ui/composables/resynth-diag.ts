@@ -30,7 +30,16 @@
 // reload. Which of the two waves each redraw belongs to, and which file content each render was fed,
 // cannot be seen by eye — hence the trail, extended for this round with the reload SOURCE (post-save
 // vs watcher), the hourglass transition, and the render input identity on the server.
-export const RESYNTH_DIAG_ENABLED = true
+//
+// OFF again 2026-08-04 (owner accepted JF8.2…JF8.4 live: «похоже, что работает правильно»). It
+// earned its keep three times in one sitting, and each answer came from a line rather than from
+// reasoning: «declined: voice 0: settings outside the entries changed» named <entrycount>;
+// «refetch plan=3 fetch=1 stale=1 … cached=5» named the off-screen tile holding the blur; and the
+// absence of any change in the tiles pointed at the session's own tile cache. The call sites stay —
+// flip this to true, and its twin JOURNAL_DIAG_ENABLED plus the server's JOURNAL_SRV_DIAG_ENABLED,
+// to get the whole trail back in one move. The server-side lines (session, patch, source acquire)
+// are always on and cost one line per open/patch, not per tile.
+export const RESYNTH_DIAG_ENABLED = false
 
 const TAG = '[resynth]'
 const ENDPOINT = '/api/ui-diag'
