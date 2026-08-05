@@ -124,31 +124,31 @@
                 <td class="point-table__col-num" data-step-field="timeSec" :data-step-row="`${row.voiceId}:${row.pointIndex}`">
                   <q-input
                     v-model.number="row.timeSec" dense borderless type="number" input-class="text-right" :step="fieldStep('0.01')" min="0"
-                    @blur="commitRowTimeNow(row)" @keyup.enter="commitRowTimeNow(row)"
+                    @blur="commitRowTimeNow(row.voiceId, row.pointIndex)" @keyup.enter="commitRowTimeNow(row.voiceId, row.pointIndex)"
                   />
                 </td>
                 <td class="point-table__col-num" data-step-field="baseFreq" :data-step-row="`${row.voiceId}:${row.pointIndex}`">
                   <q-input
                     v-model.number="row.baseFreq" dense borderless type="number" input-class="text-right" :step="fieldStep('0.1')" min="0"
-                    @blur="commitRowNow(row)" @keyup.enter="commitRowNow(row)"
+                    @blur="commitRowNow(row.voiceId, row.pointIndex)" @keyup.enter="commitRowNow(row.voiceId, row.pointIndex)"
                   />
                 </td>
                 <td class="point-table__col-num" data-step-field="beatFreq" :data-step-row="`${row.voiceId}:${row.pointIndex}`">
                   <q-input
                     v-model.number="row.beatFreq" dense borderless type="number" input-class="text-right" :step="fieldStep('0.1')" min="0"
-                    @blur="commitRowNow(row)" @keyup.enter="commitRowNow(row)"
+                    @blur="commitRowNow(row.voiceId, row.pointIndex)" @keyup.enter="commitRowNow(row.voiceId, row.pointIndex)"
                   />
                 </td>
                 <td class="point-table__col-num" data-step-field="volL" :data-step-row="`${row.voiceId}:${row.pointIndex}`">
                   <q-input
                     v-model.number="row.volL" dense borderless type="number" input-class="text-right" :step="fieldStep('0.01')" min="0" max="1"
-                    @blur="commitRowNow(row)" @keyup.enter="commitRowNow(row)"
+                    @blur="commitRowNow(row.voiceId, row.pointIndex)" @keyup.enter="commitRowNow(row.voiceId, row.pointIndex)"
                   />
                 </td>
                 <td class="point-table__col-num" data-step-field="volR" :data-step-row="`${row.voiceId}:${row.pointIndex}`">
                   <q-input
                     v-model.number="row.volR" dense borderless type="number" input-class="text-right" :step="fieldStep('0.01')" min="0" max="1"
-                    @blur="commitRowNow(row)" @keyup.enter="commitRowNow(row)"
+                    @blur="commitRowNow(row.voiceId, row.pointIndex)" @keyup.enter="commitRowNow(row.voiceId, row.pointIndex)"
                   />
                 </td>
               </tr>
@@ -244,15 +244,36 @@ function rowValues(row: TableRowBuf): PointRowValues {
   return { baseFreq: Number(row.baseFreq) || 0, beatFreq: Number(row.beatFreq) || 0, volL: Number(row.volL) || 0, volR: Number(row.volR) || 0 }
 }
 
-function commitRowNow(row: TableRowBuf): void {
-  emit('action', { kind: 'apply-row', voiceId: row.voiceId, pointIndex: row.pointIndex, values: rowValues(row) })
+/**
+ * PEC3.1 (находка F-0002): коммит адресуется ПОЗИЦИЕЙ, а не захваченным объектом строки.
+ *
+ * Ловушка, которую это снимает: `reconcileTableRows` подменяет объект строки, когда модель
+ * изменилась, а Quasar обновляет проваливающиеся слушатели (`@keyup.enter`, `@blur` — не свои
+ * эмиты, а нативные) только в собственном `onBeforeUpdate` (`useSplitAttrs`). Если после коммита
+ * ОТОБРАЖАЕМОЕ значение не изменилось — а после успешной правки оно как раз совпадает с только что
+ * введённым, — QInput не перерисовывается, слушатель не обновляется и продолжает звать замыкание
+ * со СТАРЫМ объектом. Тот несёт значение предыдущего поколения, поэтому повторный Enter отправлял
+ * в модель то, что там уже есть (no-op, шага журнала нет), а в серии правок мог и воскресить
+ * устаревшее значение поверх записанного.
+ *
+ * Позиционная адресация `voiceId:pointIndex` устойчива по контракту TE3.2/TE-D7 (порядок строк не
+ * меняется никогда), и от внутренностей Quasar она не зависит вовсе.
+ */
+function currentRow(voiceId: number, pointIndex: number): TableRowBuf | undefined {
+  return rows.value.find((r) => r.voiceId === voiceId && r.pointIndex === pointIndex)
+}
+
+function commitRowNow(voiceId: number, pointIndex: number): void {
+  const row = currentRow(voiceId, pointIndex)
+  if (row === undefined) return
+  emit('action', { kind: 'apply-row', voiceId, pointIndex, values: rowValues(row) })
 }
 
 // TE3.2: the time cell commits on its own action — commitRow's patch is value-only by contract.
-function commitRowTimeNow(row: TableRowBuf): void {
-  {
-    emit('action', { kind: 'apply-row-time', voiceId: row.voiceId, pointIndex: row.pointIndex, timeSec: Number(row.timeSec) || 0 })
-  }
+function commitRowTimeNow(voiceId: number, pointIndex: number): void {
+  const row = currentRow(voiceId, pointIndex)
+  if (row === undefined) return
+  emit('action', { kind: 'apply-row-time', voiceId, pointIndex, timeSec: Number(row.timeSec) || 0 })
 }
 
 function applyAllRows(): void {
@@ -492,8 +513,8 @@ const { altBigStep, fieldStep } = useFieldBigStep((field, rowKey, direction) => 
   const rec = row as unknown as Record<string, number>
   rec[field] = ctrlStepValue(Number(rec[field]), field, direction)
   // TE3.2: the time cell is stepable too, and commits through its own action.
-  if (field === 'timeSec') commitRowTimeNow(row)
-  else commitRowNow(row)
+  if (field === 'timeSec') commitRowTimeNow(row.voiceId, row.pointIndex)
+  else commitRowNow(row.voiceId, row.pointIndex)
   return true
 })
 </script>
