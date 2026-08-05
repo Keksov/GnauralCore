@@ -15,6 +15,8 @@
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
       @pointerup="onPointerUp"
+      @pointercancel="finishInterruptedDrag"
+      @lostpointercapture="finishInterruptedDrag"
       @pointerleave="onPointerLeave"
     />
     <!-- Playhead overlay (2026-07-16): the moving cursor lives on its own canvas so playback (up to
@@ -1151,6 +1153,41 @@ function onPointerUp(aEvent: PointerEvent): void {
   emit('drag-end')
 }
 
+/**
+ * JPI4.1 (F-0003, второй симптом): жест ПРЕРВАЛИ — браузер отобрал указатель (pointercancel /
+ * lostpointercapture без pointerup) или дорожка уходит из-под курсора прямо во время драга.
+ *
+ * Измерено 2026-08-05: без этого «drag BEGIN» оставался без пары, транзакция модели висела ОТКРЫТОЙ,
+ * и каждое движение журнала после этого отказывало МОЛЧА — у undo, redo и rollbackToCursor первой
+ * строкой стоит `if (m.inTransaction) return`. Ровно то, на что жаловался владелец: «при откате
+ * график не менялся с первого раза, а только со второго» (второй раз работал потому, что следующий
+ * жест закрывал осиротевшую транзакцию собой).
+ *
+ * Уже сделанное движение ФИКСИРУЕТСЯ, а не отменяется: оно на экране и в модели, а молчаливый откат
+ * видимого изменения — это ровно тот класс потерь, из которого выросла вся эта фича. Нажатие без
+ * движения отменяется, как обычный клик.
+ */
+function finishInterruptedDrag(): void {
+  if (dragRef === null && beatDragRef === null && balanceDragRef === null) return
+  const moved = dragMoved || beatDragMoved || balanceDragMoved
+  dragRef = null
+  dragStart = null
+  dragMoved = false
+  dragMultiSelect = false
+  dragRange = false
+  dragGroup = false
+  beatDragRef = null
+  beatDragStart = null
+  beatDragMoved = false
+  balanceDragRef = null
+  balanceDragStart = null
+  balanceDragMoved = false
+  dragging.value = false
+  // Раздельно, а не тернарником в аргументе: у emit перегрузки на каждое событие.
+  if (moved) emit('drag-end')
+  else emit('drag-cancel')
+}
+
 function onPointerLeave(): void {
   if (hoverPoint.value !== null) { hoverPoint.value = null; scheduleDraw() }
   if (hoverEdge.value !== null) { hoverEdge.value = null; scheduleDraw() } // GT11.4
@@ -1323,6 +1360,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  // JPI4.1: дорожка уходит — если жест ещё открыт, pointerup ей уже не достанется никогда.
+  finishInterruptedDrag()
   trackUnmount(`GTrackView[${props.mode}]`)
   if (renderFrameId !== 0) cancelAnimationFrame(renderFrameId)
   if (overlayFrameId !== 0) cancelAnimationFrame(overlayFrameId)

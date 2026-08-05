@@ -35,7 +35,12 @@
 // rollback, the checkout and the merge — and `journalTripwire` scans the schedule after every
 // committed gesture, so the log names the ONE gesture that broke the ordering instead of leaving 500
 // lines to read backwards.
-export const JOURNAL_DIAG_ENABLED = true
+//
+// OFF again 2026-08-05 (JPI5.1), same day. Оно окупилось трижды: назвало пары drag BEGIN/END, на
+// которых подтвердилась осиротевшая транзакция (JPI4.1); показало размер дельты checkout; и вместе с
+// сохранённым журналом владельца дало первопричину. Замки, оставшиеся после него, следа НЕ требуют:
+// оракул QA-I14 читает файл, а scenario-interrupted-drag сверяет пары только когда трасса включена.
+export const JOURNAL_DIAG_ENABLED = false
 
 const TAG = '[journal]'
 const ENDPOINT = '/api/ui-diag'
