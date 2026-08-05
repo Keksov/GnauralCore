@@ -42,7 +42,7 @@ import {
 import { canMergeBranch, planBranchMerge, resolveBranchMerge, type MergeChoice, type PlannedBranchMerge } from './undo-branch-merge'
 import { perfLog, perfLogVerbose, perfNow, scheduleSize, visibilityInfo } from './perf-log'
 import { clampFocus, focusAfterRemoval } from './lane-focus'
-import { journalDiag, sigDiff } from './journal-diag'
+import { journalDiag, journalTripwire, resetJournalTripwire, sigDiff } from './journal-diag'
 
 // AH2.4 (AH-D14): focus-stop keys. A stop is either a lane or one of the two overall graphs, so the
 // stack's focus order can mix them; TracksPanel builds the full ordered list.
@@ -344,6 +344,9 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   function afterEdit(): void {
     syncSchedule()
     refreshEditState()
+    // F-0003: every committed gesture passes here, so this is where the ordering invariant is
+    // cheapest to watch — and the trail then names the gesture, not the aftermath.
+    journalTripwire(model.value?.schedule ?? null, 'afterEdit')
   }
 
   // VS4.1 (VS-D5): a lane with NO checked modes is hidden from the stack (and listed with the
@@ -821,7 +824,13 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
         steps: m.historySteps.length,
         dirty: m.isDirty,
         showsFile: m.currentSignature === fileSig,
+        sizes: m.schedule.voices.map((v) => `${v.id}:${v.points.length}`).join(','),
       })
+      // F-0003: a corrupted file re-opens into a corrupted model, and then every later gesture looks
+      // guilty. Arm the tripwire per open and check the restored state FIRST, so the trail says
+      // plainly whether the damage arrived with the file or was done in this session.
+      resetJournalTripwire()
+      journalTripwire(m.schedule, 'OPEN: after restore')
       // BM1.5 (req 6): the toolbar icon indicates branch PRESENCE — load the summaries eagerly
       // (panel open or not), so branches show the moment the journal opens.
       if (ready) void loadUndoBranches()
@@ -1415,11 +1424,21 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     }
     if (changed.length === 0) return 'ok'
 
+    // F-0003: a checkout REPLACES whole voices with a state rebuilt from the server log (snapshot +
+    // redo of the deltas above it). If that reconstruction ever yields a voice holding two states at
+    // once, this is the line that installs it into the live model — so record the sizes going in.
+    journalDiag('checkout apply', {
+      cid,
+      voices: changed.length,
+      sizes: changed.map((c) => `${c.id}:${c.points.length}`).join(','),
+      liveSizes: live.schedule.voices.map((v) => `${v.id}:${v.points.length}`).join(','),
+    })
     live.edit(() => {
       for (const c of changed) live.replaceVoicePoints(c.id, c.points)
     }, 'checkout')
     syncSchedule()
     refreshEditState() // the normal diff queues the checkout delta into the log
+    journalTripwire(live.schedule, `checkoutUndoCommit(${cid})`)
     return 'ok'
   }
 
@@ -1460,6 +1479,15 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     if (live.currentSignature !== planned.oursSig) return 'stale'
     const resolved = resolveBranchMerge(live.schedule, planned.plan, choices)
     if (resolved.length === 0) return 'nothing'
+    // F-0003: the merge is the one path that legitimately combines TWO states of a voice. It sorts
+    // its output, so it cannot produce the unsorted concatenation on its own — but a point set that
+    // arrives here already doubled would be installed verbatim, so log the sizes on both sides.
+    journalDiag('branch merge apply', {
+      tip: planned.tip,
+      voices: resolved.length,
+      sizes: resolved.map((v) => `${v.voiceId}:${v.points.length}`).join(','),
+      liveSizes: live.schedule.voices.map((v) => `${v.id}:${v.points.length}`).join(','),
+    })
     try {
       live.edit(() => {
         for (const v of resolved) live.replaceVoicePoints(v.voiceId, v.points)
@@ -1470,6 +1498,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     }
     syncSchedule()
     refreshEditState() // the normal diff queues the merge commit into the log
+    journalTripwire(live.schedule, `applyUndoBranchMergeFor(${planned.tip})`)
     return { applied: resolved.length }
   }
 
@@ -2279,6 +2308,17 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     if (m === null || !m.isVoiceEditable(ref_.voiceId)) return false
     dragging = true
     m.beginEdit('point-move')
+    // F-0003: the drag opens a transaction, and EVERY undo/redo/rollback refuses to run while one is
+    // open (silently — `if (m.inTransaction) return`). A drag whose pointerup never arrives is
+    // therefore enough to explain «the first rollback did nothing», so the trail must pair every
+    // begin with its end.
+    journalDiag('drag BEGIN', {
+      voiceId: ref_.voiceId,
+      pointIndex: ref_.pointIndex,
+      points: m.schedule.voices.find((v) => v.id === ref_.voiceId)?.points.length ?? -1,
+      dragMode: pointDragMode.value,
+      multiSel: multiSelection.value.size,
+    })
     return true
   }
   // GT3.10 (GT-D16): point-drag mode is a persisted EDITOR SETTING (owner req. 18): 'clamp' keeps
@@ -2420,6 +2460,18 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       // Cross neighbours: the model re-sorts and hands back the point's new index; keep the
       // selection on the same (moved) point so the lane's drag follows it.
       const newIndex = m.movePointCrossing(ref_.voiceId, ref_.pointIndex, timeSec)
+      // F-0003: only a REAL crossing is logged — a pointermove that keeps the index would flood the
+      // trail. This is the moment every positional key in the app (table rows, multi-selection,
+      // journal step targets) is invalidated, so it has to be visible.
+      if (newIndex !== ref_.pointIndex) {
+        journalDiag('drag CROSSOVER re-index', {
+          voiceId: ref_.voiceId,
+          from: ref_.pointIndex,
+          to: newIndex,
+          timeSec: Number(timeSec.toFixed(3)),
+          points: m.schedule.voices.find((v) => v.id === ref_.voiceId)?.points.length ?? -1,
+        })
+      }
       if (Object.keys(patch).length > 0) m.setPointFields(ref_.voiceId, newIndex, patch)
       const sel = selection.value
       if (sel !== null && sel.voiceId === ref_.voiceId) {
@@ -2467,6 +2519,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     resetGroupDrag() // MSR-D3: end of the gesture — drop the block snapshot
     const m = model.value
     dragging = false
+    journalDiag('drag END', { inTxn: m === null ? 'no-model' : m.inTransaction })
     if (m === null || !m.inTransaction) return
     const perfStart = perfNow()
     m.commitEdit()
@@ -2477,9 +2530,11 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     resetGroupDrag() // MSR-D3: gesture aborted — drop the block snapshot
     const m = model.value
     dragging = false
+    journalDiag('drag CANCEL', { inTxn: m === null ? 'no-model' : m.inTransaction })
     if (m === null || !m.inTransaction) return
     m.cancelEdit()
     syncSchedule()
+    journalTripwire(m.schedule, 'cancelPointDrag')
   }
   // --- GT3.3/GT3.6: point dialog + add/remove operations ---
   function getVoice(voiceId: number): GTrackVoice | undefined {
@@ -2656,15 +2711,31 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
    *  The two-step confirmation (select, then «Применить») lives in the panel; this is the apply. */
   function rollbackToCursor(target: number): boolean {
     const m = model.value
-    if (m === null || m.inTransaction) return false
+    // F-0003: the owner reported «the first rollback did not move the graph, the second did». Both
+    // ways out of here are SILENT — an open transaction refuses outright, and a cursor that cannot
+    // walk returns moved=false — so the trail has to record which one happened.
+    if (m === null || m.inTransaction) {
+      journalDiag('rollback REFUSED', { target, reason: m === null ? 'no model' : 'in transaction' })
+      return false
+    }
     const clamped = Math.max(0, Math.min(Math.floor(target), m.historySteps.length))
+    const cursorBefore = m.historyCursor
     let moved = false
     while (m.historyCursor > clamped && m.undo()) moved = true
     while (m.historyCursor < clamped && m.redo()) moved = true
+    journalDiag('rollback', {
+      target,
+      clamped,
+      cursorBefore,
+      cursorAfter: m.historyCursor,
+      steps: m.historySteps.length,
+      moved,
+    })
     if (moved) {
       syncSchedule()
       refreshEditState()
     }
+    journalTripwire(m.schedule, `rollbackToCursor(${clamped})`)
     return moved
   }
 

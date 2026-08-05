@@ -25,7 +25,17 @@
 // alibi: every edit committed once, wrote once, and reloaded twice (ours, then the file watcher
 // answering it) — which is what ruled the write-through path OUT and moved the search to the render
 // side, where all three causes turned out to be.
-export const JOURNAL_DIAG_ENABLED = false
+//
+// ON again 2026-08-05 (QA finding F-0003), and this round it carries a TRIPWIRE. The owner dragged a
+// point across its neighbours, rewound the journal and came back; the graph filled with garbage and
+// the first rollback did not move it. The written file proves what the model held: voice 0 of
+// ForestMeditation.gnaural ended with 75 points — TWO complete, DIFFERENT states of the same voice
+// concatenated, unsorted (see docs/qa/findings.json F-0003). Reading code has not named the gesture
+// that concatenates them, so the trail now logs the drag lifecycle, the crossover re-index, the
+// rollback, the checkout and the merge — and `journalTripwire` scans the schedule after every
+// committed gesture, so the log names the ONE gesture that broke the ordering instead of leaving 500
+// lines to read backwards.
+export const JOURNAL_DIAG_ENABLED = true
 
 const TAG = '[journal]'
 const ENDPOINT = '/api/ui-diag'
@@ -77,6 +87,51 @@ export function journalDiag(aWhat: string, aFields?: Record<string, string | num
   console.info(line)
   buffer.push(line)
   if (flushTimer === null) flushTimer = setTimeout(flush, FLUSH_DEBOUNCE_MS)
+}
+
+/** The shape the tripwire needs — structural, so it stays independent of the model's own types. */
+interface TripwireSchedule {
+  readonly voices: readonly { readonly id: number; readonly points: readonly { readonly timeSec: number }[] }[]
+}
+
+// F-0003: what the corrupted file proved is not «a wrong value» but a BROKEN ARRAY — a voice whose
+// points stopped being ordered by time, because two states of it got concatenated. That is checkable
+// in O(points) and it is the invariant the whole editor rests on: the table addresses rows by
+// position, the XML writer emits durations as `next.timeSec - this.timeSec` (a backwards pair writes
+// a NEGATIVE duration into the file), and the graph draws the array in order. Fires ONCE per model
+// per session — the point is to name the gesture that did it, not to flood the trail afterwards.
+let tripwireFired = false
+
+/** Reset the tripwire when a fresh model is built, so a reload can arm it again. */
+export function resetJournalTripwire(): void {
+  tripwireFired = false
+}
+
+/**
+ * Scan `aSchedule` for a voice whose points are not strictly ordered by time, and log the first one
+ * found together with `aAfter` — the gesture that had just been committed. Returns true when it
+ * fires, so a caller may react; it never throws and never changes anything.
+ */
+export function journalTripwire(aSchedule: TripwireSchedule | null, aAfter: string): boolean {
+  if (!JOURNAL_DIAG_ENABLED || tripwireFired || aSchedule === null) return false
+  for (const voice of aSchedule.voices) {
+    const pts = voice.points
+    for (let i = 1; i < pts.length; i += 1) {
+      if (pts[i]!.timeSec < pts[i - 1]!.timeSec) {
+        tripwireFired = true
+        journalDiag('*** TRIPWIRE: voice points out of order ***', {
+          after: aAfter,
+          voiceId: voice.id,
+          points: pts.length,
+          atIndex: i,
+          prevTime: pts[i - 1]!.timeSec,
+          time: pts[i]!.timeSec,
+        })
+        return true
+      }
+    }
+  }
+  return false
 }
 
 /** Where two signatures first differ, with a window of context — the «why did it rebuild» answer. */
