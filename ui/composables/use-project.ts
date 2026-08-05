@@ -71,6 +71,8 @@ interface PendingUndoLogState {
   timer: ReturnType<typeof setTimeout> | null
   inFlight: boolean
   inFlightPromise: Promise<void> | null
+  /** JPI7.1: the cursor ref that belongs WITH this batch — see queueProjectUndoLogCommitsFor. */
+  head: string | null
 }
 
 const pendingUndoLog = new Map<string, PendingUndoLogState>() // key = projectId
@@ -88,7 +90,7 @@ export function setUndoLogAppendResultHandler(
 function getPendingUndoLog(projectId: string): PendingUndoLogState {
   let state = pendingUndoLog.get(projectId)
   if (state === undefined) {
-    state = { commits: [], gc: undefined, timer: null, inFlight: false, inFlightPromise: null }
+    state = { commits: [], gc: undefined, timer: null, inFlight: false, inFlightPromise: null, head: null }
     pendingUndoLog.set(projectId, state)
   }
   return state
@@ -120,6 +122,22 @@ async function sendUndoLogBatch(projectId: string): Promise<void> {
     } finally {
       state.inFlight = false
       state.inFlightPromise = null
+    }
+
+    // JPI7.1: the cursor ref rides WITH its batch, in this same chain, right after the commits it
+    // names are known to be stored. Measured 2026-08-05: as a separate 250 ms debounce it was simply
+    // lost — the client computed head=<new tip>, the append landed, and no refs PUT ever reached the
+    // server, so after a restart the cursor came back one step short and the last action showed as
+    // undone. Ordering is free here (the append already returned), and there is no timer left to
+    // outlive the window.
+    if (result !== null && result.rejectedFrom === null && state.head !== null) {
+      const head = state.head
+      state.head = null
+      try {
+        await projectApi.putUndoLogRefs({ id: projectId, head })
+      } catch (error) {
+        console.warn('[use-project] putUndoLogRefs (with batch) failed:', error instanceof Error ? error.message : error)
+      }
     }
 
     // A cut batch (409) is NOT retried blindly: the handler above owns the resync (VL4.2).
@@ -175,7 +193,7 @@ function scheduleUndoLogSend(projectId: string): void {
 export function queueProjectUndoLogCommitsFor(
   path: string,
   commits: readonly ProjectUndoLogCommitInput[],
-  options: { gc?: ProjectUndoLogGcPolicy; flush?: boolean } = {},
+  options: { gc?: ProjectUndoLogGcPolicy; flush?: boolean; head?: string } = {},
 ): void {
   void getProjectForPath(path).then((project) => {
     if (project === null) {
@@ -185,6 +203,11 @@ export function queueProjectUndoLogCommitsFor(
     state.commits.push(...commits)
     if (options.gc !== undefined) {
       state.gc = options.gc
+    }
+    // JPI7.1: the cursor after this batch. Sent by sendUndoLogBatch once the append succeeds — one
+    // chain instead of two independent debounces racing each other over the window before exit.
+    if (options.head !== undefined) {
+      state.head = options.head
     }
     if (options.flush === true) {
       if (state.timer !== null) {

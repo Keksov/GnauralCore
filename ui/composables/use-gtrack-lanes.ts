@@ -1245,17 +1245,40 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
         prefix,
         steps: steps.length,
       })
-      queueProjectUndoLogCommitsFor(key, batch, { gc: undoLogGcPolicy() })
+      // JPI7.1: head едет ВМЕСТЕ с пакетом. Отдельной очередью со своим дебаунсом он терялся —
+      // измерено: клиент посчитал head=<новая вершина>, коммит записался, а PUT со ссылкой до
+      // сервера не дошёл вовсе, и после перезапуска курсор оказывался на шаг позади.
+      queueProjectUndoLogCommitsFor(key, batch, {
+        gc: undoLogGcPolicy(),
+        ...(undoLogPositions[m.historyCursor] === undefined || undoLogPositions[m.historyCursor] === null
+          ? {}
+          : { head: undoLogPositions[m.historyCursor]! }),
+      })
+      const withBatch = undoLogPositions[m.historyCursor] ?? null
+      if (withBatch !== null) undoLogLastSentHead = withBatch
     }
 
     if (undoLogDeltasSinceSnapshot >= UNDO_LOG_SNAPSHOT_EVERY) {
       queueUndoLogSnapshot(m, m.currentSignature, m.toScheduleWithIds()) // BM1.3: anchors carry ids
     }
 
+    // JPI7.1: head — это позиция КУРСОРА в серверном журнале, и именно из неё после перезапуска
+    // берётся, сколько шагов считать применёнными. Если positions[cursor] пуст, ссылка НЕ
+    // обновляется вовсе и на сервере остаётся прежняя — то есть курсор после рестарта окажется не
+    // там, где был. Логируем и обновление, и пропуск: у владельца head застрял на базовом снимке
+    // при main, ушедшем на 27 коммитов вперёд.
     const head = undoLogPositions[m.historyCursor] ?? null
     if (head !== null && head !== undoLogLastSentHead) {
       undoLogLastSentHead = head
       queueProjectUndoLogRefsFor(key, { head })
+      journalDiag('refs head', { head, cursor: m.historyCursor, steps: m.historySteps.length })
+    } else if (head === null) {
+      journalDiag('refs head SKIPPED — позиция курсора не синхронизирована', {
+        cursor: m.historyCursor,
+        steps: m.historySteps.length,
+        positions: undoLogPositions.length,
+        lastSent: String(undoLogLastSentHead),
+      })
     }
     perfLogVerbose('syncUndoLog', perfStart, { queued: batch.length })
   }
