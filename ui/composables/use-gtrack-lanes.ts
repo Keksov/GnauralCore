@@ -43,6 +43,7 @@ import { canMergeBranch, planBranchMerge, resolveBranchMerge, type MergeChoice, 
 import { perfLog, perfLogVerbose, perfNow, scheduleSize, visibilityInfo } from './perf-log'
 import { clampFocus, focusAfterRemoval } from './lane-focus'
 import { journalDiag, journalTripwire, resetJournalTripwire, sigDiff } from './journal-diag'
+import { setDeltaIdMismatchReporter } from './gtrack-model'
 
 // AH2.4 (AH-D14): focus-stop keys. A stop is either a lane or one of the two overall graphs, so the
 // stack's focus order can mix them; TracksPanel builds the full ordered list.
@@ -340,6 +341,19 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   // to» — the live one, or an open editor's staging copy, or nothing at all when a gesture mixed a
   // captured track with an uncaptured one. There is one model now, so the ops read `model.value`
   // directly and `afterEdit` collapses into the two lines it always ended with.
+  // F-0003: the proximate cause of the concatenation is a delta replayed against points whose ids
+  // it does not know. gtrack-model reports it here rather than importing the trail itself (it is a
+  // pure module). Installed once per composable; harmless when the trail is off.
+  setDeltaIdMismatchReporter((aInfo) => {
+    journalDiag('*** DELTA ID MISMATCH — replay will GROW the array ***', {
+      side: aInfo.side,
+      expectedIds: aInfo.expected,
+      missingIds: aInfo.missing,
+      points: aInfo.points,
+      willGrowTo: aInfo.willGrowTo,
+    })
+  })
+
   /** Post-edit refresh: the graph re-reads the schedule, the journal takes the step. */
   function afterEdit(): void {
     syncSchedule()

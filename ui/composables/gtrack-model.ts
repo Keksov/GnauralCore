@@ -514,6 +514,48 @@ function diffVoicePoints(before: readonly GTrackPoint[], after: readonly GTrackP
   return out
 }
 
+/**
+ * F-0003: diagnostics hook for applyPointsDeltaSide. gtrack-model is a pure module with no imports,
+ * and it stays that way — the reporter is installed from outside (use-gtrack-lanes wires it to the
+ * journal trail). Never throws, never changes the result.
+ */
+export type DeltaIdMismatchReporter = (aInfo: {
+  readonly side: 'before' | 'after'
+  readonly expected: number
+  readonly missing: number
+  readonly points: number
+  readonly willGrowTo: number
+}) => void
+
+let deltaMismatchReporter: DeltaIdMismatchReporter | null = null
+
+export function setDeltaIdMismatchReporter(aReporter: DeltaIdMismatchReporter | null): void {
+  deltaMismatchReporter = aReporter
+}
+
+/** Are the ids this delta expects to find actually present? Cheap (a Set + one pass). */
+function reportDeltaIdMismatch(
+  points: readonly GTrackPoint[],
+  deltas: readonly GTrackPointDelta[],
+  side: 'before' | 'after',
+): void {
+  if (deltaMismatchReporter === null) return
+  const present = new Set(points.map((p) => p.id))
+  // Applying the 'after' side means going FORWARD, so the points that must already be there are the
+  // 'before' ones; going backwards it is the other way round.
+  const expected = deltas.filter((d) => (side === 'after' ? d.before : d.after) !== null)
+  const missing = expected.filter((d) => !present.has(d.id))
+  if (missing.length === 0) return
+  const added = deltas.filter((d) => (side === 'after' ? d.after : d.before) !== null).length
+  deltaMismatchReporter({
+    side,
+    expected: expected.length,
+    missing: missing.length,
+    points: points.length,
+    willGrowTo: points.length - (expected.length - missing.length) + added,
+  })
+}
+
 /** BM-D4: apply one side of a point delta to a point list. Delta'd ids are pulled out, the
  *  unchanged points keep their relative order, and the target-side points are spliced back at
  *  their recorded indexes — reconstructing the exact target array. Exported since JF3.3: the
@@ -521,6 +563,12 @@ function diffVoicePoints(before: readonly GTrackPoint[], after: readonly GTrackP
 export function applyPointsDeltaSide(points: readonly GTrackPoint[], deltas: readonly GTrackPointDelta[], side: 'before' | 'after'): GTrackPoint[] {
   const touched = new Set(deltas.map((d) => d.id))
   const result = points.filter((p) => !touched.has(p.id))
+  // F-0003: this reconstruction is BY ID. A delta whose source-side point is not in `points` removes
+  // nothing and still splices its target-side point in — so a full delta against a foreign-id array
+  // does not replace that array, it CONCATENATES with it (JF7.4 saw the small version of this: «a
+  // phantom 87th point»). Ids drift whenever a model is rebuilt while its history is carried
+  // (adoptPointIdsFrom copies positionally). Report it; the caller is free to keep going.
+  reportDeltaIdMismatch(points, deltas, side)
   const placed = deltas
     .map((d) => ({ point: side === 'before' ? d.before : d.after, index: side === 'before' ? d.beforeIndex : d.afterIndex }))
     .filter((x): x is { point: GTrackPoint; index: number } => x.point !== null && x.index !== null)
