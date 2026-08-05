@@ -344,8 +344,18 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   // F-0003: the proximate cause of the concatenation is a delta replayed against points whose ids
   // it does not know. gtrack-model reports it here rather than importing the trail itself (it is a
   // pure module). Installed once per composable; harmless when the trail is off.
+  /** JPI2.1: last refused journal move, for the panel to surface. Null until one happens. */
+  const journalReplayRefused = ref<{ at: number; side: 'before' | 'after'; missing: number } | null>(null)
   setDeltaIdMismatchReporter((aInfo) => {
-    journalDiag('*** DELTA ID MISMATCH — replay will GROW the array ***', {
+    // JPI2.1: the move was REFUSED, so nothing is broken — but the owner just pressed undo and
+    // nothing happened, and a journal that silently stops working is the very complaint this whole
+    // feature came from. Raise it; the panel turns it into a notice.
+    journalReplayRefused.value = { at: Date.now(), side: aInfo.side, missing: aInfo.missing }
+    console.warn(
+      `[undo-diag] replay refused: the step addresses ${aInfo.missing} point(s) this state does not have`
+      + ' — the journal was written against a different point identity space (F-0003 / JPI-D2)',
+    )
+    journalDiag('*** DELTA ID MISMATCH — replay REFUSED ***', {
       side: aInfo.side,
       expectedIds: aInfo.expected,
       missingIds: aInfo.missing,
@@ -2828,6 +2838,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     undoSteps,
     undoCursor,
     rollbackToCursor,
+    journalReplayRefused,
     clearUndoHistory,
     resetToInitialAndClearHistory,
     forgetServerJournalState,

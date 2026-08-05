@@ -649,12 +649,20 @@ describe('external history container (undo-global-journal UG2.1, UG-D1)', () => 
     // The save round-trip rebuilds from the dump with the SAME container.
     const dump = editableToSchedule(m1.schedule)
     const m2 = new GTrackModel(dump, [], history)
+    // JPI2.1: the dump carries no point ids, so the rebuilt model minted fresh ones and the carried
+    // steps address points that are no longer there. Production always pairs the rebuild with this
+    // line (buildModel's post-save rebase); the test used to omit it and still "passed" — the undo
+    // applied a delta into a foreign id space, which does not replace the point list but ADDS to it,
+    // leaving a 4-point voice whose points[1] happened to hold the expected value (F-0003).
+    m2.adoptPointIdsFrom(m1.schedule)
     expect(m2.canUndo).toBe(true)
     expect(m2.isDirty).toBe(false) // the dump IS the new saved baseline
     expect(m2.undo()).toBe(true)
+    expect(m2.schedule.voices[0]!.points).toHaveLength(3) // QA-I14: an undo never grows the voice
     expect(m2.schedule.voices[0]!.points[1]!.baseFreq).toBe(200)
     expect(m2.canRedo).toBe(true)
     expect(m2.redo()).toBe(true)
+    expect(m2.schedule.voices[0]!.points).toHaveLength(3)
     expect(m2.schedule.voices[0]!.points[1]!.baseFreq).toBe(250)
   })
 
@@ -673,6 +681,7 @@ describe('external history container (undo-global-journal UG2.1, UG-D1)', () => 
     m1.edit(() => m1.setPointField(7, 1, 'baseFreq', 300))
     m1.markSaved() // Ctrl+S at cursor 2
     const savedDump = m1.toSchedule()
+    const savedWithIds = m1.toScheduleWithIds() // what the log's anchor snapshot stores (BM-D2)
     m1.edit(() => m1.setPointField(7, 1, 'baseFreq', 350)) // unsaved tail, then the app exits
     const journal = m1.exportUndoJournal()
     expect(journal.baseCursor).toBe(2)
@@ -680,13 +689,19 @@ describe('external history container (undo-global-journal UG2.1, UG-D1)', () => 
 
     // Restart: the file holds the saved state; currentSig (the 350-state) matches nothing.
     const m2 = new GTrackModel(savedDump)
+    // JPI2.1: the file carries no point ids, so a restart ALWAYS rebases onto the log's anchor before
+    // adopting — undo-log-adoption does exactly this (rebasePointIds(stateWithIds), then adopt). The
+    // adoption gate itself cannot catch a miss: it compares signatures, and signatures are id-blind.
+    expect(m2.rebasePointIds(savedWithIds)).toBe(true)
     expect(m2.adoptUndoJournal(JSON.parse(JSON.stringify(journal)) as typeof journal)).toBe(true)
     expect(m2.canUndo).toBe(true)
     expect(m2.canRedo).toBe(true) // the lost unsaved edit is REDOABLE
     expect(m2.redo()).toBe(true)
+    expect(m2.schedule.voices[0]!.points).toHaveLength(3) // QA-I14
     expect(m2.schedule.voices[0]!.points[1]!.baseFreq).toBe(350)
     expect(m2.undo()).toBe(true)
     expect(m2.undo()).toBe(true)
+    expect(m2.schedule.voices[0]!.points).toHaveLength(3)
     expect(m2.schedule.voices[0]!.points[1]!.baseFreq).toBe(250)
   })
 

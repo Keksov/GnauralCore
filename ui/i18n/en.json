@@ -244,6 +244,7 @@
     "gtrackProblems": "Schedule problems",
     "gtrackNoProblems": "No problems detected.",
     "gtrackProblemVoiceHidden": "That voice isn't shown in a lane — enable it in the Voices panel.",
+    "journalReplayRefused": "The journal could not apply that step: it was recorded against a different state of the track. Nothing was changed — the track is intact.",
     "gtrackDiagFix": "Fix",
     "gtrackDiagFixed": "Fixed — press Ctrl+S to save (Ctrl+Z to undo).",
     "gtrackDiagFixFailed": "Couldn't fix automatically — edit it by hand.",

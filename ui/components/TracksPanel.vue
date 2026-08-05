@@ -1338,6 +1338,14 @@ const diagnosticsSeverity = computed<'error' | 'warning' | null>(() => {
   if (ds.some((d) => d.severity === 'error')) return 'error'
   return ds.length > 0 ? 'warning' : null
 })
+
+// JPI2.1 (JPI-D2): the journal refused to apply a step whose points this state does not have — the
+// state is untouched, but «I pressed undo and nothing happened» is exactly the complaint F-0003
+// started from, so it must not be silent. The composable stays Quasar-free; the notice lives here.
+watch(() => gtracks.journalReplayRefused.value, (refused) => {
+  if (refused === null) return
+  $q.notify({ type: 'warning', message: t('audio.journalReplayRefused'), timeout: 6000 })
+})
 function navigateToDiagnostic(d: GTrackDiagnostic): void {
   const lane = gtracks.visibleLanes.value.find((l) => l.voiceIds.includes(d.voiceId))
   if (lane === undefined) {

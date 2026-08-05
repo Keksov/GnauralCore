@@ -494,6 +494,18 @@ export const pointFieldsEqual = (a: GTrackPoint, b: GTrackPoint): boolean => {
 }
 
 /** BM-D4: diff two point lists by id into the compact delta form. */
+/**
+ * JPI2.2: do these two point lists live in the SAME identity space? One shared id is enough — a real
+ * edit always keeps most of them, while a state rebuilt from a fresh parse shares none. Both empty
+ * counts as shared: there is nothing to confuse, and the caller's `av === bv` guard already skipped
+ * the no-op case.
+ */
+function sharesPointIdentity(before: readonly GTrackPoint[], after: readonly GTrackPoint[]): boolean {
+  if (before.length === 0 || after.length === 0) return before.length === after.length
+  const beforeIds = new Set(before.map((p) => p.id))
+  return after.some((p) => beforeIds.has(p.id))
+}
+
 function diffVoicePoints(before: readonly GTrackPoint[], after: readonly GTrackPoint[]): GTrackPointDelta[] {
   const afterById = new Map(after.map((p, i) => [p.id, { p, i }]))
   const out: GTrackPointDelta[] = []
@@ -534,26 +546,49 @@ export function setDeltaIdMismatchReporter(aReporter: DeltaIdMismatchReporter | 
 }
 
 /** Are the ids this delta expects to find actually present? Cheap (a Set + one pass). */
+function deltaIdMismatch(
+  points: readonly GTrackPoint[],
+  deltas: readonly GTrackPointDelta[],
+  side: 'before' | 'after',
+): { expected: number; missing: number; points: number; willGrowTo: number } | null {
+  const present = new Set(points.map((p) => p.id))
+  // Applying the 'after' side means going FORWARD, so the points that must already be there are the
+  // 'before' ones; going backwards it is the other way round.
+  const expected = deltas.filter((d) => (side === 'after' ? d.before : d.after) !== null)
+  const missing = expected.filter((d) => !present.has(d.id))
+  if (missing.length === 0) return null
+  const added = deltas.filter((d) => (side === 'after' ? d.after : d.before) !== null).length
+  return {
+    expected: expected.length,
+    missing: missing.length,
+    points: points.length,
+    willGrowTo: points.length - (expected.length - missing.length) + added,
+  }
+}
+
 function reportDeltaIdMismatch(
   points: readonly GTrackPoint[],
   deltas: readonly GTrackPointDelta[],
   side: 'before' | 'after',
 ): void {
   if (deltaMismatchReporter === null) return
-  const present = new Set(points.map((p) => p.id))
-  // Applying the 'after' side means going FORWARD, so the points that must already be there are the
-  // 'before' ones; going backwards it is the other way round.
-  const expected = deltas.filter((d) => (side === 'after' ? d.before : d.after) !== null)
-  const missing = expected.filter((d) => !present.has(d.id))
-  if (missing.length === 0) return
-  const added = deltas.filter((d) => (side === 'after' ? d.after : d.before) !== null).length
-  deltaMismatchReporter({
-    side,
-    expected: expected.length,
-    missing: missing.length,
-    points: points.length,
-    willGrowTo: points.length - (expected.length - missing.length) + added,
-  })
+  const info = deltaIdMismatch(points, deltas, side)
+  if (info !== null) deltaMismatchReporter({ side, ...info })
+}
+
+/**
+ * JPI2.1: can this point delta be applied to `points` at all? False means the delta was recorded in
+ * a foreign id space — the points it means to remove are not here, and applying it would ADD its
+ * whole target side on top of what is already there (removal is by id and therefore conditional;
+ * insertion is unconditional — that asymmetry is what turned «replace» into «concatenate» in
+ * F-0003). The caller must refuse the move rather than corrupt the schedule.
+ */
+export function pointsDeltaApplicable(
+  points: readonly GTrackPoint[],
+  deltas: readonly GTrackPointDelta[],
+  side: 'before' | 'after',
+): boolean {
+  return deltaIdMismatch(points, deltas, side) === null
 }
 
 /** BM-D4: apply one side of a point delta to a point list. Delta'd ids are pulled out, the
@@ -985,7 +1020,14 @@ export class GTrackModel {
       const nonPointChange =
         bv.preparse !== av.preparse || bv.description !== av.description || bv.mono !== av.mono ||
         bv.color !== av.color || bv.audioFilePath !== av.audioFilePath
-      if (nonPointChange) {
+      // JPI2.2 (JPI-D7, owner 2026-08-05): a change whose two sides share NO point identity is not a
+      // diff — it is a wholesale replacement of the voice, and recording it point-by-point produces
+      // the «remove all N, insert all M» step that concatenates when replayed anywhere else
+      // (F-0003). The whole-voice form carries both states outright and needs no identity at all, so
+      // it is the honest and the safe shape for exactly this case. Reached by a checkout installing
+      // a reconstructed state, and by an external XML edit — the two places a fresh id generation is
+      // born, and the two kinds that actually did the damage in the owner's journal.
+      if (nonPointChange || !sharesPointIdentity(bv.points, av.points)) {
         deltas.push({ voiceId: bv.id, before: bv, after: av })
       } else {
         const points = diffVoicePoints(bv.points, av.points)
@@ -1297,8 +1339,10 @@ export class GTrackModel {
   public undo(): boolean {
     if (this.txnBefore !== null) throw new Error('gtrack: cannot undo during an open transaction')
     if (this.history.cursor === 0) return false
+    const step = this.history.steps[this.history.cursor - 1]!
+    if (!this.canApplyStep(step, 'before')) return false
     this.history.cursor -= 1
-    this.applyDelta(this.history.steps[this.history.cursor]!, 'before')
+    this.applyDelta(step, 'before')
     this.recomputeDirty()
     return true
   }
@@ -1306,9 +1350,31 @@ export class GTrackModel {
   public redo(): boolean {
     if (this.txnBefore !== null) throw new Error('gtrack: cannot redo during an open transaction')
     if (this.history.cursor >= this.history.steps.length) return false
-    this.applyDelta(this.history.steps[this.history.cursor]!, 'after')
+    const step = this.history.steps[this.history.cursor]!
+    if (!this.canApplyStep(step, 'after')) return false
+    this.applyDelta(step, 'after')
     this.history.cursor += 1
     this.recomputeDirty()
+    return true
+  }
+
+  /**
+   * JPI2.1 (JPI-D2): may this step be applied to the CURRENT state? Checked BEFORE the cursor moves
+   * and before anything is mutated, so a refusal leaves the model exactly as it was — a half-applied
+   * step would be worse than the corruption it prevents. Only the point form can fail: the
+   * whole-voice form carries both states outright and needs no identity at all.
+   */
+  private canApplyStep(step: GTrackUndoStep, side: 'before' | 'after'): boolean {
+    const byId = new Map(this.current.voices.map((v) => [v.id, v]))
+    for (const delta of step.voices) {
+      if (!isPointsDelta(delta)) continue
+      const voice = byId.get(delta.voiceId)
+      if (voice === undefined) continue // a voice the state no longer has — applyDelta skips it too
+      if (pointsDeltaApplicable(voice.points, delta.points, side)) continue
+      const info = deltaIdMismatch(voice.points, delta.points, side)
+      deltaMismatchReporter?.({ side, ...(info ?? { expected: 0, missing: 0, points: voice.points.length, willGrowTo: 0 }) })
+      return false
+    }
     return true
   }
 
