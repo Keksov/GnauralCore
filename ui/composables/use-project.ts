@@ -8,6 +8,7 @@
 import { computed, ref } from 'vue'
 import type {
   ProjectInfo,
+  ProjectShadowResponse,
   ProjectUndoLogAppendResponse,
   ProjectUndoLogBranch,
   ProjectUndoLogChainResponse,
@@ -273,6 +274,40 @@ export function queueProjectUndoLogRefsFor(path: string, patch: UndoLogRefsPatch
       }, UNDO_PUT_DEBOUNCE_MS),
     })
   })
+}
+
+// shadow-model SM2.1 --------------------------------------------------------------------------
+// Тень пишется СРАЗУ ПОСЛЕ записи `.gnaural` и без дебаунса: хеш снимается с файла в момент записи,
+// поэтому любая отсрочка означала бы штамп от другого содержимого. Она мала по сравнению с самим
+// сохранением (одна запись файла на жест, который и так писал файл), а урок JPI7.1 стоил дня:
+// отдельная отложенная очередь для сопутствующей записи теряется в окне перед закрытием окна.
+
+/** Записать тень для текущего состояния файла. Молча пропускает, если проекта нет. */
+export async function writeProjectShadowFor(path: string, schedule: unknown): Promise<string | null> {
+  const project = await getProjectForPath(path)
+  if (project === null) {
+    return null
+  }
+  try {
+    return (await projectApi.putShadow({ id: project.id, schedule })).sourceHash
+  } catch (error) {
+    console.warn('[use-project] putShadow failed:', error instanceof Error ? error.message : error)
+    return null
+  }
+}
+
+/** Прочитать тень вместе с ответом на вопрос «описывает ли она нынешнее содержимое файла». */
+export async function readProjectShadowFor(path: string): Promise<ProjectShadowResponse | null> {
+  const project = await getProjectForPath(path)
+  if (project === null) {
+    return null
+  }
+  try {
+    return await projectApi.fetchShadow(project.id)
+  } catch (error) {
+    console.warn('[use-project] fetchShadow failed:', error instanceof Error ? error.message : error)
+    return null
+  }
 }
 
 export async function readProjectUndoLogChainFor(

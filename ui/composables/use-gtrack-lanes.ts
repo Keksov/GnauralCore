@@ -23,6 +23,7 @@ import {
   flushProjectUndoLogFor,
   queueProjectUndoLogCommitsFor,
   queueProjectUndoLogRefsFor,
+  writeProjectShadowFor,
   readProjectSectionFor,
   readProjectUndoLogBranchesFor,
   readProjectUndoLogChainFor,
@@ -2816,6 +2817,12 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       const res = await audioApi.saveEditorDocument({ path: fp, content: patched, expectedModifiedAtMs: doc.modifiedAtMs })
       journalDiag('file written', { changed: res.changed, atStep: String(patchedAtStepId), mtime: res.modifiedAtMs, wasMtime: doc.modifiedAtMs })
       lastKnownFileMtime = res.modifiedAtMs // our own write moves the baseline (JF1.2)
+      // shadow-model SM2.1: тень пишется СРАЗУ ПОСЛЕ файла и до перезагрузки. Порядок здесь —
+      // содержание, а не стиль: сервер штампует тень хешем файла В МОМЕНТ ЗАПИСИ, поэтому запись
+      // раньше сохранения дала бы хеш прошлого содержимого, а тень на следующем открытии сошла бы
+      // за устаревшую. Ошибка записи тени не срывает сохранение: без тени всё работает как раньше,
+      // просто идентификаторы перечеканятся (SM-D1).
+      void writeProjectShadowFor(fp, m.toScheduleWithIds())
       if (model.value !== m || filePath.value !== fp) return 'skip' // switched mid-save: the new file loads itself
       const audio = useAudioStore()
       // UG2.1: the reload below is our own save round-trip — arm buildModel to carry the undo

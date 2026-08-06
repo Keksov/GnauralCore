@@ -6,6 +6,9 @@ import type {
   ProjectListResponse,
   ProjectRelinkRequest,
   ProjectSectionPutRequest,
+  ProjectShadowPutRequest,
+  ProjectShadowPutResponse,
+  ProjectShadowResponse,
   ProjectSectionResponse,
   ProjectSettingsPatchRequest,
   ProjectSettingsResponse,
@@ -97,6 +100,27 @@ export const projectApi = {
    *  refused by the browser (TypeError: Failed to fetch), so regular debounced writes must NOT use it. */
   putSection(request: ProjectSectionPutRequest, signal?: AbortSignal, keepalive = false): Promise<ProjectInfo> {
     return requestJson<ProjectInfo>('/api/projects/section', {
+      method: 'POST',
+      body: JSON.stringify(request),
+      keepalive,
+      signal,
+    })
+  },
+
+  // shadow-model SM2.1: the schedule shadow (ids + the source hash they belong to).
+  fetchShadow(id: string, signal?: AbortSignal): Promise<ProjectShadowResponse> {
+    const search = new URLSearchParams({ id })
+    return requestJson<ProjectShadowResponse>(`/api/projects/shadow?${search.toString()}`, {
+      method: 'GET',
+      cache: 'no-store',
+      signal,
+    })
+  },
+
+  /** keepalive only on the unload flush, like putSection — a shadow written after the window is
+   *  gone is worthless, but one lost on exit merely costs a re-mint on the next open. */
+  putShadow(request: ProjectShadowPutRequest, signal?: AbortSignal, keepalive = false): Promise<ProjectShadowPutResponse> {
+    return requestJson<ProjectShadowPutResponse>('/api/projects/shadow', {
       method: 'POST',
       body: JSON.stringify(request),
       keepalive,
