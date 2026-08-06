@@ -1504,6 +1504,22 @@ export class GTrackModel {
     this.dirtyFlag = false
   }
 
+  /**
+   * F-0004 (undo-save-race, USR-D2): the FILE moved to a state that is NOT the current one — our own
+   * save landed after undo/redo moved the cursor, and buildModel kept the model instead of rebasing
+   * onto the dump. The baseline must then describe the FILE, not the current state: an undo often
+   * returns EXACTLY to the old baseline, dirty would read false, no auto-write would ever fire, and
+   * the file would keep the abandoned state forever. Adopting the dump's signature makes dirty mean
+   * «differs from the file», so the next auto-write heals the file with the current state.
+   * savedCursor becomes -1: the file's state may not equal any cursor position's state (float
+   * formatting), and -1 is the existing «position unknown» value the journal export already handles.
+   */
+  public rebaseSavedSignature(aSig: string): void {
+    this.savedSig = aSig
+    this.savedCursor = -1
+    this.recomputeDirty()
+  }
+
   /** The current schedule serialized back to the dumped shape (for the XML patcher / verification). */
   public toSchedule(): GnauralScheduleData {
     return editableToSchedule(this.current)

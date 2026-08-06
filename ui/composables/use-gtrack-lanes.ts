@@ -1671,6 +1671,10 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   // JF7.4: the id of the model's last history step when the save request went out — the honest test
   // for «did the model move on while the save was in flight» (see the postSave branch below).
   let postSaveStepId: string | null = null
+  // F-0004 (USR-D1): …and the CURSOR at that same moment. Undo/redo move the cursor WITHOUT touching
+  // the step list, so the step-id test alone lets a reload that raced a run of undos rebase the model
+  // onto a state the cursor has already left. Both halves together define «the model has not moved».
+  let postSaveCursor: number | null = null
 
   function buildModel(data: GnauralScheduleData | null): void {
     const path = filePath.value
@@ -1679,8 +1683,10 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     modelPath = path
     const postSave = samePath && postSaveReloadPath !== null && postSaveReloadPath === path
     const postSaveStep = postSaveStepId
+    const postSaveCur = postSaveCursor
     postSaveReloadPath = null
     postSaveStepId = null
+    postSaveCursor = null
 
     if (data !== null && prev !== null && samePath) {
       const newSig = scheduleContentSignature(data, preparseVoiceIds.value)
@@ -1725,6 +1731,28 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
         if (lastStepId !== postSaveStep) {
           journalDiag('buildModel: post-save reload BEHIND the model — model kept (JF7.4)', { savedAtStep: String(postSaveStep), lastStep: String(lastStepId) })
           lastBuiltScheduleData = data
+          return
+        }
+        // F-0004 (USR-D1): та же честность для КУРСОРА. Отмены и повторы не меняют список шагов —
+        // только курсор — поэтому проверка по последнему шагу их не видит, и перезагрузка, прилетев
+        // посреди серии отмен, пересобирала модель на дампе: текущим становилось состояние, которое
+        // курсор уже покинул («строка на шаг позади» из T-03, плавает по темпу). Ребейз ниже законен
+        // только при неподвижном курсоре — тогда расхождение подписей это дрейф форматирования
+        // чисел, ради которого ветка и существует. Курсор сдвинулся — модель источник истины.
+        //
+        // USR-D2: удержать модель мало. Файл сейчас держит ДАМП, а отмена часто возвращает ровно в
+        // старую базу — dirty вышел бы false, автозапись не запланировалась бы, и файл навсегда
+        // остался бы в покинутом состоянии. База переставляется на подпись дампа («грязный» = «не
+        // совпадает с файлом»), и refreshEditState планирует лечащую запись текущего состояния.
+        if (postSaveCur !== null && prev.historyCursor !== postSaveCur) {
+          journalDiag('buildModel: post-save reload at a MOVED cursor — model kept, base rebased to the dump (F-0004)', {
+            savedAtCursor: postSaveCur,
+            cursor: prev.historyCursor,
+            dirtyAfter: newSig !== prev.currentSignature,
+          })
+          prev.rebaseSavedSignature(newSig)
+          lastBuiltScheduleData = data
+          refreshEditState(false) // dirty пересчитан; журнал не менялся — только планирование записи
           return
         }
         model.value = new GTrackModel(data, preparseVoiceIds.value, history)
@@ -2857,6 +2885,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       // here, before the request goes out — an edit made while it is in flight moves the model past
       // this id, and the reload must then keep the model instead of rebuilding on a stale document.
       const patchedAtStepId = m.historySteps[m.historySteps.length - 1]?.id ?? null
+      const patchedAtCursor = m.historyCursor // F-0004: вторая половина теста «модель не двигалась»
       const res = await audioApi.saveEditorDocument({ path: fp, content: patched, expectedModifiedAtMs: doc.modifiedAtMs })
       journalDiag('file written', { changed: res.changed, atStep: String(patchedAtStepId), mtime: res.modifiedAtMs, wasMtime: doc.modifiedAtMs })
       lastKnownFileMtime = res.modifiedAtMs // our own write moves the baseline (JF1.2)
@@ -2872,6 +2901,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       // history over (post-save rebase) instead of dropping it.
       postSaveReloadPath = fp
       postSaveStepId = patchedAtStepId // JF7.4
+      postSaveCursor = patchedAtCursor // F-0004 (USR-D1)
       await audio.loadGnauralSchedule(fp, true, 'post-save')
       return res.changed ? 'saved' : 'unchanged'
     } finally {
