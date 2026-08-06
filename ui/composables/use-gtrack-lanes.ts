@@ -738,9 +738,20 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     // сервер этот хеш сверяет: matchesSource=true означает «идентификаторы принадлежат ровно тому
     // содержимому, что лежит на диске». Не совпало — тень молча не применяется, и всё работает как
     // раньше: это добавочный, а не заменяющий рубеж, пока SM4.1 не закроет миграцию.
+    //
+    // ТОЛЬКО при пустой истории. restoreFromProject зовётся на КАЖДОЙ перезагрузке расписания, в том
+    // числе на нашей собственной после сохранения — а там модель уже несёт шаги, записанные в
+    // прежних идентификаторах. Пересадка id под ними делает эти шаги неприменимыми, и отмена молча
+    // отказывает (JPI2.1 честно откажется портить массив). Поймано замком T-03: во втором прогоне
+    // потерялась целая отмена. Настоящее открытие приходит сюда с пустой историей — журнал
+    // принимается сразу после.
     if (m !== null && shadow !== null && shadow.matchesSource && shadow.shadow !== null) {
-      const rebased = m.rebasePointIds(shadow.shadow.schedule as GnauralScheduleData)
-      journalDiag('OPEN: shadow ids', { rebased, savedAt: shadow.shadow.savedAtMs, hash: shadow.shadow.sourceHash.slice(0, 12) })
+      if (m.historySteps.length === 0) {
+        const rebased = m.rebasePointIds(shadow.shadow.schedule as GnauralScheduleData)
+        journalDiag('OPEN: shadow ids', { rebased, savedAt: shadow.shadow.savedAtMs, hash: shadow.shadow.sourceHash.slice(0, 12) })
+      } else {
+        journalDiag('OPEN: shadow ids SKIPPED — модель уже несёт историю', { steps: m.historySteps.length })
+      }
     }
     if (m !== null && undoChain !== null) {
       undoLogMainTip = undoChain.refs.main
@@ -873,6 +884,21 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       // plainly whether the damage arrived with the file or was done in this session.
       resetJournalTripwire()
       journalTripwire(m.schedule, 'OPEN: after restore')
+      // shadow-model SM4.1 (миграция): у проектов, заведённых до теней, её нет — строим на первом же
+      // открытии. Момент выбран не случайно: здесь журнал уже выровнял идентификаторы модели под своё
+      // пространство, то есть в тень уйдут ровно те, которые адресуют дельты. Условия жёсткие:
+      //   dirty=false — модель должна описывать файл, иначе тень будет помечена хешем чужого
+      //                 содержимого и на следующем открытии молча не применится;
+      //   showsFile   — по той же причине: журнал мог увести состояние от файла.
+      // Ошибка записи ничего не ломает: без тени работает прежний путь (SM-D7).
+      if (
+        m === model.value && key === filePath.value
+        && !m.isDirty && m.currentSignature === fileSig
+        && (shadow === null || !shadow.matchesSource)
+      ) {
+        journalDiag('OPEN: shadow migrate', { had: shadow?.shadow !== null && shadow?.shadow !== undefined })
+        void writeProjectShadowFor(key, m.toScheduleWithIds())
+      }
       // BM1.5 (req 6): the toolbar icon indicates branch PRESENCE — load the summaries eagerly
       // (panel open or not), so branches show the moment the journal opens.
       if (ready) void loadUndoBranches()
