@@ -23,13 +23,14 @@ import {
   flushProjectUndoLogFor,
   queueProjectUndoLogCommitsFor,
   queueProjectUndoLogRefsFor,
-  writeProjectShadowFor,
   readProjectSectionFor,
+  readProjectShadowFor,
   readProjectUndoLogBranchesFor,
   readProjectUndoLogChainFor,
   setUndoLogAppendResultHandler,
   UNDO_PUT_DEBOUNCE_MS,
   writeProjectSectionFor,
+  writeProjectShadowFor,
 } from './use-project'
 import {
   commitToStep,
@@ -696,7 +697,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   async function restoreFromProject(reqId: number): Promise<void> {
     const key = filePath.value
     if (key === null) return
-    const [storedLanes, storedSpectrum, storedMix, undoChain] = await Promise.all([
+    const [storedLanes, storedSpectrum, storedMix, undoChain, shadow] = await Promise.all([
       readProjectSectionFor<unknown>(key, SECTION_LANES),
       readProjectSectionFor<Record<string, unknown>>(key, SECTION_LANE_SPECTRUM),
       readProjectSectionFor<unknown>(key, SECTION_MIX_EXCLUDED),
@@ -716,6 +717,9 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       // GC-bounded by the owner's own undo-journal settings (VL-D6), so this is bounded by
       // whatever they've configured, not an arbitrary guess.
       readProjectUndoLogChainFor(key, { from: 'main' }),
+      // shadow-model SM3.1: тень расписания — единственный источник, про который ТОЧНО известно,
+      // что он описывает лежащий сейчас на диске файл: сервер сверяет хеш байтов.
+      readProjectShadowFor(key),
     ])
     if (reqId !== projectRestoreReqId || key !== filePath.value) return
 
@@ -725,6 +729,19 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     // log stays intact on the server. An EMPTY log simply starts a fresh history — the v3
     // migration path is gone (undo-legacy-removal).
     const m = model.value
+    // shadow-model SM3.1 (SM-D1): ПЕРЕД тем как журнал начнёт применять свои дельты, сажаем модель
+    // в то пространство идентификаторов, в котором эти дельты и записывались.
+    //
+    // Почему это лучше прежнего пути. Файл идентификаторов не хранит, поэтому каждое открытие
+    // чеканит их заново, а прежние привязывались обратно ПОЗИЦИОННО — от снимка журнала, про
+    // который лишь предполагалось, что он описывает файл. Тень же помечена хешем БАЙТОВ файла, и
+    // сервер этот хеш сверяет: matchesSource=true означает «идентификаторы принадлежат ровно тому
+    // содержимому, что лежит на диске». Не совпало — тень молча не применяется, и всё работает как
+    // раньше: это добавочный, а не заменяющий рубеж, пока SM4.1 не закроет миграцию.
+    if (m !== null && shadow !== null && shadow.matchesSource && shadow.shadow !== null) {
+      const rebased = m.rebasePointIds(shadow.shadow.schedule as GnauralScheduleData)
+      journalDiag('OPEN: shadow ids', { rebased, savedAt: shadow.shadow.savedAtMs, hash: shadow.shadow.sourceHash.slice(0, 12) })
+    }
     if (m !== null && undoChain !== null) {
       undoLogMainTip = undoChain.refs.main
       undoLogLastSentHead = undoChain.refs.head
