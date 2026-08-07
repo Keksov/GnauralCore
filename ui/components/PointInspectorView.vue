@@ -42,6 +42,16 @@
 
     <!-- Single-point mode. -->
     <template v-else>
+      <!-- PTI-D4 (owner 2026-08-07): КАКУЮ точку правит форма — видно без наведения. Нумерация та
+           же, что в строках и подсказках журнала (позиция + 1). После F-0007 это опознание, а не
+           украшение: соседние точки бывают неотличимы по значениям (3.88 против 3.87). -->
+      <div
+        v-if="snapshot.pointNumber != null"
+        class="point-inspector-panel__identity text-caption text-grey"
+        :data-point-number="snapshot.pointNumber"
+      >
+        {{ snapshot.voiceName }}{{ snapshot.voiceName !== '' ? ' · ' : '' }}{{ t('audio.gtrackPointNumber', { n: snapshot.pointNumber }) }}
+      </div>
       <div class="point-inspector-panel__body q-gutter-sm">
         <span data-step-field="timeSec" style="display: contents">
           <q-input

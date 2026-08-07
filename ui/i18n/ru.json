@@ -118,6 +118,7 @@
     "undoField_beatFreqHalf": "Бит",
     "undoField_volL": "Гром. L",
     "undoField_volR": "Гром. R",
+    "gtrackPointNumber": "Точка #{n}",
     "undoKind_edit": "Правка",
     "undoKind_point-edit": "Правка точки",
     "undoKind_point-move": "Перемещение точки",

@@ -20,6 +20,7 @@ export function usePointInspectorSnapshot(): ComputedRef<PointInspectorSnapshot>
     const target = inspector.pointDialogTarget.value
 
     let form: PointFormValues | null = null
+    let pointNumber: number | null = null
     if (mode === 'single' && target !== null) {
       const point = gtracks.getVoice(target.voiceId)?.points[target.pointIndex]
       if (point !== undefined) {
@@ -30,6 +31,9 @@ export function usePointInspectorSnapshot(): ComputedRef<PointInspectorSnapshot>
           volL: r3(point.volL),
           volR: r3(point.volR),
         }
+        // PTI-D4: 1-based, как в строках/подсказках журнала. Живой: цель после PTI-D1 следует за
+        // личностью точки, и номер честно перечитывается при вставках/удалениях соседей.
+        pointNumber = target.pointIndex + 1
       }
     }
 
@@ -66,6 +70,7 @@ export function usePointInspectorSnapshot(): ComputedRef<PointInspectorSnapshot>
       mono: inspector.pointDialogVoiceMono.value,
       hasNext: inspector.pointDialogHasNext.value,
       form,
+      pointNumber,
       groups,
     }
   })

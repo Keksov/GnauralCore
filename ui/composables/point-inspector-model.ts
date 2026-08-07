@@ -51,6 +51,10 @@ export interface PointInspectorSnapshot {
   readonly hasNext: boolean
   /** Model-derived form values; null unless mode==='single' with a live point. */
   readonly form: PointFormValues | null
+  /** PTI-D4 (owner 2026-08-07): the inspected point's 1-based number — the SAME numbering the
+   *  journal rows/tips use (index+1). Positional, not the id: it renumbers on insert/remove.
+   *  null unless mode==='single' with a live point. */
+  readonly pointNumber: number | null
   // Table mode:
   readonly groups: readonly PointTableGroup[]
 }

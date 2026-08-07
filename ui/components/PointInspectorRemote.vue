@@ -28,6 +28,7 @@ const EMPTY_SNAPSHOT: PointInspectorSnapshot = {
   mono: false,
   hasNext: false,
   form: null,
+  pointNumber: null,
   groups: [],
 }
 const snapshot = computed<PointInspectorSnapshot>(() => (props.bridgeState as PointInspectorSnapshot | undefined) ?? EMPTY_SNAPSHOT)

@@ -663,6 +663,16 @@ const KIND_ICONS: Record<string, string> = {
   'meta': 'archive',
 }
 
+// PTI-D4 (owner 2026-08-07): «выведи номер точки … в строчку журнала (если это относится к
+// точке)» — шаг, тронувший РОВНО одну точку, несёт её номер прямо в заголовке строки, той же
+// нумерацией, что подсказка (позиция на момент шага + 1). Групповые шаги номера не имеют — у них
+// в подсказке счётчик; версионные операции (checkout/external/merge) остаются без номера тоже.
+function withPointNumber(title: string, kind: string, changes: readonly GTrackStepPointChange[], pointCount: number): string {
+  if (pointCount !== 1 || changes.length === 0) return title
+  if (!kind.startsWith('point-') && kind !== 'track-editor-apply') return title
+  return `${title} #${changes[0]!.index + 1}`
+}
+
 function kindLabel(kind: string, plural = false): string {
   // PGS-D11 (problem 4): a step touching >1 point reads «Правка точек» (plural) when a plural variant
   // exists; otherwise fall back to the singular label, then to the generic «Правка».
@@ -811,16 +821,17 @@ const rows = computed<JournalRow[]>(() => {
     }
     cacheMisses += 1
     const pc = describeStepChangeCount(step)
+    const changes = describeStepChanges(step, 8)
     const row: JournalRow = {
       key: step.id,
       cursor,
       deepCid: null,
       icon: KIND_ICONS[step.kind] ?? 'edit',
-      title: kindLabel(step.kind, pc > 1),
+      title: withPointNumber(kindLabel(step.kind, pc > 1), step.kind, changes, pc),
       subtitle: step.label,
       time: formatTime(step.atMs),
       atMs: step.atMs,
-      changes: describeStepChanges(step, 8),
+      changes,
       pointCount: pc,
       uniformFields: pc > 1 ? describeUniformFieldChanges(step) : [],
       doomed,
@@ -843,17 +854,18 @@ const deepRows = computed<JournalRow[]>(() => {
   const byCid = tagsByCid.value
   return [...source.deepUndoRows.value].reverse().map((row) => {
     const pc = row.step === null ? 0 : describeStepChangeCount(row.step)
+    const changes = row.step === null ? [] : describeStepChanges(row.step, 8)
     return {
       key: `deep-${row.cid}`,
       cursor: -1,
       deepCid: row.cid,
       icon: KIND_ICONS[row.kind] ?? KIND_ICONS[row.type] ?? 'edit',
       // JF1.4 round 5: snapshot rows are filtered out at the source (storage machinery, not events).
-      title: row.type === 'meta' ? t('audio.undoJournalImported') : kindLabel(row.kind, pc > 1),
+      title: row.type === 'meta' ? t('audio.undoJournalImported') : withPointNumber(kindLabel(row.kind, pc > 1), row.kind, changes, pc),
       subtitle: row.label,
       time: formatTime(row.atMs),
       atMs: row.atMs,
-      changes: row.step === null ? [] : describeStepChanges(row.step, 8),
+      changes,
       pointCount: pc,
       uniformFields: row.step !== null && pc > 1 ? describeUniformFieldChanges(row.step) : [],
       doomed: false,
@@ -1174,16 +1186,17 @@ const branchGroups = computed<BranchGroup[]>(() => {
       // newest-first, as fetched: the tip on top — how far the branch went before it was left.
       rows: loaded === undefined ? null : loaded.map((row) => {
         const pc = row.step === null ? 0 : describeStepChangeCount(row.step)
+        const changes = row.step === null ? [] : describeStepChanges(row.step, 8)
         return {
           key: `branch-${row.cid}`,
           cursor: -1,
           deepCid: row.cid,
           icon: KIND_ICONS[row.kind] ?? KIND_ICONS[row.type] ?? 'edit',
-          title: row.type === 'meta' ? t('audio.undoJournalImported') : kindLabel(row.kind, pc > 1),
+          title: row.type === 'meta' ? t('audio.undoJournalImported') : withPointNumber(kindLabel(row.kind, pc > 1), row.kind, changes, pc),
           subtitle: row.label,
           time: formatTime(row.atMs),
           atMs: row.atMs,
-          changes: row.step === null ? [] : describeStepChanges(row.step, 8),
+          changes,
           pointCount: pc,
           uniformFields: row.step !== null && pc > 1 ? describeUniformFieldChanges(row.step) : [],
           doomed: false,

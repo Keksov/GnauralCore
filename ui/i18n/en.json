@@ -118,6 +118,7 @@
     "undoField_beatFreqHalf": "Beat",
     "undoField_volL": "Vol L",
     "undoField_volR": "Vol R",
+    "gtrackPointNumber": "Point #{n}",
     "undoKind_edit": "Edit",
     "undoKind_point-edit": "Point edit",
     "undoKind_point-move": "Point move",
