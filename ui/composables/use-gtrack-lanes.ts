@@ -1719,33 +1719,34 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       // re-persists the journal signed against the dump, so it survives a session restart too.
       if (postSave) {
         // JF7.4 (owner, 2026-08-02: «подвигал точку, вышел, открыл заново — в журнале ничего нет»).
-        // The auto-write (JF1.1) fires every 250 ms, so an edit can land WHILE a save is in flight;
-        // its reload then carries a document that is one or more edits BEHIND the model. Rebuilding
-        // on it silently dropped those edits AND re-minted every point id (adoptPointIdsFrom copies
-        // positionally, and the counts no longer matched), after which the history steps — and the
-        // journal commits written from them — referenced ids that no state in the chain ever had.
-        // Measured on the owner's real log: a 'point-move' delta named a point absent from the
-        // replayed chain, so replay produced a phantom 87th point and adoption refused the journal.
-        // The model is the source of truth here: keep it, stay dirty, let the next write persist it.
-        const lastStepId = prev.historySteps[prev.historySteps.length - 1]?.id ?? null
-        if (lastStepId !== postSaveStep) {
-          journalDiag('buildModel: post-save reload BEHIND the model — model kept (JF7.4)', { savedAtStep: String(postSaveStep), lastStep: String(lastStepId) })
-          lastBuiltScheduleData = data
-          return
-        }
-        // F-0004 (USR-D1): та же честность для КУРСОРА. Отмены и повторы не меняют список шагов —
-        // только курсор — поэтому проверка по последнему шагу их не видит, и перезагрузка, прилетев
-        // посреди серии отмен, пересобирала модель на дампе: текущим становилось состояние, которое
-        // курсор уже покинул («строка на шаг позади» из T-03, плавает по темпу). Ребейз ниже законен
-        // только при неподвижном курсоре — тогда расхождение подписей это дрейф форматирования
-        // чисел, ради которого ветка и существует. Курсор сдвинулся — модель источник истины.
+        // The auto-write (JF1.1) fires every 250 ms, so the model can move WHILE a save is in
+        // flight; the reload then carries a document BEHIND the model. Rebuilding on it silently
+        // dropped edits AND re-minted every point id (adoptPointIdsFrom copies positionally, and
+        // the counts no longer matched) — measured on the owner's real log: replay produced a
+        // phantom 87th point and adoption refused the journal. «The model has moved» has two
+        // independent halves, and both honest tests are needed: new steps appended (JF7.4), and a
+        // cursor moved by undo/redo, which touches no step ids (F-0004/USR-D1). Either way the
+        // model is the source of truth: keep it. The rebase below stays legal only when NEITHER
+        // moved — then the signature drift is float formatting, which the branch exists for.
         //
-        // USR-D2: удержать модель мало. Файл сейчас держит ДАМП, а отмена часто возвращает ровно в
-        // старую базу — dirty вышел бы false, автозапись не запланировалась бы, и файл навсегда
-        // остался бы в покинутом состоянии. База переставляется на подпись дампа («грязный» = «не
-        // совпадает с файлом»), и refreshEditState планирует лечащую запись текущего состояния.
-        if (postSaveCur !== null && prev.historyCursor !== postSaveCur) {
-          journalDiag('buildModel: post-save reload at a MOVED cursor — model kept, base rebased to the dump (F-0004)', {
+        // USR-D2 + IER-D1 (F-0005): keeping the model is only half the job. The reload runs inside
+        // saveEdits while `saving` blocks other writers, so the dump IS the file's current content —
+        // and the saved base must follow it (base = dump signature, savedCursor unknown, dirty
+        // recomputed), or dirty keeps being measured against a base the file no longer holds. The
+        // killer is the INVERSE edit landing mid-flight (▼ then ▲): a NEW step that returns the
+        // content byte-exactly to the old base — its refreshEditState sees dirty=false and
+        // schedules nothing, while the file already holds the intermediate state. The step-half
+        // used to keep the stale base and return silently, so nothing ever healed the file
+        // (T-15 part B: table 140, file 139.9 forever). With the base rebased, dirty means
+        // «differs from the FILE», and refreshEditState below schedules the healing write exactly
+        // when one is needed — and stays quiet when the in-flight edit happens to match the dump.
+        const lastStepId = prev.historySteps[prev.historySteps.length - 1]?.id ?? null
+        const stepsMoved = lastStepId !== postSaveStep
+        const cursorMoved = postSaveCur !== null && prev.historyCursor !== postSaveCur
+        if (stepsMoved || cursorMoved) {
+          journalDiag('buildModel: post-save reload BEHIND the model — model kept, base rebased to the dump (JF7.4/F-0004/F-0005)', {
+            savedAtStep: String(postSaveStep),
+            lastStep: String(lastStepId),
             savedAtCursor: postSaveCur,
             cursor: prev.historyCursor,
             dirtyAfter: newSig !== prev.currentSignature,
