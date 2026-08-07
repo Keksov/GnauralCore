@@ -21,9 +21,12 @@ export function usePointInspectorSnapshot(): ComputedRef<PointInspectorSnapshot>
 
     let form: PointFormValues | null = null
     let pointNumber: number | null = null
+    let pointSerial: number | null = null
+    let pointCount: number | null = null
     if (mode === 'single' && target !== null) {
-      const point = gtracks.getVoice(target.voiceId)?.points[target.pointIndex]
-      if (point !== undefined) {
+      const voice = gtracks.getVoice(target.voiceId)
+      const point = voice?.points[target.pointIndex]
+      if (voice !== undefined && point !== undefined) {
         form = {
           timeSec: r3(point.timeSec),
           baseFreq: r3(point.baseFreq),
@@ -31,9 +34,11 @@ export function usePointInspectorSnapshot(): ComputedRef<PointInspectorSnapshot>
           volL: r3(point.volL),
           volR: r3(point.volR),
         }
-        // PTI-D4: 1-based, как в строках/подсказках журнала. Живой: цель после PTI-D1 следует за
-        // личностью точки, и номер честно перечитывается при вставках/удалениях соседей.
+        // PTI-D4 + PS-D3: «#серийник позиция/всего». Живые: цель после PTI-D1 следует за личностью
+        // точки, и номер честно перечитывается при вставках/удалениях соседей.
         pointNumber = target.pointIndex + 1
+        pointSerial = point.serial ?? null
+        pointCount = voice.points.length
       }
     }
 
@@ -71,6 +76,8 @@ export function usePointInspectorSnapshot(): ComputedRef<PointInspectorSnapshot>
       hasNext: inspector.pointDialogHasNext.value,
       form,
       pointNumber,
+      pointSerial,
+      pointCount,
       groups,
     }
   })

@@ -55,6 +55,11 @@ export interface PointInspectorSnapshot {
    *  journal rows/tips use (index+1). Positional, not the id: it renumbers on insert/remove.
    *  null unless mode==='single' with a live point. */
   readonly pointNumber: number | null
+  /** PS-D3: the point's serial (unique within the voice, never reused) and the voice's point
+   *  count — the header renders «Точка #<serial> <number>/<count>». Serial is null for legacy
+   *  points that predate serials (display degrades to the positional part). */
+  readonly pointSerial: number | null
+  readonly pointCount: number | null
   // Table mode:
   readonly groups: readonly PointTableGroup[]
 }

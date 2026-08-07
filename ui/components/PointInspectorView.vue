@@ -42,15 +42,17 @@
 
     <!-- Single-point mode. -->
     <template v-else>
-      <!-- PTI-D4 (owner 2026-08-07): КАКУЮ точку правит форма — видно без наведения. Нумерация та
-           же, что в строках и подсказках журнала (позиция + 1). После F-0007 это опознание, а не
-           украшение: соседние точки бывают неотличимы по значениям (3.88 против 3.87). -->
+      <!-- PTI-D4 + PS-D3 (owner 2026-08-07): КАКУЮ точку правит форма — видно без наведения:
+           «Точка #<серийник> <номер>/<всего>». После F-0007 это опознание, а не украшение:
+           соседние точки бывают неотличимы по значениям (3.88 против 3.87), а позиция переезжает
+           при вставках/удалениях — серийник остаётся. -->
       <div
         v-if="snapshot.pointNumber != null"
         class="point-inspector-panel__identity text-caption text-grey"
         :data-point-number="snapshot.pointNumber"
+        :data-point-serial="snapshot.pointSerial ?? undefined"
       >
-        {{ snapshot.voiceName }}{{ snapshot.voiceName !== '' ? ' · ' : '' }}{{ t('audio.gtrackPointNumber', { n: snapshot.pointNumber }) }}
+        {{ snapshot.voiceName }}{{ snapshot.voiceName !== '' ? ' · ' : '' }}{{ t('audio.gtrackPointNumber', { n: pointIdentity }) }}
       </div>
       <div class="point-inspector-panel__body q-gutter-sm">
         <span data-step-field="timeSec" style="display: contents">
@@ -128,6 +130,17 @@ const emit = defineEmits<{ action: [action: PointInspectorAction] }>()
 
 const { t } = useI18n()
 const round3 = (x: number): number => Math.round(x * 1000) / 1000
+
+// PS-D3 (owner req 4): «Точка #<серийник> <номер>/<всего>» — одна форма имени точки на всех
+// поверхностях (канва-тултип, журнал, форма). Легаси-точка без серийника деградирует до позиции.
+const pointIdentity = computed<string>(() => {
+  const n = props.snapshot.pointNumber
+  if (n === null) return ''
+  const c = props.snapshot.pointCount
+  const pos = c === null ? `${n}` : `${n}/${c}`
+  const s = props.snapshot.pointSerial
+  return s === null ? pos : `#${s} ${pos}`
+})
 
 // ---- single-point input buffer (PI-D8) ---------------------------------------------------------
 const form = reactive({ timeSec: 0, baseFreq: 0, beatFreq: 0, volL: 0, volR: 0 })

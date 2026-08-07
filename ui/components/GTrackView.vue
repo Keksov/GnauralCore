@@ -1209,6 +1209,12 @@ const hoverTooltip = computed<{ name: string; rows: TooltipRow[] } | null>(() =>
   if (voice === undefined || p === undefined) return null
   const name = voice.description.trim() !== '' ? voice.description : `#${voice.id}`
   const rows: TooltipRow[] = [
+    // PS-D3 (owner req 2): «#серийник позиция/всего» — опознание точки прямо на канве. Строка
+    // безопасна для драг-харнесса: canvas-drag ищет по образцам времени (\d+:\d\d) и «Hz».
+    {
+      label: t('audio.gtrackPointLabel'),
+      value: `${p.serial !== undefined ? `#${p.serial} ` : ''}${hp.pointIndex + 1}/${voice.points.length}`,
+    },
     { label: t('audio.gtrackPointTime'), value: formatTimeSec(p.timeSec) },
     { label: t('audio.gtrackPointBase'), value: `${p.baseFreq.toFixed(1)} Hz` },
     { label: t('audio.gtrackPointBeat'), value: `${pointBeatFreq(p).toFixed(1)} Hz` },

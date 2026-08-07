@@ -664,13 +664,17 @@ const KIND_ICONS: Record<string, string> = {
 }
 
 // PTI-D4 (owner 2026-08-07): «выведи номер точки … в строчку журнала (если это относится к
-// точке)» — шаг, тронувший РОВНО одну точку, несёт её номер прямо в заголовке строки, той же
-// нумерацией, что подсказка (позиция на момент шага + 1). Групповые шаги номера не имеют — у них
-// в подсказке счётчик; версионные операции (checkout/external/merge) остаются без номера тоже.
+// точке)» — шаг, тронувший РОВНО одну точку, несёт её имя прямо в заголовке строки. PS-D3: имя —
+// в общей форме «#серийник позиция» (легаси-шаг без серийника — только позиция); перемещение
+// через соседей называет обе позиции «старая → новая» (owner req 3). Групповые шаги номера не
+// имеют — у них в подсказке счётчик; версионные операции (checkout/external/merge) — без номера.
 function withPointNumber(title: string, kind: string, changes: readonly GTrackStepPointChange[], pointCount: number): string {
   if (pointCount !== 1 || changes.length === 0) return title
   if (!kind.startsWith('point-') && kind !== 'track-editor-apply') return title
-  return `${title} #${changes[0]!.index + 1}`
+  const c = changes[0]!
+  const serial = c.point.serial !== undefined ? `#${c.point.serial} ` : ''
+  const num = c.fromIndex !== undefined ? `${c.fromIndex + 1} → ${c.index + 1}` : `${c.index + 1}`
+  return `${title} ${serial}${num}`
 }
 
 function kindLabel(kind: string, plural = false): string {
@@ -726,7 +730,11 @@ function tipHead(c: GTrackStepPointChange): string {
   const key = c.change === 'added'
     ? 'audio.undoTipPointAdded'
     : c.change === 'removed' ? 'audio.undoTipPointRemoved' : 'audio.undoTipPointChanged'
-  return t(key, { n: c.index + 1, time: fmt(c.point.timeSec) })
+  // PS-D3 (owner req 2/3): «#серийник позиция»; перемещение через соседей называет ОБЕ позиции
+  // («старая → новая», fromIndex несёт дельта). Легаси-шаг без серийника опускает «#S».
+  const serial = c.point.serial !== undefined ? `#${c.point.serial} ` : ''
+  const num = c.fromIndex !== undefined ? `${c.fromIndex + 1} → ${c.index + 1}` : `${c.index + 1}`
+  return t(key, { n: `${serial}${num}`, time: fmt(c.point.timeSec) })
 }
 
 // PGS-D10 (problem 3): a uniform group SET rendered as «Поле: Было → Стало» (Было = «—» when the
