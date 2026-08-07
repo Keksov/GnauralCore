@@ -1789,8 +1789,9 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
         model.value = new GTrackModel(data, preparseVoiceIds.value, history)
         // BM1.3 (BM-D2): the rebuilt model minted FRESH point ids while the carried history's
         // point-form deltas reference the previous model's — copy them over positionally
-        // (same structure, only float formatting drifted).
-        model.value.adoptPointIdsFrom(prev.schedule)
+        // (same structure, only float formatting drifted). PS-D2: the serial counters ride along,
+        // so a retired serial stays retired across the rebuild.
+        model.value.adoptPointIdsFrom(prev.schedule, prev.serialCountersSnapshot())
         selection.value = null
         syncSchedule()
         refreshEditState()

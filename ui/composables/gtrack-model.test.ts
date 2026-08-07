@@ -908,13 +908,15 @@ describe('point identity (undo-branch-merge P1/P2/P5)', () => {
     const model = new GTrackModel(fixture([entry(0, 10), entry(10, 20)]), [], createGTrackHistory())
     const plain = JSON.stringify(model.toSchedule())
     expect(plain.includes('pointId')).toBe(false)
+    expect(plain.includes('Serial')).toBe(false) // PS-D1: серийники — та же семья, что pointId
     const withIds = model.toScheduleWithIds()
     expect(JSON.stringify(withIds).includes('"pointId":"q')).toBe(true)
+    expect(JSON.stringify(withIds).includes('"pointSerial"')).toBe(true)
     const stripped = {
       ...withIds,
-      voices: withIds.voices.map((v) => ({
+      voices: withIds.voices.map(({ nextPointSerial: _n, ...v }) => ({
         ...v,
-        entries: v.entries.map(({ pointId: _p, endPointId: _e, ...rest }) => rest),
+        entries: v.entries.map(({ pointId: _p, endPointId: _e, pointSerial: _s, endPointSerial: _es, ...rest }) => rest),
       })),
     }
     expect(JSON.stringify(stripped)).toBe(plain)

@@ -22,8 +22,15 @@ export interface GTrackPoint {
   /** undo-branch-merge BM-D2: stable identity for point-level deltas and three-way merges.
    *  Session-entropy ids (like step ids) — unique across forks and restarts. Never serialized
    *  into the .gnaural file; carried by log snapshots via optional entry fields (pointId /
-   *  endPointId) and excluded from every signature (BM-D3). */
+   *  endPointId) and excluded from every signature (BM-D3). NEVER displayed (PS req 5). */
   id: string
+  /** point-serial PS-D1 (owner 2026-08-07): the HUMAN-readable serial — unique within the voice,
+   *  minted from the model's per-voice counter and never reused in a session (delete + insert
+   *  gives a fresh number; undo restores the old one because deltas carry whole points). Optional:
+   *  legacy log payloads have none — displays degrade, the next whole-voice replay re-mints.
+   *  Excluded from signatures (the point projection is an explicit 5-field list); persisted like
+   *  `id`: shadow/log snapshots only (pointSerial/endPointSerial + voice.nextPointSerial). */
+  serial?: number
   timeSec: number
   baseFreq: number
   beatFreqHalf: number
@@ -84,6 +91,7 @@ export function segmentsToPoints(entries: readonly GnauralScheduleEntry[], cycli
   if (entries.length === 0) return []
   const points: GTrackPoint[] = entries.map((e) => ({
     id: e.pointId ?? newPointId(),
+    ...(e.pointSerial !== undefined ? { serial: e.pointSerial } : {}), // PS-D1: rides like pointId
     timeSec: e.startSec,
     baseFreq: e.baseFreqStart,
     beatFreqHalf: e.beatFreqHalfStart,
@@ -97,6 +105,7 @@ export function segmentsToPoints(entries: readonly GnauralScheduleEntry[], cycli
   const last = entries[entries.length - 1]!
   points.push({
     id: last.endPointId ?? newPointId(),
+    ...(last.endPointSerial !== undefined ? { serial: last.endPointSerial } : {}),
     timeSec: last.endSec,
     baseFreq: last.baseFreqEnd,
     beatFreqHalf: last.beatFreqHalfEnd,
@@ -154,12 +163,18 @@ export function pointsToSegments(points: readonly GTrackPoint[], cyclic = true):
 export function pointsToSegmentsWithIds(points: readonly GTrackPoint[], cyclic = true): GnauralScheduleEntry[] {
   const segments = pointsToSegments(points, cyclic)
   for (let k = 0; k < segments.length; k += 1) {
-    segments[k] = { ...segments[k]!, pointId: points[k]!.id }
+    const p = points[k]!
+    segments[k] = { ...segments[k]!, pointId: p.id, ...(p.serial !== undefined ? { pointSerial: p.serial } : {}) }
   }
   // Under the wrap the last point has no entry of its own, so its id rides on the last entry's END.
   // With the wrap off it owns the terminal entry, and the loop above already stamped it.
   if (cyclic && segments.length > 0) {
-    segments[segments.length - 1] = { ...segments[segments.length - 1]!, endPointId: points[points.length - 1]!.id }
+    const lastPoint = points[points.length - 1]!
+    segments[segments.length - 1] = {
+      ...segments[segments.length - 1]!,
+      endPointId: lastPoint.id,
+      ...(lastPoint.serial !== undefined ? { endPointSerial: lastPoint.serial } : {}),
+    }
   }
   return segments
 }
@@ -635,6 +650,9 @@ export interface GTrackStepPointChange {
   readonly change: 'changed' | 'added' | 'removed'
   /** Point index (in `after` for changed/added, in `before` for removed). */
   readonly index: number
+  /** PS-D3 (owner req 3): the index the point HELD before this step, present only when the step
+   *  moved it (a drag through neighbours) — the journal tip renders «старый → новый». */
+  readonly fromIndex?: number
   /** The point shown (the after-state for changed/added, the removed point for 'removed'). */
   readonly point: GTrackPoint
   /** Field-level was/became — non-empty only for 'changed'. */
@@ -654,7 +672,18 @@ export function describeStepChanges(step: GTrackUndoStep, maxChanges = 8): GTrac
           for (const f of POINT_FIELDS) {
             if (pd.before[f] !== pd.after[f]) fields.push({ field: f, before: pd.before[f], after: pd.after[f] })
           }
-          if (fields.length > 0) out.push({ voiceId: d.voiceId, change: 'changed', index: pd.afterIndex ?? 0, point: pd.after, fields })
+          // PS-D3: a moved point names its old position too (the delta pins both indexes exactly).
+          const moved = pd.beforeIndex !== null && pd.afterIndex !== null && pd.beforeIndex !== pd.afterIndex
+          if (fields.length > 0) {
+            out.push({
+              voiceId: d.voiceId,
+              change: 'changed',
+              index: pd.afterIndex ?? 0,
+              ...(moved ? { fromIndex: pd.beforeIndex! } : {}),
+              point: pd.after,
+              fields,
+            })
+          }
         } else if (pd.after !== null) {
           out.push({ voiceId: d.voiceId, change: 'added', index: pd.afterIndex ?? 0, point: pd.after, fields: [] })
         } else if (pd.before !== null) {
@@ -882,14 +911,78 @@ export class GTrackModel {
   // UG2.2 (UG-D2): the operation kind declared at beginEdit, recorded on the committed step.
   private txnKind = 'edit'
 
+  // point-serial PS-D1/PS-D2: per-voice monotonic serial counters — on the MODEL, not the voice
+  // (a voice-level field would enter content signatures through the voice spread). Seeded at
+  // construction from the snapshot's nextPointSerial and the max existing serial; only ever raised,
+  // so a deleted point's serial is not reused within a session — and across restarts through the
+  // shadow, which persists the counter.
+  private serialCounters = new Map<number, number>()
+
   public constructor(data: GnauralScheduleData, preparseVoiceIds?: Iterable<number>, history?: GTrackHistory) {
     this.current = scheduleToEditable(data, new Set(preparseVoiceIds ?? []))
+    // PS-D2: the snapshot's stored counters first (no-reuse floor), then normalize — adopt carried
+    // serials, mint 1..N positionally for a plain id-less parse, raise counters to max+1.
+    for (const v of data.voices) {
+      if (typeof v.nextPointSerial === 'number' && Number.isInteger(v.nextPointSerial) && v.nextPointSerial >= 1) {
+        this.serialCounters.set(v.id, v.nextPointSerial)
+      }
+    }
+    this.normalizeVoiceSerials()
     this.savedSig = signature(this.current, 'ctor')
     this.history = history ?? createGTrackHistory()
     // A carried-over container is trusted (same file, same session); only the cursor is clamped.
     this.history.cursor = Math.max(0, Math.min(this.history.cursor, this.history.steps.length))
     // The build data IS the saved baseline, and the (possibly carried) cursor points at it.
     this.savedCursor = this.history.cursor
+  }
+
+  /** PS-D2: the serial invariant enforcer — keeps carried serials (first claim wins in array
+   *  order), mints for missing/duplicate ones, raises the voice counter to max+1. Idempotent;
+   *  cheap (one pass per voice); called at the model's point-set boundaries. */
+  private normalizeVoiceSerials(): void {
+    let changed = false
+    const voices = this.current.voices.map((v) => {
+      let next = this.serialCounters.get(v.id) ?? 1
+      for (const p of v.points) {
+        const s = p.serial
+        if (s !== undefined && Number.isInteger(s) && s >= next) next = s + 1
+      }
+      const claimed = new Set<number>()
+      let voiceChanged = false
+      const points = v.points.map((p) => {
+        const s = p.serial
+        if (s !== undefined && Number.isInteger(s) && s >= 1 && !claimed.has(s)) {
+          claimed.add(s)
+          return p
+        }
+        const minted = next
+        next += 1
+        claimed.add(minted)
+        voiceChanged = true
+        return { ...p, serial: minted }
+      })
+      this.serialCounters.set(v.id, next)
+      if (!voiceChanged) return v
+      changed = true
+      return { ...v, points }
+    })
+    if (changed) this.current = { ...this.current, voices }
+  }
+
+  /** PS-D2: hand a fresh serial out of the voice's counter (raising it past any live serial). */
+  private mintSerial(voiceId: number): number {
+    let next = this.serialCounters.get(voiceId) ?? 1
+    for (const p of this.findVoice(voiceId).points) {
+      const s = p.serial
+      if (s !== undefined && Number.isInteger(s) && s >= next) next = s + 1
+    }
+    this.serialCounters.set(voiceId, next + 1)
+    return next
+  }
+
+  /** PS-D2: the counters, for carrying across a model rebuild (see adoptPointIdsFrom). */
+  public serialCountersSnapshot(): ReadonlyMap<number, number> {
+    return new Map(this.serialCounters)
   }
 
   /** The current schedule. A fresh top-level reference is produced on every change. */
@@ -1136,6 +1229,9 @@ export class GTrackModel {
       }
     }
     this.replaceVoice(voiceId, (voice) => ({ ...voice, points: points.map((p) => ({ ...p })) }))
+    // PS-D2: bulk point sets (paste/insert-after/append via the table ops, whole-voice replays)
+    // may carry new points without serials — mint them; carried unique serials stay untouched.
+    this.normalizeVoiceSerials()
   }
 
   /** track-editor TE2.2: rename a voice. `description` and `mono` have always been part of the
@@ -1287,6 +1383,7 @@ export class GTrackModel {
     const lerp = (x: number, y: number): number => x + f * (y - x)
     const inserted: GTrackPoint = {
       id: newPointId(), // BM-D2/P1: a fresh identity; delete+undo restores the ORIGINAL id instead
+      serial: this.mintSerial(voiceId), // PS-D2: fresh serial too — delete+insert never reuses one
       timeSec,
       baseFreq: lerp(a.baseFreq, b.baseFreq),
       beatFreqHalf: lerp(a.beatFreqHalf, b.beatFreqHalf),
@@ -1526,10 +1623,19 @@ export class GTrackModel {
   }
 
   /** BM-D2: the snapshot-payload serialization — same shape plus the optional point-id fields, so
-   *  an adoption from this snapshot continues the SAME point identities across a restart. */
+   *  an adoption from this snapshot continues the SAME point identities across a restart.
+   *  PS-D1: the per-voice serial counters ride along (voice.nextPointSerial), so a deleted point's
+   *  serial stays retired across restarts too. */
   public toScheduleWithIds(): GnauralScheduleData {
     const perfStart = perfNow()
-    const result = editableToSchedule(this.current, true)
+    const plain = editableToSchedule(this.current, true)
+    const result: GnauralScheduleData = {
+      ...plain,
+      voices: plain.voices.map((v) => {
+        const next = this.serialCounters.get(v.id)
+        return next === undefined ? v : { ...v, nextPointSerial: next }
+      }),
+    }
     perfLogVerbose('toScheduleWithIds', perfStart, scheduleSize(this.current))
     return result
   }
@@ -1537,8 +1643,10 @@ export class GTrackModel {
   /** BM-D2/BM1.3: positionally copy point ids from a previous model's schedule after a rebuild
    *  that carried the history over (the post-save rebase: same structure, float-drift values).
    *  Voices/points are matched by voice id + position; a count mismatch leaves the voice alone.
-   *  Pure bookkeeping — ids are signature-invisible. */
-  public adoptPointIdsFrom(previous: GTrackSchedule): void {
+   *  Pure bookkeeping — ids are signature-invisible.
+   *  PS-D2: serials ride along positionally, and the previous model's COUNTERS are adopted too
+   *  (the positional max is not enough — a deleted top serial must stay retired). */
+  public adoptPointIdsFrom(previous: GTrackSchedule, counters?: ReadonlyMap<number, number>): void {
     if (this.txnBefore !== null) return
     const perfStart = perfNow()
     const prevById = new Map(previous.voices.map((v) => [v.id, v]))
@@ -1549,14 +1657,23 @@ export class GTrackModel {
         if (ref === undefined || ref.points.length !== v.points.length) return v
         let changed = false
         const points = v.points.map((p, i) => {
-          const id = ref.points[i]!.id
-          if (typeof id !== 'string' || id === '' || id === p.id) return p
+          const src = ref.points[i]!
+          const takeId = typeof src.id === 'string' && src.id !== '' && src.id !== p.id
+          const takeSerial = src.serial !== undefined && src.serial !== p.serial
+          if (!takeId && !takeSerial) return p
           changed = true
-          return { ...p, id }
+          return { ...p, ...(takeId ? { id: src.id } : {}), ...(takeSerial ? { serial: src.serial } : {}) }
         })
         return changed ? { ...v, points } : v
       }),
     }
+    if (counters !== undefined) {
+      for (const [vid, next] of counters) {
+        const cur = this.serialCounters.get(vid) ?? 1
+        if (next > cur) this.serialCounters.set(vid, next)
+      }
+    }
+    this.normalizeVoiceSerials() // dedup after the positional copy + raise counters past the max
     perfLogVerbose('adoptPointIdsFrom', perfStart, scheduleSize(this.current))
   }
 
@@ -1581,13 +1698,19 @@ export class GTrackModel {
       if (ref === undefined || ref.entries.length === 0) return v
       const refIds: (string | undefined)[] = ref.entries.map((e) => e.pointId)
       refIds.push(ref.entries[ref.entries.length - 1]!.endPointId)
+      // PS-D2: serials ride the same positional lattice as the ids.
+      const refSerials: (number | undefined)[] = ref.entries.map((e) => e.pointSerial)
+      refSerials.push(ref.entries[ref.entries.length - 1]!.endPointSerial)
       if (refIds.length !== v.points.length || refIds.every((id) => id === undefined)) return v
       let voiceChanged = false
       const points = v.points.map((p, i) => {
         const id = refIds[i]
-        if (id === undefined || id === p.id) return p
+        const serial = refSerials[i]
+        const takeId = id !== undefined && id !== p.id
+        const takeSerial = serial !== undefined && serial !== p.serial
+        if (!takeId && !takeSerial) return p
         voiceChanged = true
-        return { ...p, id }
+        return { ...p, ...(takeId ? { id } : {}), ...(takeSerial ? { serial } : {}) }
       })
       if (!voiceChanged) return v
       rebased = true
@@ -1596,6 +1719,15 @@ export class GTrackModel {
     if (rebased) {
       this.current = { ...this.current, voices }
     }
+    // PS-D2: the reference (shadow/anchor snapshot) carries the counters — adopt the floor, then
+    // normalize (dedup + raise past the max), so a restart continues the same serial sequence.
+    for (const v of reference.voices) {
+      if (typeof v.nextPointSerial === 'number' && Number.isInteger(v.nextPointSerial) && v.nextPointSerial >= 1) {
+        const cur = this.serialCounters.get(v.id) ?? 1
+        if (v.nextPointSerial > cur) this.serialCounters.set(v.id, v.nextPointSerial)
+      }
+    }
+    this.normalizeVoiceSerials()
     perfLogVerbose('rebasePointIds', perfStart, { ...scheduleSize(this.current), rebased: String(rebased) })
     return true
   }
