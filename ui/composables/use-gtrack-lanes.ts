@@ -840,6 +840,36 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
           // in the journal, one «вперёд» away, instead of being silently re-applied over a file the
           // owner may have edited on purpose.
           refreshEditState(false)
+          // F-0006 (SHR-D1, owner 2026-08-07: «чинить»): the quick-close corner of the JF7.10 trade
+          // gets its walk back — GATED. The journal commit is one fast POST (plus its pagehide
+          // flush) while the file write is a four-stage round (~600 ms) that dies with the window,
+          // so «переместил точку и быстро закрыл» lands here with the file one gesture behind the
+          // log and the tail dimmed. JF7.10 refused the walk because the file might be the owner's
+          // deliberate outside edit — but the shadow (SM3.1, born AFTER that decision) settles
+          // provenance: matchesSource means the server hash-verified that the bytes on disk are OUR
+          // OWN last write, so «файл — истина» and «журнал — истина» agree and replaying the
+          // un-written tail to refs.head merely finishes what the auto-write started. A touched
+          // file (hash mismatch) keeps today's behaviour — JF7.10's motivating case stays intact.
+          // The walk reuses m.redo() with its JPI2.1 applicability guard (a refusal stops cleanly,
+          // nothing half-applied); refreshEditState(false) then recomputes dirty against the FILE
+          // and schedules the healing write (QA-I03). No re-append: only the cursor moves, and the
+          // server's head already names the target.
+          const headCid = undoChain.refs.head
+          if (shadow !== null && shadow.matchesSource && shadow.shadow !== null && headCid !== null && !m.inTransaction) {
+            const target = plan.positionCids.indexOf(headCid)
+            const from = m.historyCursor
+            if (target > from) {
+              while (m.historyCursor < target && m.redo()) { /* JPI2.1 guard may stop the walk early */ }
+              journalDiag('OPEN: un-written tail replayed to head — the shadow proves the file is our own last write (F-0006)', {
+                from,
+                target,
+                cursor: m.historyCursor,
+                head: String(headCid),
+              })
+              syncSchedule()
+              refreshEditState(false)
+            }
+          }
         } else if (plan === null && !rebaseRefused && (externalSynced = adoptExternalChange(m, undoChain)) !== null) {
           // JF7.11: the file is not on the chain, but the difference IS an edit — made outside the
           // program. It became one journal step; the history continues instead of detaching.
@@ -2910,9 +2940,12 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     }
   }
 
-  // JF1.1: best-effort flush on unload. Losing this write is safe by design — the journal replays
-  // to head at the next open and the write-through save rewrites the file — so no keepalive
-  // contortions for a possibly multi-hundred-KB document body.
+  // JF1.1: best-effort flush on unload — the async four-stage chain usually dies with the window,
+  // and that is safe by design, with the safety split by provenance (F-0006/SHR-D1): the journal
+  // commit (a fast POST with its own pagehide flush) survives, and the next open REPLAYS the
+  // un-written tail to head when the shadow proves the file is our own last write — the healing
+  // auto-write then rewrites the file. A file touched outside stays the truth instead (JF7.10).
+  // So no keepalive contortions for a possibly multi-hundred-KB document body.
   if (typeof window !== 'undefined') {
     window.addEventListener('pagehide', () => {
       if (dirty.value && !saving.value) void saveEdits()
