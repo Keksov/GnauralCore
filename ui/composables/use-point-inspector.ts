@@ -29,6 +29,11 @@ export interface PointInspectorTarget {
   laneId: number
   voiceId: number
   pointIndex: number
+  /** PTI-D1 (F-0007, QA-I16): стабильная личность точки (BM-D2). Позиция — производная: внешние
+   *  вставки/удаления/отмены сдвигают точки под индексами, и цель без личности молча показывала
+   *  СОСЕДНЮЮ точку (у владельца — бит 3.87 соседки вместо 9 у правленной). null — точка не была
+   *  разрешима в момент постройки цели; тогда действует старое позиционное поведение. */
+  pointId: string | null
 }
 
 function buildPointInspector() {
@@ -58,9 +63,19 @@ function buildPointInspector() {
     return voice !== undefined && tgt.pointIndex < voice.points.length - 1
   })
 
-  // GT10.33: auto-close when the targeted point vanished (deleted elsewhere) — UNLESS the voice was fully
-  // emptied (last point deleted), which keeps the panel open with the frozen snapshot so the user can Undo.
-  function closeIfPointGone(): void {
+  /** PTI-D1: единственный конструктор цели — штампует личность точки, стоящей под позицией. */
+  function targetFor(laneId: number, voiceId: number, pointIndex: number): PointInspectorTarget {
+    return { laneId, voiceId, pointIndex, pointId: gtracks.getPoint({ voiceId, pointIndex })?.id ?? null }
+  }
+
+  // PTI-D1 (F-0007, QA-I16): сверка ЛИЧНОСТИ, а не только границ. Предшественник closeIfPointGone
+  // ловил лишь выход индекса за массив — а откат вставки, сделанный снаружи, подводил под тот же
+  // индекс СОСЕДНЮЮ точку, и форма молча показывала её (bit 3.87 соседки неотличим на глаз от 3.88
+  // исчезнувшей). Теперь: тот же id под индексом — позиция честная; id найден на другом индексе —
+  // цель и селекция переезжают за точкой (crossover, вставка/удаление соседа); id исчез — форма
+  // закрывается и протухшая селекция снимается, чтобы кружок не помечал чужую точку.
+  // GT10.33 сохранён: голос опустел (последняя точка удалена) — цель заморожена ради Undo.
+  function resolveTargetIdentity(): void {
     const tgt = pointDialogTarget.value
     if (tgt === null) return
     const voice = gtracks.getVoice(tgt.voiceId)
@@ -68,9 +83,22 @@ function buildPointInspector() {
       pointDialogTarget.value = null // the voice is gone — nothing to show
       return
     }
-    if (voice.points[tgt.pointIndex] === undefined && voice.points.length > 0) {
-      pointDialogTarget.value = null
+    if (voice.points.length === 0) return // GT10.33: voice emptied — keep the frozen target for Undo
+    const under = voice.points[tgt.pointIndex]
+    if (tgt.pointId === null) {
+      // Личность не была разрешима при постройке — старое позиционное поведение (за границей = закрыть).
+      if (under === undefined) pointDialogTarget.value = null
+      return
     }
+    if (under !== undefined && under.id === tgt.pointId) return // позиция честная
+    const ni = voice.points.findIndex((p) => p.id === tgt.pointId)
+    if (ni >= 0) {
+      pointDialogTarget.value = { laneId: tgt.laneId, voiceId: tgt.voiceId, pointIndex: ni, pointId: tgt.pointId }
+      gtracks.selectPoint(tgt.laneId, { voiceId: tgt.voiceId, pointIndex: ni })
+      return
+    }
+    pointDialogTarget.value = null
+    gtracks.clearSelection()
   }
 
   // PI1.1: the non-prompt core of the old openPointDialog. The preparse gate ($q confirm) stays in the
@@ -78,7 +106,7 @@ function buildPointInspector() {
   // GT10.35 (owner 2026-07-12): move the visual focus (selected vertex / white circle) to the clicked
   // point too, so it doesn't stay on the previously added/selected node.
   function setTarget(laneId: number, p: GTrackPointRef): void {
-    pointDialogTarget.value = { laneId, voiceId: p.voiceId, pointIndex: p.pointIndex }
+    pointDialogTarget.value = targetFor(laneId, p.voiceId, p.pointIndex)
     gtracks.selectPoint(laneId, { voiceId: p.voiceId, pointIndex: p.pointIndex })
   }
 
@@ -95,14 +123,23 @@ function buildPointInspector() {
   // The view re-derives its fields from the snapshot; here we only keep the target valid.
   watch(
     () => [gtracks.selection.value, gtracks.voices.value] as const,
-    ([sel]) => {
+    ([sel], [oldSel]) => {
       const tgt = pointDialogTarget.value
       if (tgt === null) return
       if (sel !== null && (sel.voiceId !== tgt.voiceId || sel.pointIndex !== tgt.pointIndex)) {
-        pointDialogTarget.value = { laneId: sel.laneId, voiceId: sel.voiceId, pointIndex: sel.pointIndex }
+        pointDialogTarget.value = targetFor(sel.laneId, sel.voiceId, sel.pointIndex)
         return
       }
-      closeIfPointGone()
+      // PTI-D2: селекция пере-подтверждена ЭТИМ ЖЕ тиком — каждый selectPoint кладёт новый объект,
+      // так что смена ссылки при той же позиции означает явное действие пользователя (вставка с
+      // автоселекцией, crossover-правка). Воля пользователя побеждает сверку личности: цель
+      // принимает точку селекции и её id. Сверка по id идёт только при нетронутой селекции —
+      // иначе переезд цели за старой точкой перебивал бы намеренный выбор новой.
+      if (sel !== null && sel !== oldSel) {
+        pointDialogTarget.value = targetFor(sel.laneId, sel.voiceId, sel.pointIndex)
+        return
+      }
+      resolveTargetIdentity()
     },
   )
 
@@ -139,7 +176,8 @@ function buildPointInspector() {
     }
     if (idx < 0) idx = Math.min(tgt.pointIndex, voice.points.length - 1) // no new node — keep/clamp
     if (idx < 0) return
-    pointDialogTarget.value = { laneId, voiceId, pointIndex: idx }
+    // PTI-D1: намеренный перенос фокуса — цель штампуется личностью точки, на которую он лёг.
+    pointDialogTarget.value = targetFor(laneId, voiceId, idx)
     gtracks.selectPoint(laneId, { voiceId, pointIndex: idx })
   }
   function undoWithFocus(): void { withRestoredFocus(() => gtracks.undoEdit()) }
@@ -160,8 +198,9 @@ function buildPointInspector() {
     const remaining = countBefore - 1
     if (remaining <= 0) return // voice emptied — leave the dialog open (frozen) for Undo
     // Right neighbour has shifted into `idx`; if we deleted the last point, fall back to the previous.
+    // PTI-D1: намеренный перенос (правило GT3.12/GT10.33) — цель штампуется личностью соседа.
     const nextIndex = Math.min(idx, remaining - 1)
-    pointDialogTarget.value = { laneId: tgt.laneId, voiceId: tgt.voiceId, pointIndex: nextIndex }
+    pointDialogTarget.value = targetFor(tgt.laneId, tgt.voiceId, nextIndex)
     gtracks.selectPoint(tgt.laneId, { voiceId: tgt.voiceId, pointIndex: nextIndex })
   }
   // GT3.12 (owner req. 32): insert an interpolated point to the right, at the midpoint of the segment
