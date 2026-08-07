@@ -39,7 +39,13 @@
 // flip this to true, and its twin JOURNAL_DIAG_ENABLED plus the server's JOURNAL_SRV_DIAG_ENABLED,
 // to get the whole trail back in one move. The server-side lines (session, patch, source acquire)
 // are always on and cost one line per open/patch, not per tile.
-export const RESYNTH_DIAG_ENABLED = false
+//
+// ON again 2026-08-07 (forest-run FR2.1, owner: «нужно запротоколировать запросы на пересчёт
+// спектрограммы, у меня есть ощущение, что в каких-то ситуациях, происходит ложный запрос на
+// полный пересчёт»). Fourth round, same shape as JF8.1. Stays ON past the corpus runs until the
+// owner's suspicion is closed: the false full may fire in HIS live sessions, and the trail is how
+// it gets named (FR-D4, MindWaveCore/docs/forest-run/).
+export const RESYNTH_DIAG_ENABLED = true
 
 const TAG = '[resynth]'
 const ENDPOINT = '/api/ui-diag'
