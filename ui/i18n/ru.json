@@ -150,6 +150,7 @@
     "undoRowActionsTitle": "Действия с записью",
     "undoRowActionsApply": "Применить — откатить состояние к этой записи",
     "undoRowActionsApplyAtCursor": "Это текущее состояние — откатывать некуда",
+    "undoRowActionsApplyLost": "Журнал обновился, пока меню было открыто — выберите запись заново",
     "undoRowActionsTags": "Метки",
     "undoRowActionsTagsUnavailable": "Запись ещё не синхронизирована с журналом на сервере",
     "undoRowActionsClearBefore": "Очистить журнал до этой записи",

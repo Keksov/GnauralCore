@@ -150,6 +150,7 @@
     "undoRowActionsTitle": "Entry actions",
     "undoRowActionsApply": "Apply — roll the state back to this entry",
     "undoRowActionsApplyAtCursor": "This is the current state — nothing to roll back to",
+    "undoRowActionsApplyLost": "The journal was refreshed while the menu was open — pick the entry again",
     "undoRowActionsTags": "Tags",
     "undoRowActionsTagsUnavailable": "This entry is not synced with the server log yet",
     "undoRowActionsClearBefore": "Clear the log up to this entry",

@@ -632,6 +632,8 @@ import { describeStepOrderBreach } from '../composables/undo-journal-order'
 import { describeStepChanges, describeStepChangeCount, describeUniformFieldChanges, type GTrackPoint, type GTrackStepPointChange, type GTrackStepUniformFieldChange, type GTrackUndoStep } from '../composables/gtrack-model'
 import { mergeConflictKey, type MergeChoice, type MergeConflict, type PlannedBranchMerge } from '../composables/undo-branch-merge'
 import { perfLog, perfNow } from '../composables/perf-log'
+import { journalDiag } from '../composables/journal-diag'
+import { shouldResetPendingSelection, stepsShapeSignature } from '../composables/undo-journal-selection'
 
 const { t } = useI18n()
 // TE4.3 (TE-D16): the journal this panel renders arrives as a SOURCE. Default = the project's main
@@ -1004,13 +1006,29 @@ const displayItems = computed<DisplayItem[]>(() => {
   return result
 })
 
-// req 8: pending selection (highlight only). Reset whenever the log itself changes shape (a new
+// req 8: pending selection (highlight only). Reset whenever the log itself changes SHAPE (a new
 // edit truncated the redo tail, a file switch rebuilt the history) so a stale target can't apply.
 const pendingTarget = ref<number | null>(null)
 const pendingDeepCid = ref<string | null>(null)
 // undo-log-perf (2026-07-23): which row's diff tooltip is actually mounted — see the template.
 const hoveredRowKey = ref<string | null>(null)
-watch(() => source.undoSteps.value, () => {
+// F-0010: «shape», not «identity». This watch used to fire on the array identity, and the journal is
+// rebuilt with the SAME steps all the time (measured on the corpus: pairs of rebuilds every few
+// seconds, `idsSame=true`) — so the row the user had just clicked was forgotten before they reached
+// «Применить», and applyRollback below returned in silence. The rule itself lives in
+// composables/undo-journal-selection.ts, where it is unit-tested in both directions.
+let pendingShapeSignature = stepsShapeSignature(source.undoSteps.value)
+watch(() => source.undoSteps.value, (steps) => {
+  if (!shouldResetPendingSelection(pendingShapeSignature, steps)) {
+    journalDiag('journal panel: journal rebuilt, same shape — selection KEPT', {
+      target: pendingTarget.value ?? 'null', steps: steps.length,
+    })
+    return
+  }
+  pendingShapeSignature = stepsShapeSignature(steps)
+  journalDiag('journal panel: journal SHAPE changed -> pending selection reset', {
+    was: pendingTarget.value ?? 'null', deep: pendingDeepCid.value ?? 'null', steps: steps.length,
+  })
   pendingTarget.value = null
   pendingDeepCid.value = null
 })
@@ -1021,6 +1039,9 @@ watch(() => source.undoSteps.value, () => {
 // no longer has a target for. The click always selects its own row, so the dialog and the bottom
 // action bar are guaranteed to act on the same entry.
 function selectRowForActions(row: JournalRow): void {
+  journalDiag('journal panel: row selected for actions', {
+    cursor: row.cursor, deepCid: row.deepCid ?? 'null', undoCursor: source.undoCursor.value,
+  })
   if (row.deepCid !== null) {
     pendingTarget.value = null
     pendingDeepCid.value = row.deepCid
@@ -1402,7 +1423,16 @@ async function applyRollback(): Promise<void> {
     return
   }
   const target = pendingTarget.value
-  if (target === null) return
+  journalDiag('journal panel: applyRollback', {
+    target: target ?? 'null', undoCursor: source.undoCursor.value,
+  })
+  if (target === null) {
+    // F-0010 (JA-D2): whatever else happens, this must not be silence. A rollback that does nothing
+    // and says nothing is indistinguishable from one that "restored not everything" — which is
+    // exactly how the owner described it on 2026-08-05.
+    Notify.create({ type: 'negative', message: t('audio.undoRowActionsApplyLost') })
+    return
+  }
   source.rollbackToCursor(target)
   pendingTarget.value = null
 }
