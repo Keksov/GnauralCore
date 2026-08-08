@@ -25,10 +25,73 @@ import { createHash } from "node:crypto"
 
 const VOICE_BLOCK = /<voice\b[^>]*>[\s\S]*?<\/voice>/g
 const VOICE_ID = /<id>\s*(-?\d+)\s*<\/id>/
+const VOICE_TYPE = /<type>\s*(-?\d+)\s*<\/type>/
 const VOICE_MUTE_VALUE = /<voice_mute>([\s\S]*?)<\/voice_mute>/
 const PREPARSE_ENTRY = /<entry\b[^>]*\btype\s*=\s*["']preparse["']/
 const ENTRY_TAG = /<entry\b[^>]*>/g
 const ENTRY_DURATION = /\bduration\s*=\s*["']([^"']*)["']/
+
+// F-0009 (forest-run, owner 2026-08-07: «в каких-то ситуациях происходит ложный запрос на полный
+// пересчёт»). A second, independent reduction: tags whose VALUE cannot reach the audio at all.
+// Editing one of them used to move the fingerprint, miss the render cache (264 MB of WAV on the
+// owner's ForestMeditation) and orphan every tile — for a schedule that sounds exactly the same.
+//
+// Every name below was read off the parser that turns a file into sound
+// (GnauralCore/cli/core/GnauralSchedule.pas) — not guessed:
+//  - `title`, `author`, `schedule_description` (:850-856) land in metadata fields and from there only
+//    in the JSON dump (:901); nothing in the synthesis reads them.
+//  - `loops` (:856) IS read — but every consumer of this fingerprint rewrites it to 1 BEFORE
+//    rendering (spectrogram-audio-source.ts:139,186 and MindWaveCore/server/server.ts:329, whose
+//    cache discriminator is literally "single-loop"). So it cannot change the bytes this key names.
+//  - `date`, `graphview`, `totaltime`, `voicecount`, `totalentrycount` and the two version tags are
+//    never read by the parser at all.
+// Deliberately NOT here: `overallvolume_*`, `stereoswap`, `mindwave_cyclic` (JF-D16), `voice_mute`,
+// `voice_mono`, `type` — all of those are read into the synthesis.
+const INAUDIBLE_SCHEDULE_TAGS = [
+  "title", "author", "schedule_description", "loops",
+  "date", "graphview", "totaltime", "voicecount", "totalentrycount",
+  "gnauralfile_version", "gnaural_version",
+] as const
+
+// Voice-level: `mindwave_color`/`mindwave_hidden` are ours and only reach the JSON dump (:927,:931);
+// `entrycount` is DERIVED from the entries themselves (JF8.2 already excluded it from the planner).
+const INAUDIBLE_VOICE_TAGS = ["mindwave_color", "mindwave_hidden", "entrycount"] as const
+
+// THE TRAP (measured, GnauralSchedule.pas:790-802): for a PCM voice (`vtPCM` = 2) `<description>` is
+// not a label — it IS the path of the wav file the voice plays. 30 of ForestMeditation's 31 voices
+// are exactly that. So a voice's name is canonicalized ONLY when its type is not PCM; blanking it
+// wholesale would let the cache answer one wav with another's audio.
+const PCM_VOICE_TYPE = 2
+
+/** Replace the BODY of every listed tag with nothing, leaving the tags themselves in place. */
+function blankTags(aXml: string, aTags: readonly string[]): string {
+  let out = aXml
+  for (const tag of aTags) {
+    out = out.replace(new RegExp(`<${tag}>[\\s\\S]*?</${tag}>`, "g"), `<${tag}></${tag}>`)
+  }
+  return out
+}
+
+/**
+ * Return `aXml` with every provably-inaudible tag body blanked (see the tables above). Shared by the
+ * fingerprint below and by the incremental-resynth planner (gnaural-changed-range.ts), which asks
+ * the same question about the same tags — one definition, because two would drift apart silently
+ * (the same reasoning as gnauralAudibleFingerprint's own note about the HTTP and WS paths).
+ *
+ * Safe on any input: a tag that is absent, self-closing or already empty is left alone.
+ */
+export function canonicalizeInaudible(aXml: string): string {
+  const withVoices = aXml.replace(VOICE_BLOCK, (block) => {
+    const typeMatch = VOICE_TYPE.exec(block)
+    // An unreadable type is assumed to be PCM — the conservative direction: keep the name.
+    const isPcm = typeMatch === null || Number(typeMatch[1]) === PCM_VOICE_TYPE
+    const blanked = blankTags(block, INAUDIBLE_VOICE_TAGS)
+    return isPcm ? blanked : blankTags(blanked, ["description"])
+  })
+  // The schedule-level names above do not occur inside a voice block (`<schedule_description>` and
+  // `<totalentrycount>` are distinct tags from the voice's `<description>` and `<entrycount>`).
+  return blankTags(withVoices, INAUDIBLE_SCHEDULE_TAGS)
+}
 
 /**
  * Total duration of a voice's entries, or null when the XML does not state it (a preparse generator,
@@ -91,5 +154,8 @@ export function audibleScopeXml(aXml: string): string {
  * stops being shared between the audio player and the spectrogram.
  */
 export function gnauralAudibleFingerprint(aXml: string): string {
-  return createHash("sha1").update(audibleScopeXml(aXml)).digest("hex")
+  // Two independent reductions, both narrowing the key to what the synth can actually hear:
+  // inaudible VOICES (IR-D2) and inaudible TAGS (F-0009). audibleScopeXml stays untouched so its
+  // own contract — "the reduction of muted voices" — remains testable on its own.
+  return createHash("sha1").update(canonicalizeInaudible(audibleScopeXml(aXml))).digest("hex")
 }

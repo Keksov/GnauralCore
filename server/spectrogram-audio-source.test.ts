@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { describe, expect, test } from "bun:test"
 
+import { gnauralAudibleFingerprint } from "./gnaural-audible-scope"
 import { resolveSpectrogramWorkerExe, spawnSpectrogramWorker } from "./spectrogram-bridge"
 import { SpectrogramAudioSource, type GnauralRenderFn, type SpectrogramWavCacheFn } from "./spectrogram-audio-source"
 
@@ -143,7 +144,10 @@ describe("SpectrogramAudioSource + persistent disk cache (wave-spectrum-cache WC
     try {
       const handle = await source.acquire(fx.path, "gnaural")
       expect(cache.requests.length).toBe(1)
-      expect(cache.requests[0]!.fingerprint).toBe(createHash("sha1").update(xml).digest("hex"))
+      // F-0009: assert against the SHARED definition, not a second copy of the formula. This line
+      // used to re-derive sha1(xml) here, which said nothing about the key actually used and broke
+      // the moment the fingerprint narrowed to the audible scope.
+      expect(cache.requests[0]!.fingerprint).toBe(gnauralAudibleFingerprint(xml))
       expect(cache.requests[0]!.discriminator).toBe("single-loop")
       expect(handle.rendered).toBe(false) // cache-owned, not a source temp render
       expect(existsSync(handle.wavPath)).toBe(true)

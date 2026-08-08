@@ -45,6 +45,8 @@
 // that falls mid-tick therefore keeps sounding with the PREVIOUS entry's values until the tick ends,
 // which is why every interval below is snapped OUTWARD to the tick grid — measured, not assumed: an
 // unsnapped range left 8 differing frames outside itself.
+import { canonicalizeInaudible } from "./gnaural-audible-scope"
+
 const SAMPLE_RATE = 44100
 const UPDATE_TICK = 16
 
@@ -160,7 +162,13 @@ function parseEntries(aVoiceBlock: string): readonly ParsedEntry[] | null {
 
 function parseSchedule(aXml: string): ParsedSchedule {
   const voices: ParsedVoice[] = []
-  const globals = aXml.replace(VOICE_BLOCK, (block) => {
+  // F-0009: the same canonicalization the render fingerprint uses (canonicalizeInaudible) is applied
+  // to everything compared verbatim below — the globals and each voice's shell. Both sides answer
+  // the same question ("can this edit change a sample?"), so they must answer it with one definition:
+  // an edit that leaves the fingerprint alone but is declared 'full' here still pays for the whole
+  // re-render. <entrycount> used to be excluded here by hand (JF8.1); it now comes from that shared
+  // list, together with the schedule metadata, <loops> and a non-PCM voice's name.
+  const globals = canonicalizeInaudible(aXml).replace(VOICE_BLOCK, (block) => {
     const idMatch = VOICE_ID.exec(block)
     const typeMatch = VOICE_TYPE.exec(block)
     const body = ENTRIES_BODY.exec(block)
@@ -169,10 +177,11 @@ function parseSchedule(aXml: string): ParsedSchedule {
       // An unreadable type is assumed to carry phase — the conservative direction.
       carriesPhase: typeMatch === null || PHASE_CARRYING_TYPES.has(Number(typeMatch[1])),
       // Compare the voice's non-entry settings verbatim: a mute/type/PCM-path change is not a
-      // localized edit, and normalizing it away would hide that. The one exception is <entrycount>
-      // (JF8.1) — it is DERIVED from the entries, so comparing it says nothing the entry comparison
-      // does not already say, and it made every insert/delete look like a settings change.
-      shell: block.replace(ENTRIES_ANY, "<entries/>").replace(ENTRY_COUNT, "<entrycount/>"),
+      // localized edit, and normalizing it away would hide that. The exceptions are the ones
+      // canonicalizeInaudible already blanked above — <entrycount> (DERIVED from the entries, JF8.1),
+      // colour/hidden, and the NAME of a non-PCM voice. A PCM voice keeps its name: there it is the
+      // path of the wav being played (F-0009).
+      shell: block.replace(ENTRIES_ANY, "<entries/>"),
       entries: parseEntries(block),
       rawEntries: body === null ? "" : body[1]!,
     })

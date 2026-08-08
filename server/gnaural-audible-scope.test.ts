@@ -88,11 +88,10 @@ describe("audibleScopeXml (IR-D2)", () => {
     expect(audibleScopeXml(before)).toBe(before)
   })
 
-  test("global tags outside the voices still change the fingerprint", () => {
+  test("AUDIBLE global tags outside the voices still change the fingerprint", () => {
+    // F-0009: <loops> used to be in this test as well. It is not audible to any consumer of this
+    // fingerprint — see the canonicalizeInaudible suite below — so it moved there.
     const voices = [voice(0, "0", entry(60, 200)), voice(1, "1", entry(60, 300))]
-    expect(gnauralAudibleFingerprint(schedule(voices, 5))).not.toBe(
-      gnauralAudibleFingerprint(schedule(voices, 1)),
-    )
     const withVolume = schedule(voices).replace("<overallvolume_left>1.0", "<overallvolume_left>0.5")
     expect(gnauralAudibleFingerprint(withVolume)).not.toBe(gnauralAudibleFingerprint(schedule(voices)))
   })
@@ -112,5 +111,82 @@ describe("audibleScopeXml (IR-D2)", () => {
   test("a schedule with no voices passes through unchanged (HTTP/WS key compatibility)", () => {
     const xml = "<gnaural><loops>5</loops></gnaural>"
     expect(audibleScopeXml(xml)).toBe(xml)
+  })
+})
+
+// F-0009 (forest-run, владелец 2026-08-07: «в каких-то ситуациях происходит ложный запрос на полный
+// пересчёт»): правка, не меняющая ни одного сэмпла, двигала отпечаток — а значит промахивалась мимо
+// кэша рендера (на ForestMeditation это 264 МБ WAV) и осиротила все тайлы.
+//
+// Что здесь НЕ проверяется на глазок: каждый тег ниже сверен с парсером
+// GnauralCore/cli/core/GnauralSchedule.pas — единственным, кто превращает файл в звук.
+describe("canonicalizeInaudible (F-0009)", () => {
+  const meta = (aTitle: string, aDescription: string, aAuthor: string): string =>
+    ["<gnaural>", `  <title>${aTitle}</title>`, `  <schedule_description>${aDescription}</schedule_description>`,
+      `  <author>${aAuthor}</author>`, "  <loops>1</loops>", "  <overallvolume_left>1.0</overallvolume_left>",
+      "  <stereoswap>0</stereoswap>", voice(0, "0", entry(60, 200)), "</gnaural>"].join("\n")
+
+  test("название, описание и автор не двигают отпечаток (в синтез не идут — GnauralSchedule.pas:850-856, только в JSON-дамп)", () => {
+    expect(gnauralAudibleFingerprint(meta("Б", "другое описание", "кто-то")))
+      .toBe(gnauralAudibleFingerprint(meta("А", "описание", "автор")))
+  })
+
+  test("<loops> не двигает отпечаток: КАЖДЫЙ его потребитель рендерит один луп", () => {
+    // spectrogram-audio-source.ts:139,186 (WS-путь графиков) и MindWaveCore/server/server.ts:329
+    // (HTTP-путь плеера/экспорта) переписывают <loops>1</loops> ДО рендера; дискриминатор кэша
+    // буквально "single-loop". Отпечаток же считался по исходному XML.
+    const one = meta("А", "о", "а")
+    expect(gnauralAudibleFingerprint(one.replace("<loops>1", "<loops>7"))).toBe(gnauralAudibleFingerprint(one))
+  })
+
+  test("производная бухгалтерия и невычитываемые теги не двигают отпечаток", () => {
+    // totaltime/voicecount/totalentrycount/date/graphview — парсер не читает их ВООБЩЕ.
+    const base = "<gnaural><date>Fri Oct  8 11:13:52 2010\n</date><totaltime>1500</totaltime>" +
+      "<voicecount>1</voicecount><totalentrycount>2</totalentrycount><graphview>1</graphview>" +
+      `<overallvolume_left>1.0</overallvolume_left>${voice(0, "0", entry(60, 200))}</gnaural>`
+    const touched = base
+      .replace("<date>Fri Oct  8 11:13:52 2010\n</date>", "<date>Sat Aug  8 00:00:00 2026\n</date>")
+      .replace("<totaltime>1500", "<totaltime>1500.0000001")
+      .replace("<totalentrycount>2", "<totalentrycount>3")
+      .replace("<graphview>1", "<graphview>0")
+    expect(gnauralAudibleFingerprint(touched)).toBe(gnauralAudibleFingerprint(base))
+  })
+
+  test("ЛОВУШКА: имя НЕ-PCM голоса не двигает отпечаток, а имя PCM-голоса ДВИГАЕТ (это путь к wav)", () => {
+    // GnauralSchedule.pas:790-802 — у vtPCM (=2) voice.Description И ЕСТЬ AudioFilePath.
+    // В ForestMeditation так живут 30 голосов из 31: обнулить имя огулом = отдать чужой звук.
+    const named = (aType: number, aName: string): string =>
+      ["<gnaural><overallvolume_left>1.0</overallvolume_left>", "  <voice>", `    <description>${aName}</description>`,
+        "    <id>0</id>", `    <type>${aType}</type>`, "    <voice_mute>0</voice_mute>",
+        `    <entries>${entry(60, 200)}</entries>`, "  </voice>", "</gnaural>"].join("\n")
+    expect(gnauralAudibleFingerprint(named(0, "Второе имя"))).toBe(gnauralAudibleFingerprint(named(0, "Первое имя")))
+    expect(gnauralAudibleFingerprint(named(2, "01Nature.wav"))).not.toBe(gnauralAudibleFingerprint(named(2, "00Nature.wav")))
+  })
+
+  test("цвет и скрытость голоса не двигают отпечаток (уходят только в JSON — :927, :931)", () => {
+    const decorated = (aColor: string, aHidden: string): string =>
+      ["<gnaural><overallvolume_left>1.0</overallvolume_left>", "  <voice>", "    <id>0</id>", "    <type>0</type>",
+        "    <voice_mute>0</voice_mute>", `    <mindwave_color>${aColor}</mindwave_color>`,
+        `    <mindwave_hidden>${aHidden}</mindwave_hidden>`, `    <entries>${entry(60, 200)}</entries>`,
+        "  </voice>", "</gnaural>"].join("\n")
+    expect(gnauralAudibleFingerprint(decorated("#ff0000", "1"))).toBe(gnauralAudibleFingerprint(decorated("#00ff00", "0")))
+  })
+
+  test("НЕГАТИВНЫЕ: слышимое канонизация съесть не имеет права", () => {
+    const base = meta("А", "о", "а")
+    const cases: readonly (readonly [string, string, string])[] = [
+      ["громкость", "<overallvolume_left>1.0", "<overallvolume_left>0.5"],
+      ["стереосвоп", "<stereoswap>0", "<stereoswap>1"],
+      ["mute голоса", "<voice_mute>0", "<voice_mute>1"],
+      ["тип голоса", "<type>0", "<type>2"],
+      ["частота точки", 'basefreq="200"', 'basefreq="201"'],
+    ]
+    for (const [name, from, to] of cases) {
+      expect(`${name}: ${gnauralAudibleFingerprint(base.replace(from, to))}`)
+        .not.toBe(`${name}: ${gnauralAudibleFingerprint(base)}`)
+    }
+    // Цикличность — наш тег, и он ЗВУЧИТ (JF-D16: последняя точка становится терминальной).
+    expect(gnauralAudibleFingerprint(base.replace("<loops>1</loops>", "<loops>1</loops><mindwave_cyclic>0</mindwave_cyclic>")))
+      .not.toBe(gnauralAudibleFingerprint(base))
   })
 })

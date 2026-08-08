@@ -260,11 +260,12 @@ describe("computeChangedRange (incremental-resynth IR3.1)", () => {
       expect(result.kind).toBe("full")
     })
 
-    test("a schedule-level tag changed", () => {
-      const result = computeChangedRange(
-        schedule([voice(0, BASE_POINTS)], 1),
-        schedule([voice(0, BASE_POINTS)], 3),
-      )
+    test("an AUDIBLE schedule-level tag changed", () => {
+      // F-0009: this used to change <loops> 1 -> 3. Every render behind this planner is single-loop,
+      // so that edit is now 'none' (see the неслышимые теги suite); the overall volume is the honest
+      // example of a schedule-level tag the synth really reads.
+      const before = schedule([voice(0, BASE_POINTS)])
+      const result = computeChangedRange(before, before.replace("<overallvolume_left>1.0", "<overallvolume_left>0.5"))
       expect(result.kind).toBe("full")
     })
 
@@ -331,5 +332,46 @@ describe("computeChangedRange (incremental-resynth IR3.1)", () => {
     const before = schedule([voice(0, BASE_POINTS)])
     const after = before.replace("<entries>", "<entries>\n      ")
     expect(computeChangedRange(before, after)).toEqual({ kind: "none" })
+  })
+})
+
+// F-0009: планировщик отказывался от локального патча по правке, которой в звуке нет —
+// «schedule-level tags changed» на смену описания/названия/повторов. Канонизация общая с
+// отпечатком (canonicalizeInaudible), поэтому обе половины отвечают на один вопрос одинаково.
+describe("computeChangedRange: неслышимые теги (F-0009)", () => {
+  const base = schedule([voice(0, BASE_POINTS)])
+
+  test("правка названия, описания и автора — nothing to do", () => {
+    const after = base
+      .replace("<title>T</title>", "<title>Другое</title>")
+      .replace("<gnaural>", "<gnaural><schedule_description>новое</schedule_description><author>кто-то</author>")
+    const before = base.replace("<gnaural>", "<gnaural><schedule_description>старое</schedule_description><author>автор</author>")
+    expect(computeChangedRange(before, after)).toEqual({ kind: "none" })
+  })
+
+  test("правка <loops> — nothing to do (рендер всегда однолуповый)", () => {
+    expect(computeChangedRange(base, schedule([voice(0, BASE_POINTS)], 7))).toEqual({ kind: "none" })
+  })
+
+  test("переименование НЕ-PCM голоса — nothing to do", () => {
+    const after = base.replace("<description>v0</description>", "<description>Медитативный</description>")
+    expect(computeChangedRange(base, after)).toEqual({ kind: "none" })
+  })
+
+  test("ЛОВУШКА: переименование PCM-голоса (type=2) — полный пересчёт, это смена файла", () => {
+    const pcmBefore = schedule([voice(0, BASE_POINTS, 2)])
+    const pcmAfter = pcmBefore.replace("<description>v0</description>", "<description>01Nature.wav</description>")
+    expect(computeChangedRange(pcmBefore, pcmAfter)).toEqual({
+      kind: "full",
+      reason: "voice 0: settings outside the entries changed",
+    })
+  })
+
+  test("НЕГАТИВНЫЕ: слышимое по-прежнему даёт full", () => {
+    expect(computeChangedRange(base, base.replace("<overallvolume_left>1.0", "<overallvolume_left>0.5")).kind).toBe("full")
+    expect(computeChangedRange(base, base.replace("<stereoswap>0", "<stereoswap>1")).kind).toBe("full")
+    expect(computeChangedRange(base, base.replace("<stereoswap>0</stereoswap>", "<stereoswap>0</stereoswap><mindwave_cyclic>0</mindwave_cyclic>")).kind).toBe("full")
+    expect(computeChangedRange(base, base.replace("<voice_mute>0", "<voice_mute>1")).kind).toBe("full")
+    expect(computeChangedRange(base, base.replace("<type>0", "<type>2")).kind).toBe("full")
   })
 })
