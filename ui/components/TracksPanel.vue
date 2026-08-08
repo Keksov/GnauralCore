@@ -1155,6 +1155,7 @@ import { toAnalysisParams, toRenderOptions } from '../composables/spectrogram-se
 import { useSpectrogram } from '../composables/use-spectrogram'
 import { resynthDiag, resynthDiagMark } from '../composables/resynth-diag'
 import { editHintWindows, type EditHintWindow } from '../composables/edit-hint-windows'
+import { audiblyChanged, scheduleAudibleParts } from '../composables/schedule-audible-parts'
 import { bindProjectViewState } from '../composables/use-project-view-state'
 import { readProjectSectionFor, writeProjectSectionFor } from '../composables/use-project'
 import { laneFocusStop, useSharedGtrackLanes, type GTrackAddPoint, type GTrackBalanceDragMove, type GTrackBeatDragMove, type GTrackDragMove, type GTrackPointDragMode, type GTrackPointRef, type GTrackSoloMode } from '../composables/use-gtrack-lanes'
@@ -1502,16 +1503,14 @@ let lastSchedulePath: string | null = audio.displayFilePath
 // fire; a replay does not.
 const scheduleSignature = (aSchedule: unknown): string => (aSchedule == null ? '' : JSON.stringify(aSchedule))
 // IR1.2: the same content comparison, split per voice. `voices` holds each voice's own signature;
-// `structural` holds everything else (title/loops/overall volume/stereo swap/... plus the ORDER and
-// SET of voice ids) — a change there can move any view's audio, so it bumps them all.
-interface ScheduleParts { readonly structural: string; readonly voices: ReadonlyMap<number, string> }
-const scheduleParts = (aSchedule: GnauralScheduleData | null): ScheduleParts => {
-  if (aSchedule == null) return { structural: '', voices: new Map() }
-  const { voices, ...rest } = aSchedule
-  const byVoice = new Map<number, string>()
-  for (const voice of voices) byVoice.set(voice.id, JSON.stringify(voice))
-  return { structural: JSON.stringify({ ...rest, voiceIds: voices.map((v) => v.id) }), voices: byVoice }
-}
+// `structural` holds everything else (overall volume/stereo swap/cyclic/... plus the ORDER and SET
+// of voice ids) — a change there can move any view's audio, so it bumps them all.
+// F-0009: the projection itself now lives in composables/schedule-audible-parts.ts, where it can be
+// unit-tested, and it drops what CANNOT be heard (title/author/description/loops and the derived
+// totals). Those used to bump `structural` and re-open every view for a schedule that sounds
+// identical — measured on the owner's ForestMeditation: `voicesChanged=none` followed by a full
+// re-render of a 264 MB mix.
+const scheduleParts = scheduleAudibleParts
 let lastScheduleSignature = scheduleSignature(audio.gnauralSchedule)
 let lastScheduleParts = scheduleParts(audio.gnauralSchedule)
 // IR7.4: the previous schedule OBJECT (not just its signature) — the optimistic edit hint needs the
@@ -1527,6 +1526,16 @@ watch(() => audio.gnauralSchedule, (schedule) => {
   lastScheduleParts = parts
   const previousData = lastScheduleData
   lastScheduleData = schedule ?? null
+
+  // F-0009: a content change is not automatically an AUDIBLE change. The schedule's own metadata
+  // (title/author/description) and the repeat count leave every rendered sample where it was, and
+  // re-opening the meta analysis for them is what put the hourglass over an untouched picture.
+  const audibleEdit = audiblyChanged(previousParts, parts)
+  if (contentChanged && !audibleEdit && path !== null && path === lastSchedulePath) {
+    resynthDiag('panel', 'schedule changed, but NOTHING AUDIBLE (no reload keys, no re-open)')
+    lastSchedulePath = path
+    return
+  }
 
   if (contentChanged && path !== null && path === lastSchedulePath) {
     const seq = scheduleChangeSeq.value + 1
