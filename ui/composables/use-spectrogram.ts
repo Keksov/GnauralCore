@@ -234,6 +234,9 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
 
   function assembleVisibleTiles(): void {
     if (analysisId === null || currentView === null || analysis.value === null) {
+      // Nothing to plan against — but between close({keepFrame}) and the re-open's answer that is
+      // exactly the state the kept raster lives in. See keepFrameWhileRecomputing().
+      if (keepFrameWhileRecomputing()) return
       tiles.value = []
       return
     }
@@ -272,7 +275,28 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
     }
     // Coarse (larger span) under exact (smaller span): draw order = span DESC so the
     // sharp exact tiles paint over any coarse fallback.
-    tiles.value = [...present].sort((a, b) => b.frameCount - a.frameCount)
+    const assembled = [...present].sort((a, b) => b.frameCount - a.frameCount)
+    if (assembled.length === 0 && keepFrameWhileRecomputing()) return
+    tiles.value = assembled
+  }
+
+  /**
+   * F-0016 round 2 — the owner's rule, in his words: «У нас же есть его отображаемый растр, просто
+   * сохраняй его на экране до опустошения очереди на пересчёт фреймов».
+   *
+   * A re-open after a Save takes SECONDS on a real schedule (measured 9.6 s on ForestMeditation),
+   * and for that whole span the raster already drawn is the best picture there is — that is the
+   * entire point of close({keepFrame}). But the frame was reachable from several directions that all
+   * ended in the same place: an assemble that plans nothing (no analysisId / no view / a cache just
+   * cleared by a non-localized re-analysis) wrote an EMPTY array over it. Zero tiles plus a pending
+   * open is, by definition, `preparing` — the full-screen hourglass. Hence one rule at the single
+   * place where the drawn array is replaced: never swap a non-empty raster for an empty one while a
+   * recompute is still in flight. Arriving tiles replace it the moment they exist; a genuine close
+   * (a file switch) still blanks explicitly on its own, so no stale file's picture can survive.
+   */
+  function keepFrameWhileRecomputing(): boolean {
+    if (tiles.value.length === 0) return false
+    return opening || closedAnalysisId !== null || pendingTiles.size > 0
   }
 
   function handleServerMessage(aMessage: SpectrogramServerMessage): void {
@@ -389,15 +413,10 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
     staleWindows.value = aWindows
     dropTilesOverlapping(aWindows, info)
     // F-0016 (owner, 2026-08-10: «после изменения параметров у второй точки подряд… появляются
-    // песочные часы и график спектра пропадает»). Re-assemble ONLY when there is something to
-    // assemble against. Between close({keepFrame}) and the re-open's answer both analysisId and
-    // currentView are null BY DESIGN — the frame on screen is deliberately kept (IR5.2), and on a
-    // real file that gap lasts seconds (measured 9.6 s on ForestMeditation). assembleVisibleTiles()
-    // in that state takes its first branch and sets tiles.value = [], i.e. wipes exactly the frame
-    // keepFrame preserved — so the SECOND Save in a row blanked the graph and raised the hourglass
-    // for the whole round-trip. The marking itself already landed on the cached tiles above; the
-    // pending open re-assembles and blurs them when it answers.
-    if (analysisId === null || currentView === null) return
+    // песочные часы и график спектра пропадает»). This was the FIRST way in: between
+    // close({keepFrame}) and the re-open's answer analysisId/currentView are null by design, and the
+    // re-assemble below wrote an empty array over the kept raster. The guard now lives inside
+    // assembleVisibleTiles (keepFrameWhileRecomputing) so EVERY caller is covered, not just this one.
     // The flags live on cached objects; re-assemble so the drawn array carries them immediately.
     assembleVisibleTiles()
   }
@@ -447,6 +466,7 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
       return resp.type === 'spectrogram:opened' ? resp.analysis : Promise.reject(new Error('spectrogram: open superseded'))
     }
     if (resp.type === 'spectrogram:opened') {
+      const previousAnalysis = analysis.value // F-0016 round 2: for the same-geometry check below
       analysis.value = resp.analysis
       analysisId = resp.analysis.analysisId
       // IR4.2: a Save re-opens the SAME analysis id when the backend could prove the edit was
@@ -473,8 +493,17 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
         // — that hole is the ONLY part of the graph that visibly redraws.
       } else {
         cache.clear()
-        tiles.value = []
         clearStaleWindows()
+        // F-0016 round 2 (owner's rule): a NON-localized re-analysis of the SAME file also takes
+        // seconds, and blanking here left the graph empty for all of it. Keep the raster while the
+        // time geometry is byte-identical (same duration, same frame count) — then the old pixels sit
+        // exactly where the new ones will, and the arriving tiles replace them. Anything else (a
+        // different file, a schedule whose length changed) must blank: those pixels would lie.
+        const sameGeometry =
+          previousAnalysis !== null &&
+          Math.abs(previousAnalysis.durationSec - resp.analysis.durationSec) < 1e-6 &&
+          previousAnalysis.frameCount === resp.analysis.frameCount
+        if (!sameGeometry) tiles.value = []
       }
       closedAnalysisId = null
       pendingTiles.clear()

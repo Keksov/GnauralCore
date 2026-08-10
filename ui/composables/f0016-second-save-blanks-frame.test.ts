@@ -70,7 +70,7 @@ function tileFor(aRequest: SpectrogramClientMessage & { readonly type: 'spectrog
 /** Фальшивый WS: отвечает сразу на всё, КРОМЕ open-ов, помеченных как «держать в полёте». */
 function makeHarness(): {
   spec: UseSpectrogram
-  answerOpen: () => void
+  answerOpen: (aLocalized?: boolean) => void
   holdNextOpen: () => void
   pendingOpens: number
 } {
@@ -79,15 +79,16 @@ function makeHarness(): {
   let holdNext = false
   const state = {
     spec: null as unknown as UseSpectrogram,
-    answerOpen: (): void => {
+    answerOpen: (aLocalized = true): void => {
       const requestId = heldOpens.shift()
       if (requestId === undefined || handler === null) return
       // Тот же analysisId + patchedWindows = «локализованная» правка: сервер разрешает оставить тайлы.
+      // Без patchedWindows — полный повторный анализ того же файла (сервер не смог локализовать).
       handler({
         type: 'spectrogram:opened',
         requestId,
         analysis: analysisInfo(),
-        patchedWindows: [{ startSec: 10, endSec: 20 }],
+        ...(aLocalized ? { patchedWindows: [{ startSec: 10, endSec: 20 }] } : {}),
       } as SpectrogramServerMessage)
     },
     holdNextOpen: (): void => {
@@ -167,5 +168,47 @@ describe('F-0016: вторая правка подряд не имеет пра�
 
     expect(h.spec.tiles.value.length).toBe(framedBefore) // кадр обязан пережить и её
     expect(h.spec.preparing.value).toBe(false) // песочных часов быть не должно
+  })
+
+  test('смена вида во время незавершённого повторного open тоже не гасит кадр', async () => {
+    const h = makeHarness()
+    await h.spec.open({ filePath: 'C:/probe/f0016.wav', window: 2048, hop: 512 } as never)
+    h.spec.setView({ timeStartSec: 0, timeEndSec: 92.9, zoom: 0, viewBinCount: 64 })
+    await settle()
+    const framedBefore = h.spec.tiles.value.length
+    expect(framedBefore).toBeGreaterThan(0)
+
+    h.holdNextOpen()
+    await h.spec.close({ keepFrame: true })
+    void h.spec.open({ filePath: 'C:/probe/f0016.wav', window: 2048, hop: 512 } as never)
+    await settle()
+
+    // Любой тик вида в этот промежуток (ResizeObserver, синхронизация с соседней дорожкой, зум)
+    // раньше тоже уходил в пересборку и стирал растр.
+    h.spec.setView({ timeStartSec: 10, timeEndSec: 60, zoom: 0, viewBinCount: 64 })
+    await settle()
+
+    expect(h.spec.tiles.value.length).toBe(framedBefore)
+    expect(h.spec.preparing.value).toBe(false)
+  })
+
+  test('полный повторный анализ того же файла держит растр до прихода новых плиток', async () => {
+    const h = makeHarness()
+    await h.spec.open({ filePath: 'C:/probe/f0016.wav', window: 2048, hop: 512 } as never)
+    h.spec.setView({ timeStartSec: 0, timeEndSec: 92.9, zoom: 0, viewBinCount: 64 })
+    await settle()
+    const framedBefore = h.spec.tiles.value.length
+    expect(framedBefore).toBeGreaterThan(0)
+
+    h.holdNextOpen()
+    await h.spec.close({ keepFrame: true })
+    const opened = h.spec.open({ filePath: 'C:/probe/f0016.wav', window: 2048, hop: 512 } as never)
+    await settle()
+    // Сервер не смог локализовать правку: кэш плиток обнуляется целиком. Геометрия времени та же,
+    // значит старые пиксели лежат ровно там, где лягут новые — гасить их незачем.
+    h.answerOpen(false)
+    await opened
+    expect(h.spec.tiles.value.length).toBeGreaterThan(0)
+    expect(h.spec.preparing.value).toBe(false)
   })
 })
