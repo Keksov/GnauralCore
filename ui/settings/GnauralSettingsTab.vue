@@ -325,18 +325,30 @@ function relinkProject(project: ProjectInfo): void {
  * that no longer exist. The file itself did not change, so nothing else would ever notice. Tell the
  * lane model to forget the server side of the journal when the deleted project is the open file's.
  */
-function forgetJournalIfOpen(project: ProjectInfo): void {
+/** Тот же файл, что открыт сейчас? Сравнение по написанию пути (регистр, направление слэшей). */
+function isOpenProject(project: ProjectInfo): boolean {
   const openPath = useAudioStore().displayFilePath
-  if (openPath === null || openPath === '') return
-  const same = (a: string, b: string): boolean =>
-    a.replace(/\\/g, '/').toLowerCase() === b.replace(/\\/g, '/').toLowerCase()
-  if (same(project.source.path, openPath)) useSharedGtrackLanes().forgetServerJournalState()
+  if (openPath === null || openPath === '') return false
+  const key = (a: string): string => a.replace(/\\/g, '/').toLowerCase()
+  return key(project.source.path) === key(openPath)
+}
+
+/**
+ * F-0013 (владелец, 2026-08-10): удаление проекта у ОТКРЫТОГО файла уносит и текущую историю —
+ * значит спросить об этом надо прямо, а после согласия убрать журнал из памяти и из панели, а не
+ * только с диска. Раньше здесь молча оставались строки, за которыми уже ничего не стояло.
+ */
+function forgetJournalIfOpen(project: ProjectInfo): void {
+  if (isOpenProject(project)) useSharedGtrackLanes().forgetJournalAfterProjectDelete()
 }
 
 function deleteProject(project: ProjectInfo): void {
+  const open = isOpenProject(project)
   $q.dialog({
     title: t('settings.projectsDelete'),
-    message: t('settings.projectsDeleteConfirm', { name: sourceBaseName(project) }),
+    message: t(open ? 'settings.projectsDeleteOpenConfirm' : 'settings.projectsDeleteConfirm', {
+      name: sourceBaseName(project),
+    }),
     cancel: { label: t('audio.cancel'), flat: true },
     persistent: true,
   }).onOk(() => {

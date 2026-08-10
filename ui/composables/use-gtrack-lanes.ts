@@ -1171,6 +1171,23 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
    * This drops every piece of state that MIRRORS the server log, keeping the model and its
    * in-memory history: the next edit re-bootstraps the log from a fresh baseline.
    */
+  /**
+   * F-0013 (владелец, 2026-08-10): «если мы удаляем проект у открытого файла, то нужно
+   * предупреждать пользователя, что вся текущая история будет удалена и, если он с этим согласен,
+   * то удалять текущий журнал из памяти и UI».
+   *
+   * Удаляется ИСТОРИЯ, а не правки: clearHistory('all') трогает только шаги и курсор, схема и файл
+   * остаются как есть — на графике ничего не дёргается, просто отменять больше нечего. Серверный
+   * лог уже удалён вместе с проектом, поэтому сюда не входит ни один сетевой вызов (иначе он ушёл
+   * бы в мёртвый id и вернулся 404).
+   */
+  function forgetJournalAfterProjectDelete(): void {
+    const m = model.value
+    if (m !== null && !m.inTransaction) m.clearHistory('all', 0)
+    journalDiag('journal: проект удалён владельцем — история сессии очищена из памяти и UI', {})
+    forgetServerJournalState()
+  }
+
   function forgetServerJournalState(): void {
     const key = filePath.value
     if (key !== null) discardPendingUndoLogFor(key)
@@ -3016,6 +3033,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     clearUndoHistory,
     resetToInitialAndClearHistory,
     forgetServerJournalState,
+    forgetJournalAfterProjectDelete,
     persistedUndoStepIds,
     deepUndoRows,
     deepUndoHasMore,
