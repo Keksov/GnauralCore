@@ -76,20 +76,57 @@ let flushTimer: ReturnType<typeof setTimeout> | null = null
 // separates runs instead; the file is cleared by hand between investigations.
 let bannerPending = true
 
+// 2026-08-10, ЦЕНА УРОКА: разбор жалобы владельца опёрся на ОТСУТСТВИЕ строк («правку сделал не этот
+// клиент — нет ни edit committed, ни journal queue, ни auto-write»), и вывод оказался неверным:
+// второго клиента не было. Отсутствие строки в этом следе не значило ничего, потому что доставка
+// была необязательной — POST с keepalive под нагрузкой (рендеры по 4–7 с, конкурирующие запросы
+// сохранения) отклоняется браузером по квоте, а ошибка глоталась в .catch. Терялся при этом ровно
+// самый интересный пакет: строки одного жеста укладываются в один такт дебаунса.
+//
+// Теперь молчание нельзя перепутать с потерей:
+//  * у каждой строки СКВОЗНОЙ номер — дыра в нумерации видна в файле сразу;
+//  * пакет, который не доехал, возвращается в буфер и уходит следующей попыткой (уже без keepalive);
+//  * у сессии есть свой идентификатор — две вкладки/два окна различаются без гадания.
+const INSTANCE = `${Date.now().toString(36).slice(-4)}`
+let lineSeq = 0
+let sending = false
+
 function flush(): void {
   flushTimer = null
-  if (buffer.length === 0) return
+  if (buffer.length === 0 || sending) return
   const lines = buffer
   buffer = []
-  try {
-    void fetch(ENDPOINT, {
+  sending = true
+  const retry = (): void => {
+    // Порядок сохраняем: неотправленное возвращается ПЕРЕД тем, что накопилось за время попытки.
+    buffer = [...lines, ...buffer]
+    sending = false
+    if (flushTimer === null) flushTimer = setTimeout(flush, FLUSH_DEBOUNCE_MS)
+  }
+  const post = (aKeepalive: boolean): Promise<Response> =>
+    fetch(ENDPOINT, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ lines }),
-      keepalive: true, // the last lines of a session must survive the window closing
-    }).catch(() => undefined)
+      ...(aKeepalive ? { keepalive: true } : {}), // последние строки сессии должны пережить закрытие окна
+    })
+  try {
+    void post(true)
+      .then((aRes) => {
+        sending = false
+        if (!aRes.ok) retry()
+      })
+      .catch(() => {
+        // keepalive-квота исчерпана или запрос отклонён — повторяем обычным запросом
+        void post(false)
+          .then((aRes) => {
+            sending = false
+            if (!aRes.ok) retry()
+          })
+          .catch(retry)
+      })
   } catch {
-    // diagnostics must never throw into the app
+    retry() // диагностика никогда не бросает в приложение
   }
 }
 
@@ -101,12 +138,12 @@ export function journalDiag(aWhat: string, aFields?: Record<string, string | num
   if (!JOURNAL_DIAG_ENABLED) return
   if (bannerPending) {
     bannerPending = false
-    buffer.push(`\n===== UI session start ${new Date().toISOString()} =====`)
+    buffer.push(`\n===== UI session start ${new Date().toISOString()} instance=${INSTANCE} =====`)
   }
   const parts = aFields === undefined
     ? ''
     : ' ' + Object.entries(aFields).map(([k, v]) => `${k}=${String(v)}`).join(' ')
-  const line = `${now().toFixed(0).padStart(7)}ms ${TAG} ${aWhat}${parts}`
+  const line = `#${(lineSeq++).toString().padStart(5, '0')}/${INSTANCE} ${now().toFixed(0).padStart(7)}ms ${TAG} ${aWhat}${parts}`
   // eslint-disable-next-line no-console
   console.info(line)
   buffer.push(line)
