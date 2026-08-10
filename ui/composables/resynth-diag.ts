@@ -51,6 +51,13 @@
 // починка принята владельцем живьём («П1. Проверил. Принял.»). Замки на правило — юниты
 // gnaural-audible-scope / gnaural-changed-range / schedule-audible-parts, следа они не требуют.
 // Вернуть — одна строка здесь и пересборка UI.
+//
+// ON коротко 2026-08-10 (вечер, разбор жалобы «полная перерисовка спектра после второй точки
+// подряд») — и СРАЗУ обратно OFF. Прогон дал ответ (наблюдающее окно после чужой правки идёт
+// инкрементальным путём: «edit hint windows=1», preparing=0 — часов там нет), но стоил дорого:
+// первый POST этого следа ОБНУЛЯЛ ui-diag.log и уничтожил запись живой сессии владельца, ради
+// которой всё и затевалось. Обнуление убрано ниже — теперь, как у журнального следа, ставится
+// баннер, а файл чистится руками между расследованиями.
 export const RESYNTH_DIAG_ENABLED = false
 
 const TAG = '[resynth]'
@@ -64,20 +71,21 @@ const now = (): number => (typeof performance !== 'undefined' ? performance.now(
 
 let buffer: string[] = []
 let flushTimer: ReturnType<typeof setTimeout> | null = null
-let resetPending = true // the first POST of a session truncates the file
+// 2026-08-10: РАНЬШЕ первый POST сессии обнулял ui-diag.log — и это уничтожило запись живой сессии
+// владельца, ради разбора которой след и включали (журнальные строки лежали в том же файле). Теперь
+// сессии разделяет баннер, ровно как в journal-diag.ts; файл чистят руками между расследованиями.
+let bannerPending = true
 
 function flush(): void {
   flushTimer = null
-  if (buffer.length === 0 && !resetPending) return
+  if (buffer.length === 0) return
   const lines = buffer
   buffer = []
-  const reset = resetPending
-  resetPending = false
   try {
     void fetch(ENDPOINT, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ lines, ...(reset ? { reset: true } : {}) }),
+      body: JSON.stringify({ lines }),
       keepalive: true,
     }).catch(() => undefined)
   } catch {
@@ -97,6 +105,10 @@ export function resynthDiag(
   aFields?: Readonly<Record<string, number | string | boolean | null | undefined>>,
 ): void {
   if (!RESYNTH_DIAG_ENABLED) return
+  if (bannerPending) {
+    bannerPending = false
+    buffer.push(`\n===== resynth session start ${new Date().toISOString()} =====`)
+  }
   const ctx =
     aFields === undefined
       ? ''
