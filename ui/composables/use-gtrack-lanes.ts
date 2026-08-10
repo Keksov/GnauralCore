@@ -27,6 +27,7 @@ import {
   readProjectShadowFor,
   readProjectUndoLogBranchesFor,
   readProjectUndoLogChainFor,
+  setProjectGoneHandler,
   setUndoLogAppendResultHandler,
   UNDO_PUT_DEBOUNCE_MS,
   writeProjectSectionFor,
@@ -1277,9 +1278,19 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     if (steps.length > prefix) {
       if (undoLogPositions[prefix] === null || undoLogPositions[prefix] === undefined) {
         const allEmpty = undoLogPositions.every((cid) => cid === null || cid === undefined)
-        if (!allEmpty || prefix !== 0) {
+        if (!allEmpty) {
           console.warn('[undo-diag] undo-log sync skipped: unsynced position below the new step (graft boundary)')
           return
+        }
+        // F-0013 (владелец, 2026-08-10: «удалить проект … журнал пуст»): пустая карта позиций при
+        // НЕПУСТОЙ истории означает, что лог под нами исчез или был сброшен (проект удалён из
+        // настроек, сервер отверг цепочку с unknown-parent). Раньше здесь стоял тот же warn и
+        // выход — журнал переставал писаться до перезагрузки, молча. Переукореняемся с НУЛЯ:
+        // базовый снимок плюс ВСЕ шаги сессии. Коммиты идемпотентны по cid (их cid — id шагов),
+        // поэтому повторная отправка безопасна.
+        if (prefix !== 0) {
+          journalDiag('undo-log: позиции потеряны — переукореняю журнал целиком', { steps: steps.length, prefix })
+          prefix = 0
         }
         // Baseline (VL-D5): the first delta of an empty/foreign log chains onto a snapshot of
         // the LOADED file state, which itself chains onto the server main tip (or roots).
@@ -1648,6 +1659,21 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
 
   // A cut batch (409) means the chain diverged under us (another tab): drop the queue and
   // re-anchor on the server main tip — the next baseline/save snapshot re-roots cleanly.
+  // F-0013 (владелец, 2026-08-10): проект удалили под нами («Удалить проект» в настройках, чистка
+  // папки снаружи). Его id мёртв, наши позиции указывают на коммиты, которых больше нет. Забываем
+  // позиции и ПЕРЕОТПРАВЛЯЕМ журнал сессии целиком: prevSteps=[] заставляет syncUndoLog начать с
+  // нуля — базовый снимок и все шаги. Без этого сессия дописывалась бы в никуда и после
+  // перезапуска панель была бы пуста (ровно то, что владелец увидел).
+  setProjectGoneHandler(() => {
+    journalDiag('undo-log: проект исчез — переукореняю журнал сессии', {})
+    undoLogPositions = [null]
+    undoLogMainTip = null
+    undoLogLastSentHead = null
+    undoLogDeltasSinceSnapshot = 0
+    const m = model.value
+    if (m !== null && undoLogReady) syncUndoLog(m, [])
+  })
+
   setUndoLogAppendResultHandler((_projectId, result) => {
     if (result.rejectedFrom === null) {
       // OB3.4 (req 5): the fork's abandoned tail is a branch only once main moved past it — the
@@ -1666,6 +1692,16 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     const key = filePath.value
     if (key !== null) discardPendingUndoLogFor(key)
     undoLogMainTip = result.refs.main
+    // F-0013: сервер отверг цепочку и говорит, что лога БОЛЬШЕ НЕТ (main пуст) — значит наши
+    // позиции указывают на коммиты, которых не существует. Забываем их: следующая правка
+    // переукоренит журнал целиком (см. syncUndoLog). Без этого клиент до перезагрузки молча
+    // упирался бы в те же мёртвые cid, и сессия осталась бы без журнала на диске.
+    if (result.refs.main === null) {
+      journalDiag('undo-log: сервер сообщил о пустом логе — позиции забыты, журнал переукоренится', {})
+      undoLogPositions = [null]
+      undoLogLastSentHead = null
+      undoLogDeltasSinceSnapshot = 0
+    }
   })
 
   // UG4.1b + VL-D6: a settings change refreshes the doomed marking immediately and hands the

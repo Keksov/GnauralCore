@@ -16,7 +16,7 @@ import type {
   ProjectUndoLogCommitType,
   ProjectUndoLogGcPolicy,
 } from '@protocol'
-import { projectApi } from '../project-api'
+import { isProjectGoneError, projectApi } from '../project-api'
 import {
   dropAcknowledgedUndoLogCommits,
   mergeUndoLogRefsPatch,
@@ -34,6 +34,13 @@ const SECTION_PUT_DEBOUNCE_MS = 500
 export const UNDO_PUT_DEBOUNCE_MS = 250
 
 const currentProject = ref<ProjectInfo | null>(null)
+
+/** F-0013: забыть кэш проекта, если он исчез на сервере — следующий resolve создаст его заново
+ *  (openProject идемпотентен). Держим отдельной функцией: чистить надо ровно тот проект, чей
+ *  запрос упал, а не «текущий» вообще. */
+function forgetProjectCache(aProjectId: string): void {
+  if (currentProject.value?.id === aProjectId) currentProject.value = null
+}
 const openError = ref<string | null>(null)
 let currentOpen: { readonly path: string; readonly promise: Promise<ProjectInfo | null> } | null = null
 
@@ -80,8 +87,15 @@ const pendingUndoLog = new Map<string, PendingUndoLogState>() // key = projectId
 const pendingUndoLogRefs = new Map<string, { patch: UndoLogRefsPatch; timer: ReturnType<typeof setTimeout> }>()
 
 let undoLogAppendResultHandler: ((projectId: string, result: ProjectUndoLogAppendResponse) => void) | null = null
+/** F-0013: проект исчез под нами (404) — слой журнала должен переукорениться СРАЗУ, а не через
+ *  ещё одну правку. */
+let projectGoneHandler: ((projectId: string) => void) | null = null
 
 /** The lanes layer registers here to track the synced tip and react to a 409 resync (VL4.2). */
+export function setProjectGoneHandler(handler: ((projectId: string) => void) | null): void {
+  projectGoneHandler = handler
+}
+
 export function setUndoLogAppendResultHandler(
   handler: ((projectId: string, result: ProjectUndoLogAppendResponse) => void) | null,
 ): void {
@@ -120,6 +134,17 @@ async function sendUndoLogBatch(projectId: string): Promise<void> {
       // Network failure: keep the batch pending — the next queue call re-schedules, duplicates
       // are skipped server-side.
       console.warn('[use-project] appendUndoLog failed:', error instanceof Error ? error.message : error)
+      // F-0013 (владелец, 2026-08-10): проект могли УДАЛИТЬ под нами (пункт «Удалить проект» в
+      // настройках, чистка папки снаружи). Тогда каждый следующий append уходит в мёртвый id и
+      // получает 404 — журнал сессии молча перестаёт писаться, а при следующем открытии панель
+      // пуста. Забываем кэш проекта: следующий resolve создаст его заново (openProject
+      // идемпотентен), и переукоренение в syncUndoLog вернёт журнал целиком.
+      if (isProjectGoneError(error)) {
+        console.warn('[use-project] проект исчез под нами — забываю кэш, журнал будет переукоренён')
+        forgetProjectCache(projectId)
+        state.commits = []
+        projectGoneHandler?.(projectId)
+      }
     } finally {
       state.inFlight = false
       state.inFlightPromise = null

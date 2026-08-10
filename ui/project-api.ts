@@ -28,6 +28,21 @@ const isRecord = (value: unknown): value is Record<string, unknown> => {
   return typeof value === 'object' && value !== null
 }
 
+/** F-0013: an HTTP failure that still knows its status — «проект удалён» (404) must be
+ *  distinguishable from a network hiccup by the caller, not by parsing a message. */
+export class ProjectApiError extends Error {
+  public readonly status: number
+
+  public constructor(aMessage: string, aStatus: number) {
+    super(aMessage)
+    this.name = 'ProjectApiError'
+    this.status = aStatus
+  }
+}
+
+export const isProjectGoneError = (aError: unknown): boolean =>
+  aError instanceof ProjectApiError && (aError.status === 404 || aError.status === 410)
+
 function parseJsonText(text: string, errorMessage: string): unknown {
   if (text === '') {
     return null
@@ -55,11 +70,13 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const payload = parseJsonText(text, `Invalid JSON response from ${path}`)
 
   if (!response.ok) {
-    if (isRecord(payload) && typeof payload.error === 'string') {
-      throw new Error(payload.error)
-    }
-
-    throw new Error(`Request failed with status ${response.status}`)
+    // F-0013: код ответа обязан доживать до вызывающего. Раньше наружу летел голый Error, и
+    // «проект удалён» (404) было не отличить от сетевого сбоя — очередь журнала молча копила
+    // отказы в мёртвый id. Текст сообщения сохраняем прежним, добавляем поле status.
+    const message = isRecord(payload) && typeof payload.error === 'string'
+      ? payload.error
+      : `Request failed with status ${response.status}`
+    throw new ProjectApiError(message, response.status)
   }
 
   return payload as T
@@ -178,10 +195,13 @@ export const projectApi = {
     const payload = parseJsonText(text, 'Invalid JSON response from /api/projects/undo-log/append')
 
     if (!response.ok && response.status !== 409) {
-      if (isRecord(payload) && typeof payload.error === 'string') {
-        throw new Error(payload.error)
-      }
-      throw new Error(`Request failed with status ${response.status}`)
+      // F-0013: этот путь ответа — свой (409 возвращается, а не бросается), и код состояния здесь
+      // тоже обязан доживать до вызывающего: именно сюда приходит 404 «Project not found», когда
+      // проект удалили под нами, и очередь журнала должна отличить это от сетевого сбоя.
+      const message = isRecord(payload) && typeof payload.error === 'string'
+        ? payload.error
+        : `Request failed with status ${response.status}`
+      throw new ProjectApiError(message, response.status)
     }
 
     return payload as ProjectUndoLogAppendResponse
