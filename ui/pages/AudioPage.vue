@@ -888,10 +888,19 @@ function goToSettings() {
 
 onMounted(async () => {
   await nextTick()
+  // F-0014 (владелец 2026-08-10: «крестик это самое главное»): нативный крестик, Alt+F4 и системное
+  // меню приходят в AppCore как WM_CLOSE, и он теперь НЕ гасит окно сам, а спрашивает страницу этим
+  // хуком. Наше дело — дописать незаконченное и ответить вызовом __appcoreExit(). Если хука нет
+  // (эта страница не смонтирована — значит и правок нет), AppCore закрывается сразу; если мы не
+  // ответим, у него есть свой предохранитель по времени.
+  ;(window as unknown as { __appcoreRequestExit?: () => void }).__appcoreRequestExit = () => {
+    exitApp()
+  }
 })
 
 onBeforeUnmount(() => {
   wsService.send({ type: 'audio_subscribe_schedule', filePath: null })
+  delete (window as unknown as { __appcoreRequestExit?: () => void }).__appcoreRequestExit
 })
 
 watch(() => audio.selectedFileKind === 'gnaural' ? audio.selectedPath : null, (gnauralPath, previousGnauralPath) => {
