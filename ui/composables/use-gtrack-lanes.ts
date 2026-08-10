@@ -20,6 +20,7 @@ import {
   clearProjectUndoLogFor,
   deleteProjectUndoLogBranchFor,
   discardPendingUndoLogFor,
+  flushPendingProjectWritesAwaited,
   flushProjectUndoLogFor,
   queueProjectUndoLogCommitsFor,
   queueProjectUndoLogRefsFor,
@@ -1181,6 +1182,31 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
    * лог уже удалён вместе с проектом, поэтому сюда не входит ни один сетевой вызов (иначе он ушёл
    * бы в мёртвый id и вернулся 404).
    */
+  /**
+   * F-0014 (владелец, 2026-08-10): «если в момент закрытия программы не закончилась запись журнала
+   * на диск, то надо дождаться окончания записи и только потом выйти из программы».
+   *
+   * Довести до диска ВСЁ, что осталось незаписанным: сам файл (write-through идёт своим дебаунсом
+   * в 250 мс — при мгновенном закрытии правка теряется вместе с журналом, измерено) и очередь
+   * журнала. Ждать выход обязан обоих: запись файла тянет за собой теневую запись и журнальный
+   * коммит, поэтому порядок здесь — файл, потом флаш очередей.
+   */
+  async function flushPendingWritesBeforeExit(): Promise<void> {
+    if (autoWriteTimer !== null) {
+      clearTimeout(autoWriteTimer)
+      autoWriteTimer = null
+    }
+    // Ждём уже идущее сохранение, потом дописываем то, что не успело начаться.
+    for (let attempt = 0; attempt < 40 && saving.value; attempt += 1) {
+      await new Promise((aResolve) => setTimeout(aResolve, 50))
+    }
+    if (dirty.value && !saving.value && fileConflict.value === null) {
+      journalDiag('exit: незаписанная правка — дописываю файл перед выходом', {})
+      await saveEdits().catch(() => undefined)
+    }
+    await flushPendingProjectWritesAwaited()
+  }
+
   function forgetJournalAfterProjectDelete(): void {
     const m = model.value
     if (m !== null && !m.inTransaction) m.clearHistory('all', 0)
@@ -3034,6 +3060,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     resetToInitialAndClearHistory,
     forgetServerJournalState,
     forgetJournalAfterProjectDelete,
+    flushPendingWritesBeforeExit,
     persistedUndoStepIds,
     deepUndoRows,
     deepUndoHasMore,

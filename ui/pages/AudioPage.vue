@@ -470,20 +470,40 @@ function openFileDialog(): void {
 // only affects script-opened windows -> effectively a no-op there).
 const menuDropdownRef = ref<QBtnDropdown | null>(null)
 
+const exiting = ref(false)
+
 function exitApp(): void {
-  // UG3.2c (undo-global-journal): __appcoreExit() kills the webview without firing beforeunload,
-  // so the debounced project writes (undo journal!) must be flushed explicitly before exiting —
-  // the keepalive fetches issued by the flush still complete after the page is gone.
-  flushPendingProjectWrites()
-  // AppCore binds window.__appcoreExit() to terminate its run loop — window.close() alone only
-  // raises WindowCloseRequested, which the AppCore webview library ignores (so it does nothing).
-  const appcoreExit = (window as unknown as { __appcoreExit?: () => void }).__appcoreExit
-  if (typeof appcoreExit === 'function') {
-    appcoreExit()
-    return
-  }
-  // Dev browser (no native host): best-effort — only works for script-opened windows.
-  window.close()
+  // F-0014 (владелец, 2026-08-10): «если в момент закрытия программы не закончилась запись журнала
+  // на диск, то надо дождаться окончания записи и только потом выйти из программы». Раньше здесь
+  // стоял синхронный flushPendingProjectWrites() и сразу __appcoreExit(): keepalive-запросы
+  // «обычно» долетали, но при закрытии сразу после правки не долетало НИЧЕГО — измерено
+  // сценарием (scenario-delete-project-journal --close-after=0): ни папки проекта, ни записи в
+  // журнале, и даже сам файл оставался со старым значением.
+  //
+  // Теперь выход ЖДЁТ: дописываем файл (write-through идёт своим дебаунсом), затем очередь
+  // журнала и секции проекта, и только потом гасим окно. Ожидание ограничено по времени внутри
+  // flushPendingProjectWritesAwaited — недоступный сервер не должен запирать программу.
+  if (exiting.value) return
+  exiting.value = true
+  void (async () => {
+    try {
+      await gtracks.flushPendingWritesBeforeExit()
+    } catch {
+      // Выход не имеет права застрять из-за ошибки записи — но и молчать не будем.
+      console.warn('[exit] запись перед выходом не завершилась штатно')
+    }
+    // Страховка на случай путей, которые не проходят через ожидание выше (детач-окна и т. п.).
+    flushPendingProjectWrites()
+    // AppCore binds window.__appcoreExit() to terminate its run loop — window.close() alone only
+    // raises WindowCloseRequested, which the AppCore webview library ignores (so it does nothing).
+    const appcoreExit = (window as unknown as { __appcoreExit?: () => void }).__appcoreExit
+    if (typeof appcoreExit === 'function') {
+      appcoreExit()
+      return
+    }
+    // Dev browser (no native host): best-effort — only works for script-opened windows.
+    window.close()
+  })()
 }
 
 const menuModel = computed<MenuNode[]>(() => [

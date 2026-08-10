@@ -422,6 +422,46 @@ export async function clearProjectUndoLogFor(path: string): Promise<boolean> {
   }
 }
 
+/**
+ * F-0014 (владелец, 2026-08-10): «если в момент закрытия программы не закончилась запись журнала на
+ * диск, то надо дождаться окончания записи и только потом выйти из программы».
+ *
+ * Дожидаемая версия флаша: те же запросы, но собранные в промис. `pagehide` по-прежнему зовёт
+ * синхронный `flushPendingProjectWrites()` (ждать там нечего и некогда — страница уже уходит), а
+ * пункт «Выход» ждёт ЭТО и только потом гасит окно.
+ */
+export async function flushPendingProjectWritesAwaited(aTimeoutMs = 5000): Promise<void> {
+  const inFlight: Promise<unknown>[] = []
+
+  for (const pending of pendingWrites.values()) {
+    clearTimeout(pending.timer)
+    inFlight.push(projectApi.putSection({ id: pending.projectId, name: pending.name, value: pending.value }).catch(() => undefined))
+  }
+  pendingWrites.clear()
+
+  for (const [projectId, state] of pendingUndoLog) {
+    if (state.timer !== null) {
+      clearTimeout(state.timer)
+      state.timer = null
+    }
+    if (state.inFlightPromise !== null) inFlight.push(state.inFlightPromise.catch(() => undefined))
+    if (state.commits.length > 0) inFlight.push(sendUndoLogBatch(projectId).catch(() => undefined))
+  }
+
+  for (const [projectId, pending] of pendingUndoLogRefs) {
+    clearTimeout(pending.timer)
+    pendingUndoLogRefs.delete(projectId)
+    inFlight.push(projectApi.putUndoLogRefs({ id: projectId, ...pending.patch }).catch(() => undefined))
+  }
+
+  if (inFlight.length === 0) return
+  // Ограничение по времени: выход не должен зависнуть навсегда из-за недоступного сервера.
+  await Promise.race([
+    Promise.all(inFlight),
+    new Promise((aResolve) => setTimeout(aResolve, aTimeoutMs)),
+  ])
+}
+
 export function flushPendingProjectWrites(): void {
   for (const pending of pendingWrites.values()) {
     clearTimeout(pending.timer)
