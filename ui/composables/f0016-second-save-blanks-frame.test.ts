@@ -1,0 +1,171 @@
+// F-0016 (владелец, 2026-08-10: «после изменения параметров у второй точки подряд, кажется,
+// происходит полная перерисовка спектра — вместе с блюром кадра появляются песочные часы и график
+// спектра пропадает»).
+//
+// Механизм, снятый со следа его живой сессии (ui-diag.log, 19:54 UTC, ForestMeditation):
+//
+//   правка 1: tiles marked stale marked=2 cached=4 -> close KEEPING frame tiles=4 -> open tiles=4
+//             preparing=0                              — кадр стоит, часов нет
+//   правка 2: tiles marked stale marked=0 cached=4 -> loading ... tiles=0 -> open tiles=0
+//             preparing=1                              — кадр стёрт, часы на 7.8 секунды
+//
+// Разница в том, что вторая правка приходит, ПОКА первый повторный open ещё в полёте (на реальном
+// файле он идёт 9.6 с — в следе он потом так и помечен: «opened SUPERSEDED (ignored) ms=9592»).
+// В этом состоянии close({keepFrame}) намеренно оставил картинку на экране, но обнулил analysisId и
+// currentView. Оптимистичная разметка markStale() дергает assembleVisibleTiles(), а та первым же
+// условием (`analysisId === null || currentView === null`) кладёт tiles.value = [] — то есть стирает
+// ровно тот кадр, который keepFrame берёг. Дальше open() поднимает preparing=1: пусто и часы.
+//
+// Замок написан ДО починки и обязан падать (дисциплина PEC-D4, как у F-0005): здоровый исход — кадр
+// переживает вторую правку в полёте, часов нет.
+import { describe, expect, test } from 'bun:test'
+import { createApp, effectScope } from 'vue'
+import type { SpectrogramAnalysisInfo, SpectrogramClientMessage, SpectrogramServerMessage, SpectrogramTile } from '@protocol'
+
+import { GNAURAL_WS_KEY } from '../plugin'
+import { useSpectrogram, type UseSpectrogram } from './use-spectrogram'
+
+const ANALYSIS_ID = 'A-1'
+
+function analysisInfo(): SpectrogramAnalysisInfo {
+  return {
+    analysisId: ANALYSIS_ID,
+    sampleRate: 44100,
+    windowSize: 2048,
+    hopSize: 512,
+    fftLength: 2048,
+    zeroPaddingFactor: 1,
+    binCount: 64,
+    frameCount: 8000,
+    durationSec: 92.9,
+    channelCount: 1,
+    data: 'magnitude',
+    fscale: 'linear',
+    scale: 'db',
+    startHz: 0,
+    stopHz: 22050,
+    mode: 'mix',
+  } as SpectrogramAnalysisInfo
+}
+
+function tileFor(aRequest: SpectrogramClientMessage & { readonly type: 'spectrogram:get-tile' }): SpectrogramTile {
+  const binCount = aRequest.viewBinCount ?? 64
+  return {
+    analysisId: ANALYSIS_ID,
+    frameStart: aRequest.frameStart,
+    frameCount: aRequest.frameCount,
+    emittedFrameCount: 1,
+    zoom: aRequest.zoom,
+    binStart: 0,
+    binCount,
+    data: 'magnitude',
+    fscale: 'linear',
+    viewStartHz: 0,
+    viewStopHz: 22050,
+    binFrequenciesHz: Array.from({ length: binCount }, (unused, i) => (i * 22050) / binCount),
+    values: [Array.from({ length: binCount }, () => 0.5)],
+  } as unknown as SpectrogramTile
+}
+
+/** Фальшивый WS: отвечает сразу на всё, КРОМЕ open-ов, помеченных как «держать в полёте». */
+function makeHarness(): {
+  spec: UseSpectrogram
+  answerOpen: () => void
+  holdNextOpen: () => void
+  pendingOpens: number
+} {
+  let handler: ((aMessage: SpectrogramServerMessage) => void) | null = null
+  const heldOpens: string[] = []
+  let holdNext = false
+  const state = {
+    spec: null as unknown as UseSpectrogram,
+    answerOpen: (): void => {
+      const requestId = heldOpens.shift()
+      if (requestId === undefined || handler === null) return
+      // Тот же analysisId + patchedWindows = «локализованная» правка: сервер разрешает оставить тайлы.
+      handler({
+        type: 'spectrogram:opened',
+        requestId,
+        analysis: analysisInfo(),
+        patchedWindows: [{ startSec: 10, endSec: 20 }],
+      } as SpectrogramServerMessage)
+    },
+    holdNextOpen: (): void => {
+      holdNext = true
+    },
+    get pendingOpens(): number {
+      return heldOpens.length
+    },
+  }
+
+  const ws = {
+    connectionState: { value: 'open' },
+    send: () => true,
+    sendSpectrogram: (aMessage: SpectrogramClientMessage): boolean => {
+      if (aMessage.type === 'spectrogram:open') {
+        heldOpens.push(aMessage.requestId)
+        if (!holdNext) queueMicrotask(() => state.answerOpen())
+        holdNext = false
+        return true
+      }
+      if (aMessage.type === 'spectrogram:get-tile') {
+        queueMicrotask(() => handler?.({ type: 'spectrogram:tile', requestId: aMessage.requestId, tile: tileFor(aMessage) } as SpectrogramServerMessage))
+        return true
+      }
+      if (aMessage.type === 'spectrogram:close') {
+        queueMicrotask(() => handler?.({ type: 'spectrogram:closed', requestId: aMessage.requestId } as SpectrogramServerMessage))
+        return true
+      }
+      return true
+    },
+    onSpectrogram: (aHandler: (aMessage: SpectrogramServerMessage) => void): (() => void) => {
+      handler = aHandler
+      return () => {
+        handler = null
+      }
+    },
+  }
+
+  const app = createApp({})
+  app.provide(GNAURAL_WS_KEY, ws as never)
+  const scope = effectScope()
+  scope.run(() => {
+    app.runWithContext(() => {
+      state.spec = useSpectrogram({ refetchDebounceMs: 0, diagLabel: 'test' })
+    })
+  })
+  return state as never
+}
+
+const settle = async (aTimes = 6): Promise<void> => {
+  for (let i = 0; i < aTimes; i += 1) await new Promise((aResolve) => setTimeout(aResolve, 1))
+}
+
+describe('F-0016: вторая правка подряд не имеет права стирать удержанный кадр', () => {
+  test('markStale во время незавершённого повторного open оставляет кадр на месте', async () => {
+    const h = makeHarness()
+
+    // Первое открытие файла + вид: тайлы приезжают и попадают в кадр.
+    await h.spec.open({ filePath: 'C:/probe/f0016.wav', window: 2048, hop: 512 } as never)
+    h.spec.setView({ timeStartSec: 0, timeEndSec: 92.9, zoom: 0, viewBinCount: 64 })
+    await settle()
+    expect(h.spec.tiles.value.length).toBeGreaterThan(0)
+    const framedBefore = h.spec.tiles.value.length
+
+    // ПРАВКА 1 — ровно то, что делает watch(reloadKey) в SpectrogramView.vue:
+    // сначала оптимистичная разметка, затем close({keepFrame}) и повторный open.
+    h.spec.markStale([{ startSec: 10, endSec: 20 }])
+    h.holdNextOpen() // сервер молчит: на реальном файле этот ответ идёт секундами
+    await h.spec.close({ keepFrame: true })
+    void h.spec.open({ filePath: 'C:/probe/f0016.wav', window: 2048, hop: 512 } as never)
+    await settle()
+    expect(h.spec.tiles.value.length).toBe(framedBefore) // кадр удержан — это уже работало
+
+    // ПРАВКА 2 приходит, пока первый open ещё в полёте.
+    h.spec.markStale([{ startSec: 30, endSec: 40 }])
+    await settle()
+
+    expect(h.spec.tiles.value.length).toBe(framedBefore) // кадр обязан пережить и её
+    expect(h.spec.preparing.value).toBe(false) // песочных часов быть не должно
+  })
+})

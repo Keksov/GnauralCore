@@ -388,6 +388,16 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
     if (info === null || aWindows.length === 0) return
     staleWindows.value = aWindows
     dropTilesOverlapping(aWindows, info)
+    // F-0016 (owner, 2026-08-10: «после изменения параметров у второй точки подряд… появляются
+    // песочные часы и график спектра пропадает»). Re-assemble ONLY when there is something to
+    // assemble against. Between close({keepFrame}) and the re-open's answer both analysisId and
+    // currentView are null BY DESIGN — the frame on screen is deliberately kept (IR5.2), and on a
+    // real file that gap lasts seconds (measured 9.6 s on ForestMeditation). assembleVisibleTiles()
+    // in that state takes its first branch and sets tiles.value = [], i.e. wipes exactly the frame
+    // keepFrame preserved — so the SECOND Save in a row blanked the graph and raised the hourglass
+    // for the whole round-trip. The marking itself already landed on the cached tiles above; the
+    // pending open re-assembles and blurs them when it answers.
+    if (analysisId === null || currentView === null) return
     // The flags live on cached objects; re-assemble so the drawn array carries them immediately.
     assembleVisibleTiles()
   }
