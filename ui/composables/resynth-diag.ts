@@ -45,7 +45,13 @@
 // полный пересчёт»). Fourth round, same shape as JF8.1. Stays ON past the corpus runs until the
 // owner's suspicion is closed: the false full may fire in HIS live sessions, and the trail is how
 // it gets named (FR-D4, MindWaveCore/docs/forest-run/).
-export const RESYNTH_DIAG_ENABLED = true
+//
+// OFF again 2026-08-10: подозрение закрыто. След назвал класс (F-0009: правка описания, названия,
+// автора, повторов и цвета/имени НЕ-PCM голоса двигала отпечаток рендера и роняла все тайлы),
+// починка принята владельцем живьём («П1. Проверил. Принял.»). Замки на правило — юниты
+// gnaural-audible-scope / gnaural-changed-range / schedule-audible-parts, следа они не требуют.
+// Вернуть — одна строка здесь и пересборка UI.
+export const RESYNTH_DIAG_ENABLED = false
 
 const TAG = '[resynth]'
 const ENDPOINT = '/api/ui-diag'
