@@ -614,6 +614,8 @@
     "projectsMigrated": "Folder saved. Projects copied: {copied}, skipped (already there): {skipped}",
     "projectsListTitle": "Projects on disk",
     "projectsUndoSize": "Undo journal",
+    "projectsTotalSize": "Disk usage",
+    "projectsSizeOfWhichCache": "of which cache",
     "undoTitle": "Undo journal",
     "undoSubtitle": "Auto-clean for the persisted operation journal. 0 = no limit; by default the history is kept forever.",
     "undoMaxSteps": "Max operations",

@@ -614,6 +614,8 @@
     "projectsMigrated": "Папка сохранена. Скопировано проектов: {copied}, пропущено (уже были): {skipped}",
     "projectsListTitle": "Проекты на диске",
     "projectsUndoSize": "Журнал undo",
+    "projectsTotalSize": "Занимает",
+    "projectsSizeOfWhichCache": "из них кеш",
     "undoTitle": "Журнал Undo",
     "undoSubtitle": "Автоочистка сохраняемого журнала операций. 0 — без ограничения; по умолчанию история хранится всегда.",
     "undoMaxSteps": "Макс. операций",

@@ -64,6 +64,14 @@
           <q-item-label v-if="(project.undoJournalBytes ?? 0) > 0" caption>
             {{ $t('settings.projectsUndoSize') }}: {{ formatBytes(project.undoJournalBytes ?? 0) }}
           </q-item-label>
+          <!-- PTF3.1 (владелец 2026-08-10): одно число «занимает проект» — папка проекта целиком,
+               включая рабочие копии расписания в её tmp/, ПЛЮС кэши того же исходного файла. -->
+          <q-item-label caption>
+            {{ $t('settings.projectsTotalSize') }}: <b>{{ formatBytes(projectTotalBytes(project)) }}</b>
+            <span v-if="projectCacheBytes(project) > 0">
+              ({{ $t('settings.projectsSizeOfWhichCache') }} {{ formatBytes(projectCacheBytes(project)) }})
+            </span>
+          </q-item-label>
         </q-item-section>
         <q-item-section side>
           <div class="row no-wrap items-center">
@@ -289,6 +297,25 @@ const orphanCount = computed(() => projects.value.filter((p) => p.sourceStatus =
 
 function sourceBaseName(project: ProjectInfo): string {
   return project.source.path.split(/[\\/]/u).pop() ?? project.id
+}
+
+// PTF3.1 (владелец 2026-08-10: «их размер учитывался при подсчёте места, занимаемого проектом»).
+// Место проекта складывается из двух частей, и обе уже есть на этой вкладке: папка проекта целиком
+// (с PTF2.1 рабочие копии расписания живут в её tmp/, а не в папке владельца) плюс кэши, привязанные
+// к тому же исходному файлу. Сложение живёт здесь, а не на сервере, потому что сводку по кэшу
+// вкладка и так загружает — второй источник правды на сервере разошёлся бы с этим числом.
+const samePath = (aLeft: string, aRight: string): boolean =>
+  aLeft.replace(/[\\/]+/gu, '/').toLowerCase() === aRight.replace(/[\\/]+/gu, '/').toLowerCase()
+
+function projectCacheBytes(project: ProjectInfo): number {
+  const sources = cacheSummary.value?.sources ?? []
+  return sources
+    .filter((aSource) => samePath(aSource.sourcePath, project.source.path))
+    .reduce((aSum, aSource) => aSum + aSource.totalBytes, 0)
+}
+
+function projectTotalBytes(project: ProjectInfo): number {
+  return (project.projectBytes ?? 0) + projectCacheBytes(project)
 }
 
 async function loadProjects(): Promise<void> {

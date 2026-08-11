@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
 
 import { gnauralAudibleFingerprint } from "./gnaural-audible-scope"
+import { writeScheduleWorkCopy, type ScheduleTempDirFn } from "./gnaural-schedule-refs"
 import { resolveGnauralExecutablePath } from "./gnaural-path"
 import { applyVoiceMuteMap, muteNonSoloVoices } from "./gnaural-solo-render"
 import type { AudioFileKind } from "./protocol"
@@ -67,6 +68,14 @@ export interface SpectrogramAudioSourceOptions {
    * which is what every test and non-project caller wants).
    */
   readonly projectMuteMap?: (aFilePath: string) => Promise<ReadonlyMap<number, boolean>>
+  /**
+   * project-temp-files PTF1.2 (owner 2026-08-10: «нужно сделать так чтобы все временные файлы
+   * сохранялись в папке проекта»): куда класть рабочую копию расписания для этого исходника.
+   * Инъекция хостом по той же причине, что и projectMuteMap — проекты знает MindWaveCore, не этот
+   * репозиторий. `null` (и поведение по умолчанию) = копия ложится рядом с исходником, как раньше:
+   * рендер не имеет права упасть из-за учёта места (PTF-D1).
+   */
+  readonly projectTempDir?: (aFilePath: string) => Promise<string | null>
   /**
    * JF8.1: one line per acquire, into the same trail SpectrogramSession writes to (IR7.2). This is
    * the only place that knows WHICH BYTES a picture was made from — the file's mtime and the audible
@@ -133,17 +142,14 @@ export const gnauralTileContentHash = (
     .digest("hex")
 
 const defaultRenderGnaural =
-  (aExePath: string, aCwd: string): GnauralRenderFn =>
+  (aExePath: string, aCwd: string, aTempDirFor: ScheduleTempDirFn): GnauralRenderFn =>
   async (aInputPath, aOutputWavPath) => {
     const original = await readFile(aInputPath, "utf8")
     const singleLoop = original.replace(GNAURAL_LOOPS_TAG, "<loops>1</loops>")
     let renderInputPath = aInputPath
     let tempInputPath: string | null = null
     if (singleLoop !== original) {
-      // GT10.11 (owner req. 59): the temp copy MUST live next to the source — Gnaural resolves
-      // preparse generators AND pcm audio files relative to the schedule's own directory.
-      tempInputPath = join(dirname(aInputPath), `.sl-${process.pid}-${randomUUID()}.gnaural`)
-      await writeFile(tempInputPath, singleLoop)
+      tempInputPath = await writeScheduleWorkCopy(aInputPath, singleLoop, "sl", aTempDirFor)
       renderInputPath = tempInputPath
     }
 
@@ -180,18 +186,18 @@ const defaultRenderGnaural =
  * caller to fall back to a full render.
  */
 const defaultRenderGnauralRange =
-  (aExePath: string, aCwd: string): GnauralRangeRenderFn =>
+  (aExePath: string, aCwd: string, aTempDirFor: ScheduleTempDirFn): GnauralRangeRenderFn =>
   async (aInputPath, aOutputWavPath, aStartSec, aEndSec) => {
     const original = await readFile(aInputPath, "utf8")
     const singleLoop = original.replace(GNAURAL_LOOPS_TAG, "<loops>1</loops>")
     let renderInputPath = aInputPath
     let tempInputPath: string | null = null
     if (singleLoop !== original) {
-      // Same constraint as the full render, and it bites harder here: a schedule rendered from the
-      // wrong directory silently loses every PCM voice (its audio files resolve relative to the
-      // schedule), which would splice near-silence into the middle of the analysis.
-      tempInputPath = join(dirname(aInputPath), `.slr-${process.pid}-${randomUUID()}.gnaural`)
-      await writeFile(tempInputPath, singleLoop)
+      // Тот же режущий случай, что и у полного рендера, только цена выше: расписание, отрендеренное
+      // из чужой папки без переписывания ссылок, молча теряет каждый PCM-голос — в середину анализа
+      // вклеилась бы почти тишина. Поэтому writeScheduleWorkCopy переписывает ссылки ВСЕГДА, когда копия
+      // уезжает из папки исходника.
+      tempInputPath = await writeScheduleWorkCopy(aInputPath, singleLoop, "slr", aTempDirFor)
       renderInputPath = tempInputPath
     }
     try {
@@ -237,6 +243,7 @@ export class SpectrogramAudioSource {
   private readonly statFile: StatFileFn
   private readonly wavCache?: SpectrogramWavCacheFn
   private readonly projectMuteMap: (aFilePath: string) => Promise<ReadonlyMap<number, boolean>>
+  private readonly projectTempDir: ScheduleTempDirFn
   private readonly diag: (aLine: string) => void
   private readonly cache = new Map<string, CacheEntry>()
 
@@ -245,10 +252,12 @@ export class SpectrogramAudioSource {
     this.gnauralExePath = aOptions.gnauralExePath ?? gnauralPath.gnauralExePath
     this.gnauralCwd = aOptions.gnauralCwd ?? gnauralPath.gnauralCwd
     this.tempRoot = aOptions.tempRoot ?? tmpdir()
+    this.projectTempDir = aOptions.projectTempDir ?? (async () => null)
     this.renderGnaural =
-      aOptions.renderGnaural ?? defaultRenderGnaural(this.gnauralExePath, this.gnauralCwd)
+      aOptions.renderGnaural ?? defaultRenderGnaural(this.gnauralExePath, this.gnauralCwd, this.projectTempDir)
     this.renderGnauralRange =
-      aOptions.renderGnauralRange ?? defaultRenderGnauralRange(this.gnauralExePath, this.gnauralCwd)
+      aOptions.renderGnauralRange ??
+      defaultRenderGnauralRange(this.gnauralExePath, this.gnauralCwd, this.projectTempDir)
     this.statFile = aOptions.statFile ?? defaultStatFile
     this.wavCache = aOptions.wavCache
     this.projectMuteMap = aOptions.projectMuteMap ?? (async () => new Map())
