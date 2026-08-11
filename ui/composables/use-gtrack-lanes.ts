@@ -2908,19 +2908,26 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     return true
   }
 
-  function undoEdit(): void {
+  /**
+   * PS7.3: возвращает true, когда выделение определил ЖУРНАЛ (шаг нёс пометку). Значение не
+   * декоративное: поверх отмены живёт эвристика GT10.36 в инспекторе точки, и она обязана уступить
+   * записанному факту, а не спорить с ним. Ровно из-за этой надстройки починка PS7.1/PS7.2 не
+   * доехала до владельца: его Ctrl+Z идёт через undoWithFocus, и тот переставлял выделение ПОСЛЕ.
+   */
+  function undoEdit(): boolean {
     const m = model.value
-    if (m === null || m.inTransaction) return // never undo mid-drag (the model would throw)
+    if (m === null || m.inTransaction) return false // never undo mid-drag (the model would throw)
     // PS7.1: шаг, который сейчас откатывается, — тот, что стоит ПЕРЕД курсором.
     const undoneStep = m.historySteps[m.historyCursor - 1]
-    if (m.undo()) {
-      syncSchedule()
-      refreshEditState()
-      // PS7.2: решение принимает чистое правило, по УЖЕ восстановленному состоянию. undefined —
-      // шаг о выделении ничего не знает (записан до PS7.2 либо пришёл из реплея): не трогаем.
-      const restored = resolveStepSelection(undoneStep, m.schedule.voices, lanes.value)
-      if (restored !== undefined) selection.value = restored
-    }
+    if (!m.undo()) return false
+    syncSchedule()
+    refreshEditState()
+    // PS7.2: решение принимает чистое правило, по УЖЕ восстановленному состоянию. undefined —
+    // шаг о выделении ничего не знает (записан до PS7.2 либо пришёл из реплея): не трогаем.
+    const restored = resolveStepSelection(undoneStep, m.schedule.voices, lanes.value)
+    if (restored === undefined) return false
+    selection.value = restored
+    return true
   }
   function redoEdit(): void {
     const m = model.value

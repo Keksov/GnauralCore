@@ -154,12 +154,24 @@ function buildPointInspector() {
   // GT10.36 (owner 2026-07-12): after undo/redo, move the focus to the point that CHANGED — a restored
   // (previously deleted) node becomes selected, wherever it landed. We diff the inspected voice's point
   // times before/after: a time that (re)appears is the restored/added node.
-  function withRestoredFocus(op: () => void): void {
+  function withRestoredFocus(op: () => boolean): void {
     const tgt = pointDialogTarget.value
     if (tgt === null) { op(); return }
     const { laneId, voiceId } = tgt
     const before = gtracks.getVoice(voiceId)?.points.map((p) => p.timeSec) ?? []
-    op()
+    const decidedByJournal = op()
+    // PS7.3 (владелец 2026-08-11: «Программу перезапустил. Ничего не изменилось. #15 → добавить →
+    // Ctrl+Z → #16»). Вот почему PS7.1/PS7.2 не доехали: Ctrl+Z в панели идёт СЮДА, и правило ниже
+    // переставляло выделение уже после отмены. Когда шаг несёт записанную активную точку, спорить
+    // не о чем — она сильнее любого диффа: журнал знает, что было, а дифф только гадает по временам.
+    // Требования не конфликтуют: отмена удаления и по журналу возвращает выделение на удалённую
+    // точку — то же, чего добивался GT10.36, — а расходятся они там, где ничего не «появилось»
+    // (отмена вставки), и там правило GT10.36 как раз и подсовывало соседа.
+    if (decidedByJournal) {
+      const sel = gtracks.selection.value
+      if (sel !== null) pointDialogTarget.value = targetFor(sel.laneId, sel.voiceId, sel.pointIndex)
+      return
+    }
     const voice = gtracks.getVoice(voiceId)
     if (voice === undefined) return
     // Multiset of prior times; the first current point whose time isn't accounted for is the one that
@@ -181,7 +193,8 @@ function buildPointInspector() {
     gtracks.selectPoint(laneId, { voiceId, pointIndex: idx })
   }
   function undoWithFocus(): void { withRestoredFocus(() => gtracks.undoEdit()) }
-  function redoWithFocus(): void { withRestoredFocus(() => gtracks.redoEdit()) }
+  // Повтор пометок не несёт (жест ещё не совершён) — там правило GT10.36 остаётся единственным.
+  function redoWithFocus(): void { withRestoredFocus(() => { gtracks.redoEdit(); return false }) }
 
   // GT3.12 (owner req. 31) / GT10.33 (owner req. 82, revised 2026-07-12): delete the inspected point and
   // MOVE FOCUS — to the right neighbour (same index after the shift), else the previous point. Deleting
