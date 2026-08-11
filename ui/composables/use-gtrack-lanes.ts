@@ -47,6 +47,7 @@ import { canMergeBranch, planBranchMerge, resolveBranchMerge, type MergeChoice, 
 import { perfLog, perfLogVerbose, perfNow, scheduleSize, visibilityInfo } from './perf-log'
 import { clampFocus, focusAfterRemoval } from './lane-focus'
 import { captureStepSelection, resolveStepSelection } from './step-selection'
+import { baseSharesPointIdentity, type IdentitySchedule } from './undo-log-sync'
 import { journalDiag, journalTripwire, resetJournalTripwire, sigDiff } from './journal-diag'
 import { setDeltaIdMismatchReporter } from './gtrack-model'
 
@@ -351,11 +352,27 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   // pure module). Installed once per composable; harmless when the trail is off.
   /** JPI2.1: last refused journal move, for the panel to surface. Null until one happens. */
   const journalReplayRefused = ref<{ at: number; side: 'before' | 'after'; missing: number } | null>(null)
+  // F-0019 (владелец 2026-08-11): тостер «Журнал не смог применить этот шаг… Состояние не изменено —
+  // трек цел» всплыл САМ, без единого жеста, сразу после запуска программы. Текст сочинён для отказа
+  // ОТМЕНЫ (JPI2.1: «владелец нажал undo, и ничего не произошло») и на фоновой прикидке усыновления
+  // просто врёт: никакого «этого шага» пользователь не трогал, а речь о том, что журнал целиком не
+  // лёг на файл. Прикидка идёт по ВРЕМЕННЫМ моделям — здесь и отделяем её от живого жеста.
+  let replayProbeDepth = 0
+  const withReplayProbe = <T>(aRun: () => T): T => {
+    replayProbeDepth += 1
+    try {
+      return aRun()
+    } finally {
+      replayProbeDepth -= 1
+    }
+  }
   setDeltaIdMismatchReporter((aInfo) => {
     // JPI2.1: the move was REFUSED, so nothing is broken — but the owner just pressed undo and
     // nothing happened, and a journal that silently stops working is the very complaint this whole
     // feature came from. Raise it; the panel turns it into a notice.
-    journalReplayRefused.value = { at: Date.now(), side: aInfo.side, missing: aInfo.missing }
+    // F-0019: ровно этот текст — про ЖЕСТ. Фоновая прикидка усыновления (временные модели, никакого
+    // действия пользователя) в след пишет, но пользователя не дёргает.
+    if (replayProbeDepth === 0) journalReplayRefused.value = { at: Date.now(), side: aInfo.side, missing: aInfo.missing }
     console.warn(
       `[undo-diag] replay refused: the step addresses ${aInfo.missing} point(s) this state does not have`
       + ' — the journal was written against a different point identity space (F-0003 / JPI-D2)',
@@ -751,6 +768,19 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     if (m !== null && shadow !== null && shadow.matchesSource && shadow.shadow !== null) {
       if (m.historySteps.length === 0) {
         const rebased = m.rebasePointIds(shadow.shadow.schedule as GnauralScheduleData)
+        // F-0019 (владелец 2026-08-11, wakeup.gnaural: тостер «Журнал не смог применить этот шаг» и
+        // пустой журнал после перезапуска). Пересадка идентификаторов ОБЯЗАНА пере-приколоть базовый
+        // снимок журнала: buildModel снял его мгновением раньше — со свежечеканенными id, — и если
+        // лог пуст, именно этот снимок станет КОРНЕМ. Дельты же пишутся уже в теневом пространстве,
+        // и на следующем открытии корень не знает ни одного их id: замерено в логе владельца —
+        // пересечение корень∩дельта = 0, тень∩дельта = 16 из 16.
+        if (rebased) {
+          undoLogBaseScheduleWithIds = m.toScheduleWithIds()
+          // И зеркало Vue: пересадка создаёт НОВЫЕ объекты точек, а `voices` — копия, снятая до неё.
+          // Без этой строки всё, что читает зеркало (график, цель формы точки с её сверкой личности
+          // PTI-D1), до первой правки живёт в мёртвом пространстве идентификаторов.
+          syncSchedule()
+        }
         journalDiag('OPEN: shadow ids', { rebased, savedAt: shadow.shadow.savedAtMs, hash: shadow.shadow.sourceHash.slice(0, 12) })
       } else {
         journalDiag('OPEN: shadow ids SKIPPED — модель уже несёт историю', { steps: m.historySteps.length })
@@ -768,7 +798,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       if (undoJournalSettings.value.clearOnClose) {
         if (undoChain.commits.length > 0) void clearProjectUndoLogFor(key)
       } else if (undoChain.commits.length > 0) {
-        let plan = planUndoLogAdoption(undoChain.commits, m.currentSignature)
+        // F-0019: обе прикидки идут по ВРЕМЕННЫМ моделям — отказ внутри них не жест пользователя.
+        let plan = withReplayProbe(() => planUndoLogAdoption(undoChain.commits, m.currentSignature))
         let rebaseRefused = false
         let externalSynced: readonly GTrackUndoStep[] | null = null
         if (plan === null && undoChain.refs.head !== null && undoChain.refs.head !== undoChain.refs.main) {
@@ -777,7 +808,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
           const headChain = await readProjectUndoLogChainFor(key, { from: 'head', limit: 50 })
           if (reqId !== projectRestoreReqId || key !== filePath.value || m !== model.value) return
           if (headChain !== null && headChain.commits.length > 0) {
-            plan = planUndoLogAdoption(undoChain.commits, m.currentSignature, headChain.commits)
+            plan = withReplayProbe(() => planUndoLogAdoption(undoChain.commits, m.currentSignature, headChain.commits))
           }
         }
         if (plan !== null) {
@@ -862,7 +893,11 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
             const target = plan.positionCids.indexOf(headCid)
             const from = m.historyCursor
             if (target > from) {
-              while (m.historyCursor < target && m.redo()) { /* JPI2.1 guard may stop the walk early */ }
+              // F-0019: догон хвоста — тоже НЕ жест пользователя (программа только что открылась).
+              // Отказ здесь честно ложится в след, но окном пользователя не дёргает.
+              withReplayProbe(() => {
+                while (m.historyCursor < target && m.redo()) { /* JPI2.1 guard may stop the walk early */ }
+              })
               journalDiag('OPEN: un-written tail replayed to head — the shadow proves the file is our own last write (F-0006)', {
                 from,
                 target,
@@ -873,7 +908,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
               refreshEditState(false)
             }
           }
-        } else if (plan === null && !rebaseRefused && (externalSynced = adoptExternalChange(m, undoChain)) !== null) {
+        } else if (plan === null && !rebaseRefused && (externalSynced = withReplayProbe(() => adoptExternalChange(m, undoChain))) !== null) {
           // JF7.11: the file is not on the chain, but the difference IS an edit — made outside the
           // program. It became one journal step; the history continues instead of detaching.
           synced = externalSynced
@@ -1361,7 +1396,28 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
         // content) — m.savedSignature described the SAVED state, which equals the payload only in
         // the fresh-open case; after the below-window prune the payload is position 0's state.
         const baseCid = `s${Date.now().toString(36)}-base`
-        const baseSchedule = undoLogBaseScheduleWithIds ?? lastBuiltScheduleData
+        let baseSchedule = undoLogBaseScheduleWithIds ?? lastBuiltScheduleData
+        // F-0019: последний рубеж перед диском. Корень в ЧУЖОМ пространстве идентификаторов — это
+        // мёртвый журнал, и узнаётся это только на следующем запуске, сутки спустя. Причину (тень
+        // пересаживает id уже после того, как buildModel снял базу) чинит место выше; здесь стоит
+        // сторож на случай любого другого пути, который забудет пере-приколоть базу.
+        //
+        // Что делаем, когда поймали: укореняем журнал ЖИВЫМ состоянием — снимок описывает позицию
+        // «сейчас», шаги этой сессии в лог не попадают (в памяти они остаются, отмена работает).
+        // Потерять начало сессии — плохо; отдать журнал целиком, как сейчас, — хуже.
+        let rootAtPosition = 0
+        const liveWithIds = m.toScheduleWithIds()
+        if (!baseSharesPointIdentity(baseSchedule as IdentitySchedule | null, liveWithIds)) {
+          journalDiag('*** КОРЕНЬ ЖУРНАЛА В ЧУЖОМ ПРОСТРАНСТВЕ ID — укореняю по живому состоянию ***', {
+            steps: steps.length,
+            prefix,
+            dropped: steps.length - prefix,
+          })
+          console.warn('[undo-diag] root snapshot rejected: foreign point-id space (F-0019) — rooting the log at the live state')
+          baseSchedule = liveWithIds
+          rootAtPosition = steps.length
+          prefix = steps.length
+        }
         batch.push({
           cid: baseCid,
           parent: undoLogMainTip,
@@ -1372,7 +1428,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
             schedule: baseSchedule,
           },
         })
-        undoLogPositions[0] = baseCid
+        undoLogPositions[rootAtPosition] = baseCid
       }
       for (let i = prefix; i < steps.length; i += 1) {
         const step = steps[i]!

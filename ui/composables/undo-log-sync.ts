@@ -37,6 +37,43 @@ export function planKeepaliveUndoLogBatch(
   return prefix
 }
 
+/** Минимум, который нужен правилу от расписания: точки с идентификаторами, по голосам. */
+export interface IdentitySchedule {
+  readonly voices: readonly { readonly id: number; readonly entries: readonly { readonly pointId?: string }[] }[]
+}
+
+/**
+ * F-0019: живёт ли базовый снимок журнала в ТОМ ЖЕ пространстве идентификаторов, что и состояние, чьи
+ * дельты на него лягут?
+ *
+ * Снимок — корень цепочки: дельты адресуют точки ПО id, и если корень их не знает, журнал мёртв —
+ * причём молча и только до следующего запуска программы (у владельца: тостер «Журнал не смог
+ * применить этот шаг» и пустой журнал). Проверка стоит один проход по точкам и отвечает на вопрос,
+ * который до сих пор никто не задавал в момент ЗАПИСИ — его задавали при чтении, сутки спустя.
+ *
+ * Правило намеренно грубое: хватает ОДНОГО общего id. Правки сохраняют идентичность, вставки и
+ * удаления её лишь дополняют, а чужое пространство не пересекается ни в одной точке (замерено:
+ * 0 из 36). Снимок без идентификаторов вовсе — легаси-путь, у него своя ветка обработки, поэтому
+ * true: правило не про него.
+ */
+export function baseSharesPointIdentity(aBase: IdentitySchedule | null, aCurrent: IdentitySchedule | null): boolean {
+  if (aBase === null || aCurrent === null) return true
+  const currentIds = new Set<string>()
+  for (const voice of aCurrent.voices) {
+    for (const entry of voice.entries) if (entry.pointId !== undefined) currentIds.add(entry.pointId)
+  }
+  if (currentIds.size === 0) return true // не с чем сверять — правило молчит, а не запрещает
+  let baseHasIds = false
+  for (const voice of aBase.voices) {
+    for (const entry of voice.entries) {
+      if (entry.pointId === undefined) continue
+      baseHasIds = true
+      if (currentIds.has(entry.pointId)) return true
+    }
+  }
+  return !baseHasIds
+}
+
 /** Last-write-wins per ref, tag patches merge key-wise — the debounce coalescing rule. */
 export function mergeUndoLogRefsPatch(prev: UndoLogRefsPatch, next: UndoLogRefsPatch): UndoLogRefsPatch {
   const merged: UndoLogRefsPatch = {}
