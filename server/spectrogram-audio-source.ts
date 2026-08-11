@@ -380,9 +380,13 @@ export class SpectrogramAudioSource {
    * VM1.1: a path the renderer can be pointed at that carries the effective render input. Returns
    * the source itself when nothing had to be changed, so the common case spawns no temp file.
    *
-   * The temp copy MUST live next to the source: Gnaural resolves preparse generators and PCM audio
-   * files relative to the schedule's own directory, and a copy rendered from elsewhere silently
-   * loses every PCM voice (measured while building the IR8.1 harness).
+   * project-temp-files PTF2.1 round 2 (owner 2026-08-10: «в папке рядом с gnaural файлом появилось
+   * несколько .slr и .solor файлов»). THIS is where `.solo`/`.solor` come from — the prefix is a
+   * parameter, which is exactly why a grep for the file names in the owner's folder did not find it
+   * and the first round moved only the two writers whose names were spelled out. The copy goes
+   * through the same placement helper as every other one: the project's tmp, with the relative refs
+   * absolutized (Gnaural resolves preparse generators and PCM audio relative to the schedule's own
+   * directory, and an unrewritten copy elsewhere silently loses every PCM voice).
    */
   private async withRenderInputFile<T>(
     aResolvedPath: string,
@@ -394,8 +398,7 @@ export class SpectrogramAudioSource {
     const original = await readFile(aResolvedPath, "utf8")
     if (effective === original) return aRun(aResolvedPath)
 
-    const tempPath = join(dirname(aResolvedPath), `.${aPrefix}-${process.pid}-${randomUUID()}.gnaural`)
-    await writeFile(tempPath, effective)
+    const tempPath = await writeScheduleWorkCopy(aResolvedPath, effective, aPrefix, this.projectTempDir)
     try {
       return await aRun(tempPath)
     } finally {
