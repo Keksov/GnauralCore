@@ -458,6 +458,29 @@ export interface GTrackScheduleDelta {
   readonly after: Partial<GTrackScheduleMeta>
 }
 
+/** PS7.2 (владелец 2026-08-11: «Нужно расширить формат журнала, нужно запоминать текущий активный
+ *  узел, если это применимо к операции»). Активная точка в момент жеста — то, к чему отмена шага
+ *  должна вернуть пользователя.
+ *
+ *  Для модели это НЕПРОЗРАЧНАЯ пометка: она не выбирает точку и не восстанавливает выделение (это
+ *  дело слоя дорожек), а лишь переносит её из жеста в шаг и дальше в журнал — чтобы отмена после
+ *  перезапуска знала не меньше, чем в живой сессии.
+ *
+ *  Записаны ОБА адреса точки: `pointId` переживает перезапуск (id точек едут в снимках журнала,
+ *  BM-D2/JF7.8), а `pointIndex` остаётся единственным адресом там, где идентичность пере-минтили
+ *  (JPI2.2) или шаг пришёл из старого журнала без id. */
+export interface GTrackStepSelection {
+  readonly voiceId: number
+  /** Индекс точки в состоянии ДО шага. */
+  readonly pointIndex: number
+  /** Id той же точки; null — состояние без идентичности (шаг из старого журнала). */
+  readonly pointId: string | null
+  /** Дорожка, в которой точка была активна: один голос может лежать в нескольких. Id дорожек
+   *  переживают перезапуск (они хранятся в разделе проекта), но не гарантированно — читатель
+   *  обязан уметь найти дорожку по голосу. */
+  readonly laneId: number
+}
+
 export interface GTrackUndoStep {
   readonly id: string
   readonly kind: string
@@ -466,6 +489,11 @@ export interface GTrackUndoStep {
   readonly voices: readonly GTrackStepVoiceDelta[]
   /** Absent in every step written before JF6.2, and in every step that touches only voices. */
   readonly schedule?: GTrackScheduleDelta
+  /** PS7.2: активная точка в момент жеста. ОТСУТСТВУЕТ = шаг об этом ничего не знает (всё, что
+   *  записано до PS7.2, и всякий шаг из реплея/усыновления) — отмена такого шага выделение не
+   *  трогает. `null` = активной точки НЕ было, и отмена обязана снять выделение: «если она вообще
+   *  была» из требования владельца. Различие несёт JSON, поэтому оно переживает журнал. */
+  readonly selection?: GTrackStepSelection | null
 }
 
 /** project-store PR2.2 (PR-D8) + UC-D3/UC-D5 + UG-D3: the persistable undo history, v3 — a compact
@@ -910,6 +938,16 @@ export class GTrackModel {
   private txnBefore: GTrackSchedule | null = null
   // UG2.2 (UG-D2): the operation kind declared at beginEdit, recorded on the committed step.
   private txnKind = 'edit'
+  // PS7.2: активная точка, снятая В НАЧАЛЕ транзакции (см. selectionProbe). Именно в начале, а не
+  // при коммите: операции, которые сами двигают выделение, успевают его переставить внутри жеста
+  // (правка частоты с пересортировкой переставляет индекс прямо в мутаторе), и при коммите вопрос
+  // «что было активно, когда пользователь начал» уже не имеет ответа. undefined = спросить некого.
+  private txnSelection: GTrackStepSelection | null | undefined = undefined
+
+  /** PS7.2: кто расскажет модели про активную точку в момент жеста. Ставит слой дорожек; у моделей
+   *  реплея и усыновления его нет — их шаги пометки не получают, и это честно: восстановленный
+   *  чужой жест ничего не знает про выделение. */
+  public selectionProbe: (() => GTrackStepSelection | null) | null = null
 
   // point-serial PS-D1/PS-D2: per-voice monotonic serial counters — on the MODEL, not the voice
   // (a voice-level field would enter content signatures through the voice spread). Seeded at
@@ -1057,6 +1095,7 @@ export class GTrackModel {
     // safe snapshot — no deep clone required.
     this.txnBefore = this.current
     this.txnKind = kind
+    this.txnSelection = this.selectionProbe === null ? undefined : this.selectionProbe()
   }
 
   /** Commit the open transaction. If nothing actually changed, it is dropped (no undo entry). The step
@@ -1068,6 +1107,10 @@ export class GTrackModel {
     const perfStart = perfNow()
     const before = this.txnBefore
     this.txnBefore = null
+    // PS7.2: пометка принадлежит ЭТОЙ транзакции и не должна пережить её ни на один выход — ни
+    // через сброшенный no-op, ни через следующий жест, у которого своего зонда не окажется.
+    const txnSelection = this.txnSelection
+    this.txnSelection = undefined
     // JF1.1: normalize the mutated voices to the file's precision BEFORE the no-op check, so a
     // sub-quantum tweak (e.g. a 1e-4 drag) is dropped instead of committing a step the file cannot
     // express. Only voices whose reference changed are touched — structural sharing stays intact.
@@ -1161,6 +1204,7 @@ export class GTrackModel {
       atMs,
       voices: deltas,
       ...(scheduleDelta === undefined ? {} : { schedule: scheduleDelta }),
+      ...(txnSelection === undefined ? {} : { selection: txnSelection }),
     })
     this.history.cursor = this.history.steps.length
     this.recomputeDirty()
@@ -1172,6 +1216,7 @@ export class GTrackModel {
     if (this.txnBefore === null) throw new Error('gtrack: no open transaction')
     this.current = this.txnBefore
     this.txnBefore = null
+    this.txnSelection = undefined // PS7.2: отменённый жест не оставляет пометки следующему
   }
 
   /** Convenience: run a single atomic edit (begin -> mutate -> commit). */

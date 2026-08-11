@@ -8,7 +8,8 @@
 // next child must chain onto the newer commit).
 import type { GnauralScheduleData, ProjectUndoLogCommit, ProjectUndoLogCommitInput } from '@protocol'
 import { GTrackModel, createGTrackHistory, normalizeScheduleData } from './gtrack-model'
-import type { GTrackPoint, GTrackScheduleDelta, GTrackScheduleMeta, GTrackUndoJournal, GTrackUndoStep } from './gtrack-model'
+import type { GTrackPoint, GTrackScheduleDelta, GTrackScheduleMeta, GTrackStepSelection, GTrackUndoJournal, GTrackUndoStep } from './gtrack-model'
+import { parseStepSelection } from './step-selection'
 
 export interface UndoLogDeltaPayload {
   readonly kind: string
@@ -17,6 +18,9 @@ export interface UndoLogDeltaPayload {
   /** JF6.2: present only for a document-level change (the cyclic flag). Absent everywhere else,
    *  including in every commit written before it existed. */
   readonly schedule?: GTrackUndoStep['schedule']
+  /** PS7.2: the active point at gesture time — `null` means «there was none», absent means the
+   *  commit knows nothing (everything written before PS7.2). The difference is what undo needs. */
+  readonly selection?: GTrackStepSelection | null
 }
 
 export interface UndoLogSnapshotPayload {
@@ -40,6 +44,8 @@ export function stepToCommitInput(step: GTrackUndoStep, parent: string | null): 
       label: step.label,
       voices: step.voices,
       ...(step.schedule === undefined ? {} : { schedule: step.schedule }),
+      // PS7.2: `null` — значимое значение, поэтому проверка именно на undefined.
+      ...(step.selection === undefined ? {} : { selection: step.selection }),
     } satisfies UndoLogDeltaPayload,
   }
 }
@@ -74,7 +80,7 @@ export function commitToStep(commit: ProjectUndoLogCommit): GTrackUndoStep | nul
   if (commit.type !== 'delta' || !isRecord(commit.payload)) {
     return null
   }
-  const { kind, label, voices, schedule } = commit.payload
+  const { kind, label, voices, schedule, selection } = commit.payload
   if (typeof kind !== 'string' || typeof label !== 'string' || !Array.isArray(voices)) {
     return null
   }
@@ -85,6 +91,9 @@ export function commitToStep(commit: ProjectUndoLogCommit): GTrackUndoStep | nul
   const scheduleDelta = isRecord(schedule) && isRecord(schedule.before) && isRecord(schedule.after)
     ? readScheduleDelta(schedule.before, schedule.after)
     : undefined
+  // PS7.2: та же осторожность, что и с document-level частью — пометка принимается только своей
+  // формы; чужая читается как «шаг ничего не знает», а не как выделение на выдуманной точке.
+  const stepSelection = 'selection' in commit.payload ? parseStepSelection(selection) : undefined
   return {
     id: commit.cid,
     kind,
@@ -92,6 +101,7 @@ export function commitToStep(commit: ProjectUndoLogCommit): GTrackUndoStep | nul
     atMs: commit.atMs,
     voices: voices as GTrackUndoStep['voices'],
     ...(scheduleDelta === undefined ? {} : { schedule: scheduleDelta }),
+    ...(stepSelection === undefined ? {} : { selection: stepSelection }),
   }
 }
 

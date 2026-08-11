@@ -46,6 +46,7 @@ import {
 import { canMergeBranch, planBranchMerge, resolveBranchMerge, type MergeChoice, type PlannedBranchMerge } from './undo-branch-merge'
 import { perfLog, perfLogVerbose, perfNow, scheduleSize, visibilityInfo } from './perf-log'
 import { clampFocus, focusAfterRemoval } from './lane-focus'
+import { captureStepSelection, resolveStepSelection } from './step-selection'
 import { journalDiag, journalTripwire, resetJournalTripwire, sigDiff } from './journal-diag'
 import { setDeltaIdMismatchReporter } from './gtrack-model'
 
@@ -985,46 +986,25 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   // PS7.1 (владелец 2026-08-10, приёмка П7 не прошла): «при отмене добавления точки активной должна
   // стать точка, если она вообще была, та, которая была активной на момент добавления».
   //
-  // Механизм универсальный, а не «для вставки»: каждый committed-шаг запоминает выделение, каким оно
-  // было В МОМЕНТ ЖЕСТА, и отмена этого шага его возвращает. Иначе выделение остаётся ПОЗИЦИОННЫМ и
-  // после удаления вставленной точки тот же индекс указывает уже на следующую — ровно то, что владелец
-  // и увидел (была #2, добавил, отменил, стала #3).
+  // Механизм универсальный, а не «для вставки»: каждый шаг запоминает выделение, каким оно было В
+  // МОМЕНТ ЖЕСТА, и отмена этого шага его возвращает. Иначе выделение остаётся ПОЗИЦИОННЫМ и после
+  // удаления вставленной точки тот же индекс указывает уже на следующую — ровно то, что владелец и
+  // увидел (была #2, добавил, отменил, стала #3).
   //
-  // Карта живёт сессию и держится за id шага. Шаги, усыновлённые с диска после перезапуска, в ней
-  // отсутствуют — там отмена ведёт себя как раньше, и это честнее, чем угадывать чужое выделение.
-  const stepSelectionBefore = new Map<string, GTrackSelection | null>()
-  // Операции, которые сами двигают выделение (вставка, удаление), обязаны сообщить, что было ДО:
-  // к моменту refreshEditState их присваивание уже произошло.
-  let pendingSelectionBefore: GTrackSelection | null | undefined = undefined
-  const rememberSelectionBefore = (): void => {
-    pendingSelectionBefore = selection.value
-  }
-  /** Выделение существует в текущем состоянии модели? Отмена могла уйти дальше, чем шаг. */
-  const selectionResolvable = (aSelection: GTrackSelection | null): boolean => {
-    if (aSelection === null) return true
-    const voice = model.value?.schedule.voices.find((v) => v.id === aSelection.voiceId)
-    return voice !== undefined && aSelection.pointIndex < voice.points.length
+  // PS7.2 (владелец 2026-08-11: «Нужно расширить формат журнала»): пометка живёт В САМОМ ШАГЕ и
+  // едет в журнал, поэтому переживает перезапуск. Первая версия держала её в карте сессии — шаги,
+  // поднятые с диска, откатывались по-старому. Ставим зонд модели: она снимает выделение в НАЧАЛЕ
+  // транзакции, до того как операция успеет его переставить. Правила снятия и восстановления —
+  // в step-selection.ts (проверяемы юнитами в обе стороны, как того требует F-0010).
+  const attachSelectionProbe = (aModel: GTrackModel): GTrackModel => {
+    aModel.selectionProbe = () => captureStepSelection(selection.value, aModel.schedule.voices)
+    return aModel
   }
 
   function refreshEditState(persistJournal = true): void {
     const perfStart = perfNow()
     const m = model.value
     const prevSteps = undoSteps.value
-    // Признак «совершён новый шаг» — НЕ рост длины истории: правка после отмены обрезает хвост
-    // redo, и длина может остаться прежней (на этом первая версия и провалилась). Смотрим на шаг
-    // под курсором: если такого id мы ещё не видели, он только что совершён. Отмена и повтор ходят
-    // по уже записанным шагам и сюда не попадают, а усыновление с диска идёт с persistJournal=false.
-    if (persistJournal && m !== null) {
-      const committed = m.historySteps[m.historyCursor - 1]
-      if (committed !== undefined && !stepSelectionBefore.has(committed.id)) {
-        if (stepSelectionBefore.size > 1000) stepSelectionBefore.clear() // память сессии не резиновая
-        stepSelectionBefore.set(
-          committed.id,
-          pendingSelectionBefore !== undefined ? pendingSelectionBefore : selection.value,
-        )
-      }
-    }
-    pendingSelectionBefore = undefined
     // JF7.5: the owner's ACTIONS as the model sees them — one line per committed gesture.
     if (m !== null && m.historySteps.length !== prevSteps.length) {
       const last = m.historySteps[m.historySteps.length - 1]
@@ -1904,7 +1884,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
           refreshEditState(false) // dirty пересчитан; журнал не менялся — только планирование записи
           return
         }
-        model.value = new GTrackModel(data, preparseVoiceIds.value, history)
+        model.value = attachSelectionProbe(new GTrackModel(data, preparseVoiceIds.value, history))
         // BM1.3 (BM-D2): the rebuilt model minted FRESH point ids while the carried history's
         // point-form deltas reference the previous model's — copy them over positionally
         // (same structure, only float formatting drifted). PS-D2: the serial counters ride along,
@@ -1954,7 +1934,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     }
     history = createGTrackHistory()
     resetUndoLogSync(data) // VL4.2: a fresh file = a fresh position map; restoreFromProject re-arms it
-    model.value = data === null ? null : new GTrackModel(data, preparseVoiceIds.value, history)
+    model.value = data === null ? null : attachSelectionProbe(new GTrackModel(data, preparseVoiceIds.value, history))
     // BM1.3: capture the saved state WITH the fresh construction ids — the baseline payload.
     undoLogBaseScheduleWithIds = model.value === null ? null : model.value.toScheduleWithIds()
     selection.value = null
@@ -2874,7 +2854,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     const perfStart = perfNow()
     try {
       let idx = -1
-      rememberSelectionBefore() // PS7.1: активная точка ДО вставки — её вернёт отмена
+      // PS7.2: что было активно ДО вставки, модель снимет сама на beginEdit (selectionProbe) —
+      // присваивание ниже происходит уже после коммита и пометке не мешает.
       m.edit(() => { idx = m.insertPoint(voiceId, timeSec) }, 'point-insert')
       selection.value = { laneId, voiceId, pointIndex: idx }
       reindexMultiSelectionAfterInsert(voiceId, idx)
@@ -2893,7 +2874,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     if (sel === null || m === null || !m.isVoiceEditable(sel.voiceId)) return false
     const perfStart = perfNow()
     try {
-      rememberSelectionBefore() // PS7.1: отмена удаления возвращает выделение на удалённую точку
+      // PS7.2: отмена удаления возвращает выделение на удалённую точку — её адрес модель снимает
+      // на beginEdit, когда точка ещё существует.
       m.edit(() => m.removePoint(sel.voiceId, sel.pointIndex), 'point-remove')
     } catch {
       return false
@@ -2930,16 +2912,14 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     const m = model.value
     if (m === null || m.inTransaction) return // never undo mid-drag (the model would throw)
     // PS7.1: шаг, который сейчас откатывается, — тот, что стоит ПЕРЕД курсором.
-    const undoneStepId = m.historySteps[m.historyCursor - 1]?.id ?? null
+    const undoneStep = m.historySteps[m.historyCursor - 1]
     if (m.undo()) {
       syncSchedule()
       refreshEditState()
-      if (undoneStepId !== null && stepSelectionBefore.has(undoneStepId)) {
-        const restored = stepSelectionBefore.get(undoneStepId) ?? null
-        // Возвращаем только то, что существует в восстановленном состоянии: отмена могла увести
-        // модель дальше, чем помнит карта.
-        if (selectionResolvable(restored)) selection.value = restored
-      }
+      // PS7.2: решение принимает чистое правило, по УЖЕ восстановленному состоянию. undefined —
+      // шаг о выделении ничего не знает (записан до PS7.2 либо пришёл из реплея): не трогаем.
+      const restored = resolveStepSelection(undoneStep, m.schedule.voices, lanes.value)
+      if (restored !== undefined) selection.value = restored
     }
   }
   function redoEdit(): void {
@@ -2999,6 +2979,10 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     }
     const clamped = Math.max(0, Math.min(Math.floor(target), m.historySteps.length))
     const cursorBefore = m.historyCursor
+    // PS7.2: откат журнала — та же отмена, только на несколько шагов. Возвращает пользователя
+    // САМЫЙ СТАРЫЙ из откатываемых шагов, поэтому пометку берём с него; вперёд (повтор) правило
+    // не работает — там жест ещё не совершён.
+    const undoneStep = clamped < cursorBefore ? m.historySteps[clamped] : undefined
     let moved = false
     while (m.historyCursor > clamped && m.undo()) moved = true
     while (m.historyCursor < clamped && m.redo()) moved = true
@@ -3013,6 +2997,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     if (moved) {
       syncSchedule()
       refreshEditState()
+      const restored = resolveStepSelection(undoneStep, m.schedule.voices, lanes.value)
+      if (restored !== undefined) selection.value = restored
     }
     journalTripwire(m.schedule, `rollbackToCursor(${clamped})`)
     return moved
