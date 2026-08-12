@@ -234,6 +234,10 @@ const defaultStatFile: StatFileFn = async (aPath) => {
   return { mtimeMs: info.mtimeMs }
 }
 
+/** F-0020: лежит ли файл на диске ПРЯМО СЕЙЧАС. Асинхронно — это путь запроса, не старта. */
+const fileExists = async (aPath: string): Promise<boolean> =>
+  await stat(aPath).then(() => true, () => false)
+
 export class SpectrogramAudioSource {
   private readonly gnauralExePath: string
   private readonly gnauralCwd: string
@@ -305,6 +309,20 @@ export class SpectrogramAudioSource {
     const key = `${aFileKind}:${resolvedPath}:${mtimeMs}:solo=${solo.join(",")}:${contentHash}`
 
     let entry = this.cache.get(key)
+    // F-0020 (владелец 2026-08-12): «Удалил все кеши и проекты. Не закрывая программу, открыл файл
+    // TibetianBowls. На графике общего спектра получаю ошибку open-analysis failed: File not found».
+    // Запись в памяти переживает удаление файла: пока хоть один анализ её держит, refs>0 и она
+    // отдаёт путь, которого больше нет. Дисковый кэш этим не страдает — там путь проверяется
+    // (ensureFile) и рендер повторяется; страдала ровно эта, ЖИВАЯ, ветка. В следе владельца видно
+    // обе: solo=2 live=0 (перерисовался), solo=mix live=1 (упал) — и ошибка была на ОБЩЕМ спектре.
+    if (entry !== undefined && !(await fileExists(entry.wavPath))) {
+      this.diag(`source acquire: cached wav vanished — dropping the live entry (${basename(entry.wavPath)})`)
+      this.cache.delete(key)
+      if (entry.tempDir !== null) {
+        await rm(entry.tempDir, { recursive: true, force: true }).catch(() => undefined)
+      }
+      entry = undefined
+    }
     const live = entry !== undefined
     // JF8.1: the identity of the bytes this acquisition will draw. `mtime` + `bytes` say WHICH
     // version of the file was read; `fp` (the audible fingerprint) says which render it maps to —
@@ -330,7 +348,9 @@ export class SpectrogramAudioSource {
       released = true
       acquired.refs -= 1
       if (acquired.refs <= 0) {
-        this.cache.delete(key)
+        // F-0020: под тем же ключом может уже лежать ДРУГАЯ запись — прежнюю выбросили, когда её
+        // файл исчез, а держатели у неё оставались. Своё убираем, чужое не трогаем.
+        if (this.cache.get(key) === acquired) this.cache.delete(key)
         if (acquired.tempDir !== null) {
           await rm(acquired.tempDir, { recursive: true, force: true }).catch(() => undefined)
         }

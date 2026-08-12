@@ -404,3 +404,50 @@ describe("worker persistent coarse-tile disk cache (wave-spectrum-cache WC2.2)",
     }
   })
 })
+
+// F-0020 (владелец, 2026-08-12): «Удалил все кеши и проекты. Не закрывая программу, открыл файл
+// TibetianBowls. На графике общего спектра получаю ошибку open-analysis failed: File not found».
+//
+// Измерено по его следу: `source acquire TibetanBowls.gnaural solo=2 … live=0` (перерисовался и
+// показал) против `solo=mix … live=1` (отдал путь из памяти и упал) — ошибка была ровно на ОБЩЕМ
+// спектре, то есть на миксе, чью запись держал ещё открытый анализ.
+//
+// Дисковый кэш этим не страдает: там путь проверяется перед выдачей и рендер повторяется. Страдала
+// только запись в памяти, которая переживает удаление своего файла.
+describe("F-0020: удаление кэша снаружи не оставляет живую запись с мёртвым путём", () => {
+  test.skipIf(!fixtureExists)("исчезнувший WAV перерисовывается, а не отдаётся как есть", async () => {
+    const renders = { count: 0 }
+    const cacheDir = await mkdtemp(join(tmpdir(), "f0020-cache-"))
+    // Дисковый кэш как в проде: путь из содержимого, рендер только когда файла нет.
+    const wavCache: SpectrogramWavCacheFn = async ({ fingerprint, discriminator, render }) => {
+      const path = join(cacheDir, `${createHash("sha1").update(`${fingerprint}|${discriminator}`).digest("hex")}.wav`)
+      if (!existsSync(path)) await render(path)
+      return path
+    }
+    const source = new SpectrogramAudioSource({ renderGnaural: copyFixtureAsRender(renders), wavCache })
+
+    // Первый анализ ДЕРЖИТ запись — как у владельца держал её открытый общий спектр.
+    const held = await source.acquire(FIXTURE_WAV, "gnaural")
+    expect(existsSync(held.wavPath)).toBe(true)
+    expect(renders.count).toBe(1)
+
+    // Владелец чистит кэш из настроек, не закрывая программу.
+    await rm(held.wavPath, { force: true })
+
+    const next = await source.acquire(FIXTURE_WAV, "gnaural")
+    // СУТЬ: путь, который уедет воркеру, существует. До починки здесь возвращался мёртвый путь,
+    // и воркер отвечал «File not found» — не поломкой, а просто пустым графиком у владельца.
+    expect(existsSync(next.wavPath)).toBe(true)
+    expect(renders.count).toBe(2) // перерисовали, а не поверили памяти
+
+    // Освобождение СТАРОГО держателя не должно выбрасывать новую запись из памяти.
+    await held.release()
+    const again = await source.acquire(FIXTURE_WAV, "gnaural")
+    expect(renders.count).toBe(2)
+    expect(existsSync(again.wavPath)).toBe(true)
+
+    await next.release()
+    await again.release()
+    await rm(cacheDir, { recursive: true, force: true })
+  })
+})
