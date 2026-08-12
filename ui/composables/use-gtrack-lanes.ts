@@ -819,6 +819,36 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
             plan = withReplayProbe(() => planUndoLogAdoption(undoChain.commits, m.currentSignature, headChain.commits))
           }
         }
+        // F-0022 (владелец, 2026-08-12): «Подвинул точку. Закрыл программу. Перезаписал gnaural файл
+        // из архива… Перемещения есть в журнале, но они серые… хронологически undo должно отменить
+        // замену файла, а потом перемещение точки».
+        //
+        // Копия из архива СОВПАЛА с записанным состоянием (у него — с базовым снимком), и журнал
+        // прочитал это как «курсор стоит здесь»: правки уехали в повтор. Для нашей собственной
+        // перемотки это верно — так курсор и переживает перезапуск, — но здесь байты НЕ наши, и
+        // тогда совпадение случайно: подмена файла произошла ПОСЛЕ правок, а не вместо них.
+        //
+        // Различает их тень: matchesSource=false — сервер сверил хеш, на диске не наша последняя
+        // запись. Тогда подмена записывается шагом поверх head, и отмена идёт по хронологии. Тени
+        // нет вовсе (свежая машина, миграция) — судить не по чему, оставляем прежнее поведение.
+        if (
+          plan !== null && undoChain.refs.head !== null &&
+          shadow !== null && shadow.shadow !== null && !shadow.matchesSource
+        ) {
+          const headPosition = plan.positionCids.indexOf(undoChain.refs.head)
+          if (headPosition >= 0 && headPosition !== plan.journal.cursor) {
+            const asExternal = withReplayProbe(() => adoptExternalChange(m, undoChain))
+            if (asExternal !== null) {
+              journalDiag('OPEN: файл совпал с ЗАПИСАННЫМ состоянием, но байты не наши — подмена записана шагом', {
+                matchedCursor: plan.journal.cursor,
+                headPosition,
+                steps: asExternal.length + 1,
+              })
+              externalSynced = asExternal
+              plan = null
+            }
+          }
+        }
         if (plan !== null) {
           // BM1.3 (BM-D2) + JF7.8: align the model's fresh point ids with the log's id space BEFORE
           // the point-form deltas apply. A .gnaural file stores NO point ids, so every open mints new
@@ -916,7 +946,9 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
               refreshEditState(false)
             }
           }
-        } else if (plan === null && !rebaseRefused && (externalSynced = withReplayProbe(() => adoptExternalChange(m, undoChain))) !== null) {
+          // F-0022: `??=`, а не `=` — приём внешней правки мог уже отработать выше (совпадение с
+          // записанным состоянием при чужих байтах). Второй вызов пересадил бы модель повторно.
+        } else if (plan === null && !rebaseRefused && (externalSynced ??= withReplayProbe(() => adoptExternalChange(m, undoChain))) !== null) {
           // JF7.11: the file is not on the chain, but the difference IS an edit — made outside the
           // program. It became one journal step; the history continues instead of detaching.
           synced = externalSynced
