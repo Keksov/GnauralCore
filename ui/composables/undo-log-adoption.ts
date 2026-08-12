@@ -403,15 +403,23 @@ export interface ExternalChangeAdoption {
  *  journal step instead of detaching the whole history.
  *
  *  The gate is absolute: replaying that step from the log's own state must reproduce the file
- *  EXACTLY (signature equality). A change the step model cannot express — a voice added or removed,
- *  schedule metadata edited — fails it, and the caller falls back to detaching. That keeps the
- *  invariant everything else rests on: the journal reproduces the file, or it is not adopted. */
+ *  EXACTLY (signature equality). A change the step model cannot express — a voice added or removed —
+ *  fails it, and the caller falls back to detaching. That keeps the invariant everything else rests
+ *  on: the journal reproduces the file, or it is not adopted.
+ *
+ *  F-0021 (владелец 2026-08-12, приёмка A4: подменил .gnaural копией из бэкапа — «Журнал пуст»).
+ *  Свойства РАСПИСАНИЯ выпали из «того, что шаг умеет выразить» по недосмотру: модель их носит с
+ *  JF6.2/JF6.4 (GTrackScheduleDelta), а этот план подменял только точки. У бэкапа отличался
+ *  `<loops>` (1 против 2 в журнале) — и ворота отказывали НАВСЕГДА, унося журнал целиком. Измерено
+ *  по его следу: подписи расходятся на символе 134, а там лежит ровно `"loopCount"`. */
 export function planExternalChangeAdoption(
   commitsNewestFirst: readonly ProjectUndoLogCommit[],
   fileVoices: readonly { readonly id: number; readonly points: readonly GTrackPoint[] }[],
   fileSig: string,
   headCid: string | null,
   kind = 'external',
+  /** F-0021: свойства расписания из ФАЙЛА. Отсутствуют — старое поведение (только точки). */
+  fileMeta?: Partial<GTrackScheduleMeta>,
 ): ExternalChangeAdoption | null {
   const map = mapWindow(commitsNewestFirst)
   if (map === null) return null
@@ -423,6 +431,9 @@ export function planExternalChangeAdoption(
   // value then shows up as one changed point instead of «every point rewritten».
   const idsByVoice = new Map(temp.schedule.voices.map((v) => [v.id, v.points.map((p) => p.id)]))
   temp.edit(() => {
+    // F-0021: свойства расписания — в ТОМ ЖЕ шаге, что и точки. Один жест снаружи = одна запись, и
+    // отмена возвращает и `<loops>`, и точки разом (модель это умеет с JF6.2 — GTrackScheduleDelta).
+    if (fileMeta !== undefined) temp.setScheduleMeta(fileMeta)
     for (const voice of fileVoices) {
       const ids = idsByVoice.get(voice.id)
       if (ids === undefined) continue // a voice the log never had — the gate below refuses this plan

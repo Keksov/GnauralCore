@@ -337,6 +337,38 @@ describe('planExternalChangeAdoption (JF7.11)', () => {
     expect(planExternalChangeAdoption([...commits].reverse(), same.schedule.voices, same.currentSignature, tipCid)).toBeNull()
   })
 
+  // F-0021 (владелец, 2026-08-12, приёмка A4): «Заменил gnaural файл на копию из бекапа. Открыл
+  // программу. Журнал пуст». У копии отличался <loops> — свойство РАСПИСАНИЯ, а план подменял только
+  // точки, поэтому ворота отказывали навсегда и уносили журнал целиком. Измерено по его следу:
+  // подписи расходятся на символе 134, а там лежит ровно "loopCount".
+  test('внешняя подмена, тронувшая свойства расписания, становится ОДНИМ шагом вместе с точками', () => {
+    const { commits, tipModel, tipCid } = chain()
+    const edited = new GTrackModel(tipModel.toSchedule())
+    edited.edit(() => {
+      edited.setScheduleMeta({ loopCount: tipModel.schedule.loopCount + 1 })
+      edited.setPointField(7, 1, 'baseFreq', 177.5)
+    })
+    const file = new GTrackModel(edited.toSchedule()) // как видит перезагрузка: без id точек
+    const meta = { loopCount: file.schedule.loopCount }
+
+    // Без свойств расписания — ровно поведение, на котором владелец потерял журнал.
+    expect(planExternalChangeAdoption([...commits].reverse(), file.schedule.voices, file.currentSignature, tipCid)).toBeNull()
+
+    const ext = planExternalChangeAdoption(
+      [...commits].reverse(), file.schedule.voices, file.currentSignature, tipCid, 'external', meta,
+    )
+    expect(ext).not.toBeNull()
+    expect(ext!.journal.steps.length).toBe(2)
+    expect(ext!.externalStep.schedule?.after.loopCount).toBe(file.schedule.loopCount)
+
+    // И отмена возвращает ОБА изменения разом — это и есть «сохранить старую модель для отката».
+    expect(file.rebasePointIds(ext!.stateWithIds)).toBe(true)
+    expect(file.adoptUndoJournal(ext!.journal)).toBe(true)
+    expect(file.undo()).toBe(true)
+    expect(file.currentSignature).toBe(tipModel.currentSignature)
+    expect(file.schedule.loopCount).toBe(tipModel.schedule.loopCount)
+  })
+
   test('a change the step model cannot express is REFUSED, not guessed at', () => {
     // A voice ADDED outside the program: a step carries per-voice deltas only, so replaying it from
     // the log's state cannot produce a file with a voice the log never had. The strict gate refuses

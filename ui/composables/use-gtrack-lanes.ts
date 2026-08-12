@@ -9,7 +9,7 @@ import type { GnauralScheduleData, ProjectUndoLogBranch, ProjectUndoLogChainResp
 
 import { audioApi } from '../audio-api'
 import { useAudioStore } from '../stores/audio'
-import { GTrackModel, clampPointTime, createGTrackHistory, normalizeScheduleData, scheduleContentSignature, trimUndoJournal, type GTrackPoint, type GTrackSchedule, type GTrackScheduleMeta, type GTrackUndoJournal, type GTrackUndoStep, type GTrackVoice } from './gtrack-model'
+import { GTrackModel, SCHEDULE_META_FIELDS, clampPointTime, createGTrackHistory, normalizeScheduleData, scheduleContentSignature, trimUndoJournal, type GTrackPoint, type GTrackSchedule, type GTrackScheduleMeta, type GTrackUndoJournal, type GTrackUndoStep, type GTrackVoice } from './gtrack-model'
 import { useUndoJournalSettings } from './use-undo-journal-settings'
 import { GTRACK_MODES, pointValue, valuePatchForMode, type GTrackBaseScale, type GTrackMode } from './gtrack-render'
 import { findPreparseVoiceIds, patchGnauralXml } from './gtrack-xml'
@@ -692,7 +692,15 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   >
 
   function adoptExternalChange(m: ExternalChangeModelView, undoChain: ProjectUndoLogChainResponse): readonly GTrackUndoStep[] | null {
-    const ext = planExternalChangeAdoption(undoChain.commits, m.schedule.voices, m.currentSignature, undoChain.refs.head)
+    // F-0021: вместе с точками отдаём и свойства расписания файла — иначе внешняя подмена, тронувшая
+    // `<loops>` (копия из бэкапа), не проходит ворота и уносит журнал целиком.
+    const fileMeta: Partial<GTrackScheduleMeta> = {}
+    for (const key of SCHEDULE_META_FIELDS) {
+      (fileMeta as Record<string, unknown>)[key] = m.schedule[key]
+    }
+    const ext = planExternalChangeAdoption(
+      undoChain.commits, m.schedule.voices, m.currentSignature, undoChain.refs.head, 'external', fileMeta,
+    )
     if (ext === null) return null
     // The state carries the LOG's ids and the FILE's content (gate-verified equal), so this rebase
     // passes its content gate and puts the model into the log's id space — JF7.8's lesson.
