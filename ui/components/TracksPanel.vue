@@ -2133,7 +2133,14 @@ function rememberTrackEditorTarget(laneId: number): void {
 watch(
   () => [audio.displayFilePath, gtracks.lanes.value] as const,
   ([filePath, lanes]) => {
-    if (trackEditorTargetRef.value !== null || lanes.length === 0) return
+    if (lanes.length === 0) return
+    // F-0023 (владелец 2026-08-12: «перезаписал файл из бекапа — программа этого не заметила»).
+    // Заметила: наблюдатель сработал, расписание перечиталось, правка записана в журнал. Но полная
+    // пересборка модели чеканит дорожкам НОВЫЕ id, а цель редактора — session-ref со старым: панель
+    // оставалась открытой и пустой, и со стороны это неотличимо от «ничего не произошло».
+    // Прежнее условие лечило только ПУСТУЮ цель, поэтому протухшая не чинилась никогда.
+    const current = trackEditorTargetRef.value
+    if (current !== null && lanes.some((aLane) => aLane.id === current)) return
     const laneId = resolveTrackEditorTargetLane(readTrackEditorTargetMemo(), filePath, lanes)
     if (laneId !== null) trackEditorTargetRef.value = laneId
   },
