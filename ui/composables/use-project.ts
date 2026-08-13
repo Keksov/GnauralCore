@@ -81,6 +81,26 @@ interface PendingUndoLogState {
   inFlightPromise: Promise<void> | null
   /** JPI7.1: the cursor ref that belongs WITH this batch — see queueProjectUndoLogCommitsFor. */
   head: string | null
+  /** F-0024: consecutive failed sends — feeds the retry backoff and resets on the first success. */
+  failures: number
+}
+
+// F-0024 (ночной прогон 2026-08-12): `main` замер на первом же коммите, а файл продолжал писаться
+// весь сеанс — журнал молча перестал принимать записи, и на следующем открытии программа честно
+// записала расхождение как «Правку вне программы». Механизм в этом файле: `inFlight` снимается в
+// `finally`, поэтому запрос, который НЕ ЗАВЕРШАЕТСЯ (сервер занят длинным рендером, сокет повис),
+// оставляет очередь заблокированной навсегда — каждая следующая правка уходит в `return` первой же
+// строкой sendUndoLogBatch. Отсюда две страховки: у запроса есть срок, а у неудачи — повтор.
+//
+// Срок щедрый: батч мал, но сервер бывает занят рендером на несколько секунд, и обрывать живой
+// запрос дороже, чем подождать. Повтор с ростом паузы не сдаётся молча — журнал важнее трафика.
+let undoLogAppendTimeoutMs = 20_000
+const UNDO_LOG_RETRY_BASE_MS = 500
+const UNDO_LOG_RETRY_MAX_MS = 8_000
+
+/** Только для тестов: сроку нужен маленький размер, иначе замок ждал бы двадцать секунд. */
+export function setUndoLogAppendTimeoutMs(aMs: number): void {
+  undoLogAppendTimeoutMs = aMs
 }
 
 const pendingUndoLog = new Map<string, PendingUndoLogState>() // key = projectId
@@ -105,7 +125,7 @@ export function setUndoLogAppendResultHandler(
 function getPendingUndoLog(projectId: string): PendingUndoLogState {
   let state = pendingUndoLog.get(projectId)
   if (state === undefined) {
-    state = { commits: [], gc: undefined, timer: null, inFlight: false, inFlightPromise: null, head: null }
+    state = { commits: [], gc: undefined, timer: null, inFlight: false, inFlightPromise: null, head: null, failures: 0 }
     pendingUndoLog.set(projectId, state)
   }
   return state
@@ -127,7 +147,10 @@ async function sendUndoLogBatch(projectId: string): Promise<void> {
     state.inFlight = true
     let result: ProjectUndoLogAppendResponse | null = null
     try {
-      result = await projectApi.appendUndoLog(request)
+      // F-0024: со сроком. Без него зависший POST не даёт снять inFlight, и очередь журнала стоит до
+      // конца сеанса — молча, потому что бросить некому.
+      result = await projectApi.appendUndoLog(request, AbortSignal.timeout(undoLogAppendTimeoutMs))
+      state.failures = 0
       state.commits = dropAcknowledgedUndoLogCommits(state.commits, result)
       undoLogAppendResultHandler?.(projectId, result)
     } catch (error) {
@@ -144,6 +167,8 @@ async function sendUndoLogBatch(projectId: string): Promise<void> {
         forgetProjectCache(projectId)
         state.commits = []
         projectGoneHandler?.(projectId)
+      } else {
+        state.failures += 1
       }
     } finally {
       state.inFlight = false
@@ -164,6 +189,16 @@ async function sendUndoLogBatch(projectId: string): Promise<void> {
       } catch (error) {
         console.warn('[use-project] putUndoLogRefs (with batch) failed:', error instanceof Error ? error.message : error)
       }
+    }
+
+    // F-0024: неудача больше не ждёт следующей правки. Прежде повтор случался ТОЛЬКО потому, что
+    // пользователь правил дальше: сеанс, где последняя правка совпала со сбоем, оставлял журнал
+    // позади файла до самого закрытия. Пауза растёт, но повторы не кончаются — единственный, кто
+    // может исправить расхождение, это мы.
+    if (result === null && state.commits.length > 0) {
+      const delayMs = Math.min(UNDO_LOG_RETRY_BASE_MS * 2 ** (state.failures - 1), UNDO_LOG_RETRY_MAX_MS)
+      console.warn(`[use-project] запись журнала не прошла (попытка ${state.failures}) — повтор через ${delayMs} мс`)
+      scheduleUndoLogSend(projectId, delayMs)
     }
 
     // A cut batch (409) is NOT retried blindly: the handler above owns the resync (VL4.2).
@@ -203,7 +238,7 @@ export async function flushProjectUndoLogFor(path: string): Promise<void> {
   await flushPendingUndoLogCommits(project.id)
 }
 
-function scheduleUndoLogSend(projectId: string): void {
+function scheduleUndoLogSend(projectId: string, delayMs = UNDO_PUT_DEBOUNCE_MS): void {
   const state = getPendingUndoLog(projectId)
   if (state.timer !== null) {
     clearTimeout(state.timer)
@@ -211,7 +246,7 @@ function scheduleUndoLogSend(projectId: string): void {
   state.timer = setTimeout(() => {
     state.timer = null
     void sendUndoLogBatch(projectId)
-  }, UNDO_PUT_DEBOUNCE_MS)
+  }, delayMs)
 }
 
 /** Queue commits for the file's project. flush: true sends immediately (snapshots — they must
