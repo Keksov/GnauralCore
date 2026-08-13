@@ -3115,17 +3115,35 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   async function saveEdits(): Promise<'saved' | 'unchanged' | 'nochange' | 'skip' | 'conflict'> {
     const m = model.value
     const fp = filePath.value
-    if (m === null || fp === null || saving.value) return 'skip'
-    if (!dirty.value) return 'nochange'
+    // 2026-08-13: у КАЖДОГО выхода без записи теперь своя строка следа. Дважды подряд разбор упирался
+    // в одно и то же место: «auto-write fires» есть, «file written» нет, и почему — не сказать. Ветвей
+    // четыре, и они означают разное (нечего писать / переключили файл / файл тронули снаружи), а
+    // молчали одинаково. Строка стоит ноль, пока след включён, и отвечает на вопрос сразу.
+    if (m === null || fp === null || saving.value) {
+      journalDiag('file NOT written: нечем или занято', { hasModel: m !== null, hasPath: fp !== null, saving: saving.value })
+      return 'skip'
+    }
+    if (!dirty.value) {
+      journalDiag('file NOT written: модель не считает себя грязной', { cursor: m.historyCursor, steps: m.historySteps.length })
+      return 'nochange'
+    }
     saving.value = true
     try {
       const doc = await audioApi.fetchEditorDocument(fp)
       // JF1.1: the auto-write fires 250 ms after the last edit, so the file can be SWITCHED while
       // the fetch is in flight — patching the new model into the old document would cross files.
-      if (model.value !== m || filePath.value !== fp) return 'skip'
+      if (model.value !== m || filePath.value !== fp) {
+        journalDiag('file NOT written: файл переключили, пока летел запрос', { was: fp, now: String(filePath.value) })
+        return 'skip'
+      }
       // JF1.2 (JF-D9): the mtime moved outside our own writes — the file was changed externally.
       // Overwriting it silently is the one forbidden outcome; hold the write, raise the dialog.
       if (lastKnownFileMtime !== null && doc.modifiedAtMs !== lastKnownFileMtime) {
+        journalDiag('file NOT written: mtime разошёлся — поднят диалог конфликта', {
+          expected: lastKnownFileMtime,
+          actual: doc.modifiedAtMs,
+          cursor: m.historyCursor,
+        })
         fileConflict.value = { path: fp, pendingData: null }
         return 'conflict'
       }
