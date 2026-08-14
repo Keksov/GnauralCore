@@ -5,7 +5,7 @@
        blur/enter/Apply commits it as an action; the parent applies it and pushes an updated snapshot,
        which re-seeds the buffer. Used in-window (PointInspectorPanel) and in the detached child
        (PointInspectorRemote) alike. -->
-  <div class="point-inspector-panel">
+  <div ref="rootEl" class="point-inspector-panel" :class="{ 'point-inspector-panel--horizontal': rowLayout }">
     <!-- Undo/redo apply to the whole model history — shown in every mode. -->
     <div class="point-inspector-panel__toolbar">
       <q-btn
@@ -54,47 +54,55 @@
       >
         {{ snapshot.voiceName }}{{ snapshot.voiceName !== '' ? ' · ' : '' }}{{ t('audio.gtrackPointNumber', { n: pointIdentity }) }}
       </div>
-      <div class="point-inspector-panel__body q-gutter-sm">
+      <div class="point-inspector-panel__body">
         <span data-step-field="timeSec" style="display: contents">
           <q-input
-            v-model.number="form.timeSec" dense outlined type="number" :step="fieldStep('0.01')" min="0"
+            v-model.number="form.timeSec" class="point-inspector-panel__field"
+            dense outlined type="number" :step="fieldStep('0.01')" min="0"
             :label="t('audio.gtrackPointTime')" @blur="commitForm" @keyup.enter="commitForm"
           />
         </span>
         <span data-step-field="baseFreq" style="display: contents">
           <q-input
-            v-model.number="form.baseFreq" dense outlined type="number" :step="fieldStep('0.1')" min="0"
+            v-model.number="form.baseFreq" class="point-inspector-panel__field"
+            dense outlined type="number" :step="fieldStep('0.1')" min="0"
             :label="t('audio.gtrackPointBase')" @blur="commitForm" @keyup.enter="commitForm"
           />
         </span>
         <span data-step-field="beatFreq" style="display: contents">
           <q-input
-            v-model.number="form.beatFreq" dense outlined type="number" :step="fieldStep('0.1')" min="0"
+            v-model.number="form.beatFreq" class="point-inspector-panel__field"
+            dense outlined type="number" :step="fieldStep('0.1')" min="0"
             :label="t('audio.gtrackPointBeat')" @blur="commitForm" @keyup.enter="commitForm"
           />
         </span>
         <div class="point-inspector-panel__vol-row">
           <span data-step-field="volL" style="display: contents">
             <q-input
-              v-model.number="form.volL" dense outlined type="number" :step="fieldStep('0.01')" min="0" max="1"
+              v-model.number="form.volL" class="point-inspector-panel__field"
+              dense outlined type="number" :step="fieldStep('0.01')" min="0" max="1"
               :label="t('audio.gtrackPointVolL')" @blur="commitForm" @keyup.enter="commitForm"
             />
           </span>
           <span data-step-field="volR" style="display: contents">
             <q-input
-              v-model.number="form.volR" dense outlined type="number" :step="fieldStep('0.01')" min="0" max="1"
+              v-model.number="form.volR" class="point-inspector-panel__field"
+              dense outlined type="number" :step="fieldStep('0.01')" min="0" max="1"
               :label="t('audio.gtrackPointVolR')" @blur="commitForm" @keyup.enter="commitForm"
             />
           </span>
         </div>
         <!-- Derived controls (GT-D6): editing them maps back onto volL/volR. -->
         <q-input
-          :model-value="Number(volume.toFixed(3))" dense outlined type="number" :step="fieldStep('0.01')" min="0" max="1"
+          :model-value="Number(volume.toFixed(3))" class="point-inspector-panel__field"
+          dense outlined type="number" :step="fieldStep('0.01')" min="0" max="1"
           :label="t('audio.gtrackMode_volume')"
           @update:model-value="(v) => setVolume(Number(v) || 0)"
           @blur="commitForm" @keyup.enter="commitForm"
         />
-        <template v-if="!snapshot.mono">
+        <!-- Caption + slider are ONE block: in the row layout they must wrap together (a lone
+             «Баланс: 0.42» torn off its slider reads as a stray label). -->
+        <div v-if="!snapshot.mono" class="point-inspector-panel__balance">
           <div class="text-caption text-grey">{{ t('audio.gtrackMode_balance') }}: {{ balance.toFixed(2) }}</div>
           <div class="point-inspector-panel__balance-slider">
             <q-slider
@@ -102,7 +110,7 @@
               @update:model-value="(v) => setBalance(v ?? 0)" @change="commitForm"
             />
           </div>
-        </template>
+        </div>
       </div>
       <q-separator />
       <div class="point-inspector-panel__actions">
@@ -117,7 +125,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppTooltip from '@tooltip/AppTooltip.vue'
 import PointTableView from './PointTableView.vue'
@@ -141,6 +149,68 @@ const pointIdentity = computed<string>(() => {
   const s = props.snapshot.pointSerial
   return s === null ? pos : `#${s} ${pos}`
 })
+
+// ---- form orientation (PL7.4) ------------------------------------------------------------------
+// Docked under the tracks (the owner's PL3.3 scenario) the panel is WIDE and SHORT, and the column of
+// seven blocks no longer fits — the form grows a vertical scrollbar. Then, and only then, the whole
+// form re-flows into ONE wrapping row (toolbar · identity · fields · balance · buttons).
+//
+// The trigger is the scrollbar itself, not a fitted height: while in the column we ask the body how
+// much height it is missing, and remember the root height at which the column WOULD fit
+// (`columnFitsAtPx`). That is the exact point we switch back — at that height the column overflows by
+// nothing, so the two modes cannot ping-pong, and nothing here needs re-tuning when a field is added.
+const rootEl = ref<HTMLElement | null>(null)
+const horizontal = ref(false)
+/** Root height at which the column layout stops overflowing; null until measured in column mode. */
+let columnFitsAtPx: number | null = null
+let ro: ResizeObserver | null = null
+
+// The row layout is worth it only from two field columns up — below that it wraps back into what is
+// effectively a column anyway, with the identity/buttons scattered. Derived from the same CSS custom
+// property the fields are sized by, so the two cannot drift apart.
+function rowMinWidthPx(aEl: HTMLElement): number {
+  const raw = Number.parseFloat(getComputedStyle(aEl).getPropertyValue('--pi-field-w'))
+  return (Number.isFinite(raw) ? raw : 168) * 2 + 24
+}
+
+function measure(): void {
+  const root = rootEl.value
+  if (root === null) return
+  const body = root.querySelector<HTMLElement>('.point-inspector-panel__body')
+  if (body === null) return
+  if (horizontal.value) {
+    if (columnFitsAtPx === null || root.clientHeight >= columnFitsAtPx || root.clientWidth < rowMinWidthPx(root)) {
+      horizontal.value = false
+      // Back in the column its height is measurable again: re-arm the threshold and, if the form has
+      // grown meanwhile (a mono point turned stereo), take the row layout straight back — no resize
+      // gesture would have told us otherwise. Each round trip raises the threshold, so this settles.
+      void nextTick(measure)
+    }
+    return
+  }
+  const missing = body.scrollHeight - body.clientHeight
+  columnFitsAtPx = root.clientHeight + Math.max(0, missing)
+  if (missing > 1 && root.clientWidth >= rowMinWidthPx(root)) horizontal.value = true
+}
+
+/** Only the single-point form re-flows: the table and the placeholder own their own layout. */
+const rowLayout = computed<boolean>(() => horizontal.value && props.snapshot.mode === 'single')
+
+onMounted(() => {
+  measure()
+  // Guarded like every other ResizeObserver in this codebase.
+  if (typeof ResizeObserver !== 'undefined') {
+    ro = new ResizeObserver(() => measure())
+    if (rootEl.value !== null) ro.observe(rootEl.value)
+  }
+})
+onBeforeUnmount(() => {
+  ro?.disconnect()
+  ro = null
+})
+// A mono/stereo or mode change resizes the CONTENT, not the panel box — no ResizeObserver tick fires,
+// so re-measure by hand once the new markup is in the DOM.
+watch(() => [props.snapshot.mode, props.snapshot.mono], () => void nextTick(measure))
 
 // ---- single-point input buffer (PI-D8) ---------------------------------------------------------
 const form = reactive({ timeSec: 0, baseFreq: 0, beatFreq: 0, volL: 0, volR: 0 })
@@ -209,6 +279,9 @@ const { fieldStep } = useFieldBigStep((field, rowKey, direction) => {
 
 <style scoped>
 .point-inspector-panel {
+  /* PL7.4: one width for every numeric field, in both orientations — enough for «Базовая частота,
+     Гц» above a value, and the unit the row layout counts its columns in (see rowMinWidthPx). */
+  --pi-field-w: 168px;
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
@@ -222,6 +295,13 @@ const { fieldStep } = useFieldBigStep((field, rowKey, direction) => {
   padding: 2px 4px;
 }
 
+/* The identity line had no padding of its own and sat flush against the panel edge (the first letter
+   of the voice name was clipped in a narrow dock) — it lines up with the fields below it now. */
+.point-inspector-panel__identity {
+  flex: 0 0 auto;
+  padding: 4px 12px 0;
+}
+
 .point-inspector-panel__empty {
   flex: 1 1 auto;
   padding: 16px;
@@ -229,7 +309,10 @@ const { fieldStep } = useFieldBigStep((field, rowKey, direction) => {
 }
 
 .point-inspector-panel__body {
+  display: flex;
   flex: 1 1 auto;
+  flex-direction: column;
+  gap: 8px;
   overflow: auto;
   padding: 12px;
 }
@@ -241,17 +324,80 @@ const { fieldStep } = useFieldBigStep((field, rowKey, direction) => {
   padding: 8px;
 }
 
+/* PL7.4 (owner 2026-08-14): a number field never spans the panel — it is one field wide wherever the
+   panel is docked. `max-width` keeps it honest in a panel narrower than that. */
+.point-inspector-panel__field {
+  flex: 0 0 auto;
+  max-width: 100%;
+  width: var(--pi-field-w);
+}
+
 .point-inspector-panel__vol-row {
   display: flex;
   gap: 8px;
 }
-.point-inspector-panel__vol-row > * {
+/* The pair shares one field's worth of width when the panel is too narrow for two. */
+.point-inspector-panel__vol-row .point-inspector-panel__field {
   flex: 1 1 0;
+  max-width: var(--pi-field-w);
   min-width: 0;
 }
 
+.point-inspector-panel__balance {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  max-width: 100%;
+  width: calc(var(--pi-field-w) * 2 + 8px);
+}
 .point-inspector-panel__balance-slider {
   padding: 0 10px;
+}
+
+/* ---- row layout (PL7.4) --------------------------------------------------------------------- */
+/* Wide-and-short panel: the ROOT becomes the wrapping row, so the toolbar, the point identity, the
+   fields and the buttons all share it instead of stacking into a scrollbar. The separators are the
+   column's furniture and go away with it. */
+.point-inspector-panel--horizontal {
+  align-content: flex-start;
+  align-items: center;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  overflow: auto;
+  padding: 6px 8px;
+}
+.point-inspector-panel--horizontal > .q-separator {
+  display: none;
+}
+.point-inspector-panel--horizontal .point-inspector-panel__toolbar,
+.point-inspector-panel--horizontal .point-inspector-panel__identity,
+.point-inspector-panel--horizontal .point-inspector-panel__actions {
+  flex: 0 0 auto;
+  padding: 0;
+}
+.point-inspector-panel--horizontal .point-inspector-panel__body {
+  align-items: center;
+  flex: 0 1 auto;
+  flex-direction: row;
+  flex-wrap: wrap;
+  min-width: 0;
+  overflow: visible;
+  padding: 0;
+}
+.point-inspector-panel--horizontal .point-inspector-panel__balance {
+  align-items: center;
+  flex-direction: row;
+  gap: 8px;
+}
+/* Side by side the caption keeps its text and the slider takes what is left — a slider track sizes
+   itself from its container, so on its own it would collapse to the thumb. */
+.point-inspector-panel--horizontal .point-inspector-panel__balance > .text-caption {
+  flex: 0 0 auto;
+}
+.point-inspector-panel--horizontal .point-inspector-panel__balance-slider {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 </style>
