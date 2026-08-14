@@ -3643,14 +3643,18 @@ onBeforeUnmount(() => {
 
 /* SB2.1 (req 1): the root no longer scrolls — the inner .tracks-panel__scroll does, so the status
    bar below it can stay pinned. flex/min-height let the root fill the tab panel and bound the scroller.
-   SB2.3 (owner req. 4, SB-D7): left/right gap to the editor border trimmed to 2px (top/bottom stay
-   16px so the sticky-header offset and the rest are unaffected). */
+   SB2.3 (owner req. 4, SB-D7): left/right gap to the editor border trimmed to 2px.
+   PL7.2 (owner 2026-08-14): the top gap is gone too — the tracks area now carries its own
+   PanelWindow titlebar (PL-D10), and the 16px inset read as an empty band between that titlebar
+   and the graphs toolbar. (The old sticky-header offset reason died with SB2.6: the header is a
+   plain flex row above the scroller, not sticky.) Bottom stays 16px. */
 .audio-page__output-section--spectrogram {
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden;
   padding-left: 2px;
   padding-right: 2px;
+  padding-top: 0;
   position: relative;
 }
 
