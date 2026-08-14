@@ -54,7 +54,7 @@
       >
         {{ snapshot.voiceName }}{{ snapshot.voiceName !== '' ? ' · ' : '' }}{{ t('audio.gtrackPointNumber', { n: pointIdentity }) }}
       </div>
-      <div class="point-inspector-panel__body">
+      <div class="point-inspector-panel__body" :class="{ 'point-inspector-panel__body--columns': columnsLayout }">
         <span data-step-field="timeSec" style="display: contents">
           <q-input
             v-model.number="form.timeSec" class="point-inspector-panel__field"
@@ -150,27 +150,57 @@ const pointIdentity = computed<string>(() => {
   return s === null ? pos : `#${s} ${pos}`
 })
 
-// ---- form orientation (PL7.4) ------------------------------------------------------------------
-// Docked under the tracks (the owner's PL3.3 scenario) the panel is WIDE and SHORT, and the column of
-// seven blocks no longer fits — the form grows a vertical scrollbar. Then, and only then, the whole
-// form re-flows into ONE wrapping row (toolbar · identity · fields · balance · buttons).
+// ---- form layout (PL7.4 / PL-D11) --------------------------------------------------------------
+// The COLUMN is the preferred shape (owner 2026-08-14: «предпочтение должно отдаваться расположению в
+// столбик, а не в строку»). Docked under the tracks the panel is wide and short and the column no
+// longer fits — but the answer is not a row: the fields carry on in a SECOND column, then a third
+// («если не помещается в одну колонку, то нужно делать вторую, третью и т.п.»). Reading order stays
+// top-to-bottom. The single row is the last resort — «когда по вертикали совсем нет места», i.e. a
+// strip too low for even one field, where a column of any count would show nothing but a scrollbar.
 //
-// The trigger is the scrollbar itself, not a fitted height: while in the column we ask the body how
-// much height it is missing, and remember the root height at which the column WOULD fit
-// (`columnFitsAtPx`). That is the exact point we switch back — at that height the column overflows by
-// nothing, so the two modes cannot ping-pong, and nothing here needs re-tuning when a field is added.
+// Both switches are computed from MEASURED sizes, never from a fitted height: how tall the blocks
+// are, how many fit in the panel, how wide the resulting columns come out. Add a field and nothing
+// here needs re-tuning. And because each decision is a pure function of the panel's box, the modes
+// cannot ping-pong: the same box always yields the same answer.
 const rootEl = ref<HTMLElement | null>(null)
 const horizontal = ref(false)
-/** Root height at which the column layout stops overflowing; null until measured in column mode. */
-let columnFitsAtPx: number | null = null
+const wrapColumns = ref(false)
+/** Toolbar + identity + buttons + separators — everything the body does NOT get. Column shape only. */
+let chromeHeightPx: number | null = null
 let ro: ResizeObserver | null = null
 
-// The row layout is worth it only from two field columns up — below that it wraps back into what is
-// effectively a column anyway, with the identity/buttons scattered. Derived from the same CSS custom
-// property the fields are sized by, so the two cannot drift apart.
+/** The row layout needs room for at least two field columns; below that it is a column in disguise. */
 function rowMinWidthPx(aEl: HTMLElement): number {
   const raw = Number.parseFloat(getComputedStyle(aEl).getPropertyValue('--pi-field-w'))
   return (Number.isFinite(raw) ? raw : 168) * 2 + 24
+}
+
+/** The body's real flex items: the `display: contents` spans hand their child over to the flex box. */
+function flexItems(aBody: HTMLElement): HTMLElement[] {
+  const out: HTMLElement[] = []
+  for (const child of Array.from(aBody.children) as HTMLElement[]) {
+    if (getComputedStyle(child).display === 'contents') out.push(...(Array.from(child.children) as HTMLElement[]))
+    else out.push(child)
+  }
+  return out
+}
+
+/** How wide `aItems` come out when flexbox packs them into columns of `aBoxH` — its own greedy fill. */
+function packedWidthPx(aItems: readonly HTMLElement[], aBoxH: number, aGapY: number, aGapX: number): number {
+  let total = 0
+  let colW = 0
+  let colH = 0
+  for (const item of aItems) {
+    const h = item.offsetHeight
+    if (colH > 0 && colH + aGapY + h > aBoxH) {
+      total += colW + aGapX
+      colW = 0
+      colH = 0
+    }
+    colH += (colH > 0 ? aGapY : 0) + h
+    colW = Math.max(colW, item.offsetWidth)
+  }
+  return total + colW
 }
 
 function measure(): void {
@@ -178,23 +208,36 @@ function measure(): void {
   if (root === null) return
   const body = root.querySelector<HTMLElement>('.point-inspector-panel__body')
   if (body === null) return
-  if (horizontal.value) {
-    if (columnFitsAtPx === null || root.clientHeight >= columnFitsAtPx || root.clientWidth < rowMinWidthPx(root)) {
-      horizontal.value = false
-      // Back in the column its height is measurable again: re-arm the threshold and, if the form has
-      // grown meanwhile (a mono point turned stereo), take the row layout straight back — no resize
-      // gesture would have told us otherwise. Each round trip raises the threshold, so this settles.
-      void nextTick(measure)
-    }
-    return
-  }
-  const missing = body.scrollHeight - body.clientHeight
-  columnFitsAtPx = root.clientHeight + Math.max(0, missing)
-  if (missing > 1 && root.clientWidth >= rowMinWidthPx(root)) horizontal.value = true
+  const items = flexItems(body)
+  if (items.length === 0) return
+  // In the ROW shape the body shares one wrapping line with the toolbar and the buttons, so its own
+  // height says nothing about what a column would get — the height remembered from the column shape
+  // does. Deriving both switches from the same number is what keeps them from fighting each other.
+  if (!horizontal.value) chromeHeightPx = Math.max(0, root.clientHeight - body.clientHeight)
+  const boxH = Math.max(0, root.clientHeight - (chromeHeightPx ?? 0))
+  const style = getComputedStyle(body)
+  const gapY = Number.parseFloat(style.rowGap) || 0
+  const gapX = Number.parseFloat(style.columnGap) || 0
+
+  const tallest = Math.max(...items.map((aItem) => aItem.offsetHeight))
+  const wasHorizontal = horizontal.value
+  horizontal.value = boxH < tallest && root.clientWidth >= rowMinWidthPx(root)
+
+  const singleColumnH = items.reduce((aSum, aItem) => aSum + aItem.offsetHeight, 0) + gapY * (items.length - 1)
+  // Second and third columns only when the first one is genuinely out of room AND they fit sideways —
+  // in a panel too narrow for them, a horizontal scrollbar would be the worse trade.
+  wrapColumns.value = !horizontal.value &&
+    singleColumnH > boxH &&
+    packedWidthPx(items, boxH, gapY, gapX) <= body.clientWidth
+
+  // A shape change moves the body itself, so the widths this pass read belong to the OLD shape (the
+  // inline body of the row layout is far narrower than the column's). Settle on the new geometry.
+  if (horizontal.value !== wasHorizontal) void nextTick(measure)
 }
 
 /** Only the single-point form re-flows: the table and the placeholder own their own layout. */
 const rowLayout = computed<boolean>(() => horizontal.value && props.snapshot.mode === 'single')
+const columnsLayout = computed<boolean>(() => wrapColumns.value && props.snapshot.mode === 'single')
 
 onMounted(() => {
   measure()
@@ -312,9 +355,17 @@ const { fieldStep } = useFieldBigStep((field, rowKey, direction) => {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
-  gap: 8px;
+  flex-wrap: nowrap;
+  gap: 8px 12px;
   overflow: auto;
   padding: 12px;
+}
+
+/* PL-D11: не влезло в одну колонку — поля продолжаются второй, третьей… Порядок чтения остаётся
+   сверху вниз; `align-content` прижимает колонки влево (иначе они растянулись бы на всю ширину). */
+.point-inspector-panel__body--columns {
+  align-content: flex-start;
+  flex-wrap: wrap;
 }
 
 .point-inspector-panel__actions {
@@ -332,9 +383,14 @@ const { fieldStep } = useFieldBigStep((field, rowKey, direction) => {
   width: var(--pi-field-w);
 }
 
+/* Ширина у пары та же, что у блока баланса: два поля с зазором. Без неё контейнер (в отличие от
+   самих полей) растягивался бы на всю панель — и расчёт колонок считал бы форму шире, чем она есть. */
 .point-inspector-panel__vol-row {
   display: flex;
+  flex: 0 0 auto;
   gap: 8px;
+  max-width: 100%;
+  width: calc(var(--pi-field-w) * 2 + 8px);
 }
 /* The pair shares one field's worth of width when the panel is too narrow for two. */
 .point-inspector-panel__vol-row .point-inspector-panel__field {
