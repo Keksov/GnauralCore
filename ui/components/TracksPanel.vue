@@ -258,9 +258,16 @@
               </q-btn>
               <!-- JF3.4 (JF-D11): the TE4.5 warning icon is gone — with capture removed (JF3.1)
                    there are no unapplied editor changes to warn about. -->
+              <!-- Now that the bar can no longer stretch to fit (see .audio-page__gtrack-stack), a
+                   long voice list really is cut off, so the full one has to stay reachable. Native
+                   `title`, not <app-tooltip>: this is a reveal of TRUNCATED text, the third standing
+                   exception in AGENTS.md — the browser shows it only when the text is actually
+                   clipped, whereas a tooltip would pop up on every pass over the bar. Same pattern as
+                   the track cards in GnauralScheduleView. -->
               <span
                 class="tracks-panel__gtrack-header-title"
                 :style="laneTitleStyle(lane)"
+                :title="gtrackLaneLabel(lane)"
               >{{ gtrackLaneLabel(lane) }}</span>
               <!-- VS1.1 (owner req. 1): the settings gear moved here from the graph overlay
                    (GTrackView) — the title's flex:1 pushes it to the right edge, matching the
@@ -3785,11 +3792,23 @@ onBeforeUnmount(() => {
 }
 
 /* GT2.2: gtrack editor lanes stack (above the waveform + spectrum). */
+/* Owner 2026-08-14: «в заголовке трека список голосов полностью вытесняет иконки справа». The icons
+   were never hidden — the whole stack was. This is a stretched item of the `.col.column` flex box,
+   and a long lane label (many voices, `white-space: nowrap`) makes its max-content width the label's
+   width: measured on the real app, one 758-character label blew the stack from 1494px to 4188px. The
+   header rides along (`width: 100%`), so the gear kept sitting honestly at ITS right edge — 2694px
+   past the right edge of `.tracks-panel__scroll`, reachable only by horizontal scrolling.
+   `max-width: 100%` caps the stack at the column it lives in, which is what finally lets the title's
+   own ellipsis do its job. Note it is NOT `min-width: 0`, the usual flex remedy: in a COLUMN flex
+   container width is the cross axis, where `min-width: auto` is already 0 — measured, it changes
+   nothing here. Nothing else wants the horizontal scroll: the graphs are viewport-width canvases and
+   the scroller measures zero horizontal overflow both before and after. */
 .audio-page__gtrack-stack {
   display: flex;
   flex-direction: column;
   gap: 1px;
   margin-bottom: 2px;
+  max-width: 100%;
 }
 
 /* GT4.2 (GT-D17): inline solo underlay — the solo wave/spectrum sits BEHIND the curve lane, which
@@ -3905,6 +3924,9 @@ onBeforeUnmount(() => {
 .tracks-panel__gtrack-header-eye {
   color: #fbbf24;
 }
+/* The ellipsis here needs no `min-width: 0`: `overflow: hidden` already zeroes this flex item's
+   automatic minimum size, so the title shrinks on its own. What used to defeat it was the STACK
+   growing instead — see .audio-page__gtrack-stack above. */
 .tracks-panel__gtrack-header-title {
   flex: 1 1 auto;
   font-size: 11px;
