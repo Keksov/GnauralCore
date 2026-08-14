@@ -329,6 +329,11 @@ const { fieldStep } = useFieldBigStep((field, rowKey, direction) => {
   /* PL7.4: one width for every numeric field, in both orientations — enough for «Базовая частота,
      Гц» above a value, and the unit the row layout counts its columns in (see rowMinWidthPx). */
   --pi-field-w: 168px;
+  /* Owner 2026-08-14: ниже этого поле нечитаемо — пара разъезжается в столбик, а не сжимается. */
+  --pi-field-min-w: 105px;
+  /* Ширина родных стрелок Chromium (~15px) плюс воздух: столько резервируется справа, чтобы
+     значение не заезжало под них. Это размер браузерного контрола, а не подобранное число. */
+  --pi-spin-w: 18px;
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
@@ -380,11 +385,37 @@ const { fieldStep } = useFieldBigStep((field, rowKey, direction) => {
 }
 
 /* PL7.4 (owner 2026-08-14): a number field never spans the panel — it is one field wide wherever the
-   panel is docked. `max-width` keeps it honest in a panel narrower than that. */
+   panel is docked. `max-width` keeps it honest in a panel narrower than that; `min-width` is the
+   owner's floor below which a field is unreadable (it yields to 100% only in a panel narrower still,
+   where overflowing would be the worse answer). */
 .point-inspector-panel__field {
   flex: 0 0 auto;
   max-width: 100%;
+  min-width: min(var(--pi-field-min-w), 100%);
   width: var(--pi-field-w);
+}
+
+/* Owner 2026-08-14 (рис. 2): родные стрелки — не крошечный блок по центру поля, а колонка во всю
+   высоту контрола, прижатая к его правой границе. Стрелки именно браузерные (SF16.1: «native arrows
+   are the only stepper»), поэтому правится их геометрия, а не заводится свой степпер: убираем правый
+   отступ рамки, делаем input контейнером позиционирования и растягиваем стрелки по его padding-box —
+   без завязки на внутренние отступы Quasar под плавающую метку. */
+.point-inspector-panel__field :deep(.q-field__control) {
+  padding-right: 0;
+}
+.point-inspector-panel__field :deep(.q-field__native) {
+  /* Стрелки рисует браузер, и без этой строки он рисует их по СВЕТЛОЙ схеме — во всю высоту поля
+     это была бы белая полоса поперёк тёмной формы. Приложение дарк-онли (quasar.config dark: true). */
+  color-scheme: dark;
+  padding-right: var(--pi-spin-w);
+  position: relative;
+}
+.point-inspector-panel__field :deep(input[type='number']::-webkit-inner-spin-button) {
+  bottom: 0;
+  margin: 0;
+  position: absolute;
+  right: 0;
+  top: 0;
 }
 
 /* Пара полей в один ряд (база+биения, левый+правый канал). Ширина та же, что у блока баланса: два
@@ -393,15 +424,16 @@ const { fieldStep } = useFieldBigStep((field, rowKey, direction) => {
 .point-inspector-panel__pair {
   display: flex;
   flex: 0 0 auto;
+  flex-wrap: wrap;
   gap: 8px;
   max-width: 100%;
   width: calc(var(--pi-field-w) * 2 + 8px);
 }
-/* The pair shares one field's worth of width when the panel is too narrow for two. */
+/* Owner 2026-08-14: не хватает ширины на двоих — пара встаёт В СТОЛБИК, а не ужимается до
+   непригодности. Порог — та же --pi-field-min-w: ниже неё поле переносится на свою строку. */
 .point-inspector-panel__pair .point-inspector-panel__field {
-  flex: 1 1 0;
+  flex: 1 1 var(--pi-field-min-w);
   max-width: var(--pi-field-w);
-  min-width: 0;
 }
 
 .point-inspector-panel__balance {
