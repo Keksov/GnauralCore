@@ -139,11 +139,18 @@
          mount first. -->
     <PanelDock class="audio-page__dock-wrap" :hidden-panel-ids="hiddenPanelIds" />
 
-    <!-- The tracks-cell content teleports into its cell exactly like the panels do: a structural
-         layout change recreates the cell div, and a teleport MOVE preserves TracksPanel's
-         component state — a #tracks slot would remount it on every re-dock (seen live by
-         probe-panel-dock before this). -->
-    <Teleport v-if="tracksCellHost !== null" :to="tracksCellHost">
+    <!-- PL7.1 (PL-D10, owner: «регулярная панель, как все остальные»): область дорожек — стандартный
+         PanelWindow со своим титлбаром и минимапом. Отличия от обычных панелей: не закрывается,
+         не плавает и не детачится — только перемещается по дереву (drag титлбара = чистый move
+         без отрыва). Телепорт в ячейку делает сам PanelWindow, как у всех. -->
+    <PanelWindow
+      :state="tracksAreaPanel"
+      :title="t('panel.tracksArea')"
+      icon="stacked_line_chart"
+      :allow-close="false"
+      :allow-float="false"
+      :allow-detach="false"
+    >
       <div class="audio-page__inner">
       <div class="audio-page__content">
         <q-card flat bordered class="audio-page__card audio-page__content-card">
@@ -207,7 +214,7 @@
         </q-card>
       </div>
       </div>
-    </Teleport>
+    </PanelWindow>
 
     <!-- The nine dockable panels (each is a PanelWindow composition; see the panel table in
          docs/panel-layout-tree). Mounted while open; their PanelWindow places the content. -->
@@ -274,7 +281,9 @@ import { flushPendingProjectWrites } from '../composables/use-project'
 import { writeVoiceStatePatches } from '../composables/use-voice-state'
 import { useAudioStore } from '../stores/audio'
 import PanelDock from '@panel/PanelDock.vue'
+import PanelWindow from '@panel/PanelWindow.vue'
 import { usePanelLayout } from '@panel/use-panel-layout'
+import { usePanelWindowState } from '@panel/use-panel-window'
 import { TRACKS_PANEL_ID } from '@panel/layout-model'
 import { useFileOpenPanelState } from '../stores/file-open-panel'
 import { useTracksListPanelState } from '../stores/track-list-panel'
@@ -435,8 +444,18 @@ const hiddenPanelIds = computed<string[]>(() =>
   allDockablePanels.filter((p) => !p.open || p.mode !== 'docked').map((p) => p.panelId),
 )
 
-// The live host element of the 'tracks' cell (see the Teleport in the template).
-const tracksCellHost = computed<HTMLElement | null>(() => layout.cellHost(TRACKS_PANEL_ID))
+// PL7.1 (PL-D10): the tracks area is a regular PanelWindow — one panel state like the others.
+// Defensively pinned open+docked: a closed or floating tracks area would blank the editor, so
+// stale persisted values are overridden every boot.
+// НЕ называть эту переменную tracksPanel: `<tracks-panel>` в шаблоне камелизируется в tracksPanel,
+// и компилятор Vue разрезолвит ТЕГ в этот объект состояния вместо async-компонента TracksPanel —
+// объект молча монтируется пустым (comment node), а настоящий чанк TracksPanel выпадает из сборки
+// как неиспользуемый. Ловится только пробой (probe-panel-dock: «контент дорожек смонтирован»).
+const tracksAreaPanel = usePanelWindowState(TRACKS_PANEL_ID, { defaultMode: 'docked', defaultOpen: true })
+tracksAreaPanel.open = true
+if (tracksAreaPanel.mode !== 'docked') {
+  tracksAreaPanel.setMode('docked')
+}
 
 function openFileDialog(): void {
   filePanel.open = true
