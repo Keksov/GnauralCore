@@ -62,21 +62,33 @@
             :label="t('audio.gtrackPointTime')" @blur="commitForm" @keyup.enter="commitForm"
           />
         </span>
-        <span data-step-field="baseFreq" style="display: contents">
-          <q-input
-            v-model.number="form.baseFreq" class="point-inspector-panel__field"
-            dense outlined type="number" :step="fieldStep('0.1')" min="0"
-            :label="t('audio.gtrackPointBase')" @blur="commitForm" @keyup.enter="commitForm"
-          />
-        </span>
-        <span data-step-field="beatFreq" style="display: contents">
-          <q-input
-            v-model.number="form.beatFreq" class="point-inspector-panel__field"
-            dense outlined type="number" :step="fieldStep('0.1')" min="0"
-            :label="t('audio.gtrackPointBeat')" @blur="commitForm" @keyup.enter="commitForm"
-          />
-        </span>
-        <div class="point-inspector-panel__vol-row">
+        <!-- Owner 2026-08-14: биения — СПРАВА от базовой частоты, парой. -->
+        <div class="point-inspector-panel__pair">
+          <span data-step-field="baseFreq" style="display: contents">
+            <q-input
+              v-model.number="form.baseFreq" class="point-inspector-panel__field"
+              dense outlined type="number" :step="fieldStep('0.1')" min="0"
+              :label="t('audio.gtrackPointBase')" @blur="commitForm" @keyup.enter="commitForm"
+            />
+          </span>
+          <span data-step-field="beatFreq" style="display: contents">
+            <q-input
+              v-model.number="form.beatFreq" class="point-inspector-panel__field"
+              dense outlined type="number" :step="fieldStep('0.1')" min="0"
+              :label="t('audio.gtrackPointBeat')" @blur="commitForm" @keyup.enter="commitForm"
+            />
+          </span>
+        </div>
+        <!-- Derived controls (GT-D6): editing them maps back onto volL/volR. Owner 2026-08-14: общая
+             громкость стоит ВЫШЕ отдельных каналов, слайдер баланса — под ними. -->
+        <q-input
+          :model-value="Number(volume.toFixed(3))" class="point-inspector-panel__field"
+          dense outlined type="number" :step="fieldStep('0.01')" min="0" max="1"
+          :label="t('audio.gtrackMode_volume')"
+          @update:model-value="(v) => setVolume(Number(v) || 0)"
+          @blur="commitForm" @keyup.enter="commitForm"
+        />
+        <div class="point-inspector-panel__pair">
           <span data-step-field="volL" style="display: contents">
             <q-input
               v-model.number="form.volL" class="point-inspector-panel__field"
@@ -92,14 +104,6 @@
             />
           </span>
         </div>
-        <!-- Derived controls (GT-D6): editing them maps back onto volL/volR. -->
-        <q-input
-          :model-value="Number(volume.toFixed(3))" class="point-inspector-panel__field"
-          dense outlined type="number" :step="fieldStep('0.01')" min="0" max="1"
-          :label="t('audio.gtrackMode_volume')"
-          @update:model-value="(v) => setVolume(Number(v) || 0)"
-          @blur="commitForm" @keyup.enter="commitForm"
-        />
         <!-- Caption + slider are ONE block: in the row layout they must wrap together (a lone
              «Баланс: 0.42» torn off its slider reads as a stray label). -->
         <div v-if="!snapshot.mono" class="point-inspector-panel__balance">
@@ -383,9 +387,10 @@ const { fieldStep } = useFieldBigStep((field, rowKey, direction) => {
   width: var(--pi-field-w);
 }
 
-/* Ширина у пары та же, что у блока баланса: два поля с зазором. Без неё контейнер (в отличие от
-   самих полей) растягивался бы на всю панель — и расчёт колонок считал бы форму шире, чем она есть. */
-.point-inspector-panel__vol-row {
+/* Пара полей в один ряд (база+биения, левый+правый канал). Ширина та же, что у блока баланса: два
+   поля с зазором. Без неё контейнер (в отличие от самих полей) растягивался бы на всю панель — и
+   расчёт колонок считал бы форму шире, чем она есть. */
+.point-inspector-panel__pair {
   display: flex;
   flex: 0 0 auto;
   gap: 8px;
@@ -393,7 +398,7 @@ const { fieldStep } = useFieldBigStep((field, rowKey, direction) => {
   width: calc(var(--pi-field-w) * 2 + 8px);
 }
 /* The pair shares one field's worth of width when the panel is too narrow for two. */
-.point-inspector-panel__vol-row .point-inspector-panel__field {
+.point-inspector-panel__pair .point-inspector-panel__field {
   flex: 1 1 0;
   max-width: var(--pi-field-w);
   min-width: 0;
