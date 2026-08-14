@@ -179,6 +179,27 @@ function rowMinWidthPx(aEl: HTMLElement): number {
   return (Number.isFinite(raw) ? raw : 168) * 2 + 24
 }
 
+/**
+ * ОДНА ширина поля на всю форму (owner 2026-08-14: «все поля ввода на форме должны
+ * уменьшаться/увеличиваться одновременно» — раньше одиночное поле держало идеал, пока поле в паре
+ * уже ужалось вдвое). Ширина — половина строки формы: столько занимает поле, когда пара стоит в
+ * ряд, и ровно столько же получает одиночное поле над ней. Не шире идеала и не уже минимума; ниже
+ * минимума пара всё равно не помещается в строку, и там мерилом становится вся строка.
+ */
+function fieldWidthPx(aRoot: HTMLElement, aAvailPx: number): number {
+  const style = getComputedStyle(aRoot)
+  const num = (aName: string, aFallback: number): number => {
+    const raw = Number.parseFloat(style.getPropertyValue(aName))
+    return Number.isFinite(raw) ? raw : aFallback
+  }
+  const ideal = num('--pi-field-w', 168)
+  const floor = num('--pi-field-min-w', 105)
+  const gap = num('--pi-pair-gap', 8)
+  return aAvailPx >= floor * 2 + gap
+    ? Math.min(ideal, Math.floor((aAvailPx - gap) / 2))
+    : Math.min(ideal, aAvailPx)
+}
+
 /** The body's real flex items: the `display: contents` spans hand their child over to the flex box. */
 function flexItems(aBody: HTMLElement): HTMLElement[] {
   const out: HTMLElement[] = []
@@ -214,12 +235,21 @@ function measure(): void {
   if (body === null) return
   const items = flexItems(body)
   if (items.length === 0) return
+  const style = getComputedStyle(body)
+  // clientWidth — это content + padding, а поля живут только в content-боксе: без вычета отступов
+  // расчёт считает строку шире, чем она есть, и пара переносится раньше времени.
+  const contentW = (aEl: HTMLElement, aStyle: CSSStyleDeclaration): number =>
+    aEl.clientWidth - (Number.parseFloat(aStyle.paddingLeft) || 0) - (Number.parseFloat(aStyle.paddingRight) || 0)
+  // Ширина полей — ПЕРВЫМ делом: от неё зависят размеры блоков, по которым ниже считаются колонки.
+  // В строке ширину тела задают сами поля (оно flex-item по содержимому), поэтому там мерилом
+  // остаётся панель — иначе расчёт гнался бы за собственным хвостом.
+  const avail = horizontal.value ? contentW(root, getComputedStyle(root)) : contentW(body, style)
+  root.style.setProperty('--pi-field-cur', `${fieldWidthPx(root, avail)}px`)
   // In the ROW shape the body shares one wrapping line with the toolbar and the buttons, so its own
   // height says nothing about what a column would get — the height remembered from the column shape
   // does. Deriving both switches from the same number is what keeps them from fighting each other.
   if (!horizontal.value) chromeHeightPx = Math.max(0, root.clientHeight - body.clientHeight)
   const boxH = Math.max(0, root.clientHeight - (chromeHeightPx ?? 0))
-  const style = getComputedStyle(body)
   const gapY = Number.parseFloat(style.rowGap) || 0
   const gapX = Number.parseFloat(style.columnGap) || 0
 
@@ -232,7 +262,7 @@ function measure(): void {
   // in a panel too narrow for them, a horizontal scrollbar would be the worse trade.
   wrapColumns.value = !horizontal.value &&
     singleColumnH > boxH &&
-    packedWidthPx(items, boxH, gapY, gapX) <= body.clientWidth
+    packedWidthPx(items, boxH, gapY, gapX) <= contentW(body, style)
 
   // A shape change moves the body itself, so the widths this pass read belong to the OLD shape (the
   // inline body of the row layout is far narrower than the column's). Settle on the new geometry.
@@ -331,6 +361,9 @@ const { fieldStep } = useFieldBigStep((field, rowKey, direction) => {
   --pi-field-w: 168px;
   /* Owner 2026-08-14: ниже этого поле нечитаемо — пара разъезжается в столбик, а не сжимается. */
   --pi-field-min-w: 105px;
+  /* Зазор внутри пары. Живёт переменной, потому что то же число участвует в расчёте общей
+     ширины поля (fieldWidthPx) — CSS и скрипт обязаны считать по одному зазору. */
+  --pi-pair-gap: 8px;
   /* Ширина родных стрелок Chromium (~15px) плюс воздух: столько резервируется справа, чтобы
      значение не заезжало под них. Это размер браузерного контрола, а не подобранное число. */
   --pi-spin-w: 18px;
@@ -385,14 +418,13 @@ const { fieldStep } = useFieldBigStep((field, rowKey, direction) => {
 }
 
 /* PL7.4 (owner 2026-08-14): a number field never spans the panel — it is one field wide wherever the
-   panel is docked. `max-width` keeps it honest in a panel narrower than that; `min-width` is the
-   owner's floor below which a field is unreadable (it yields to 100% only in a panel narrower still,
-   where overflowing would be the worse answer). */
+   panel is docked. Ширину задаёт ОДНА величина на всю форму (--pi-field-cur, считает fieldWidthPx),
+   поэтому одиночное поле и поле в паре меняются одновременно и всегда равны друг другу. Пока замер
+   не сделан, действует идеал. */
 .point-inspector-panel__field {
   flex: 0 0 auto;
   max-width: 100%;
-  min-width: min(var(--pi-field-min-w), 100%);
-  width: var(--pi-field-w);
+  width: var(--pi-field-cur, var(--pi-field-w));
 }
 
 /* Owner 2026-08-14 (рис. 2): родные стрелки — не крошечный блок по центру поля, а колонка во всю
@@ -411,11 +443,15 @@ const { fieldStep } = useFieldBigStep((field, rowKey, direction) => {
   position: relative;
 }
 .point-inspector-panel__field :deep(input[type='number']::-webkit-inner-spin-button) {
-  bottom: 0;
+  /* Owner 2026-08-14: стрелки — ВНУТРИ рамочки. Рамка outlined-поля Quasar рисуется по границе
+     контрола (1px, радиус 4px), поэтому стрелки отступают ровно на её толщину и повторяют
+     внутренний радиус (4−1): рамка остаётся целой, высота теряет только эту толщину. */
+  border-radius: 0 3px 3px 0;
+  bottom: 1px;
   margin: 0;
   position: absolute;
-  right: 0;
-  top: 0;
+  right: 1px;
+  top: 1px;
 }
 
 /* Пара полей в один ряд (база+биения, левый+правый канал). Ширина та же, что у блока баланса: два
@@ -425,23 +461,20 @@ const { fieldStep } = useFieldBigStep((field, rowKey, direction) => {
   display: flex;
   flex: 0 0 auto;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--pi-pair-gap);
   max-width: 100%;
-  width: calc(var(--pi-field-w) * 2 + 8px);
+  width: calc(var(--pi-field-cur, var(--pi-field-w)) * 2 + var(--pi-pair-gap));
 }
 /* Owner 2026-08-14: не хватает ширины на двоих — пара встаёт В СТОЛБИК, а не ужимается до
-   непригодности. Порог — та же --pi-field-min-w: ниже неё поле переносится на свою строку. */
-.point-inspector-panel__pair .point-inspector-panel__field {
-  flex: 1 1 var(--pi-field-min-w);
-  max-width: var(--pi-field-w);
-}
+   непригодности. Поля пары той же общей ширины, что и одиночные, поэтому в узкой панели второе
+   просто не помещается в строку и уезжает под первое. */
 
 .point-inspector-panel__balance {
   display: flex;
   flex: 0 0 auto;
   flex-direction: column;
   max-width: 100%;
-  width: calc(var(--pi-field-w) * 2 + 8px);
+  width: calc(var(--pi-field-cur, var(--pi-field-w)) * 2 + var(--pi-pair-gap));
 }
 .point-inspector-panel__balance-slider {
   padding: 0 10px;
