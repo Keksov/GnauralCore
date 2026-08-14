@@ -24,6 +24,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { AudioFileKind } from '@protocol'
 import PanelWindow from '@panel/PanelWindow.vue'
+import { usePanelLayout } from '@panel/use-panel-layout'
 import { useFileOpenPanelState } from '../stores/file-open-panel'
 import { useFsBrowserStore } from '../stores/fs-browser'
 import FileOpenPanel from './FileOpenPanel.vue'
@@ -40,8 +41,10 @@ const { t } = useI18n()
 const store = useFsBrowserStore()
 const panel = useFileOpenPanelState()
 
-// FB4.3-refine 2: the narrow left/right dock uses the single-column accordion layout.
-const isColumn = computed<boolean>(() => panel.mode === 'left' || panel.mode === 'right')
+// FB4.3-refine 2: the narrow dock uses the single-column accordion layout. PL2.2: side-ness is
+// no longer a mode — a panel standing in a ROW split is a vertical sidebar (the old left/right).
+const layout = usePanelLayout()
+const isColumn = computed<boolean>(() => layout.dockAxis(panel.panelId) === 'row')
 
 // Req: keep a DOCKED panel open after opening a file; only the floating window auto-closes.
 // A detached panel behaves like a docked one — it stays open.

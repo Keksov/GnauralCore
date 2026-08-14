@@ -13,8 +13,10 @@ import { usePanelWindowState, type PanelWindowState } from '@panel/use-panel-win
 export const TRACK_EDITOR_PANEL_ID = 'track-editor'
 
 export function useTrackEditorPanelState(): PanelWindowState {
+  // PL2.2: 'right' collapsed into 'docked' — the PLACE lives in the layout tree; the fresh-install
+  // right-dock default is supplied to usePanelLayout().init in AudioPage (defaultMode: 'right').
   return usePanelWindowState(TRACK_EDITOR_PANEL_ID, {
-    defaultMode: 'right',
+    defaultMode: 'docked',
     defaultDockSize: 460,
   })
 }

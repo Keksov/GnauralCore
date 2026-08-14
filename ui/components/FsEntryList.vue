@@ -231,6 +231,7 @@ import { useI18n } from 'vue-i18n'
 import type { QInput, QTree, QVirtualScroll } from 'quasar'
 import type { FsEntry, FsRoot } from '@protocol'
 import { audioFileKindForExt, fsNameMatches, useFsBrowserStore, type FsIconSize, type FsTableColWidths, type FsViewMode } from '../stores/fs-browser'
+import { usePanelLayout } from '@panel/use-panel-layout'
 import { useFileOpenPanelState } from '../stores/file-open-panel'
 import AppTooltip from '@tooltip/AppTooltip.vue'
 
@@ -253,8 +254,10 @@ const listScroll = ref<QVirtualScroll | null>(null)
 const filterInput = ref<QInput | null>(null)
 
 const entries = computed<readonly FsEntry[]>(() => store.visibleEntries)
-// Narrow vertical layout (left/right dock): breadcrumbs move to their own row under the buttons.
-const isColumn = computed<boolean>(() => panel.mode === 'left' || panel.mode === 'right')
+// Narrow vertical layout (a ROW-split dock cell — the old left/right): breadcrumbs move to their
+// own row under the buttons (PL2.2: side-ness comes from the layout tree, not the mode).
+const layout = usePanelLayout()
+const isColumn = computed<boolean>(() => layout.dockAxis(panel.panelId) === 'row')
 const isTree = computed<boolean>(() => store.viewMode === 'tree')
 
 // FB5.4 (FB-D21): responsive toolbar. As the panel narrows: (1) shrink every toolbar button to

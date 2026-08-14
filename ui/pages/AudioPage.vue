@@ -131,75 +131,14 @@
       </q-card>
     </q-dialog>
 
-    <!-- FB4.3 (FB-D13): docked panel + editor reflow. Floating -> teleported to <body> (fixed
-         overlay, no ancestor clipping); docked -> a flex sibling of the inner form. -->
-    <div class="audio-page__dock-wrap" :class="dockWrapClass">
-      <Teleport to="body" :disabled="!fsFloating">
-        <FileOpenDialog
-          v-if="filePanel.open"
-          :initial-path="fileDialogInitialPath"
-          @open="handleExternalFileOpen"
-        />
-      </Teleport>
-
-      <!-- PW5.6c: «Список треков» docks in the SAME wrap as «Открыть файл» (full editor height). -->
-      <Teleport to="body" :disabled="!tracksListFloating">
-        <TrackListDialog
-          v-if="tracksListPanel.open"
-          @patch-voice-state="handleScheduleVoiceStatePatch"
-          @patch-voice-state-batch="handleScheduleVoiceStateBatch"
-        />
-      </Teleport>
-
-      <!-- JF6.4: «Свойства расписания» — the document's own properties (description, loops, overall
-           volume, the cyclic flag). Same dock-wrap; it talks to the shared gtracks singleton. -->
-      <Teleport to="body" :disabled="!schedulePropsFloating">
-        <ScheduleSettingsDialog v-if="schedulePropsPanel.open" />
-      </Teleport>
-
-      <!-- PI2.3 (point-inspector-panel): «Параметры точки» — the same dock-wrap. It talks to the
-           shared use-point-inspector singleton directly (nothing to plumb); its toolbar toggle
-           lives in the Треки tab header. Detach off in Phase 2 (PI-D2). -->
-      <Teleport to="body" :disabled="!pointInspectorFloating">
-        <PointInspectorDialog v-if="pointInspectorPanel.open" />
-      </Teleport>
-
-      <!-- SS1.1 (SS-D1): «Параметры» — same wrap again. It needs nothing from this page: the panel
-           talks to the global spectrogram Pinia store directly, so there is no state to plumb. -->
-      <Teleport to="body" :disabled="!spectrumSettingsFloating">
-        <SpectrumSettingsDialog v-if="spectrumSettingsPanel.open" />
-      </Teleport>
-
-      <!-- VS2.7 (VS-D3 rev 3): the per-lane solo-spectrum «Настройки спектра дорожки» — the same
-           standard dock/float/detach panel, retargeted by each lane gear (shared singletons again,
-           nothing to plumb). -->
-      <Teleport to="body" :disabled="!laneSpectrumFloating">
-        <LaneSpectrumSettingsDialog v-if="laneSpectrumPanel.open" />
-      </Teleport>
-
-      <!-- TE2.1 (track-editor, TE-D2): «Редактор трека» — the same dock-wrap, retargeted by the
-           icon in each track's bar. It reads the shared gtracks singleton directly, nothing to
-           plumb; defaults to the right dock so it sits beside the stack (TE-D3). -->
-      <Teleport to="body" :disabled="!trackEditorFloating">
-        <TrackEditorDialog
-          v-if="trackEditorPanel.open"
-          @patch-voice-state="handleScheduleVoiceStatePatch"
-        />
-      </Teleport>
-
-      <!-- TE4.4 (TE-D3, owner p. 19): «История трека» — the editor's companion. Opened and closed with
-           the editor (see TracksPanel.openTrackEditor); the user may still dock or close it by hand. -->
-      <Teleport to="body" :disabled="!trackHistoryFloating">
-        <TrackHistoryDialog v-if="trackHistoryPanel.open" />
-      </Teleport>
-
-      <!-- UG3.1 (undo-global-journal, UG-D5): «Журнал операций» — the same dock-wrap: full editor
-           height, shared dock, survives tab switches (its toggle lives in the Треки toolbar). The
-           panel talks to the shared gtracks singleton directly, so nothing is plumbed. -->
-      <Teleport to="body" :disabled="!undoJournalFloating">
-        <UndoJournalDialog v-if="undoJournalPanel.open" />
-      </Teleport>
-
+    <!-- PL2.3 (panel-layout-tree, PL-D5): the flat dock-wrap flexbox is replaced by the recursive
+         PanelDock renderer of the layout tree. The dialogs are NOT wrapped in host Teleports any
+         more — PanelWindow teleports itself into its dock cell, or to <body> when floating. The
+         central tracks area is the 'tracks' cell of the tree (PL-D2): panels docked to its zones
+         share its width/height structurally. PanelDock stays BEFORE the dialogs so cells mount
+         first. -->
+    <PanelDock class="audio-page__dock-wrap" :hidden-panel-ids="hiddenPanelIds">
+      <template #tracks>
       <div class="audio-page__inner">
       <div class="audio-page__content">
         <q-card flat bordered class="audio-page__card audio-page__content-card">
@@ -263,7 +202,31 @@
         </q-card>
       </div>
       </div>
-    </div>
+      </template>
+    </PanelDock>
+
+    <!-- The nine dockable panels (each is a PanelWindow composition; see the panel table in
+         docs/panel-layout-tree). Mounted while open; their PanelWindow places the content. -->
+    <FileOpenDialog
+      v-if="filePanel.open"
+      :initial-path="fileDialogInitialPath"
+      @open="handleExternalFileOpen"
+    />
+    <TrackListDialog
+      v-if="tracksListPanel.open"
+      @patch-voice-state="handleScheduleVoiceStatePatch"
+      @patch-voice-state-batch="handleScheduleVoiceStateBatch"
+    />
+    <ScheduleSettingsDialog v-if="schedulePropsPanel.open" />
+    <PointInspectorDialog v-if="pointInspectorPanel.open" />
+    <SpectrumSettingsDialog v-if="spectrumSettingsPanel.open" />
+    <LaneSpectrumSettingsDialog v-if="laneSpectrumPanel.open" />
+    <TrackEditorDialog
+      v-if="trackEditorPanel.open"
+      @patch-voice-state="handleScheduleVoiceStatePatch"
+    />
+    <TrackHistoryDialog v-if="trackHistoryPanel.open" />
+    <UndoJournalDialog v-if="undoJournalPanel.open" />
 
     <!-- SF7.1: small non-blocking load-progress dialog over the tracks screen. -->
     <q-dialog :model-value="audio.spectrogramLoading" persistent no-focus>
@@ -305,6 +268,8 @@ import { bindProjectViewState } from '../composables/use-project-view-state'
 import { flushPendingProjectWrites } from '../composables/use-project'
 import { writeVoiceStatePatches } from '../composables/use-voice-state'
 import { useAudioStore } from '../stores/audio'
+import PanelDock from '@panel/PanelDock.vue'
+import { usePanelLayout } from '@panel/use-panel-layout'
 import { useFileOpenPanelState } from '../stores/file-open-panel'
 import { useTracksListPanelState } from '../stores/track-list-panel'
 import { useSchedulePropsPanelState } from '../stores/schedule-props-panel'
@@ -418,47 +383,51 @@ const fileDialogInitialPath = computed<string | undefined>(() => undefined)
 // docked it is a flex sibling of the page inner, and the form reflows around it.
 // PW1.2: the window model lives in the universal panel state (@panel), not the fs-browser store.
 const filePanel = useFileOpenPanelState()
-const fsFloating = computed<boolean>(() => filePanel.mode === 'floating')
-// PW5.6c: «Список треков» shares this same AudioPage dock-wrap with «Открыть файл», so it docks the
-// FULL editor height and persists across tabs (its toggle button lives in the Треки tab header).
+// PW5.6c: «Список треков» shares this same AudioPage dock with «Открыть файл» and persists across
+// tabs (its toggle button lives in the Треки tab header).
 const tracksListPanel = useTracksListPanelState()
-const tracksListFloating = computed<boolean>(() => tracksListPanel.mode === 'floating')
-// JF6.4: �!2>9AB20 @0A?8A0=8O� joins the same dock-wrap.
+// JF6.4: «Свойства расписания» joins the same dock.
 const schedulePropsPanel = useSchedulePropsPanelState()
-const schedulePropsFloating = computed<boolean>(() => schedulePropsPanel.mode === 'floating')
-// PI2.3 (point-inspector-panel): «Параметры точки» joins the same dock-wrap (full editor height,
-// shared dock, survives tab switches — TracksPanel, where its toggle lives, is destroyed per switch).
+// PI2.3 (point-inspector-panel): «Параметры точки» joins the same dock (survives tab switches —
+// TracksPanel, where its toggle lives, is destroyed per switch).
 const pointInspectorPanel = usePointInspectorPanelState()
-const pointInspectorFloating = computed<boolean>(() => pointInspectorPanel.mode === 'floating')
-// SS1.1 (SS-D1): «Параметры» joins the same dock-wrap for the same reasons — full editor height,
-// one dock shared with the other two, and survival across tab switches (the q-tab-panels have no
-// keep-alive, so TracksPanel — where its toolbar button lives — is destroyed on every switch).
+// SS1.1 (SS-D1): «Параметры» joins the same dock for the same reasons.
 const spectrumSettingsPanel = useSpectrumSettingsPanelState()
-const spectrumSettingsFloating = computed<boolean>(() => spectrumSettingsPanel.mode === 'floating')
-// VS2.7 (VS-D3 rev 3): the per-lane solo-spectrum panel joins the same dock-wrap.
+// VS2.7 (VS-D3 rev 3): the per-lane solo-spectrum panel joins the same dock.
 const laneSpectrumPanel = useLaneSpectrumPanelState()
-const laneSpectrumFloating = computed<boolean>(() => laneSpectrumPanel.mode === 'floating')
-// TE2.1 (track-editor): «Редактор трека» joins the same dock-wrap.
+// TE2.1 (track-editor): «Редактор трека» joins the same dock.
 const trackEditorPanel = useTrackEditorPanelState()
-const trackEditorFloating = computed<boolean>(() => trackEditorPanel.mode === 'floating')
-// TE4.4: the editor's history companion joins the same dock-wrap.
+// TE4.4: the editor's history companion joins the same dock.
 const trackHistoryPanel = useTrackHistoryPanelState()
-const trackHistoryFloating = computed<boolean>(() => trackHistoryPanel.mode === 'floating')
-// UG3.1 (undo-global-journal): «Журнал операций» joins the same dock-wrap.
+// UG3.1 (undo-global-journal): «Журнал операций» joins the same dock.
 const undoJournalPanel = useUndoJournalPanelState()
-const undoJournalFloating = computed<boolean>(() => undoJournalPanel.mode === 'floating')
-const dockWrapClass = computed<string>(() => {
-  const anyVertical =
-    filePanel.mode === 'top' || filePanel.mode === 'bottom' ||
-    tracksListPanel.mode === 'top' || tracksListPanel.mode === 'bottom' ||
-    spectrumSettingsPanel.mode === 'top' || spectrumSettingsPanel.mode === 'bottom' ||
-    laneSpectrumPanel.mode === 'top' || laneSpectrumPanel.mode === 'bottom' ||
-    trackEditorPanel.mode === 'top' || trackEditorPanel.mode === 'bottom' ||
-    trackHistoryPanel.mode === 'top' || trackHistoryPanel.mode === 'bottom' ||
-    undoJournalPanel.mode === 'top' || undoJournalPanel.mode === 'bottom' ||
-    pointInspectorPanel.mode === 'top' || pointInspectorPanel.mode === 'bottom'
-  return anyVertical ? 'audio-page__dock-wrap--col' : 'audio-page__dock-wrap--row'
-})
+
+// PL2.3 (panel-layout-tree): the dock is now the layout tree (PL-D1). init() migrates the legacy
+// per-panel '-mode'/'-dock-size' keys into the tree ONCE (PL-D4); the defaults mirror what the
+// stores' old defaultMode produced for a fresh install (track-editor/track-history at the right).
+const layout = usePanelLayout()
+layout.init([
+  { panelId: 'file-open', modeKey: 'mindwave-fs-browser-win-mode', dockSizeKey: 'mindwave-fs-browser-dock-size' },
+  { panelId: 'track-list' },
+  { panelId: 'schedule-props' },
+  { panelId: 'point-inspector' },
+  { panelId: 'spectrum-settings' },
+  { panelId: 'lane-spectrum-settings' },
+  { panelId: 'track-editor', defaultMode: 'right', defaultDockSize: 460 },
+  { panelId: 'track-history', defaultMode: 'right', defaultDockSize: 360 },
+  { panelId: 'undo-journal' },
+])
+
+const allDockablePanels = [
+  filePanel, tracksListPanel, schedulePropsPanel, pointInspectorPanel, spectrumSettingsPanel,
+  laneSpectrumPanel, trackEditorPanel, trackHistoryPanel, undoJournalPanel,
+]
+
+// A docked panel that is closed or detached keeps its CELL in the tree but is not rendered —
+// PanelDock skips it (reopening restores the panel to its place, PL-D4).
+const hiddenPanelIds = computed<string[]>(() =>
+  allDockablePanels.filter((p) => !p.open || p.mode !== 'docked').map((p) => p.panelId),
+)
 
 function openFileDialog(): void {
   filePanel.open = true
@@ -981,23 +950,20 @@ watch(() => audio.selectedPath, () => {
   margin-left: 0;
 }
 
-/* FB4.3 (FB-D13): wraps the docked file panel + the form inner; reflows around the dock side. */
+/* PL2.3 (panel-layout-tree): the PanelDock root — row/column direction now lives inside the
+   recursive tree renderer, not on this wrapper. */
 .audio-page__dock-wrap {
-  display: flex;
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden;
 }
 
-.audio-page__dock-wrap--row { flex-direction: row; }
-.audio-page__dock-wrap--col { flex-direction: column; }
-
 .audio-page__inner {
   box-sizing: border-box;
   display: flex;
   flex: 1 1 auto;
-  order: 1;
   gap: 5px;
+  min-width: 0;
   min-height: 0;
   overflow: hidden;
   padding: 0;
