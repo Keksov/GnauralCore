@@ -269,6 +269,7 @@ import { useWsService } from '../composables/use-ws'
 import GnauralTransportControls from '../components/GnauralTransportControls.vue'
 import FileOpenDialog from '../components/FileOpenDialog.vue'
 import { bindProjectViewState } from '../composables/use-project-view-state'
+import { bindProjectPanelLayout } from '../composables/use-project-panel-layout'
 import { flushPendingProjectWrites } from '../composables/use-project'
 import { writeVoiceStatePatches } from '../composables/use-voice-state'
 import { useAudioStore } from '../stores/audio'
@@ -648,6 +649,9 @@ bindProjectViewState({
   view: spectrogramShared.view,
   freqView: spectrogramShared.freqView,
 })
+// PL6.1 (PL-D6, owner: «Автоматически»): раскладка панелей — тоже per-file секция проекта;
+// файл без своей раскладки наследует текущую (глобальную).
+bindProjectPanelLayout({ filePath: () => audio.displayFilePath })
 
 function pageStyle(offset: number, height: number) {
   const pageHeight = Math.max(0, height - offset)
