@@ -135,10 +135,15 @@
          PanelDock renderer of the layout tree. The dialogs are NOT wrapped in host Teleports any
          more — PanelWindow teleports itself into its dock cell, or to <body> when floating. The
          central tracks area is the 'tracks' cell of the tree (PL-D2): panels docked to its zones
-         share its width/height structurally. PanelDock stays BEFORE the dialogs so cells mount
-         first. -->
-    <PanelDock class="audio-page__dock-wrap" :hidden-panel-ids="hiddenPanelIds">
-      <template #tracks>
+         share its width/height structurally. PanelDock stays BEFORE the content/dialogs so cells
+         mount first. -->
+    <PanelDock class="audio-page__dock-wrap" :hidden-panel-ids="hiddenPanelIds" />
+
+    <!-- The tracks-cell content teleports into its cell exactly like the panels do: a structural
+         layout change recreates the cell div, and a teleport MOVE preserves TracksPanel's
+         component state — a #tracks slot would remount it on every re-dock (seen live by
+         probe-panel-dock before this). -->
+    <Teleport v-if="tracksCellHost !== null" :to="tracksCellHost">
       <div class="audio-page__inner">
       <div class="audio-page__content">
         <q-card flat bordered class="audio-page__card audio-page__content-card">
@@ -202,8 +207,7 @@
         </q-card>
       </div>
       </div>
-      </template>
-    </PanelDock>
+    </Teleport>
 
     <!-- The nine dockable panels (each is a PanelWindow composition; see the panel table in
          docs/panel-layout-tree). Mounted while open; their PanelWindow places the content. -->
@@ -270,6 +274,7 @@ import { writeVoiceStatePatches } from '../composables/use-voice-state'
 import { useAudioStore } from '../stores/audio'
 import PanelDock from '@panel/PanelDock.vue'
 import { usePanelLayout } from '@panel/use-panel-layout'
+import { TRACKS_PANEL_ID } from '@panel/layout-model'
 import { useFileOpenPanelState } from '../stores/file-open-panel'
 import { useTracksListPanelState } from '../stores/track-list-panel'
 import { useSchedulePropsPanelState } from '../stores/schedule-props-panel'
@@ -428,6 +433,9 @@ const allDockablePanels = [
 const hiddenPanelIds = computed<string[]>(() =>
   allDockablePanels.filter((p) => !p.open || p.mode !== 'docked').map((p) => p.panelId),
 )
+
+// The live host element of the 'tracks' cell (see the Teleport in the template).
+const tracksCellHost = computed<HTMLElement | null>(() => layout.cellHost(TRACKS_PANEL_ID))
 
 function openFileDialog(): void {
   filePanel.open = true
