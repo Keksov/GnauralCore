@@ -4,7 +4,9 @@ import { describe, expect, it } from 'bun:test'
 
 import {
   beatFromHalf,
+  markRowBufCommitted,
   reconcileTableRows,
+  rowBufIsPristine,
   rowModelSig,
   tableValuesToPointPatch,
   type PointTableGroup,
@@ -132,5 +134,61 @@ describe('reconcileTableRows initial checked state', () => {
     const g2 = [group(1, [{ pointIndex: 0, baseFreq: 999, beatFreq: 4, volL: 1, volR: 1 }])]
     // The model value changed, so the row re-seeds — but the user's tick survives.
     expect(reconcileTableRows(seeded, g2, false)[0]!.checked).toBe(true)
+  })
+})
+
+// TD3.3 (track-editor-detach): «commit on blur» must mean «commit what the user CHANGED on blur».
+// The rule was invisible in one window — a pristine commit carried the model's own values and the
+// journal dropped it — and destructive in a detached one, where the click on undo and the blur both
+// travel to the main window and the blur re-applied the pre-undo values on top of the undo.
+describe('rowBufIsPristine (TD3.3)', () => {
+  const g = [group(1, [{ pointIndex: 0, timeSec: 5, baseFreq: 200, beatFreq: 4, volL: 1, volR: 1 }])]
+
+  it('a freshly seeded row is pristine — nothing to commit', () => {
+    expect(rowBufIsPristine(seed(g)[0]!)).toBe(true)
+  })
+
+  it('typing into any value field makes it dirty', () => {
+    for (const field of ['baseFreq', 'beatFreq', 'volL', 'volR'] as const) {
+      const row = seed(g)[0]!
+      row[field] = row[field] + 1
+      expect(rowBufIsPristine(row)).toBe(false)
+    }
+  })
+
+  it('a changed TIME is dirty too (the time cell commits by the same rule)', () => {
+    const row = seed(g)[0]!
+    row.timeSec = 7
+    expect(rowBufIsPristine(row)).toBe(false)
+  })
+
+  it('typing a value and typing it back is pristine again — the model already holds it', () => {
+    const row = seed(g)[0]!
+    row.baseFreq = 321
+    row.baseFreq = 200
+    expect(rowBufIsPristine(row)).toBe(true)
+  })
+
+  it('ticking the checkbox is not an edit of the point', () => {
+    const row = seed(g)[0]!
+    row.checked = !row.checked
+    expect(rowBufIsPristine(row)).toBe(true)
+  })
+
+  it('a row that was just committed stops being dirty (Enter, then leaving the cell = one commit)', () => {
+    const row = seed(g)[0]!
+    row.baseFreq = 321
+    expect(rowBufIsPristine(row)).toBe(false)
+    markRowBufCommitted(row)
+    expect(rowBufIsPristine(row)).toBe(true)
+  })
+
+  it('after the model moves on, the RE-SEEDED buffer is pristine again (undo/redo case)', () => {
+    const typed = seed(g)
+    typed[0]!.baseFreq = 999
+    const moved = [group(1, [{ pointIndex: 0, timeSec: 5, baseFreq: 140, beatFreq: 4, volL: 1, volR: 1 }])]
+    const next = reconcileTableRows(typed, moved)
+    expect(next[0]!.baseFreq).toBe(140)
+    expect(rowBufIsPristine(next[0]!)).toBe(true)
   })
 })

@@ -178,6 +178,37 @@ export function rowModelSig(r: PointTableRow): string {
 }
 
 /**
+ * TD3.3: does this buffer still hold exactly what the model seeded it with — i.e. did the user type
+ * nothing here?
+ *
+ * Why it matters (found on the detached «Редактор трека», two real windows): leaving a cell commits
+ * it (`@blur`), and clicking the panel's undo button is such a leave. In ONE window that commit is
+ * harmless — it carries the same values the model already has, and the journal drops the no-op. In a
+ * DETACHED window the same commit is a time bomb: the click and the blur both fly to the main window,
+ * the undo lands first, and the blur then re-applies the values the child was showing BEFORE it —
+ * silently putting the undone edit back. The child's buffer cannot be fresher; the snapshot it was
+ * seeded from is one bridge round trip behind by construction.
+ *
+ * So the rule is not «commit on blur» but «commit what the user CHANGED on blur», which is what the
+ * gesture meant all along and is realm-independent.
+ */
+export function rowBufIsPristine(buf: TableRowBuf): boolean {
+  return rowModelSig(buf) === buf.seedSig
+}
+
+/**
+ * TD3.3: the buffer has just been SENT to the model, so stop calling it dirty. Without this, Enter
+ * (commit) followed by leaving the cell sends the same values twice — invisible in one window, but in
+ * a detached one the second send can arrive after an undo and put the edit back.
+ *
+ * Optimistic on purpose: if the model refuses or clamps the values, the snapshot that comes back
+ * carries a different signature and reconcileTableRows re-seeds the row from it.
+ */
+export function markRowBufCommitted(buf: TableRowBuf): void {
+  buf.seedSig = rowModelSig(buf)
+}
+
+/**
  * Reconcile the previous row buffers against the current snapshot groups. Per row key:
  *   - absent before                → seed from the snapshot (checked);
  *   - present, model UNCHANGED     → keep the buffer (mid-edit typing survives);

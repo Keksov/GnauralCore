@@ -192,7 +192,7 @@ import AppTooltip from '@tooltip/AppTooltip.vue'
 import PointTailModeDialog from './PointTailModeDialog.vue'
 import { clampFieldValue, ctrlStepValue, stepFieldValue } from '../composables/gtrack-render'
 import type { PointTableAction, PointTableGroup, PointRowValues, TableRowBuf } from '../composables/point-inspector-model'
-import { reconcileTableRows, tableValuesToPointPatch } from '../composables/point-inspector-model'
+import { markRowBufCommitted, reconcileTableRows, rowBufIsPristine, tableValuesToPointPatch } from '../composables/point-inspector-model'
 import { useFieldBigStep } from '../composables/use-field-big-step'
 import { usePointTableClipboard, usePointTableTailPrefs } from '../composables/use-point-table-prefs'
 
@@ -265,15 +265,21 @@ function currentRow(voiceId: number, pointIndex: number): TableRowBuf | undefine
 
 function commitRowNow(voiceId: number, pointIndex: number): void {
   const row = currentRow(voiceId, pointIndex)
-  if (row === undefined) return
+  // TD3.3: a row nobody typed in has nothing to commit. In one window that was merely wasted work
+  // (the journal dropped the no-op); in a DETACHED window it resurrected undone edits — see
+  // rowBufIsPristine for the full mechanism.
+  if (row === undefined || rowBufIsPristine(row)) return
   emit('action', { kind: 'apply-row', voiceId, pointIndex, values: rowValues(row) })
+  // Sent — so Enter followed by leaving the cell is ONE commit, not two (TD3.3).
+  markRowBufCommitted(row)
 }
 
 // TE3.2: the time cell commits on its own action — commitRow's patch is value-only by contract.
 function commitRowTimeNow(voiceId: number, pointIndex: number): void {
   const row = currentRow(voiceId, pointIndex)
-  if (row === undefined) return
+  if (row === undefined || rowBufIsPristine(row)) return
   emit('action', { kind: 'apply-row-time', voiceId, pointIndex, timeSec: Number(row.timeSec) || 0 })
+  markRowBufCommitted(row)
 }
 
 function applyAllRows(): void {
