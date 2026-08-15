@@ -12,21 +12,18 @@
 import TrackEditorView from './TrackEditorView.vue'
 import { useTrackEditorSnapshot } from '../composables/use-track-editor-snapshot'
 import { useTrackEditor } from '../composables/use-track-editor'
-import { applyTrackEditorAction, type TrackEditorApi } from '../composables/track-editor-actions'
+import { useTrackEditorApi, type VoiceStatePatch } from '../composables/use-track-editor-api'
+import { applyTrackEditorAction } from '../composables/track-editor-actions'
 import type { TrackEditorAction, TrackEditorXmlApi } from '../composables/track-editor-model'
-import { useTrackEditorPanelState } from '../stores/track-editor-panel'
-import { useTrackHistoryPanelState } from '../stores/track-history-panel'
 
 // TE2.2 (TE-D4/TD-D6): mute is not a model field — it round-trips through AudioPage's voice-state
 // patch, the same path the track list uses (TrackListPanel emits the identical event).
 const emit = defineEmits<{
-  'patch-voice-state': [patch: { voiceId: number; muted?: boolean; hidden?: boolean; color?: string }]
+  'patch-voice-state': [patch: VoiceStatePatch]
 }>()
 
 const snapshot = useTrackEditorSnapshot()
 const staging = useTrackEditor()
-const panel = useTrackEditorPanelState()
-const historyPanel = useTrackHistoryPanelState()
 
 const xmlApi: TrackEditorXmlApi = {
   readVoiceXml: staging.readVoiceXml,
@@ -34,18 +31,8 @@ const xmlApi: TrackEditorXmlApi = {
   replaceVoiceXml: staging.replaceVoiceXml,
 }
 
-const api: TrackEditorApi = {
-  setVoiceDescription: staging.setVoiceDescription,
-  setVoiceMono: staging.setVoiceMono,
-  setVoiceMuted: (voiceId, muted) => emit('patch-voice-state', { voiceId, muted }),
-  applyTableAction: staging.applyTableAction,
-  undo: () => { staging.undo() },
-  redo: () => { staging.redo() },
-  // TE5.4 / TD-D5: the companion lives in this window whichever window the gesture came from.
-  toggleHistory: () => { historyPanel.open = !historyPanel.open },
-  // TE4.6: Escape in-window closes the panel itself.
-  closePanel: () => { panel.open = false },
-}
+// TD3.1: the same api object the chrome builds for bridged actions — one behaviour for both windows.
+const api = useTrackEditorApi((patch) => emit('patch-voice-state', patch))
 
 function onAction(action: TrackEditorAction): void {
   applyTrackEditorAction(action, api)

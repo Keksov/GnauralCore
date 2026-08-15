@@ -64,5 +64,17 @@ export const gnauralModule = {
       component: () => import('./components/PointInspectorRemote.vue'),
       events: ['action'],
     },
+    // TD3.1 (TD-D1): «Редактор трека» detached content — the remote adapter renders the parent-pushed
+    // snapshot and bridges each gesture back as one serializable 'action'. bridgeRequests is what
+    // makes it different from the five panels before it (TD-D3): its XML hatch is asynchronous
+    // request-response, so PanelHostPage also hands it the bridge's `bridge-request` function.
+    {
+      id: 'track-editor',
+      titleKey: 'audio.trackEditorTitle',
+      icon: 'edit_note',
+      component: () => import('./components/TrackEditorRemote.vue'),
+      events: ['action'],
+      bridgeRequests: true,
+    },
   ],
 } as const

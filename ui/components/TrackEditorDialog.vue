@@ -5,9 +5,14 @@
        TD1.2 (TD-D1): the content moved out into TrackEditorView (pure) + TrackEditorPanel (in-window
        adapter); what is left here is CHROME — the panel window, the dynamic title, the retarget watch,
        the companion's lifetime and the mute re-emit.
-       TD-D2: detach stays OFF until the remote adapter and the bridge-RPC exist (Фаза 3) — the old
-       TE-D17 reasoning (a staging copy that could not exist in another window) died with JF3.1, the
-       only remaining blocker is the standard separate-realm one (PW-D11).
+       TD3.2 (TD-D2): detach is ON. TE-D17 turned it off because the editor owned a staging copy that
+       could not exist in another window; JF3.1 dissolved that — the editor writes to the live model,
+       and the only remaining blocker is the standard separate-realm one (PW-D11), solved the standard
+       way: in-window the slot renders TrackEditorPanel (binds the singletons directly); detached, the
+       child OS window runs TrackEditorRemote, this chrome pushes the live snapshot via :bridge-state
+       and applies bridged actions via @panel-event.
+       TD-D3: the XML hatch cannot be fire-and-forget, so it goes over the bridge's request-response
+       half — the three handlers below are the main window's answers.
        TE4.6 (TE-D13): the SURFACE marker. Everything inside this panel belongs to the track editor, so
        Ctrl+Z/Ctrl+Y here walk the editor's own commands and the tracks panel's stay out. The view
        carries the same marker for its own realm (TD-D4). -->
@@ -15,7 +20,9 @@
     :state="panel"
     :title="panelTitle"
     icon="edit_note"
-    :allow-detach="false"
+    :bridge-state="snapshot"
+    :bridge-request-handlers="xmlRequestHandlers"
+    @panel-event="onBridgedEvent"
     data-hotkey-surface="track-editor"
   >
     <TrackEditorPanel @patch-voice-state="(p) => emit('patch-voice-state', p)" />
@@ -31,12 +38,16 @@ import { useTrackEditorPanelState, useTrackEditorTarget } from '../stores/track-
 import { useTrackHistoryPanelState } from '../stores/track-history-panel'
 import { useTrackEditor } from '../composables/use-track-editor'
 import { useTrackEditorSnapshot } from '../composables/use-track-editor-snapshot'
+import { useTrackEditorApi, type VoiceStatePatch } from '../composables/use-track-editor-api'
+import { applyTrackEditorAction } from '../composables/track-editor-actions'
+import { TRACK_EDITOR_RPC, type TrackEditorAction } from '../composables/track-editor-model'
 
 // TE2.2 (TE-D4/TD-D6): mute is not a model field — it round-trips through AudioPage's voice-state
 // patch, the same path the track list uses. The adapter emits it, this chrome forwards it (the
-// TrackListDialog shape).
+// TrackListDialog shape); a mute performed in a DETACHED window arrives as a bridged action and ends
+// up in the very same emit below.
 const emit = defineEmits<{
-  'patch-voice-state': [patch: { voiceId: number; muted?: boolean; hidden?: boolean; color?: string }]
+  'patch-voice-state': [patch: VoiceStatePatch]
 }>()
 
 const { t } = useI18n()
@@ -45,8 +56,10 @@ const historyPanel = useTrackHistoryPanelState()
 const targetLaneId = useTrackEditorTarget()
 const staging = useTrackEditor()
 
-// The same snapshot the content renders — here only for the window caption (VS2.8 mirrors it to a
-// detached child's OS caption once Фаза 3 turns detach on).
+// PW5.7: the live snapshot pushed to the DETACHED child window (no-op while in-window — the child
+// bridge is null; the slot's TrackEditorPanel renders the same data directly). Any mutation of the
+// shared singletons recomputes it, and PanelWindow forwards the change to the child. Here it also
+// feeds the window caption, which VS2.8 mirrors to the child's OS caption.
 const snapshot = useTrackEditorSnapshot()
 
 const panelTitle = computed<string>(() =>
@@ -55,8 +68,31 @@ const panelTitle = computed<string>(() =>
     : `${t('audio.trackEditorTitle')}: ${snapshot.value.voiceNames}`,
 )
 
+// PW5.7c: an action performed in the DETACHED child arrives over the bridge and is applied to the
+// authoritative singletons HERE (the in-window TrackEditorPanel is unmounted while detached) — through
+// the SAME api object the in-window adapter builds, so the two windows cannot behave differently.
+const api = useTrackEditorApi((patch) => emit('patch-voice-state', patch))
+
+function onBridgedEvent(name: string, payload: readonly unknown[]): void {
+  if (name !== 'action') return
+  applyTrackEditorAction(payload[0] as TrackEditorAction, api)
+}
+
+/**
+ * TD-D3: the request-response half. The child cannot read the document or run
+ * `gnaural --validate-strict` — it holds no file state and must not become a second writer — so it
+ * asks, and these three thin wrappers answer with useTrackEditor's own methods. Every argument
+ * arrives from another realm through structuredClone, hence the coercions.
+ */
+const xmlRequestHandlers: Record<string, (...args: unknown[]) => unknown> = {
+  [TRACK_EDITOR_RPC.read]: (voiceId) => staging.readVoiceXml(Number(voiceId)),
+  [TRACK_EDITOR_RPC.lint]: (voiceId, block) => staging.lintVoiceXml(Number(voiceId), String(block)),
+  [TRACK_EDITOR_RPC.replace]: (voiceId, block) => staging.replaceVoiceXml(Number(voiceId), String(block)),
+}
+
 // The editor follows the panel's target lane. JF4.2: retargeting is just a lane id now — there is no
-// staging copy to rebuild and nothing to park.
+// staging copy to rebuild and nothing to park. Detached, the new snapshot and the new caption both
+// reach the child by themselves (PW5.7 + VS2.8).
 watch(targetLaneId, (id) => staging.retarget(id), { immediate: true })
 
 onBeforeUnmount(() => {
