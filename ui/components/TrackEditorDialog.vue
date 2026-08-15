@@ -22,6 +22,7 @@
     icon="edit_note"
     :bridge-state="snapshot"
     :bridge-request-handlers="xmlRequestHandlers"
+    :companions="companions"
     @panel-event="onBridgedEvent"
     data-hotkey-surface="track-editor"
   >
@@ -35,7 +36,7 @@ import { useI18n } from 'vue-i18n'
 import PanelWindow from '@panel/PanelWindow.vue'
 import TrackEditorPanel from './TrackEditorPanel.vue'
 import { useTrackEditorPanelState, useTrackEditorTarget } from '../stores/track-editor-panel'
-import { useTrackHistoryPanelState } from '../stores/track-history-panel'
+import { TRACK_HISTORY_PANEL_ID, useTrackHistoryPanelState } from '../stores/track-history-panel'
 import { useTrackEditor } from '../composables/use-track-editor'
 import { useTrackEditorSnapshot } from '../composables/use-track-editor-snapshot'
 import { useTrackEditorApi, type VoiceStatePatch } from '../composables/use-track-editor-api'
@@ -94,6 +95,30 @@ const xmlRequestHandlers: Record<string, (...args: unknown[]) => unknown> = {
 // staging copy to rebuild and nothing to park. Detached, the new snapshot and the new caption both
 // reach the child by themselves (PW5.7 + VS2.8).
 watch(targetLaneId, (id) => staging.retarget(id), { immediate: true })
+
+/**
+ * TD-D5r2 (owner 2026-08-16): «История трека» goes where the editor goes. The list below is what the
+ * child window is told to host besides the editor itself; @panel knows nothing about what a history
+ * is, only that these ids travel together (TD-D10).
+ */
+const companions = computed<readonly string[]>(() =>
+  historyPanel.open ? [TRACK_HISTORY_PANEL_ID] : [],
+)
+
+// The companion's own mode follows the editor's: into the child window with it, back into the main
+// window's dock when the editor returns. Its previous in-window place (docked or floating) is
+// remembered by prevMode, so coming back does not rearrange the user's layout.
+watch(
+  () => [panel.mode, historyPanel.open] as const,
+  ([mode, historyOpen]) => {
+    if (mode === 'detached' && historyOpen) {
+      if (historyPanel.mode !== 'detached') historyPanel.setMode('detached')
+    } else if (historyPanel.mode === 'detached') {
+      historyPanel.setMode(historyPanel.prevMode !== 'detached' ? historyPanel.prevMode : 'docked')
+    }
+  },
+  { immediate: true },
+)
 
 onBeforeUnmount(() => {
   // TE4.4 (TE-D3): «панель, которую всегда видно, пока открыт редактор» — so it closes with the editor

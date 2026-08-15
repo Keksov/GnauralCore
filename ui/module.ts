@@ -76,5 +76,16 @@ export const gnauralModule = {
       events: ['action'],
       bridgeRequests: true,
     },
+    // TD4.4 (TD-D5r2/TD-D10): «История трека» is a COMPANION — it never gets a window of its own,
+    // it travels into the editor's detached window and docks there like any panel. detachHost is
+    // what the child window checks before agreeing to host it.
+    {
+      id: 'track-history',
+      titleKey: 'audio.trackHistoryTitle',
+      icon: 'history',
+      component: () => import('./components/TrackHistoryRemote.vue'),
+      events: ['action'],
+      detachHost: 'track-editor',
+    },
   ],
 } as const
