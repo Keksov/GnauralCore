@@ -237,25 +237,9 @@
               >
                 <app-tooltip>{{ lane.folded ? t('audio.gtrackUnfold') : t('audio.gtrackFold') }}</app-tooltip>
               </q-btn>
-              <!-- GT11.8/GT11.11: hidden solo sub-graphs of this track -> eye toggle -> restore. -->
-              <q-btn
-                v-if="laneHiddenGraphs(lane).length > 0"
-                dense flat round size="xs"
-                class="tracks-panel__gtrack-header-eye"
-                icon="visibility_off"
-                :aria-label="t('audio.hiddenTracks')"
-              >
-                <app-tooltip>{{ t('audio.hiddenTracks') }}</app-tooltip>
-                <q-menu>
-                  <q-list dense style="min-width: 160px">
-                    <q-item v-for="h in laneHiddenGraphs(lane)" :key="h.key" clickable v-close-popup @click="h.restore()">
-                      <q-item-section avatar style="min-width: 26px"><q-icon name="visibility" size="18px" /></q-item-section>
-                      <q-item-section>{{ h.label }}</q-item-section>
-                      <app-tooltip>{{ t('audio.trackShow') }}</app-tooltip>
-                    </q-item>
-                  </q-list>
-                </q-menu>
-              </q-btn>
+              <!-- lane-solo-eye LS4.2 (owner 2026-08-14, req 1): the GT11.8/GT11.11 hidden-graphs
+                   eye that used to sit here is GONE. Its job — bringing a hidden solo sub-graph
+                   back — belongs to the «Отображать графики» checkbox in the eye's dropdown now. -->
               <!-- JF3.4 (JF-D11): the TE4.5 warning icon is gone — with capture removed (JF3.1)
                    there are no unapplied editor changes to warn about. -->
               <!-- Now that the bar can no longer stretch to fit (see .audio-page__gtrack-stack), a
@@ -277,7 +261,7 @@
               <!-- TE2.1 (track-editor, owner req. 3): the per-track source editor opens from the
                    track's own bar, next to the gear (TE-D2). One panel instance, retargeted here. -->
               <q-btn
-                dense flat round size="xs"
+                dense flat size="xs"
                 class="tracks-panel__gtrack-header-gear"
                 icon="edit_note"
                 :color="trackEditorPanel.open && trackEditorTarget === lane.id ? 'primary' : undefined"
@@ -286,8 +270,33 @@
               >
                 <app-tooltip>{{ t('audio.trackEditorTitle') }}</app-tooltip>
               </q-btn>
+              <!-- lane-solo-eye LS2.1 (owner 2026-08-14): the visibility eye moved here from the
+                   settings dialog's header (LS-D1) — immediately left of the gear — and its caret
+                   opens the «Соло-звук» sub-form that used to be a tab in that dialog (LS-D3). The
+                   bar exists only for VISIBLE lanes (visibleLanes = !hidden && modes.length > 0), so
+                   the eye here always means "hide"; restoring stays in the hidden-tracks dropdown /
+                   «Список треков» panel. -->
+              <LaneViewDropdown
+                class="tracks-panel__gtrack-header-solo"
+                :solo-mode="lane.soloMode"
+                :solo-inline="lane.soloInline"
+                :graphs-shown="laneSoloGraphsShown(lane)"
+                :hidden-parts="laneSoloHiddenParts(lane)"
+                :curves-shown="!lane.curvesHidden"
+                :modes="lane.modes"
+                :beat-band="lane.beatBand"
+                :balance-band="lane.balanceBand"
+                @hide="gtracks.setLaneHidden(lane.id, true)"
+                @toggle-part="(p: SoloPart, on: boolean) => onLaneSoloPart(lane, p, on)"
+                @update:solo-inline="(v: boolean) => gtracks.setLaneSoloInline(lane.id, v)"
+                @update:graphs-shown="(v: boolean) => setLaneSoloGraphsShown(lane, v)"
+                @update:curves-shown="(v: boolean) => gtracks.setLaneCurvesHidden(lane.id, !v)"
+                @toggle-mode="(m: GTrackMode, on: boolean) => gtracks.toggleLaneMode(lane.id, m, on)"
+                @update:beat-band="(v: boolean) => gtracks.setLaneBeatBand(lane.id, v)"
+                @update:balance-band="(v: boolean) => gtracks.setLaneBalanceBand(lane.id, v)"
+              />
               <q-btn
-                dense flat round size="xs"
+                dense flat size="xs"
                 class="tracks-panel__gtrack-header-gear"
                 icon="settings"
                 :aria-label="t('audio.gtrackSettings')"
@@ -300,7 +309,10 @@
                  canonical order. The inline solo underlay, side-actions and the top time axis belong
                  to the FIRST graph of the stack; each mode graph keeps its own height + resize handle
                  (GT11.7). A multi-mode stack labels each graph with its mode name. -->
-            <template v-for="(gmode, mi) in lane.modes" :key="`${lane.id}:${gmode}`">
+            <!-- LS-D14 (owner 2026-08-14): the «Gnaural расписание» checkbox hides the curves while
+                 the track itself (its bar and its audio sub-lanes) stays on screen. `modes` is left
+                 untouched, so the configuration comes back with the checkbox. -->
+            <template v-for="(gmode, mi) in (lane.curvesHidden ? [] : lane.modes)" :key="`${lane.id}:${gmode}`">
             <div
               v-show="!lane.folded"
               class="tracks-panel__gtrack-inline"
@@ -367,7 +379,6 @@
                 :class="{ 'audio-page__track--dragging': gtrackDrag === lane.id }"
                 @pointerdown.capture="gtracks.setFocusedLane(lane.id)"
                 @seek="handleSeek"
-                @hide="gtracks.setLaneHidden(lane.id, true)"
                 @toggle-mute="onToggleLaneMuted(lane)"
                 @toggle-in-mix="onToggleLaneInMix(lane)"
                 @reorder-grip="onGtrackGripDown(lane.id, $event)"
@@ -506,33 +517,32 @@
             >
               <app-tooltip>{{ overallWaveFolded ? t('audio.gtrackUnfold') : t('audio.gtrackFold') }}</app-tooltip>
             </q-btn>
-            <!-- GT11.11 (owner 2026-07-14): hidden graphs in this group -> eye toggle -> restore list. -->
-            <q-btn
-              v-if="hiddenWaveList.length > 0"
-              dense flat round size="xs"
-              class="tracks-panel__gtrack-header-eye"
-              icon="visibility_off"
-              :aria-label="t('audio.hiddenTracks')"
-            >
-              <app-tooltip>{{ t('audio.hiddenTracks') }}</app-tooltip>
-              <q-menu>
-                <q-list dense style="min-width: 180px">
-                  <q-item v-for="h in hiddenWaveList" :key="h.key" clickable v-close-popup @click="h.restore()">
-                    <q-item-section avatar style="min-width: 26px"><q-icon name="visibility" size="18px" /></q-item-section>
-                    <q-item-section>{{ h.label }}</q-item-section>
-                    <app-tooltip>{{ t('audio.trackShow') }}</app-tooltip>
-                  </q-item>
-                </q-list>
-              </q-menu>
-            </q-btn>
+            <!-- lane-solo-eye LS4.1 (owner 2026-08-14, req 4): the channel eye moved OUT of the
+                 graph into this title bar, before the icons. One per channel (L/R badge when
+                 stereo), and it now toggles both ways — a crossed eye brings its channel back, so
+                 the GT11.11 hidden-graphs eye that used to sit left of the title is gone. Plain
+                 click hides the channel, Ctrl/⌘-click hides the whole graph (PW5.8, unchanged). -->
             <span class="tracks-panel__gtrack-header-title">{{ t('audio.tracksOverallWave') }}</span>
+            <q-btn
+              v-for="ch in headerChannels('waveform')"
+              :key="`wave-eye-${ch.channel}`"
+              dense flat size="xs"
+              class="tracks-panel__gtrack-header-act"
+              :icon="ch.hidden ? 'visibility_off' : 'visibility'"
+              :color="ch.hidden ? 'grey-6' : undefined"
+              :aria-label="channelEyeLabel('waveform', ch)"
+              @click="onOverallChannelEye('waveform', ch, $event)"
+            >
+              <span v-if="ch.label !== ''" class="tracks-panel__gtrack-header-ch">{{ ch.label }}</span>
+              <app-tooltip>{{ channelEyeLabel('waveform', ch) }}</app-tooltip>
+            </q-btn>
             <!-- viewmode-graph-header (VH-D2): the view-mode picker, before the gear. -->
             <view-mode-dropdown v-model="viewMode" />
             <!-- WS1.2 (WS-D1, owner req 1): the group's settings gear, moved here OUT of the track
                  graphics area (where SF27 had one per channel). The title's flex:1 pushes it to the
                  right edge. It covers the whole group, so it opens the «Оба канала» scope. -->
             <q-btn
-              dense flat round size="xs"
+              dense flat size="xs"
               class="tracks-panel__gtrack-header-gear"
               icon="settings"
               :aria-label="t('audio.waveformSettingsTitle')"
@@ -557,11 +567,12 @@
               :seekable="canSeek"
               :show-time-axis-top="wIndex === 0"
               :show-time-axis-bottom="wIndex === waveformTracks.length - 1 && !showSpectrogram"
-              :height="waveformTrackHeights[wIndex]"
+              :height="waveformTrackHeights[wtrack.channel]"
               data-graph-row="1"
               data-track-kind="waveform"
               :data-track-channel="wtrack.channel"
               :show-settings-gear="false"
+              :show-hide-eye="false"
               :class="{ 'audio-page__track--dragging': trackDrag?.kind === 'waveform' && trackDrag?.channel === wtrack.channel }"
               @pointerdown.capture="setFocusedStop(OVERALL_WAVE_STOP)"
               @seek="handleSeek"
@@ -574,7 +585,7 @@
               role="separator"
               aria-orientation="horizontal"
               :aria-label="t('audio.spectrogramResizeHandle')"
-              @pointerdown="onOverallResizeDown('waveform', wIndex, $event)"
+              @pointerdown="onOverallResizeDown('waveform', wtrack.channel, $event)"
               @pointermove="onOverallResizeMove"
               @pointerup="onOverallResizeUp"
               @pointercancel="onOverallResizeUp"
@@ -585,7 +596,7 @@
             role="separator"
             aria-orientation="horizontal"
             :aria-label="t('audio.spectrogramResizeHandle')"
-            @pointerdown="onOverallResizeDown('waveform', waveformTracks.length - 1, $event)"
+            @pointerdown="onOverallResizeDown('waveform', lastVisibleChannel('waveform'), $event)"
             @pointermove="onOverallResizeMove"
             @pointerup="onOverallResizeUp"
             @pointercancel="onOverallResizeUp"
@@ -626,32 +637,27 @@
             >
               <app-tooltip>{{ overallSpectrumFolded ? t('audio.gtrackUnfold') : t('audio.gtrackFold') }}</app-tooltip>
             </q-btn>
-            <!-- GT11.11 (owner 2026-07-14): hidden graphs in this group -> eye toggle -> restore list. -->
-            <q-btn
-              v-if="hiddenSpectrumList.length > 0"
-              dense flat round size="xs"
-              class="tracks-panel__gtrack-header-eye"
-              icon="visibility_off"
-              :aria-label="t('audio.hiddenTracks')"
-            >
-              <app-tooltip>{{ t('audio.hiddenTracks') }}</app-tooltip>
-              <q-menu>
-                <q-list dense style="min-width: 180px">
-                  <q-item v-for="h in hiddenSpectrumList" :key="h.key" clickable v-close-popup @click="h.restore()">
-                    <q-item-section avatar style="min-width: 26px"><q-icon name="visibility" size="18px" /></q-item-section>
-                    <q-item-section>{{ h.label }}</q-item-section>
-                    <app-tooltip>{{ t('audio.trackShow') }}</app-tooltip>
-                  </q-item>
-                </q-list>
-              </q-menu>
-            </q-btn>
+            <!-- lane-solo-eye LS4.1 (req 4): same per-channel eye as the wave group above. -->
             <span class="tracks-panel__gtrack-header-title">{{ t('audio.tracksOverallSpectrum') }}</span>
+            <q-btn
+              v-for="ch in headerChannels('spectrogram')"
+              :key="`spectrum-eye-${ch.channel}`"
+              dense flat size="xs"
+              class="tracks-panel__gtrack-header-act"
+              :icon="ch.hidden ? 'visibility_off' : 'visibility'"
+              :color="ch.hidden ? 'grey-6' : undefined"
+              :aria-label="channelEyeLabel('spectrogram', ch)"
+              @click="onOverallChannelEye('spectrogram', ch, $event)"
+            >
+              <span v-if="ch.label !== ''" class="tracks-panel__gtrack-header-ch">{{ ch.label }}</span>
+              <app-tooltip>{{ channelEyeLabel('spectrogram', ch) }}</app-tooltip>
+            </q-btn>
             <!-- viewmode-graph-header (VH-D2): the view-mode picker, before the gear. -->
             <view-mode-dropdown v-model="viewMode" />
             <!-- SG3.2 (SG-D7): per-graph settings gear -> the «Параметры» @panel bound to this
                  overall spectrogram L/R channel overrides (mirrors the waveform group gear). -->
             <q-btn
-              dense flat round size="xs"
+              dense flat size="xs"
               class="tracks-panel__gtrack-header-gear"
               icon="settings"
               :color="spectrumSettingsPanel.open ? 'primary' : undefined"
@@ -682,10 +688,11 @@
             :primary="track.primary"
             :show-time-axis-top="index === 0 && (!showWaveform || overallWaveFolded)"
             :show-time-axis-bottom="index === spectrogramTracks.length - 1"
-            :height="spectrogramTrackHeights[index]"
+            :height="spectrogramTrackHeights[track.channel]"
             data-graph-row="1"
             data-track-kind="spectrogram"
             :data-track-channel="track.channel"
+            :show-hide-eye="false"
             :class="{ 'audio-page__track--dragging': trackDrag?.kind === 'spectrogram' && trackDrag?.channel === track.channel }"
             @pointerdown.capture="setFocusedStop(OVERALL_SPECTRUM_STOP)"
             @seek="handleSeek"
@@ -700,7 +707,7 @@
             role="separator"
             aria-orientation="horizontal"
             :aria-label="t('audio.spectrogramResizeHandle')"
-            @pointerdown="onOverallResizeDown('spectrogram', index, $event)"
+            @pointerdown="onOverallResizeDown('spectrogram', track.channel, $event)"
             @pointermove="onOverallResizeMove"
             @pointerup="onOverallResizeUp"
             @pointercancel="onOverallResizeUp"
@@ -712,7 +719,7 @@
             role="separator"
             aria-orientation="horizontal"
             :aria-label="t('audio.spectrogramResizeHandle')"
-            @pointerdown="onOverallResizeDown('spectrogram', spectrogramTracks.length - 1, $event)"
+            @pointerdown="onOverallResizeDown('spectrogram', lastVisibleChannel('spectrogram'), $event)"
             @pointermove="onOverallResizeMove"
             @pointerup="onOverallResizeUp"
             @pointercancel="onOverallResizeUp"
@@ -760,19 +767,8 @@
             <q-card-section class="row items-center q-py-sm">
               <div class="text-subtitle1">{{ t('audio.gtrackSettings') }}</div>
               <q-space />
-              <!-- VS4.2 (owner): the lane's visibility eye, right in the dialog. VS4.5 (owner): it
-                   reflects EFFECTIVE visibility — with ZERO modes checked the lane is hidden too, so
-                   the eye shows crossed. Clicking a crossed eye shows the lane (un-hiding an
-                   all-unchecked lane re-seeds its default mode, VS-D5). -->
-              <q-btn
-                dense flat round
-                :icon="gtrackSettingsLaneHidden ? 'visibility_off' : 'visibility'"
-                :color="gtrackSettingsLaneHidden ? 'grey-7' : undefined"
-                :aria-label="gtrackSettingsLaneHidden ? t('audio.trackShow') : t('audio.trackHide')"
-                @click="gtracks.setLaneHidden(gtrackSettingsLane.id, !gtrackSettingsLaneHidden)"
-              >
-                <app-tooltip>{{ gtrackSettingsLaneHidden ? t('audio.trackShow') : t('audio.trackHide') }}</app-tooltip>
-              </q-btn>
+              <!-- lane-solo-eye LS2.1 (LS-D1): the VS4.2/VS4.5 visibility eye moved OUT of this
+                   header into the lane's own header bar, next to the gear. -->
               <q-btn icon="close" flat round dense v-close-popup :aria-label="t('audio.spectrogramZoomClose')" />
             </q-card-section>
             <q-separator />
@@ -791,82 +787,15 @@
               </q-list>
               <q-separator vertical />
               <div class="tracks-panel__wf-settings-content">
-                <!-- «График» → VS4.2 (owner phase 4): «Режимы отображения» — ALL modes as always-
-                     visible blocks, each with an «Отображать на графике» checkbox; the checked set
-                     renders as the lane's graph stack (VS4.3, VS-D5: zero checked hides the lane).
-                     The band toggles live INSIDE their mode's block (beat → base, balance → volume),
-                     inert while that mode is unchecked. -->
-                <q-card-section v-if="gtrackSettingsTab === 'graph'">
-                  <div class="text-caption text-grey q-mb-xs">{{ t('audio.gtrackModeLabel') }}</div>
-                  <div v-for="m in GTRACK_MODES" :key="m" class="tracks-panel__mode-block q-mb-sm">
-                    <div class="text-body2">{{ t(`audio.gtrackMode_${m}`) }}</div>
-                    <q-checkbox
-                      dense
-                      :model-value="gtrackSettingsLane.modes.includes(m)"
-                      :label="t('audio.gtrackModeShow')"
-                      @update:model-value="(v: boolean) => gtracks.toggleLaneMode(gtrackSettingsLane!.id, m, v)"
-                    />
-                    <q-toggle
-                      v-if="m === 'base'"
-                      class="q-mt-xs tracks-panel__mode-block-extra"
-                      :model-value="gtrackSettingsLane.beatBand"
-                      dense
-                      :disable="!gtrackSettingsLane.modes.includes('base')"
-                      :label="t('audio.gtrackBeatBand')"
-                      @update:model-value="(v: boolean) => gtracks.setLaneBeatBand(gtrackSettingsLane!.id, v)"
-                    />
-                    <q-toggle
-                      v-if="m === 'volume'"
-                      class="q-mt-xs tracks-panel__mode-block-extra"
-                      :model-value="gtrackSettingsLane.balanceBand"
-                      dense
-                      :disable="!gtrackSettingsLane.modes.includes('volume')"
-                      :label="t('audio.gtrackBalanceBand')"
-                      @update:model-value="(v: boolean) => gtracks.setLaneBalanceBand(gtrackSettingsLane!.id, v)"
-                    />
-                  </div>
-                </q-card-section>
-                <!-- «Соло-звук» (GT4.3/GT4.2): wave + spectrum toggles, then placement. -->
-                <q-card-section v-else-if="gtrackSettingsTab === 'solo'">
-                  <q-toggle
-                    :model-value="laneSoloWaveOn"
-                    dense
-                    :label="t('audio.gtrackSoloWave')"
-                    @update:model-value="(v: boolean) => setLaneSoloParts(v, laneSoloSpectrumOn)"
-                  />
-                  <q-toggle
-                    class="q-ml-md"
-                    :model-value="laneSoloSpectrumOn"
-                    dense
-                    :label="t('audio.gtrackSoloSpectrum')"
-                    @update:model-value="(v: boolean) => setLaneSoloParts(laneSoloWaveOn, v)"
-                  />
-                  <!-- VS4.6 (owner): the combined graph — wave drawn OVER the spectrum in one
-                       sub-graph (the lane mirror of the overall «Волна поверх спектра» view). -->
-                  <q-toggle
-                    class="q-ml-md"
-                    :model-value="laneSoloOverlayOn"
-                    dense
-                    :label="t('audio.gtrackSoloOverlay')"
-                    @update:model-value="(v: boolean) => setLaneSoloOverlay(v)"
-                  />
-                  <div class="text-caption text-grey q-mt-xs">{{ t('audio.gtrackSoloHint') }}</div>
-                  <template v-if="laneSoloWaveOn || laneSoloSpectrumOn || laneSoloOverlayOn">
-                    <div class="text-caption text-grey q-mt-md q-mb-xs">{{ t('audio.gtrackSoloPlacement') }}</div>
-                    <q-btn-toggle
-                      :model-value="gtrackSettingsLane.soloInline ?? false"
-                      dense unelevated no-caps spread
-                      toggle-color="primary"
-                      :options="[
-                        { label: t('audio.gtrackSoloSublane'), value: false },
-                        { label: t('audio.gtrackSoloUnder'), value: true },
-                      ]"
-                      @update:model-value="(v: boolean) => gtracks.setLaneSoloInline(gtrackSettingsLane!.id, v)"
-                    />
-                  </template>
-                </q-card-section>
-                <!-- «Голоса»: which voices this lane shows. -->
-                <q-card-section v-else>
+                <!-- lane-solo-eye LS6.1 (owner 2026-08-14): the «График» section (display modes
+                     + their band toggles) moved OUT of this dialog into the eye's sub-form in the
+                     lane header bar (LaneViewDropdown.vue, block «Gnaural расписание»), simplified
+                     to one checkbox per mode with the band on the same row (LS-D15). Only «Голоса»
+                     remains here — the two-pane chrome stays as the owner asked. -->
+                <!-- lane-solo-eye LS2.1 (LS-D3): the «Соло-звук» section left this dialog earlier,
+                     into the same sub-form (block «Аудио-графики»). -->
+                <!-- «Голоса»: which voices this lane shows — the only section left. -->
+                <q-card-section>
                   <q-list dense>
                     <q-item v-for="v in gtracks.voices.value" :key="v.id" tag="label" clickable>
                       <q-item-section side>
@@ -1137,6 +1066,7 @@ import SpectrogramMinimap from './SpectrogramMinimap.vue'
 import SpectrogramView from './SpectrogramView.vue'
 import WaveformView from './WaveformView.vue'
 import ViewModeDropdown from './ViewModeDropdown.vue'
+import LaneViewDropdown from './LaneViewDropdown.vue'
 import { AUDIO_VIEW_MODES, type AudioViewMode } from '../composables/audio-view-mode'
 import GTrackView from './GTrackView.vue'
 import TrackStatusBar from './TrackStatusBar.vue'
@@ -1173,6 +1103,7 @@ import { usePointInspector } from '../composables/use-point-inspector'
 import { buildHotkeyHelp, classifyHotkeyFocus, codeKey, findHotkeyCommand, formatHotkey, letterKey, namedKey, type HotkeyCommand } from '../composables/editor-hotkeys'
 import { clampFocus, focusByDelta, focusEdge } from '../composables/lane-focus'
 import { muteSnapshot, restoreMutePatches, soloMutePatches, type VoiceMutePatch } from '../composables/lane-solo'
+import { soloPartSlot, toggleSoloPart, type SoloPart } from '../composables/lane-solo-audio'
 import {
   LONG_JUMP_SEC,
   nextPointTime,
@@ -1660,6 +1591,9 @@ const openStages = computed<{ key: string; label: string; active: boolean }[]>((
 const isSpectrogramStereo = computed(
   () => (backendAnalysis.value?.channelCount ?? 1) >= 2,
 )
+// LS5.4: how many channels EXIST (not how many are on screen) — the per-channel height arrays are
+// sized by this, so hiding a channel no longer drops its remembered height.
+const overallChannelCount = computed(() => (isSpectrogramStereo.value ? 2 : 1))
 
 // SF22 + SF23: audio view prefs — Audacity-style view mode + waveform scale/colour/opacity.
 // VH-D5: AudioViewMode + AUDIO_VIEW_MODES moved to ../composables/audio-view-mode (shared with
@@ -2034,13 +1968,21 @@ function sublaneAccentStyle(lane: { voices: readonly { id: number }[] }): Record
 // where (under the curves vs a sub-lane below). Inline shows ONE underlay (spectrum wins for 'both');
 // for 'both' inline, the wave still appears as a sub-lane so nothing is lost.
 interface LaneSoloShape { soloMode: GTrackSoloMode; soloInline: boolean; voiceIds: readonly number[] }
+/** LS-D16: the same lane plus its per-graph hide flags (what the inline underlay has to respect). */
+type LaneSoloHiddenShape = LaneSoloShape & { soloWaveHidden: boolean; soloSpectrumHidden: boolean }
 function laneSoloActive(lane: LaneSoloShape): boolean {
   return lane.soloMode !== 'off' && audio.displayMode === 'gnaural' && lane.voiceIds.length > 0
 }
-function laneInlineKind(lane: LaneSoloShape): 'wave' | 'spectrum' | 'overlay' | null {
+// LS-D16 (owner 2026-08-14): the «Аудио-графики» checkbox governs the lane's audio graphs whatever
+// their placement, so the INLINE underlay obeys the same hidden flags the sub-lanes do — otherwise
+// unchecking the box would leave the inline graph on screen with no way to hide it.
+function laneInlineKind(lane: LaneSoloHiddenShape): 'wave' | 'spectrum' | 'overlay' | null {
   if (!laneSoloActive(lane) || !lane.soloInline) return null
-  if (lane.soloMode === 'overlay') return 'overlay'
-  return lane.soloMode === 'spectrum' || lane.soloMode === 'both' ? 'spectrum' : 'wave'
+  if (lane.soloMode === 'overlay') return lane.soloSpectrumHidden ? null : 'overlay'
+  const kind = lane.soloMode === 'spectrum' || lane.soloMode === 'both' ? 'spectrum' : 'wave'
+  if (kind === 'spectrum' && lane.soloSpectrumHidden) return null
+  if (kind === 'wave' && lane.soloWaveHidden) return null
+  return kind
 }
 function laneWaveSublane(lane: LaneSoloShape): boolean {
   if (!laneSoloActive(lane)) return false
@@ -2158,47 +2100,17 @@ const gtrackSettingsOpen = computed<boolean>({
   set: (v) => { if (!v) gtrackSettingsId.value = null },
 })
 const gtrackSettingsLane = computed(() => gtracks.lanes.value.find((l) => l.id === gtrackSettingsId.value) ?? null)
-// VS3.1 (VS-D2, variant B): the two-pane dialog's section nav; reopening always lands on «График».
-type GTrackSettingsTab = 'graph' | 'solo' | 'voices'
-const gtrackSettingsTab = ref<GTrackSettingsTab>('graph')
-watch(gtrackSettingsId, (id) => {
-  if (id !== null) gtrackSettingsTab.value = 'graph'
-})
-// VS4.5 (owner): the dialog eye shows the EFFECTIVE visibility — hidden flag OR no checked modes
-// (VS-D5: an all-unchecked lane leaves the stack). setLaneHidden(id, false) covers both ways back.
-const gtrackSettingsLaneHidden = computed<boolean>(() => {
-  const l = gtrackSettingsLane.value
-  return l !== null && (l.hidden || l.modes.length === 0)
-})
+// VS3.1 (VS-D2, variant B): the two-pane dialog's section nav.
+// LS-D3 + LS-D15: «Соло-звук» and «График» both left for the header-bar eye's sub-form, so «Голоса»
+// is the only section here. The two-pane chrome stays (owner 2026-08-14).
+type GTrackSettingsTab = 'voices'
+const gtrackSettingsTab = ref<GTrackSettingsTab>('voices')
 const gtrackSettingsTabs = computed<{ id: GTrackSettingsTab; label: string }[]>(() => [
-  { id: 'graph', label: t('audio.gtrackSectionGraph') },
-  { id: 'solo', label: t('audio.gtrackSoloAudio') },
   { id: 'voices', label: t('audio.gtrackSectionVoices') },
 ])
-// VS3.1: two independent «Волна»/«Спектр» toggles over the persisted 4-state soloMode (R5 —
-// UI-only mapping; 'both' was always just wave+spectrum).
-const laneSoloWaveOn = computed<boolean>(() => {
-  const m = gtrackSettingsLane.value?.soloMode ?? 'off'
-  return m === 'wave' || m === 'both'
-})
-const laneSoloSpectrumOn = computed<boolean>(() => {
-  const m = gtrackSettingsLane.value?.soloMode ?? 'off'
-  return m === 'spectrum' || m === 'both'
-})
-// VS4.6 (owner): «Волна+Спектр» — the combined single graph. Mutually exclusive with the separate
-// Волна/Спектр toggles: switching it on replaces them, switching one of them on leaves it.
-const laneSoloOverlayOn = computed<boolean>(() => (gtrackSettingsLane.value?.soloMode ?? 'off') === 'overlay')
-function setLaneSoloOverlay(on: boolean): void {
-  const lane = gtrackSettingsLane.value
-  if (lane === null) return
-  gtracks.setLaneSolo(lane.id, on ? 'overlay' : 'off')
-}
-function setLaneSoloParts(wave: boolean, spectrum: boolean): void {
-  const lane = gtrackSettingsLane.value
-  if (lane === null) return
-  const mode: GTrackSoloMode = wave && spectrum ? 'both' : wave ? 'wave' : spectrum ? 'spectrum' : 'off'
-  gtracks.setLaneSolo(lane.id, mode)
-}
+// lane-solo-eye LS-D5: the soloMode ↔ «Волна»/«Спектр»/«Волна+Спектр» mapping (five computeds and
+// two handlers that used to live here) moved to composables/lane-solo-audio.ts, where it is unit
+// tested; LaneViewDropdown owns the form and emits what to persist.
 
 // gtrack reorder: mirror the SF-D66 grip drag, but swap lanes in the composable via a hit-test.
 const gtrackDrag = ref<number | null>(null)
@@ -2293,22 +2205,83 @@ const hiddenTrackList = computed<HiddenTrackEntry[]>(() => {
   }
   return out
 })
-// GT11.11 (owner 2026-07-14): hidden-graph lists per OVERALL group, for the header-bar eye toggles.
-const hiddenWaveList = computed<HiddenTrackEntry[]>(() => hiddenChannelEntries('waveform'))
-const hiddenSpectrumList = computed<HiddenTrackEntry[]>(() => hiddenChannelEntries('spectrogram'))
-// GT11.8: a gtrack lane's currently-hidden solo sub-graphs (wave/spectrum), for its header eye.
-// "Hidden" = the sub-graph is configured to show (soloMode) but its per-lane hidden flag is set.
-function laneHiddenGraphs(lane: LaneSoloShape & { id: number; soloWaveHidden: boolean; soloSpectrumHidden: boolean }): HiddenTrackEntry[] {
-  const out: HiddenTrackEntry[] = []
-  if (lane.soloWaveHidden && laneWaveSublane(lane)) {
-    out.push({ key: `lane:${lane.id}:wave`, label: t('audio.gtrackSoloWave'), restore: () => gtracks.setLaneSoloGraphHidden(lane.id, 'wave', false) })
+// lane-solo-eye LS4.1 (owner 2026-08-14, req 4): the per-channel eye of the overall wave/spectrum
+// moved from the graph into the group's title bar, so the bar has to list EVERY channel — including
+// the hidden ones, which are exactly the ones you click to bring back (that is what made the
+// GT11.11 restore-menu eye redundant). orderedChannels() filters hidden channels out, hence the
+// separate walk over the same order.
+interface HeaderChannel { readonly channel: number; readonly label: string; readonly hidden: boolean }
+function headerChannels(kind: TrackKind): HeaderChannel[] {
+  const count = isSpectrogramStereo.value ? 2 : 1
+  const ord = trackOrder.value[kind].filter((c) => c >= 0 && c < count)
+  for (let c = 0; c < count; c++) if (!ord.includes(c)) ord.push(c)
+  return ord.map((c) => ({
+    channel: c,
+    label: count > 1 ? (c === 0 ? 'L' : 'R') : '',
+    hidden: isTrackHidden(kind, c),
+  }))
+}
+function channelEyeLabel(kind: TrackKind, ch: HeaderChannel): string {
+  const action = ch.hidden ? t('audio.trackShow') : t('audio.trackHide')
+  return ch.label === '' ? action : `${action} ${ch.label}`
+}
+function onOverallChannelEye(kind: TrackKind, ch: HeaderChannel, ev: Event): void {
+  if (ch.hidden) {
+    showTrack(kind, ch.channel)
+    return
   }
-  if (lane.soloSpectrumHidden && laneSpectrumSublane(lane)) {
-    // VS4.6: the overlay graph lives in the spectrum slot — name it accordingly in the eye menu.
-    const label = lane.soloMode === 'overlay' ? t('audio.gtrackSoloOverlay') : t('audio.gtrackSoloSpectrum')
-    out.push({ key: `lane:${lane.id}:spectrum`, label, restore: () => gtracks.setLaneSoloGraphHidden(lane.id, 'spectrum', false) })
-  }
+  // Unchanged behaviour, including PW5.8's Ctrl/⌘-click = hide the whole graph.
+  onOverallChannelHide(kind, ch.channel, ev)
+}
+// lane-solo-eye LS4.2 (owner 2026-08-14, req 1+3): the GT11.8 hidden-graphs eye is gone from the
+// lane header; the «Отображать графики» checkbox in the eye's dropdown took over. It is one switch
+// over BOTH solo sub-graphs: checked = every sub-graph this lane is configured to draw is visible.
+type LaneSoloGraphsShape = LaneSoloShape & { id: number; soloWaveHidden: boolean; soloSpectrumHidden: boolean }
+// LS-D16: which hide FLAGS this lane's audio graphs actually use — by soloMode alone, regardless of
+// placement. The inline underlay obeys the same flags now (laneInlineKind), so the block's checkbox
+// means the same thing for «Отдельным графиком ниже» and «Фоном под кривыми».
+function laneSoloSlots(lane: LaneSoloShape): ('wave' | 'spectrum')[] {
+  if (!laneSoloActive(lane)) return []
+  const out: ('wave' | 'spectrum')[] = []
+  if (lane.soloMode === 'wave' || lane.soloMode === 'both') out.push('wave')
+  if (lane.soloMode === 'spectrum' || lane.soloMode === 'both' || lane.soloMode === 'overlay') out.push('spectrum')
   return out
+}
+function laneSlotHidden(lane: LaneSoloGraphsShape, slot: 'wave' | 'spectrum'): boolean {
+  return slot === 'wave' ? lane.soloWaveHidden : lane.soloSpectrumHidden
+}
+function laneSoloGraphsShown(lane: LaneSoloGraphsShape): boolean {
+  return laneSoloSlots(lane).some((slot) => !laneSlotHidden(lane, slot))
+}
+// LS5.3 (owner 2026-08-14): a solo graph hidden by its OWN eye makes its chip read as OFF — the
+// plain unlit state, and still clickable. Only a graph that actually EXISTS can be hidden: a stale
+// soloSpectrumHidden left over from an earlier mode must not unlight «Спектр» before that graph is
+// even configured. The overlay shares the spectrum slot (VS4.6), so the two chips follow one flag.
+function laneSoloHiddenParts(lane: LaneSoloGraphsShape): SoloPart[] {
+  const slots = laneSoloSlots(lane)
+  const out: SoloPart[] = []
+  if (slots.includes('wave') && lane.soloWaveHidden) out.push('wave')
+  if (slots.includes('spectrum') && lane.soloSpectrumHidden) out.push('spectrum', 'overlay')
+  return out
+}
+// LS5.3: one chip click = «this graph is on screen» / «it is not». Switching a part ON also clears
+// its slot's hidden flag — otherwise a chip that reads off because the graph is hidden would light
+// up on click and still show nothing (and a stale flag would swallow the next enable too).
+function onLaneSoloPart(lane: LaneSoloGraphsShape, part: SoloPart, on: boolean): void {
+  gtracks.setLaneSolo(lane.id, toggleSoloPart(lane.soloMode, part, on))
+  if (on) gtracks.setLaneSoloGraphHidden(lane.id, soloPartSlot(part), false)
+}
+function setLaneSoloGraphsShown(lane: LaneSoloGraphsShape, shown: boolean): void {
+  const slots = laneSoloSlots(lane)
+  // LS-D16: with no audio graph configured yet the box would be a dead control, so checking it seeds
+  // the default one (wave) — the same «show never yields an empty result» rule as VS-D5's un-hide.
+  if (slots.length === 0) {
+    if (!shown) return
+    gtracks.setLaneSolo(lane.id, 'wave')
+    gtracks.setLaneSoloGraphHidden(lane.id, 'wave', false)
+    return
+  }
+  for (const slot of slots) gtracks.setLaneSoloGraphHidden(lane.id, slot, !shown)
 }
 
 // SF23.3: the view mode drives which layers are shown.
@@ -2446,7 +2419,12 @@ const waveformTrackHeights = ref<number[]>(loadStoredWaveformTrackHeights())
 watch(waveformTrackHeights, (v) => {
   try { localStorage.setItem(STORAGE_TRACKS_WAVEFORM_TRACK_HEIGHTS, JSON.stringify(v)) } catch { /* ignore */ }
 }, { deep: true })
-watch(() => waveformTracks.value.length, (aCount) => {
+// LS5.4 (owner 2026-08-14: «после hide/show высота графика становится дефолтной»). The array is
+// keyed by CHANNEL, never by visible position. It used to follow waveformTracks — the list with
+// hidden channels filtered OUT — so hiding L truncated the array to one entry: R started rendering
+// with L's height, and restoring L found nothing at [1] and fell back to `base`. Both channels ended
+// up the same, which is exactly what the owner saw. Channel count only changes on mono↔stereo.
+watch(overallChannelCount, (aCount) => {
   const cur = waveformTrackHeights.value
   if (cur.length === aCount) return
   const base = cur[0] ?? WAVEFORM_TRACK_HEIGHT_DEFAULT
@@ -2498,12 +2476,18 @@ function fitGraphsToHeight(): void {
   setAllGraphsHeight(Math.floor((scroller.clientHeight - chrome) / rows.length))
 }
 
-let overallResize: { kind: 'waveform' | 'spectrogram'; index: number; startH: number; startY: number; mode: ResizeMode } | null = null
-function onOverallResizeDown(kind: 'waveform' | 'spectrogram', index: number, ev: PointerEvent): void {
+let overallResize: { kind: 'waveform' | 'spectrogram'; channel: number; startH: number; startY: number; mode: ResizeMode } | null = null
+// LS5.4: `channel`, not the position in the visible stack — see the height arrays above. The bottom
+// handle addresses the LAST VISIBLE channel, which is the graph it actually sits under.
+function lastVisibleChannel(kind: TrackKind): number {
+  const visible = kind === 'waveform' ? waveformTracks.value : spectrogramTracks.value
+  return visible[visible.length - 1]?.channel ?? 0
+}
+function onOverallResizeDown(kind: 'waveform' | 'spectrogram', channel: number, ev: PointerEvent): void {
   const heights = kind === 'waveform' ? waveformTrackHeights.value : spectrogramTrackHeights.value
-  const startH = heights[index]
+  const startH = heights[channel]
   if (startH === undefined) return
-  overallResize = { kind, index, startH, startY: ev.clientY, mode: resizeModeOf(ev) }
+  overallResize = { kind, channel, startH, startY: ev.clientY, mode: resizeModeOf(ev) }
   ;(ev.currentTarget as HTMLElement).setPointerCapture(ev.pointerId)
   ev.preventDefault()
 }
@@ -2511,13 +2495,13 @@ function onOverallResizeMove(ev: PointerEvent): void {
   if (overallResize === null) return
   const target = overallResize.startH + (ev.clientY - overallResize.startY)
   if (overallResize.mode === 'all') { setAllGraphsHeight(target); return }
-  const { kind, index, mode } = overallResize
+  const { kind, channel, mode } = overallResize
   if (kind === 'waveform') {
     const h = clampWaveformHeight(target)
-    waveformTrackHeights.value = waveformTrackHeights.value.map((v, i) => (mode === 'group' || i === index ? h : v))
+    waveformTrackHeights.value = waveformTrackHeights.value.map((v, ch) => (mode === 'group' || ch === channel ? h : v))
   } else {
     const h = clampTrackHeight(target)
-    spectrogramTrackHeights.value = spectrogramTrackHeights.value.map((v, i) => (mode === 'group' || i === index ? h : v))
+    spectrogramTrackHeights.value = spectrogramTrackHeights.value.map((v, ch) => (mode === 'group' || ch === channel ? h : v))
   }
 }
 function onOverallResizeUp(ev: PointerEvent): void {
@@ -2748,7 +2732,8 @@ const spectrogramTracks = computed<SpectrogramTrack[]>(() => {
 
 // Keep the per-track heights array length in sync with the track count; new tracks get
 // the first track's height (or the Audacity default), preserving existing sizes.
-watch(() => spectrogramTracks.value.length, (aCount) => {
+// LS5.4: keyed by CHANNEL, exactly like the waveform heights above — same defect, same fix.
+watch(overallChannelCount, (aCount) => {
   const cur = spectrogramTrackHeights.value
   if (cur.length === aCount) return
   const base = cur[0] ?? SPECTROGRAM_TRACK_HEIGHT_DEFAULT
@@ -3914,9 +3899,44 @@ onBeforeUnmount(() => {
   width: 4px;
 }
 .tracks-panel__gtrack-fold,
-.tracks-panel__gtrack-header-eye,
+.tracks-panel__gtrack-header-act,
+.tracks-panel__gtrack-header-solo,
 .tracks-panel__gtrack-header-gear {
   flex: 0 0 auto;
+}
+/* LS4.3 (owner 2026-08-14, req 2: «стрелочка практически не видима, тоже самое относится к иконке
+   редактора точек»). The bar's action icons inherited the panel's dimmed text colour on a 22px strip
+   that is itself only a shade lighter than the background — flat glyphs with no edge. Every action
+   on the right of a bar is now a bordered chip at full contrast (the same box as the eye+caret pair
+   in LaneSoloDropdown), so the cluster reads as a toolbar. The ACTIVE state (a panel open for this
+   lane) still wins via Quasar's `color`. The fold chevron on the LEFT stays plain — it is a
+   disclosure triangle, not a button — but gets the same contrast. */
+.tracks-panel__gtrack-header-gear,
+.tracks-panel__gtrack-header-act,
+.tracks-panel__gtrack-header-viewmode {
+  background: rgba(148, 163, 184, 0.16);
+  border: 1px solid rgba(148, 163, 184, 0.5);
+  border-radius: 4px;
+  color: #e2e8f0;
+  min-height: 0;
+  padding: 0 3px;
+}
+.tracks-panel__gtrack-header-gear:hover,
+.tracks-panel__gtrack-header-act:hover,
+.tracks-panel__gtrack-header-viewmode:hover {
+  background: rgba(148, 163, 184, 0.3);
+  border-color: rgba(203, 213, 225, 0.8);
+}
+.tracks-panel__gtrack-fold {
+  color: #e2e8f0;
+}
+/* The channel a title-bar eye belongs to (L/R), drawn as a small badge beside the glyph. */
+.tracks-panel__gtrack-header-ch {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0;
+  line-height: 1;
+  padding-left: 1px;
 }
 /* WS1.4 (owner req 9): keep the gear the same distance from the right edge as it had on the graph,
    where .waveform-view__actions sat at right: 4px. The header has no padding, so the button would
@@ -3924,10 +3944,9 @@ onBeforeUnmount(() => {
 .tracks-panel__gtrack-header-gear {
   margin-right: 4px;
 }
-/* GT11.11: the eye reads as "there are hidden graphs here" — a soft accent so it stands out. */
-.tracks-panel__gtrack-header-eye {
-  color: #fbbf24;
-}
+/* LS4.1/LS4.2 (req 1+4): the GT11.11 hidden-graphs eye (a yellow accent left of the title) is gone
+   from all three bars — the lane's sub-graphs are restored from the «Отображать графики» checkbox,
+   an overall channel from its own title-bar eye, which now shows crossed while hidden. */
 /* The ellipsis here needs no `min-width: 0`: `overflow: hidden` already zeroes this flex item's
    automatic minimum size, so the title shrinks on its own. What used to defeat it was the STACK
    growing instead — see .audio-page__gtrack-stack above. */

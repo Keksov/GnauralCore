@@ -5,7 +5,6 @@
   <q-btn-dropdown
     dense
     flat
-    round
     size="xs"
     icon="layers"
     class="tracks-panel__gtrack-header-viewmode"

@@ -26,7 +26,17 @@
       >
         <app-tooltip>{{ t('audio.trackReorder') }}</app-tooltip>
       </q-icon>
+    </div>
+    <!-- SF27: per-track colour/scale gear, top-right. WS1.2 (WS-D6): the OVERALL wave stack turns
+         it off — its gear moved to the group's title bar (owner req 1). The gtrack lanes keep it:
+         there it opens the lane's own settings, not the waveform's. -->
+    <!-- lane-solo-eye LS5.1 (owner 2026-08-14): the hide-eye moved here from the LEFT column
+         (side-actions) to sit next to the gear, exactly like the eye in a track's header bar. The
+         OVERALL wave/spectrum stacks pass :show-hide-eye="false" — their per-channel eye lives in
+         the group's title bar (LS-D9); the gtrack solo sub-lanes keep it here. -->
+    <div v-if="showSettingsGear || showHideEye" class="waveform-view__actions">
       <q-btn
+        v-if="showHideEye"
         dense flat round size="xs"
         icon="visibility_off"
         :aria-label="t('audio.trackHide')"
@@ -34,12 +44,8 @@
       >
         <app-tooltip>{{ t('audio.trackHide') }}</app-tooltip>
       </q-btn>
-    </div>
-    <!-- SF27: per-track colour/scale gear, top-right. WS1.2 (WS-D6): the OVERALL wave stack turns
-         it off — its gear moved to the group's title bar (owner req 1). The gtrack lanes keep it:
-         there it opens the lane's own settings, not the waveform's. -->
-    <div v-if="showSettingsGear" class="waveform-view__actions">
       <q-btn
+        v-if="showSettingsGear"
         dense flat round size="xs"
         icon="settings"
         :aria-label="t('audio.waveformStyle')"
@@ -127,6 +133,10 @@ interface Props {
       The default MUST come from withDefaults: an absent type-only boolean casts to false, which
       would silently strip the lanes' gear. Mirrors SpectrogramView's GT10.3 prop, inverted. */
   showSettingsGear?: boolean
+  /** lane-solo-eye LS4.1 (req 4): show the hide-eye drawn ON the graph. The overall stacks pass
+      false — their eye lives in the group title bar now. Same withDefaults rule as the gear above:
+      an absent type-only boolean would cast to false and silently strip the sub-lanes' eye. */
+  showHideEye?: boolean
 }
 const props = withDefaults(defineProps<Props>(), {
   channel: 0,
@@ -137,6 +147,7 @@ const props = withDefaults(defineProps<Props>(), {
   showTimeAxisTop: false,
   showTimeAxisBottom: false,
   showSettingsGear: true,
+  showHideEye: true,
 })
 const emit = defineEmits<{
   (event: 'seek', sec: number): void

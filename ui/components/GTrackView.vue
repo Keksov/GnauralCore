@@ -54,15 +54,9 @@
       >
         <app-tooltip>{{ muted ? t('audio.scheduleTrackUnmute') : t('audio.scheduleTrackMute') }}</app-tooltip>
       </q-btn>
-      <q-btn
-        dense flat round size="xs"
-        icon="visibility_off"
-        :aria-label="t('audio.trackHide')"
-        @click.stop="emit('hide')"
-      >
-        <app-tooltip>{{ t('audio.trackHide') }}</app-tooltip>
-      </q-btn>
-      <!-- owner 2026-07-13: include/exclude this voice from the OVERALL wave/spectrum (under the eye). -->
+      <!-- lane-solo-eye LS5.6 (owner 2026-08-14): the lane's hide-eye is GONE from this column — it
+           moved to the track's title bar, next to the gear (LS-D1). -->
+      <!-- owner 2026-07-13: include/exclude this voice from the OVERALL wave/spectrum. -->
       <q-btn
         dense flat round size="xs"
         icon="graphic_eq"
@@ -222,7 +216,6 @@ const props = withDefaults(defineProps<Props>(), {
 })
 const emit = defineEmits<{
   (event: 'seek', sec: number): void
-  (event: 'hide'): void
   /** BK8a: toggle playback mute for this lane's voice(s) (mirror of the voices-panel mute). */
   (event: 'toggle-mute'): void
   /** owner 2026-07-13: toggle whether this lane's voice(s) feed the overall wave/spectrum. */

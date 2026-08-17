@@ -77,7 +77,15 @@
       >
         <app-tooltip>{{ t('audio.trackReorder') }}</app-tooltip>
       </q-icon>
+    </div>
+    <!-- SF27: waveform-overlay colour/scale gear, top-right (only when overlaid).
+         GT10.3 (owner req. 46): showSettingsGear forces the gear (gtrack solo sub-lanes). -->
+    <!-- lane-solo-eye LS5.1 (owner 2026-08-14): the hide-eye moved here from the LEFT column
+         (side-actions) to sit next to the gear, exactly like the eye in a track's header bar. This
+         one covers BOTH «Спектр» and «Волна+Спектр» — the overlay renders through this view. -->
+    <div v-if="waveformOverlay || showSettingsGear || showHideEye" class="spectrogram-view__actions">
       <q-btn
+        v-if="showHideEye"
         dense flat round size="xs"
         icon="visibility_off"
         :aria-label="t('audio.trackHide')"
@@ -85,11 +93,8 @@
       >
         <app-tooltip>{{ t('audio.trackHide') }}</app-tooltip>
       </q-btn>
-    </div>
-    <!-- SF27: waveform-overlay colour/scale gear, top-right (only when overlaid).
-         GT10.3 (owner req. 46): showSettingsGear forces the gear (gtrack solo sub-lanes). -->
-    <div v-if="waveformOverlay || showSettingsGear" class="spectrogram-view__actions">
       <q-btn
+        v-if="waveformOverlay || showSettingsGear"
         dense flat round size="xs"
         icon="settings"
         :aria-label="t('audio.waveformStyle')"
@@ -224,6 +229,10 @@ interface Props {
   soloVoiceIds?: readonly number[]
   /** GT10.3 (owner req. 46): always show the settings gear (used by gtrack solo sub-lanes). */
   showSettingsGear?: boolean
+  /** lane-solo-eye LS4.1 (req 4): show the hide-eye drawn ON the graph. The overall stack passes
+      false — its eye lives in the group title bar now. The default MUST come from withDefaults: an
+      absent type-only boolean casts to false and would silently strip the sub-lanes' eye. */
+  showHideEye?: boolean
   /** GT7.4-R2 (owner 2026-07-13): bump to force a fresh re-open of the analysis for the SAME file
       (e.g. after a gtrack Save rewrites the .gnaural — the server re-renders on the new mtime). */
   reloadKey?: number
@@ -233,6 +242,7 @@ const props = withDefaults(defineProps<Props>(), {
   primary: true,
   showTimeAxisTop: false,
   showTimeAxisBottom: true,
+  showHideEye: true,
 })
 const emit = defineEmits<{
   (event: 'seek', sec: number): void
