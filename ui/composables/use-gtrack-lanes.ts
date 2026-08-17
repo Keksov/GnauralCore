@@ -121,6 +121,11 @@ export interface GTrackLane {
    *  the lane HAS) and from folded (collapses the whole track). */
   soloWaveHidden?: boolean
   soloSpectrumHidden?: boolean
+  /** LS-D14 (owner 2026-08-14): hide the lane's SCHEDULE curves while keeping the track itself (its
+   *  bar and its audio graphs) on screen — the «Gnaural расписание» checkbox of the eye's sub-form.
+   *  Distinct from `modes` (WHICH curves the lane has, still remembered while hidden), from `folded`
+   *  (collapses the whole track) and from `hidden` (drops the track from the stack). */
+  curvesHidden?: boolean
   /** GT11.7 (owner 2026-07-14): per-graph heights (px). Each gtrack graph — the curve and its solo
    *  wave/spectrum sub-lanes — resizes independently (own handle); persisted per file. Unset = the
    *  derived default (curve = global lane height; wave 0.7x; spectrum 0.9x). */
@@ -189,6 +194,8 @@ export interface ResolvedGTrackLane {
   readonly folded: boolean
   readonly soloWaveHidden: boolean
   readonly soloSpectrumHidden: boolean
+  /** LS-D14: the schedule curves are hidden, but the track stays on screen. */
+  readonly curvesHidden: boolean
   readonly curveHeight: number
   readonly soloWaveHeight: number
   readonly soloSpectrumHeight: number
@@ -213,6 +220,7 @@ interface StoredLane {
   folded?: boolean
   soloWaveHidden?: boolean
   soloSpectrumHidden?: boolean
+  curvesHidden?: boolean
   curveHeight?: number
   soloWaveHeight?: number
   soloSpectrumHeight?: number
@@ -477,6 +485,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       folded: lane.folded ?? false,
       soloWaveHidden: lane.soloWaveHidden ?? false,
       soloSpectrumHidden: lane.soloSpectrumHidden ?? false,
+      curvesHidden: lane.curvesHidden ?? false,
       curveHeight: clampHeight(lane.curveHeight ?? laneHeight.value),
       soloWaveHeight: clampHeight(lane.soloWaveHeight ?? Math.round(laneHeight.value * 0.7)),
       soloSpectrumHeight: clampHeight(lane.soloSpectrumHeight ?? Math.round(laneHeight.value * 0.9)),
@@ -487,7 +496,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
 
   // --- persistence ---
   function storedLanesSnapshot(): StoredLane[] {
-    return lanes.value.map((l) => ({ id: l.id, voiceIds: l.voiceIds.slice(), mode: l.modes[0] ?? 'base', modes: l.modes.slice(), modeHeights: l.modeHeights === undefined ? undefined : { ...l.modeHeights }, hidden: l.hidden, soloMode: l.soloMode ?? 'off', soloInline: l.soloInline ?? false, soloWaveColor: l.soloWaveColor, soloWaveOpacity: l.soloWaveOpacity, soloWaveScale: l.soloWaveScale, beatBand: l.beatBand ?? false, balanceBand: l.balanceBand ?? false, folded: l.folded ?? false, soloWaveHidden: l.soloWaveHidden ?? false, soloSpectrumHidden: l.soloSpectrumHidden ?? false, curveHeight: l.curveHeight, soloWaveHeight: l.soloWaveHeight, soloSpectrumHeight: l.soloSpectrumHeight }))
+    return lanes.value.map((l) => ({ id: l.id, voiceIds: l.voiceIds.slice(), mode: l.modes[0] ?? 'base', modes: l.modes.slice(), modeHeights: l.modeHeights === undefined ? undefined : { ...l.modeHeights }, hidden: l.hidden, soloMode: l.soloMode ?? 'off', soloInline: l.soloInline ?? false, soloWaveColor: l.soloWaveColor, soloWaveOpacity: l.soloWaveOpacity, soloWaveScale: l.soloWaveScale, beatBand: l.beatBand ?? false, balanceBand: l.balanceBand ?? false, folded: l.folded ?? false, soloWaveHidden: l.soloWaveHidden ?? false, soloSpectrumHidden: l.soloSpectrumHidden ?? false, curvesHidden: l.curvesHidden ?? false, curveHeight: l.curveHeight, soloWaveHeight: l.soloWaveHeight, soloSpectrumHeight: l.soloSpectrumHeight }))
   }
   function persist(): void {
     const key = filePath.value
@@ -660,6 +669,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       folded: s.folded === true,
       soloWaveHidden: s.soloWaveHidden === true,
       soloSpectrumHidden: s.soloSpectrumHidden === true,
+      curvesHidden: s.curvesHidden === true,
       curveHeight: typeof s.curveHeight === 'number' ? s.curveHeight : undefined,
       soloWaveHeight: typeof s.soloWaveHeight === 'number' ? s.soloWaveHeight : undefined,
       soloSpectrumHeight: typeof s.soloSpectrumHeight === 'number' ? s.soloSpectrumHeight : undefined,
@@ -2167,6 +2177,12 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     return true
   }
   // GT11.8 (owner 2026-07-14): hide/show a lane's solo wave/spectrum SUB-graph (persisted per file).
+  // LS-D14 (owner 2026-08-14): the «Gnaural расписание» checkbox — hide the lane's curves without
+  // touching WHICH curves it has, and without dropping the track from the stack.
+  function setLaneCurvesHidden(id: number, hidden: boolean): void {
+    lanes.value = lanes.value.map((l) => (l.id === id ? { ...l, curvesHidden: hidden } : l))
+    persist()
+  }
   function setLaneSoloGraphHidden(id: number, which: 'wave' | 'spectrum', hidden: boolean): void {
     const key = which === 'wave' ? 'soloWaveHidden' : 'soloSpectrumHidden'
     lanes.value = lanes.value.map((l) => (l.id === id ? { ...l, [key]: hidden } : l))
@@ -3320,6 +3336,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     toggleLaneFolded,
     setAllLanesFolded,
     setLaneSoloGraphHidden,
+    setLaneCurvesHidden,
     setLaneGraphHeight,
     setVoiceGraphsHeight,
     setAllLanesGraphsHeight,
