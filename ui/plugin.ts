@@ -1,6 +1,8 @@
 import type { BrowserMessage, SpectrogramClientMessage, SpectrogramServerMessage } from '@protocol'
 import type { InjectionKey, Plugin, Ref } from 'vue'
 
+import { installRequestFailureNotice } from './composables/request-failure-notice'
+
 export type GnauralConnectionState = 'connecting' | 'connected' | 'disconnected'
 
 export interface GnauralWsService {
@@ -18,6 +20,9 @@ export function createGnauralPlugin(options: { readonly ws: GnauralWsService }):
   return {
     install(app) {
       app.provide(GNAURAL_WS_KEY, options.ws)
+      // IW2.4 (F-0026): отказ записи обязан становиться видимым. Ставится здесь, а не в компоненте:
+      // потерять правку можно и на экране, где ни одного нашего компонента не смонтировано.
+      installRequestFailureNotice()
     },
   }
 }

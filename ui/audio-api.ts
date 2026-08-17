@@ -58,6 +58,8 @@ interface AudioFileRequestOptions {
   readonly singleLoop?: boolean
 }
 
+import { resilientFetch } from './resilient-request'
+
 const isRecord = (value: unknown): value is Record<string, unknown> => {
   return typeof value === 'object' && value !== null
 }
@@ -75,7 +77,9 @@ function parseJsonText(text: string, errorMessage: string): unknown {
 }
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, {
+  // F-0026 (IW2.2): через обёртку со сроком и повтором. Голый `fetch` здесь ждал ответа вечно, и
+  // правка терялась молча — см. resilient-request.ts, числа там взяты замером.
+  const response = await resilientFetch(path, {
     ...init,
     headers: {
       'content-type': 'application/json',

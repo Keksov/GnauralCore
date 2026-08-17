@@ -23,6 +23,7 @@ import type {
   ProjectUndoLogRefsResponse,
 } from '@protocol'
 import { perfLog, perfNow } from './composables/perf-log'
+import { resilientFetch } from './resilient-request'
 
 const isRecord = (value: unknown): value is Record<string, unknown> => {
   return typeof value === 'object' && value !== null
@@ -57,7 +58,9 @@ function parseJsonText(text: string, errorMessage: string): unknown {
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const perfStart = perfNow()
-  const response = await fetch(path, {
+  // F-0026 (IW2.2): через обёртку со сроком и повтором — см. resilient-request.ts. Срок у дописки
+  // журнала (F-0024) остаётся своим: вызывающий передаёт его сигналом, и обёртка его уважает.
+  const response = await resilientFetch(path, {
     ...init,
     headers: {
       'content-type': 'application/json',
@@ -175,16 +178,31 @@ export const projectApi = {
     request: ProjectUndoLogAppendRequest,
     signal?: AbortSignal,
     keepalive = false,
+    // IW-D3: срок дописки больше не отдельное правило со своим сигналом, а параметр ОБЩЕЙ обёртки —
+    // иначе правил снова стало бы два, и одно из них снова отстало бы от другого (так и вышло с
+    // F-0024: срок получила дописка, а соседний fetchEditorDocument остался голым и повис).
+    timeoutMs?: number,
   ): Promise<ProjectUndoLogAppendResponse> {
     const perfStart = perfNow()
     const body = JSON.stringify(request)
-    const response = await fetch('/api/projects/undo-log/append', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body,
-      keepalive,
-      signal,
-    })
+    const response = await resilientFetch(
+      '/api/projects/undo-log/append',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body,
+        keepalive,
+        signal,
+      },
+      timeoutMs === undefined
+        ? { label: 'undo-log/append' }
+        : {
+            label: 'undo-log/append',
+            firstTimeoutMs: timeoutMs,
+            // Повтор не может быть длиннее первой попытки: в тестах срок нарочно мал.
+            retryTimeoutMs: Math.min(3_000, timeoutMs),
+          },
+    )
     const text = await response.text()
     perfLog('appendUndoLog', perfStart, {
       commits: request.commits.length,

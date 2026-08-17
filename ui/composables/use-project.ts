@@ -149,7 +149,11 @@ async function sendUndoLogBatch(projectId: string): Promise<void> {
     try {
       // F-0024: со сроком. Без него зависший POST не даёт снять inFlight, и очередь журнала стоит до
       // конца сеанса — молча, потому что бросить некому.
-      result = await projectApi.appendUndoLog(request, AbortSignal.timeout(undoLogAppendTimeoutMs))
+      // F-0026 (IW2.2): срок теперь исполняет ОБЩАЯ обёртка пути правки (resilient-request), а не
+      // отдельный сигнал здесь: она же добавляет повторы, которыми только и лечится отравленный пул
+      // соединений — обрыв убивает один мёртвый сокет, следующая попытка берёт следующий (замер
+      // --burn: пятый обрыв, шестая попытка успешна).
+      result = await projectApi.appendUndoLog(request, undefined, false, undoLogAppendTimeoutMs)
       state.failures = 0
       state.commits = dropAcknowledgedUndoLogCommits(state.commits, result)
       undoLogAppendResultHandler?.(projectId, result)
