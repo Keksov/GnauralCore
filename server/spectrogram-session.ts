@@ -976,7 +976,16 @@ export class SpectrogramSession {
         try {
           const handle = await this.audioSource.acquire(aSource.filePath, aSource.fileKind, aSolo)
           await handle.release()
-          this.diag(`background render solo=${aSolo.join(",") || "mix"} ms=${Date.now() - started}`)
+          // TW5.1: состояние сказано прямо, а не выводится из времени. ГОТОВ — звук для того
+          // состояния файла, что было на момент рендера, лежит в кэше и переживёт выход из
+          // программы. УСТАРЕЛ — пока рендерили, пришла новая правка, и этот WAV уже не про
+          // текущий файл: будет ещё круг. Владельцу нужно видеть ГОТОВ по каждому набору соло —
+          // только тогда следующее открытие не станет синтезировать звук заново.
+          const superseded = this.backgroundRenders.get(aRevKey) === true
+          this.diag(
+            `background render solo=${aSolo.join(",") || "mix"} ms=${Date.now() - started} ` +
+            `состояние=${superseded ? "УСТАРЕЛ (правка пришла во время рендера) — будет ещё круг" : "ГОТОВ (звук текущего состояния в кэше)"}`,
+          )
         } catch (error) {
           // The graph is already up to date; a failed background render must stay silent to the UI.
           this.diag(

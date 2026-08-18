@@ -452,12 +452,26 @@ export class SpectrogramAudioSource {
           gnauralAudibleFingerprint(await this.readRenderInput(aResolvedPath, aSoloVoiceIds))
         const discriminator =
           aSoloVoiceIds.length > 0 ? `single-loop|solo:${aSoloVoiceIds.join(",")}` : "single-loop"
+        // F-0029/TW5.1 (владелец 2026-08-18: «добавь в лог сообщение, которое однозначно покажет
+        // состояние перерендера звука»). Раньше о судьбе готового WAV приходилось ДОГАДЫВАТЬСЯ по
+        // времени: acquireMs около нуля — значит кэш ответил, секунды — значит Gnaural.exe работал.
+        // Догадка плохая мера: она не говорит, ПОЧЕМУ промах, и молчит о том, для какого именно
+        // отпечатка и набора соло звук лежит в кэше. Теперь это сказано прямо.
+        const renderStart = Date.now()
+        let rendered = false
         const wavPath = await this.wavCache({
           sourcePath: aResolvedPath,
           fingerprint,
           discriminator,
-          render: (aOutWavPath) => this.renderToWav(aResolvedPath, aSoloVoiceIds, aOutWavPath),
+          render: (aOutWavPath) => {
+            rendered = true // колбэк зовут ТОЛЬКО при промахе кэша — это и есть признак
+            return this.renderToWav(aResolvedPath, aSoloVoiceIds, aOutWavPath)
+          },
         })
+        this.diag(
+          `wav ${rendered ? "ОТРЕНДЕРЕН ЗАНОВО" : "взят из кэша"} solo=${aSoloVoiceIds.join(",") || "mix"}` +
+          ` fp=${fingerprint.slice(0, 10)} ms=${Date.now() - renderStart} файл=${basename(wavPath)}`,
+        )
         return { wavPath, tempDir: null, refs: 0 }
       }
 
