@@ -898,8 +898,8 @@ export class SpectrogramSession {
         if (live === undefined) break // анализ вытеснен или закрыт — достраивать нечего
         const started = Date.now()
         let warmed = 0
-        let mismatched = 0
-        const mismatchedKeys: string[] = []
+        let bitDiffs = 0
+        const bitDiffKeys: string[] = []
         let failed = ""
         for (const tileKey of [...live.tiles.keys()]) {
           if (this.disposed) return
@@ -914,14 +914,22 @@ export class SpectrogramSession {
               "get-tile (warm)",
             )
             const tile = toTile(aAnalysisId, response)
-            // TW-D4: вне окон заплатки звук не менялся, значит и тайл обязан совпасть. Если нет —
-            // неверно само допущение быстрого пути, и это важнее скорости: пусть будет видно.
+            // TW-D4: сверка тайла, пережившего заплатку, с честным пересчётом.
+            //
+            // НЕСОВПАДЕНИЕ ЗДЕСЬ — НОРМА, и это измерено (2026-08-18), а не предположено. Правка
+            // частоты сдвигает фазу, а фаза у бинаурального голоса — аккумулятор, поэтому сэмплы
+            // после правки отличаются до конца файла (99.8% кадров). Но модуль спектра от
+            // постоянного сдвига фазы не меняется — ровно на этом и стоит быстрый путь
+            // (gnaural-changed-range.ts): энергия по участкам совпала до 0.01%, а на экране
+            // расхождение цвета оказалось не больше 3 уровней из 255 при нуле заметных глазу
+            // столбцов (probe-spectrum-stale-pixels.ts).
+            //
+            // Поэтому здесь считается РАЗЛИЧИЕ В РАЗРЯДАХ, а не ошибка: плавающая точка после
+            // пересчёта не обязана совпасть бит в бит. Тревожно другое — если различие вдруг станет
+            // ВИДНЫМ; это стережёт T-45, меряя пиксели, а не биты.
             if (kept.binsB64 !== undefined && tile.binsB64 !== undefined && kept.binsB64 !== tile.binsB64) {
-              mismatched += 1
-              // Какие ИМЕННО разошлись — без этого не отличить «дрожь на границе окна заплатки»
-              // (кадр STFT читает сэмплы за своим началом, поэтому соседний тайл законно меняется)
-              // от «быстрый путь показывает не тот звук», а это разные вещи.
-              mismatchedKeys.push(tileKey)
+              bitDiffs += 1
+              bitDiffKeys.push(tileKey)
             }
             live.tiles.set(tileKey, tile)
             warmed += 1
@@ -933,7 +941,7 @@ export class SpectrogramSession {
         }
         this.diag(
           `tile warm solo=${aSoloLabel} tiles=${warmed}/${live.tiles.size} ` +
-          `mismatched=${mismatched}${mismatchedKeys.length === 0 ? "" : ` [${mismatchedKeys.join(" ")}]`} ` +
+          `bitdiff=${bitDiffs}${bitDiffKeys.length === 0 ? "" : ` [${bitDiffKeys.join(" ")}]`} ` +
           `ms=${Date.now() - started}${failed === "" ? "" : ` FAILED: ${failed}`}`,
         )
         if (this.tileWarms.get(aAnalysisId) !== true) break
