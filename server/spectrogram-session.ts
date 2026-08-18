@@ -221,6 +221,10 @@ const toArea = (aAnalysisId: string, aResponse: WorkerResponse): SpectrogramArea
 const OPEN_ANALYSIS_TIMEOUT_MS = 120_000
 // IR8.8: how long the session must be idle before a background full render is allowed to start.
 const BACKGROUND_RENDER_QUIET_MS = 1500
+// F-0029 (TW2.1): после заплатки диску не хватает ровно тех окон, которые сессия унаследовала в
+// памяти. Достраиваются они фоном и позже фонового рендера WAV: тот нужен для игры и экспорта
+// (владелец может нажать «играть» сразу), а этот — только для СЛЕДУЮЩЕГО открытия файла.
+const TILE_WARM_QUIET_MS = 2500
 // IR8.9: how many synthesized chunks to keep. One Save touches a handful of graphs; this covers a
 // couple of Saves without letting ~72 MB temp WAVs pile up.
 const CHUNK_RENDER_MAX = 8
@@ -281,6 +285,31 @@ interface SupersededRevision {
 // single Save. Bounded anyway: the payload is a schedule's XML, not its samples.
 const REVISION_INDEX_MAX = 64
 
+/**
+ * F-0029 (TW2.1): обратно из ключа кэша сессии в запрос тайла. Формат задан в `tileCacheKey` — здесь
+ * он ЧИТАЕТСЯ, а не выдумывается заново: разойдись эти две стороны, достройка молча грела бы не те
+ * тайлы.
+ */
+const parseTileCacheKey = (aKey: string): {
+  readonly timeStartSec: number
+  readonly timeEndSec: number
+  readonly zoom: number
+  readonly viewBinCount: number
+  readonly windowOverride?: number
+} | null => {
+  const parts = aKey.split("|")
+  if (parts.length !== 5) return null
+  const [zoom, startSec, endSec, bins, override] = parts.map((aPart) => Number(aPart))
+  if ([zoom, startSec, endSec, bins, override].some((aValue) => !Number.isFinite(aValue))) return null
+  return {
+    timeStartSec: startSec!,
+    timeEndSec: endSec!,
+    zoom: zoom!,
+    viewBinCount: bins!,
+    ...(override! > 0 ? { windowOverride: override! } : {}),
+  }
+}
+
 export class SpectrogramSession {
   private readonly resolveSource: SpectrogramSourceResolver
   private readonly manager: SpectrogramWorkerManager
@@ -298,6 +327,8 @@ export class SpectrogramSession {
   private readonly revisions = new Map<string, SupersededRevision>()
   // IR8.7: graphs with a background full render in flight -> whether a newer edit wants another one.
   private readonly backgroundRenders = new Map<string, boolean>()
+  // F-0029 (TW2.1): анализы с идущей фоновой достройкой тайлового кэша -> просит ли новая правка ещё круг.
+  private readonly tileWarms = new Map<string, boolean>()
   // IR8.8: edited stretches already synthesized for the CURRENT revision, shared across analyses.
   private readonly chunkRenders = new Map<
     string,
@@ -629,6 +660,8 @@ export class SpectrogramSession {
       })
 
       this.scheduleBackgroundRender(revKey, aSource, aSolo)
+      // F-0029 (TW2.1): и достроить диск тем, что заплатка оставила жить только в памяти.
+      this.scheduleTileDiskWarm(live.analysisId, solote)
 
       this.diag(
         `patch solo=${solote} ms=${Date.now() - started} ranges=${patchedRanges.join(",")} ` +
@@ -830,6 +863,85 @@ export class SpectrogramSession {
       if (idleFor >= aQuietMs || this.disposed) return
       await new Promise((resolve) => setTimeout(resolve, aQuietMs - idleFor))
     }
+  }
+
+  /**
+   * F-0029 (TW2.1, TW-D1..TW-D4): дописать на диск тайлы, которые заплатка оставила жить в памяти.
+   *
+   * Почему их там не хватает. Заплатка сохраняет тайлы вне изменённых окон — в этом весь смысл
+   * быстрого пути, и на экране спектр после правки полный. Но воркер на `patch-analysis` сбрасывает
+   * свой тайловый кэш и переходит на НОВЫЙ `tileContentHash`, а `onGetTile` отвечает из кэша сессии
+   * раньше, чем воркер будет спрошен, — значит под новым содержимым эти окна на диск не попадают
+   * никогда. В памяти спектр полный, на диске дырявый, и дыры вскрываются при следующем открытии
+   * файла: владелец видит пересчёт «целиком» (измерено пробником probe-spectrum-restart-cache).
+   *
+   * Почему честным пересчётом, а не переклейкой готовых блобов со старого хеша на новый: чтобы
+   * решить, какие окна не задеты, пришлось бы разбирать геометрию из строки ключа и сопоставлять её
+   * с диапазоном сэмплов заплатки, а ошибка в этом сопоставлении покажет пиксели звука, которого
+   * больше нет. Медленно — плохо, неверно — хуже (TW-D1).
+   *
+   * Идёт фоном после затишья и схлопывает повторные просьбы — как фоновый рендер: правок подряд
+   * бывает много, и все, кроме последней, мусор.
+   */
+  private scheduleTileDiskWarm(aAnalysisId: string, aSoloLabel: string): void {
+    if (this.tileWarms.has(aAnalysisId)) {
+      this.tileWarms.set(aAnalysisId, true) // уже идёт -> попросить ещё круг после него
+      return
+    }
+    this.tileWarms.set(aAnalysisId, false)
+    const run = async (): Promise<void> => {
+      for (;;) {
+        if (this.disposed) return
+        await this.waitQuiet(TILE_WARM_QUIET_MS)
+        if (this.disposed) return
+        const live = this.analyses.get(aAnalysisId)
+        if (live === undefined) break // анализ вытеснен или закрыт — достраивать нечего
+        const started = Date.now()
+        let warmed = 0
+        let mismatched = 0
+        const mismatchedKeys: string[] = []
+        let failed = ""
+        for (const tileKey of [...live.tiles.keys()]) {
+          if (this.disposed) return
+          const still = this.analyses.get(aAnalysisId)
+          if (still === undefined || still !== live) break // пришла новая ревизия — этот круг устарел
+          const kept = live.tiles.get(tileKey)
+          const request = parseTileCacheKey(tileKey)
+          if (kept === undefined || request === null) continue
+          try {
+            const response = this.requireOk(
+              await this.manager.send({ cmd: "get-tile", analysisId: aAnalysisId, ...request }, GET_TILE_TIMEOUT_MS),
+              "get-tile (warm)",
+            )
+            const tile = toTile(aAnalysisId, response)
+            // TW-D4: вне окон заплатки звук не менялся, значит и тайл обязан совпасть. Если нет —
+            // неверно само допущение быстрого пути, и это важнее скорости: пусть будет видно.
+            if (kept.binsB64 !== undefined && tile.binsB64 !== undefined && kept.binsB64 !== tile.binsB64) {
+              mismatched += 1
+              // Какие ИМЕННО разошлись — без этого не отличить «дрожь на границе окна заплатки»
+              // (кадр STFT читает сэмплы за своим началом, поэтому соседний тайл законно меняется)
+              // от «быстрый путь показывает не тот звук», а это разные вещи.
+              mismatchedKeys.push(tileKey)
+            }
+            live.tiles.set(tileKey, tile)
+            warmed += 1
+          } catch (error) {
+            // Достройка — работа впрок; её неудача не имеет права ничего сломать наверху.
+            failed = error instanceof Error ? error.message : String(error)
+            break
+          }
+        }
+        this.diag(
+          `tile warm solo=${aSoloLabel} tiles=${warmed}/${live.tiles.size} ` +
+          `mismatched=${mismatched}${mismatchedKeys.length === 0 ? "" : ` [${mismatchedKeys.join(" ")}]`} ` +
+          `ms=${Date.now() - started}${failed === "" ? "" : ` FAILED: ${failed}`}`,
+        )
+        if (this.tileWarms.get(aAnalysisId) !== true) break
+        this.tileWarms.set(aAnalysisId, false) // просьбу приняли, идём ещё круг
+      }
+      this.tileWarms.delete(aAnalysisId)
+    }
+    void run()
   }
 
   private scheduleBackgroundRender(
