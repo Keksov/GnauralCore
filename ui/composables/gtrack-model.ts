@@ -922,6 +922,33 @@ export function isGTrackUndoJournal(value: unknown): value is GTrackUndoJournal 
     }))
 }
 
+/** SRW-D2/SRW-D3 (F-0031): the measured account of a point-id rebase. It exists because the boolean
+ *  alone hid a whole class of failure: «the signatures matched» was reported as success while every
+ *  voice was thrown out and not one id moved. The numbers are what the trail needs to say
+ *  «пересажено X из N» instead of nothing at all. */
+export interface GTrackRebaseReport {
+  /** The reference describes this exact content — the gate every other number lives behind. */
+  readonly signatureMatched: boolean
+  /** Voices in the model. */
+  readonly voices: number
+  /** Voices whose id lattice fit and was applied (ids may already have been equal). */
+  readonly alignedVoices: number
+  /** Voices refused by the lattice guard — after the signature gate, only a writer/reader LAYOUT
+   *  disagreement can produce this, i.e. the F-0031 shape. Any of these makes the rebase false. */
+  readonly skippedVoices: number
+  /** Voices whose reference entries carry no ids at all (a legacy pre-BM payload). */
+  readonly idlessVoices: number
+  /** Points that actually took an id from the reference. */
+  readonly rebasedPoints: number
+  /** Points in the model. */
+  readonly totalPoints: number
+}
+
+const EMPTY_REBASE_REPORT: GTrackRebaseReport = {
+  signatureMatched: false, voices: 0, alignedVoices: 0, skippedVoices: 0, idlessVoices: 0,
+  rebasedPoints: 0, totalPoints: 0,
+}
+
 export class GTrackModel {
   private current: GTrackSchedule
   // UC-D1: the undo history is a linear action log + a cursor (not two snapshot stacks). steps[0..cursor)
@@ -1726,14 +1753,28 @@ export class GTrackModel {
    *  anchor snapshot). The model was built from the FILE (fresh ids); the log's deltas reference
    *  the anchor's ids — rebasing aligns the id spaces so point-form deltas apply exactly. Gated on
    *  content equality (same signature); positional, pure bookkeeping: no history step, no dirty
-   *  change. Returns false when the reference does not match or carries no ids. */
+   *  change.
+   *
+   *  True means what the callers actually need: THE MODEL IS NOW IN THE REFERENCE'S ID SPACE. It is
+   *  NOT «the signatures matched» — that is the value which lied through F-0031 for fifteen days:
+   *  every voice was thrown out by the lattice guard, not one id moved, and the caller went on to
+   *  re-pin the journal's root in a dead id space. A voice whose lattice does not match now makes
+   *  this false (see `skippedVoices`). Callers wanting the numbers use rebasePointIdsDetailed. */
   public rebasePointIds(reference: GnauralScheduleData): boolean {
-    if (this.txnBefore !== null) return false
+    const report = this.rebasePointIdsDetailed(reference)
+    return report.signatureMatched && report.skippedVoices === 0
+  }
+
+  /** The measured account of a rebase — SRW-D3: a voice skipped in silence is what cost F-0031 its
+   *  fifteen days, so the numbers exist to be logged. */
+  public rebasePointIdsDetailed(reference: GnauralScheduleData): GTrackRebaseReport {
+    if (this.txnBefore !== null) return { ...EMPTY_REBASE_REPORT, voices: this.current.voices.length }
     const perfStart = perfNow()
+    const totalPoints = this.current.voices.reduce((n, v) => n + v.points.length, 0)
     const preparseIds = this.current.voices.filter((v) => v.preparse).map((v) => v.id)
     if (scheduleContentSignature(reference, preparseIds) !== signature(this.current, 'rebasePointIds')) {
       perfLogVerbose('rebasePointIds (sig mismatch)', perfStart, scheduleSize(this.current))
-      return false
+      return { ...EMPTY_REBASE_REPORT, voices: this.current.voices.length, totalPoints }
     }
 
     const refById = new Map(reference.voices.map((v) => [v.id, v]))
@@ -1743,8 +1784,15 @@ export class GTrackModel {
     // gate above already guarantees the reference and the model agree on it.
     const cyclic = reference.cyclic ?? true
     let rebased = false
+    let alignedVoices = 0
+    let skippedVoices = 0
+    let idlessVoices = 0
+    let rebasedPoints = 0
     const voices = this.current.voices.map((v) => {
       const ref = refById.get(v.id)
+      // Nothing to carry: the signature gate already proved the two describe the same content, so
+      // an entry-less reference voice means the voice itself holds no segment (a lone point under
+      // the wrap owns no entry at all). Neither aligned nor skipped — there is no identity there.
       if (ref === undefined || ref.entries.length === 0) return v
       const refIds: (string | undefined)[] = ref.entries.map((e) => e.pointId)
       // PS-D2: serials ride the same positional lattice as the ids.
@@ -1758,7 +1806,21 @@ export class GTrackModel {
         refIds.push(last.endPointId)
         refSerials.push(last.endPointSerial)
       }
-      if (refIds.length !== v.points.length || refIds.every((id) => id === undefined)) return v
+      if (refIds.length !== v.points.length) {
+        // The lattice does not fit the voice. After the signature gate this can only be a LAYOUT
+        // disagreement between writer and reader — F-0031 — never a content difference, so it is a
+        // defect report and not a normal outcome: it makes the whole rebase answer false.
+        skippedVoices += 1
+        return v
+      }
+      if (refIds.every((id) => id === undefined)) {
+        // A legacy id-less payload (pre-BM snapshots). There is no id space to enter, so this is not
+        // a failed rebase — and answering false here would DETACH such a journal instead of letting
+        // its whole-voice deltas work. The caller that cares checks the payload for ids itself.
+        idlessVoices += 1
+        return v
+      }
+      alignedVoices += 1
       let voiceChanged = false
       const points = v.points.map((p, i) => {
         const id = refIds[i]
@@ -1766,6 +1828,7 @@ export class GTrackModel {
         const takeId = id !== undefined && id !== p.id
         const takeSerial = serial !== undefined && serial !== p.serial
         if (!takeId && !takeSerial) return p
+        if (takeId) rebasedPoints += 1
         voiceChanged = true
         return { ...p, ...(takeId ? { id } : {}), ...(takeSerial ? { serial } : {}) }
       })
@@ -1786,7 +1849,15 @@ export class GTrackModel {
     }
     this.normalizeVoiceSerials()
     perfLogVerbose('rebasePointIds', perfStart, { ...scheduleSize(this.current), rebased: String(rebased) })
-    return true
+    return {
+      signatureMatched: true,
+      voices: this.current.voices.length,
+      alignedVoices,
+      skippedVoices,
+      idlessVoices,
+      rebasedPoints,
+      totalPoints,
+    }
   }
 }
 

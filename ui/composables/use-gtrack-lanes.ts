@@ -9,7 +9,7 @@ import type { GnauralScheduleData, ProjectUndoLogBranch, ProjectUndoLogChainResp
 
 import { audioApi } from '../audio-api'
 import { useAudioStore } from '../stores/audio'
-import { GTrackModel, SCHEDULE_META_FIELDS, clampPointTime, createGTrackHistory, normalizeScheduleData, scheduleContentSignature, trimUndoJournal, type GTrackPoint, type GTrackSchedule, type GTrackScheduleMeta, type GTrackUndoJournal, type GTrackUndoStep, type GTrackVoice } from './gtrack-model'
+import { GTrackModel, SCHEDULE_META_FIELDS, clampPointTime, createGTrackHistory, normalizeScheduleData, scheduleContentSignature, trimUndoJournal, type GTrackPoint, type GTrackRebaseReport, type GTrackSchedule, type GTrackScheduleMeta, type GTrackUndoJournal, type GTrackUndoStep, type GTrackVoice } from './gtrack-model'
 import { useUndoJournalSettings } from './use-undo-journal-settings'
 import { GTRACK_MODES, pointValue, valuePatchForMode, type GTrackBaseScale, type GTrackMode } from './gtrack-render'
 import { findPreparseVoiceIds, patchGnauralXml } from './gtrack-xml'
@@ -241,6 +241,32 @@ const SECTION_MIX_EXCLUDED = 'mixExcluded'
 const LANE_HEIGHT_DEFAULT = 120
 const LANE_HEIGHT_MIN = 60
 const LANE_HEIGHT_MAX = 600
+
+/** SRW-D2/SRW-D3 (F-0031): пересадка идентификаторов больше не отчитывается успехом вслепую.
+ *  Голос, чью раскладку наложить не удалось, — не «частичный успех»: ворота подписи выше уже
+ *  доказали, что содержимое ровно то же самое, значит разошлись ЧИТАТЕЛЬ и ПИСАТЕЛЬ тождества, и
+ *  дельты журнала адресуют точки, которых в модели нет. Пятнадцать дней это молчало, поэтому счёт
+ *  «пересажено X из N» уходит в след ВСЕГДА, когда что-то не сошлось (QA-I19, QA-I37). */
+function rebaseTook(aReport: GTrackRebaseReport, aWhere: string): boolean {
+  if (!aReport.signatureMatched) return false
+  if (aReport.skippedVoices > 0) {
+    journalDiag(`${aWhere}: РАСКЛАДКА ТОЖДЕСТВА НЕ СОШЛАСЬ — голоса пропущены`, {
+      skippedVoices: aReport.skippedVoices,
+      voices: aReport.voices,
+      points: `${aReport.rebasedPoints}/${aReport.totalPoints}`,
+    })
+    return false
+  }
+  if (aReport.idlessVoices > 0) {
+    // Легаси-снимок без идентификаторов: пересаживать нечего, но и отказом это не является —
+    // цельноголосые дельты такого журнала работают. Молчать всё равно нельзя.
+    journalDiag(`${aWhere}: опора без идентификаторов точек`, {
+      idlessVoices: aReport.idlessVoices,
+      voices: aReport.voices,
+    })
+  }
+  return true
+}
 
 function isTonal(voice: GTrackVoice): boolean {
   return voice.points.some((p) => p.baseFreq > 0)
@@ -698,7 +724,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
    */
   type ExternalChangeModelView = Pick<
     GTrackModel,
-    'schedule' | 'currentSignature' | 'rebasePointIds' | 'adoptUndoJournal' | 'toScheduleWithIds'
+    'schedule' | 'currentSignature' | 'rebasePointIdsDetailed' | 'adoptUndoJournal' | 'toScheduleWithIds'
   >
 
   function adoptExternalChange(m: ExternalChangeModelView, undoChain: ProjectUndoLogChainResponse): readonly GTrackUndoStep[] | null {
@@ -714,7 +740,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     if (ext === null) return null
     // The state carries the LOG's ids and the FILE's content (gate-verified equal), so this rebase
     // passes its content gate and puts the model into the log's id space — JF7.8's lesson.
-    if (!m.rebasePointIds(ext.stateWithIds) || !m.adoptUndoJournal(ext.journal)) return null
+    if (!rebaseTook(m.rebasePointIdsDetailed(ext.stateWithIds), 'OPEN: external change')) return null
+    if (!m.adoptUndoJournal(ext.journal)) return null
     undoLogPositions = ext.positionCids
     undoLogBaseScheduleWithIds = m.toScheduleWithIds()
     deepUndoHasEarlier.value = undoLogHasEarlierHistory(undoChain.commits, undoChain.hasMore)
@@ -785,7 +812,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     // принимается сразу после.
     if (m !== null && shadow !== null && shadow.matchesSource && shadow.shadow !== null) {
       if (m.historySteps.length === 0) {
-        const rebased = m.rebasePointIds(shadow.shadow.schedule as GnauralScheduleData)
+        const shadowRebase = m.rebasePointIdsDetailed(shadow.shadow.schedule as GnauralScheduleData)
+        const rebased = rebaseTook(shadowRebase, 'OPEN: shadow ids')
         // F-0019 (владелец 2026-08-11, wakeup.gnaural: тостер «Журнал не смог применить этот шаг» и
         // пустой журнал после перезапуска). Пересадка идентификаторов ОБЯЗАНА пере-приколоть базовый
         // снимок журнала: buildModel снял его мгновением раньше — со свежечеканенными id, — и если
@@ -799,7 +827,12 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
           // PTI-D1), до первой правки живёт в мёртвом пространстве идентификаторов.
           syncSchedule()
         }
-        journalDiag('OPEN: shadow ids', { rebased, savedAt: shadow.shadow.savedAtMs, hash: shadow.shadow.sourceHash.slice(0, 12) })
+        journalDiag('OPEN: shadow ids', {
+          rebased,
+          points: `${shadowRebase.rebasedPoints}/${shadowRebase.totalPoints}`,
+          savedAt: shadow.shadow.savedAtMs,
+          hash: shadow.shadow.sourceHash.slice(0, 12),
+        })
       } else {
         journalDiag('OPEN: shadow ids SKIPPED — модель уже несёт историю', { steps: m.historySteps.length })
       }
@@ -872,7 +905,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
           // refuse it instead of letting it corrupt the track.
           const state = plan.stateWithIds
           const stateHasIds = state !== null && state.voices.some((v) => v.entries.some((e) => e.pointId !== undefined))
-          if (stateHasIds && m.rebasePointIds(state)) {
+          const stateRebase = stateHasIds ? m.rebasePointIdsDetailed(state!) : null
+          if (stateRebase !== null && rebaseTook(stateRebase, 'OPEN: journal anchor')) {
             undoLogBaseScheduleWithIds = m.toScheduleWithIds()
           } else if (!stateHasIds) {
             // A legacy id-less anchor: its whole-voice deltas still apply. Force an id-carrying
@@ -883,6 +917,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
               anchor: plan.anchorCid,
               cursor: plan.journal.cursor,
               steps: plan.journal.steps.length,
+              points: `${stateRebase?.rebasedPoints ?? 0}/${stateRebase?.totalPoints ?? 0}`,
             })
             plan = null
             rebaseRefused = true

@@ -117,3 +117,57 @@ for (const cyclic of [true, false]) {
     })
   })
 }
+
+// SRW-D2/SRW-D3: отчёт о пересадке. Прежнее `true` означало «подписи сошлись» — ровно ту величину,
+// которая и лгала: голоса отбраковывались все до единого, а вызывающий пере-прикалывал корень
+// журнала в мёртвом пространстве идентификаторов. Теперь `true` означает то, что вызывающим и
+// нужно: МОДЕЛЬ НАХОДИТСЯ В ПРОСТРАНСТВЕ ИДЕНТИФИКАТОРОВ ОПОРЫ.
+describe('F-0031: отчёт о пересадке говорит, что произошло', () => {
+  const withEdit = (aCyclic: boolean): GTrackModel => {
+    const m = new GTrackModel(fileData(aCyclic))
+    m.edit(() => m.insertPoint(VOICE_ID, 5))
+    return m
+  }
+
+  for (const cyclic of [true, false]) {
+    const label = cyclic ? 'обёртка включена' : 'обёртка выключена'
+
+    test(`${label}: удавшаяся пересадка отчитывается числами, а не одним словом`, () => {
+      const m = withEdit(cyclic)
+      const reloaded = new GTrackModel(m.toSchedule(), [], createGTrackHistory())
+      const report = reloaded.rebasePointIdsDetailed(m.toScheduleWithIds())
+      expect(report.signatureMatched).toBe(true)
+      expect(report.skippedVoices).toBe(0)
+      expect(report.idlessVoices).toBe(0)
+      expect(report.alignedVoices).toBe(report.voices)
+      // Каждая точка взяла идентификатор опоры — при выключенной обёртке было 0 из N.
+      expect(report.rebasedPoints).toBe(report.totalPoints)
+      expect(report.totalPoints).toBe(POINTS.length + 1)
+    })
+
+    test(`${label}: чужая опора — отказ по воротам подписи, а не тихий успех`, () => {
+      const m = withEdit(cyclic)
+      const other = withEdit(cyclic)
+      other.edit(() => other.setPointField(VOICE_ID, 1, 'baseFreq', 333))
+      const reloaded = new GTrackModel(m.toSchedule(), [], createGTrackHistory())
+      const report = reloaded.rebasePointIdsDetailed(other.toScheduleWithIds())
+      expect(report.signatureMatched).toBe(false)
+      expect(reloaded.rebasePointIds(other.toScheduleWithIds())).toBe(false)
+    })
+
+    test(`${label}: опора без идентификаторов — не отказ, а «нечего пересаживать»`, () => {
+      // Легаси-снимок (до BM) идентификаторов не несёт. Пересадка невозможна, но и провалом это не
+      // является: цельноголосые дельты такого журнала работают, а ответ false УНЁС БЫ журнал целиком
+      // — ровно тот вред, что был в F-0021. Выбор сделан по живым вызывающим и закреплён здесь.
+      const m = withEdit(cyclic)
+      const before = idsOf(m)
+      const report = m.rebasePointIdsDetailed(m.toSchedule()) // toSchedule: идентификаторов нет
+      expect(report.signatureMatched).toBe(true)
+      expect(report.idlessVoices).toBe(report.voices)
+      expect(report.rebasedPoints).toBe(0)
+      expect(report.skippedVoices).toBe(0)
+      expect(m.rebasePointIds(m.toSchedule())).toBe(true)
+      expect(idsOf(m)).toEqual(before) // и ничего не испортила
+    })
+  }
+})
