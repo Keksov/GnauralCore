@@ -1737,15 +1737,27 @@ export class GTrackModel {
     }
 
     const refById = new Map(reference.voices.map((v) => [v.id, v]))
+    // JF-D16/SRW-D1 (F-0031): the identity LAYOUT depends on the wrap, so the reader has to branch
+    // exactly where the writer does (pointsToSegmentsWithIds) — same flag, same `?? true` default as
+    // scheduleToEditable, so a payload written before the flag existed stays cyclic. The signature
+    // gate above already guarantees the reference and the model agree on it.
+    const cyclic = reference.cyclic ?? true
     let rebased = false
     const voices = this.current.voices.map((v) => {
       const ref = refById.get(v.id)
       if (ref === undefined || ref.entries.length === 0) return v
       const refIds: (string | undefined)[] = ref.entries.map((e) => e.pointId)
-      refIds.push(ref.entries[ref.entries.length - 1]!.endPointId)
       // PS-D2: serials ride the same positional lattice as the ids.
       const refSerials: (number | undefined)[] = ref.entries.map((e) => e.pointSerial)
-      refSerials.push(ref.entries[ref.entries.length - 1]!.endPointSerial)
+      // Under the wrap the last point owns no entry — its id rides the last entry's END, so the
+      // lattice is entries+1. With the wrap OFF it owns the terminal entry and the map above already
+      // covers it; appending the tail there makes the lattice one LONGER than the point list, the
+      // length guard below throws out the WHOLE voice, and not a single id gets rebased (F-0031).
+      if (cyclic) {
+        const last = ref.entries[ref.entries.length - 1]!
+        refIds.push(last.endPointId)
+        refSerials.push(last.endPointSerial)
+      }
       if (refIds.length !== v.points.length || refIds.every((id) => id === undefined)) return v
       let voiceChanged = false
       const points = v.points.map((p, i) => {
