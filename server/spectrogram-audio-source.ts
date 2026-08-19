@@ -8,6 +8,7 @@ import { gnauralAudibleFingerprint } from "./gnaural-audible-scope"
 import { writeScheduleWorkCopy, type ScheduleTempDirFn } from "./gnaural-schedule-refs"
 import { resolveGnauralExecutablePath } from "./gnaural-path"
 import { applyVoiceMuteMap, muteNonSoloVoices } from "./gnaural-solo-render"
+import { spliceWavFromRecipe, type WavSpliceRecipe } from "./wav-splice"
 import type { AudioFileKind } from "./protocol"
 
 /**
@@ -130,16 +131,26 @@ const GNAURAL_LOOPS_TAG = /<loops>\s*\d+\s*<\/loops>/i
  * The tile disk cache's content address for a gnaural render: the AUDIBLE scope of the render input
  * (IR-D2) plus the solo set. ONE definition, because IR8.2 needs the same value without acquiring —
  * a second copy of this formula would split the cache the moment the two drifted.
+ *
+ * SA2.2: the fingerprint-first form exists for `createEntry`, which holds the audible fingerprint
+ * but not the render input — the assembly-recipe key must be THE SAME value the session computed,
+ * so both call sites go through this one formula.
  */
+export const gnauralTileContentHashOfFingerprint = (
+  aAudibleFingerprint: string,
+  aSoloVoiceIds: readonly number[],
+): string =>
+  createHash("sha1")
+    .update(aAudibleFingerprint)
+    .update("|solo:")
+    .update([...new Set(aSoloVoiceIds)].sort((a, b) => a - b).join(","))
+    .digest("hex")
+
 export const gnauralTileContentHash = (
   aRenderInputXml: string,
   aSoloVoiceIds: readonly number[],
 ): string =>
-  createHash("sha1")
-    .update(gnauralAudibleFingerprint(aRenderInputXml))
-    .update("|solo:")
-    .update([...new Set(aSoloVoiceIds)].sort((a, b) => a - b).join(","))
-    .digest("hex")
+  gnauralTileContentHashOfFingerprint(gnauralAudibleFingerprint(aRenderInputXml), aSoloVoiceIds)
 
 const defaultRenderGnaural =
   (aExePath: string, aCwd: string, aTempDirFor: ScheduleTempDirFn): GnauralRenderFn =>
@@ -250,6 +261,10 @@ export class SpectrogramAudioSource {
   private readonly projectTempDir: ScheduleTempDirFn
   private readonly diag: (aLine: string) => void
   private readonly cache = new Map<string, CacheEntry>()
+  // SA2.2 (F-0032, SA-D1): рецепты сборки полного WAV, ключ — тот же contentHash, что у тайлов.
+  // Insertion-order LRU: наборов «соло» на экране 2-3, рецепт живёт от заплатки до фонового
+  // рендера (~секунды) — 8 хватает с запасом, а протухшие не копятся.
+  private readonly wavAssemblies = new Map<string, WavSpliceRecipe>()
 
   constructor(aOptions: SpectrogramAudioSourceOptions = {}) {
     const gnauralPath = resolveGnauralExecutablePath()
@@ -266,6 +281,23 @@ export class SpectrogramAudioSource {
     this.wavCache = aOptions.wavCache
     this.projectMuteMap = aOptions.projectMuteMap ?? (async () => new Map())
     this.diag = aOptions.diag ?? ((): void => undefined)
+  }
+
+  /**
+   * SA2.2 (SA-D1): после успешной заплатки сессия оставляет здесь рецепт «как собрать полный WAV
+   * ревизии aContentHash из байтов»: прошлый полный WAV этого набора + куски заплаток по их
+   * фактическим окнам. Промах кэша по этому же хешу тогда СОБИРАЕТ файл вместо второго запуска
+   * Gnaural на ту же правку. Рецепт одноразовый (см. createEntry) и обязан переживать проверку
+   * файлов при употреблении — регистрация ничего не проверяет и не обещает.
+   */
+  registerWavAssembly(aContentHash: string, aRecipe: WavSpliceRecipe): void {
+    this.wavAssemblies.delete(aContentHash)
+    this.wavAssemblies.set(aContentHash, aRecipe)
+    while (this.wavAssemblies.size > 8) {
+      const oldest = this.wavAssemblies.keys().next().value
+      if (oldest === undefined) break
+      this.wavAssemblies.delete(oldest)
+    }
   }
 
   /**
@@ -459,25 +491,51 @@ export class SpectrogramAudioSource {
         // отпечатка и набора соло звук лежит в кэше. Теперь это сказано прямо.
         const renderStart = Date.now()
         let rendered = false
+        let assembled = false
+        const solote = aSoloVoiceIds.join(",") || "mix"
         const wavPath = await this.wavCache({
           sourcePath: aResolvedPath,
           fingerprint,
           discriminator,
-          render: (aOutWavPath) => {
+          render: async (aOutWavPath) => {
+            // SA2.2 (SA-D1/SA-D8): промах кэша, и у сессии есть рецепт этой ревизии — СОБРАТЬ файл
+            // из прошлого WAV + кусков вместо второго синтеза той же правки. Сборка идёт внутри
+            // этого же замыкания, то есть под единым пропуском renderOnceInto: второй желающий ждёт
+            // её, как ждал бы синтез, и T-47 стережёт и её. Рецепт одноразовый: берётся с
+            // удалением — не удалась сборка, значит рецепт был битый, второй раз пробовать нечего.
+            const recipe = this.wavAssemblies.get(gnauralTileContentHashOfFingerprint(fingerprint, aSoloVoiceIds))
+            if (recipe !== undefined) {
+              this.wavAssemblies.delete(gnauralTileContentHashOfFingerprint(fingerprint, aSoloVoiceIds))
+              try {
+                await spliceWavFromRecipe(recipe, aOutWavPath)
+                assembled = true
+                return
+              } catch (error) {
+                // SA-D2: любой отказ сборки — штатный откат на честный полный синтез, и в следе он
+                // обязан быть виден (прошлый WAV мог вымыться ретенцией, кусок — LRU кусков).
+                this.diag(
+                  `wav сборка НЕ УДАЛАСЬ solo=${solote} (${error instanceof Error ? error.message : String(error)})` +
+                  ` — откат на полный синтез`,
+                )
+              }
+            }
             rendered = true // колбэк зовут ТОЛЬКО при промахе кэша — это и есть признак
             return this.renderToWav(aResolvedPath, aSoloVoiceIds, aOutWavPath)
           },
         })
-        // Три состояния, а не два: после единого пропуска (F-0033) второй желающий ЖДЁТ чужой
+        // Четыре состояния, а не два: после единого пропуска (F-0033) второй желающий ЖДЁТ чужой
         // рендер и получает готовый файл — по флагу это «из кэша», но по времени видно, что он
         // простоял секунды. Смешивать это с мгновенным попаданием нельзя: разбирая след, надо
-        // отличать «звук уже был» от «звук доделывали при мне».
+        // отличать «звук уже был» от «звук доделывали при мне». СОБРАН (SA2.2) — звук новой
+        // ревизии составлен из байтов прошлого WAV и куска заплатки, синтеза не было вовсе.
         const elapsed = Date.now() - renderStart
-        const how = rendered
-          ? "ОТРЕНДЕРЕН ЗАНОВО"
-          : elapsed >= 1000
-            ? "дождался чужого рендера"
-            : "взят из кэша"
+        const how = assembled
+          ? "СОБРАН из прошлого WAV + куска"
+          : rendered
+            ? "ОТРЕНДЕРЕН ЗАНОВО"
+            : elapsed >= 1000
+              ? "дождался чужого рендера"
+              : "взят из кэша"
         this.diag(
           `wav ${how} solo=${aSoloVoiceIds.join(",") || "mix"}` +
           ` fp=${fingerprint.slice(0, 10)} ms=${elapsed} файл=${basename(wavPath)}`,

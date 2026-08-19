@@ -10,6 +10,7 @@ import {
   SpectrogramAudioSource,
   type SpectrogramWavHandle,
 } from "./spectrogram-audio-source"
+import type { WavSpliceChunk } from "./wav-splice"
 import { SpectrogramWorkerManager, type WorkerResponse } from "./spectrogram-bridge"
 import type {
   AudioFileKind,
@@ -265,6 +266,14 @@ interface CachedAnalysis {
    * this the others were told nothing and dropped their whole tile cache.
    */
   patchedWindows?: readonly SpectrogramChangedWindow[]
+  /**
+   * SA2.2 (F-0032): куски заплаток, накопленные С ПОЛНОГО ОТКРЫТИЯ этого анализа, в хронологии.
+   * Вместе с wavHandle.wavPath (WAV ревизии открытия) они — рецепт сборки полного WAV ТЕКУЩЕЙ
+   * ревизии: базовые байты + каждый кусок поверх, поздние затирают ранние в перекрытии. Цепочка
+   * обязана быть непрерывной — куски добавляет только успешная заплатка, и ровно те окна, что она
+   * вклеила в анализ.
+   */
+  assemblyChunks: WavSpliceChunk[]
 }
 
 /**
@@ -590,6 +599,7 @@ export class SpectrogramSession {
 
       const contentHash = gnauralTileContentHash(currentXml, aSolo)
       const patchedRanges: string[] = []
+      const patchedChunks: WavSpliceChunk[] = []
       for (const [index, interval] of changed.audioIntervals.entries()) {
         // IR8.8: the SAME chunk is wanted by every analysis of this audio — a lane's inline graph and
         // its sub-lane, the mix's L and R. They differ only in analysis PARAMS, which do not change a
@@ -618,7 +628,20 @@ export class SpectrogramSession {
           "patch-analysis",
         )
         patchedRanges.push(`${window.firstFrame}+${window.frameCount}`)
+        patchedChunks.push({ path: chunkPath, firstFrame: window.firstFrame, frameCount: window.frameCount })
       }
+
+      // SA2.2 (SA-D1): всё для сборки нового полного WAV уже в руках — прошлый WAV этого набора
+      // (wavHandle анализа: он держит РЕВИЗИЮ ПОЛНОГО ОТКРЫТИЯ, поэтому цепочка кусков копится с
+      // открытия, а не с последней заплатки) и куски, только что вклеенные в анализ. Фоновый рендер
+      // после затишья промахнётся кэшем по этому же contentHash и соберёт файл копированием вместо
+      // второго синтеза той же правки. Протухание стережёт сам ключ: новая правка даст другой хеш,
+      // а рецепт под старым просто вытеснится (LRU реестра).
+      live.assemblyChunks.push(...patchedChunks)
+      this.audioSource.registerWavAssembly(contentHash, {
+        previousWavPath: live.wavHandle.wavPath,
+        chunks: [...live.assemblyChunks],
+      })
 
       // The analysis now holds the NEW revision, so it must answer to the new cache key — otherwise
       // the next open of this file would miss the warm cache and re-render after all.
@@ -1176,6 +1199,7 @@ export class SpectrogramSession {
         sampleBytes: this.estimateSampleBytes(info),
         lastUse: ++this.useSeq,
         tiles: new Map(),
+        assemblyChunks: [],
         ...(reported === undefined ? {} : { patchedWindows: reported }),
       })
       // IR5.1: record THIS revision for the next Save before evicting anything — the index is what
@@ -1273,6 +1297,8 @@ export class SpectrogramSession {
         sampleBytes: this.estimateSampleBytes(info),
         lastUse: ++this.useSeq,
         tiles: new Map(),
+        // Цепочка кусков описывает wavHandle, а он тот же — переносится, чтобы не разорваться.
+        assemblyChunks: [...existing.assemblyChunks],
       })
       await this.evictLru(analysisId)
       return {
