@@ -13,7 +13,10 @@
 // OFF since 2026-07-23: the investigation it was written for is closed (its findings are in the
 // code comments below and in MindWaveCore/docs/undo-journal-row-actions/), and leaving it on costs
 // real time in daily use.
-export const PERF_LOG_ENABLED = false
+// ON again 2026-08-19 (JLR1.2, MindWaveCore/docs/journal-lag-repro): F-0024 repro — the claim
+// «сервер был занят рендером 3-4 с» has to be measured, not eyeballed; flipped together with its
+// server twin UNDO_LOG_PERF_LOG_ENABLED. OFF again by the owner's word at JLR4.2.
+export const PERF_LOG_ENABLED = true
 
 // 2026-07-22: signature()/commitEdit/exportUndoJournal/refreshEditState's own sub-stages are now
 // CONFIRMED flat and fast (sub-5ms) across two full repros on a 700+-point, 50+-step file — logging
