@@ -634,8 +634,9 @@ import { mergeConflictKey, type MergeChoice, type MergeConflict, type PlannedBra
 import { perfLog, perfNow } from '../composables/perf-log'
 import { journalDiag } from '../composables/journal-diag'
 import { shouldResetPendingSelection, stepsShapeSignature } from '../composables/undo-journal-selection'
+import { KIND_ICONS, kindLabel as resolveKindLabel, type KindLabelI18n } from '../composables/undo-journal-kind-label'
 
-const { t } = useI18n()
+const { t, te } = useI18n()
 // TE4.3 (TE-D16): the journal this panel renders arrives as a SOURCE. Default = the project's main
 // journal, so every existing mount keeps its meaning; the per-track editor passes its draft journal.
 const props = defineProps<{ readonly source?: UndoJournalSource }>()
@@ -643,27 +644,6 @@ const props = defineProps<{ readonly source?: UndoJournalSource }>()
 // keyed per journal), and binding a plain object keeps every access below identical to what it was
 // when this read the singleton directly — no `.value` on 46 call sites, no template churn.
 const source: UndoJournalSource = props.source ?? useMainUndoJournalSource()
-
-const KIND_ICONS: Record<string, string> = {
-  'point-edit': 'edit',
-  'point-move': 'open_with',
-  'point-insert': 'add_circle_outline',
-  'point-remove': 'delete_outline',
-  'fix-preparse': 'build',
-  'lint-fix': 'healing',
-  'checkout': 'history',
-  // JF7.11: a change that arrived through the FILE, not through the editor.
-  'external': 'insert_drive_file',
-  // JF6.2: the document's cyclic flag.
-  'cyclic': 'loop',
-  // JF6.4: the «Свойства расписания» dialog's edits.
-  'schedule-props': 'tune',
-  // TE2.3 (track-editor): «Применить» lands as ONE step of this kind, whatever it contains.
-  'track-editor-apply': 'edit_note',
-  'merge': 'call_merge',
-  'snapshot': 'photo_camera',
-  'meta': 'archive',
-}
 
 // PTI-D4 (owner 2026-08-07): «выведи номер точки … в строчку журнала (если это относится к
 // точке)» — шаг, тронувший РОВНО одну точку, несёт её имя прямо в заголовке строки. PS-D3: имя —
@@ -679,17 +659,12 @@ function withPointNumber(title: string, kind: string, changes: readonly GTrackSt
   return `${title} ${serial}${num}`
 }
 
+// F-0034: ярлык вида шага разрешается в composables/undo-journal-kind-label.ts — панель отдаёт туда
+// ровно два вызова i18n, которые ему нужны, и замок T-50 гоняет ту же функцию с настоящим vue-i18n.
+const labelI18n: KindLabelI18n = { t: (k) => t(k), te: (k, l) => (l === undefined ? te(k) : te(k, l)) }
+
 function kindLabel(kind: string, plural = false): string {
-  // PGS-D11 (problem 4): a step touching >1 point reads «Правка точек» (plural) when a plural variant
-  // exists; otherwise fall back to the singular label, then to the generic «Правка».
-  if (plural) {
-    const pkey = `audio.undoKind_${kind}_plural`
-    const plabel = t(pkey)
-    if (plabel !== pkey) return plabel
-  }
-  const key = `audio.undoKind_${kind}`
-  const label = t(key)
-  return label === key ? t('audio.undoKind_edit') : label // unknown kind -> generic «Правка»
+  return resolveKindLabel(labelI18n, kind, plural)
 }
 
 function formatTime(atMs: number): string {
