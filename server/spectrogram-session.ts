@@ -396,6 +396,33 @@ export class SpectrogramSession {
     }
   }
 
+  /**
+   * SA3.1 раунд 2 (владелец на приёмке 2026-08-19: «надпись появляется не сразу, а только после
+   * переделки тайлов спектра»). Замечание верное, и вот чем оно измерено
+   * (probe-sound-prep-timing): индикатор загорался на +3.6 с — ровно в конце заплатки, потому что
+   * зажигал его запуск ФОНОВОГО рендера. Но звук готовится с первой секунды: синтез куска (2.5 с)
+   * — это первая половина той же работы, и выход в эти секунды теряет её ровно так же. Молчащий
+   * индикатор читается как «выходить можно» — то есть врёт (IW-D5).
+   *
+   * Поэтому подготовка объявляется, КАК ТОЛЬКО решено, что правка локальна и звук будет
+   * готовиться, а не когда до него дошла очередь.
+   */
+  private beginSoundPrep(aRevKey: string, aSoloLabel: string): void {
+    // Прошлая волна закончилась целиком — новая правка начинает новую, и счёт «N из M» стартует
+    // заново. Пока хоть один набор не ГОТОВ, волна общая: поздний участник увеличивает M.
+    if ([...this.soundPrep.values()].every((aEntry) => aEntry.done)) this.soundPrep.clear()
+    const existing = this.soundPrep.get(aRevKey)
+    if (existing !== undefined && !existing.done) return // уже объявлен — не мигать
+    this.soundPrep.set(aRevKey, { solo: aSoloLabel, done: false })
+    this.publishSoundPrep()
+  }
+
+  /** Заплатка не состоялась — снять объявленную подготовку, иначе индикатор зависнет навсегда. */
+  private cancelSoundPrep(aRevKey: string): void {
+    if (!this.soundPrep.delete(aRevKey)) return
+    this.publishSoundPrep()
+  }
+
   /** Route one client message; never rejects — failures become an error message. */
   handle(aMessage: SpectrogramClientMessage): Promise<SpectrogramServerMessage> {
     // IR8.3: start this open's chunk synthesis NOW, outside the queue, so the renders for different
@@ -613,6 +640,11 @@ export class SpectrogramSession {
 
     const started = Date.now()
     const solote = aSolo.length === 0 ? "mix" : aSolo.join(",")
+    // SA3.1 раунд 2: подготовка звука объявляется ЗДЕСЬ, до синтеза куска, а не в конце заплатки
+    // (см. beginSoundPrep). `patchAnnounced` снимает объявление на всех путях отказа: индикатор,
+    // который некому погасить, хуже отсутствующего.
+    let patchAnnounced = false
+    let patchSucceeded = false
     try {
       const currentXml = await this.audioSource.peekRenderInput(aSource.filePath, aSolo)
       if (currentXml === superseded.renderInputXml) {
@@ -629,6 +661,11 @@ export class SpectrogramSession {
         )
         return null
       }
+
+      // Решено: правка локальна, звук этого набора будет готовиться — и работа начинается прямо
+      // сейчас, с синтеза куска. Именно с этой секунды выход из программы теряет подготовку.
+      this.beginSoundPrep(revKey, solote)
+      patchAnnounced = true
 
       const contentHash = gnauralTileContentHash(currentXml, aSolo)
       const patchedRanges: string[] = []
@@ -716,6 +753,7 @@ export class SpectrogramSession {
       })
 
       this.scheduleBackgroundRender(revKey, aSource, aSolo)
+      patchSucceeded = true // подготовку доведёт фоновый рендер: гасить объявление здесь нечем
       // F-0029 (TW2.1): и достроить диск тем, что заплатка оставила жить только в памяти.
       this.scheduleTileDiskWarm(live.analysisId, solote)
 
@@ -733,6 +771,10 @@ export class SpectrogramSession {
       // Any failure at all falls back to the full path; the graph must never be left half-patched.
       this.diag(`patch solo=${solote} FAILED: ${error instanceof Error ? error.message : String(error)}`)
       return null
+    } finally {
+      // Отказ на любом шаге (расписание без диапазонного рендера, ошибка воркера) — снять
+      // объявление: полный путь дальше пойдёт своим ходом, а висящий индикатор врал бы вечно.
+      if (patchAnnounced && !patchSucceeded) this.cancelSoundPrep(revKey)
     }
   }
 
@@ -1020,11 +1062,7 @@ export class SpectrogramSession {
     // SA3.1: прошлая волна подготовки закончилась целиком — новая правка начинает новую, и счёт
     // «N из M» стартует заново. Пока хоть один набор не ГОТОВ, волна общая: поздний участник
     // просто увеличивает M.
-    if ([...this.soundPrep.values()].every((aEntry) => aEntry.done)) {
-      this.soundPrep.clear()
-    }
-    this.soundPrep.set(aRevKey, { solo: aSolo.join(",") || "mix", done: false })
-    this.publishSoundPrep()
+    this.beginSoundPrep(aRevKey, aSolo.join(",") || "mix")
     this.backgroundRenders.set(aRevKey, false)
     const run = async (): Promise<void> => {
       for (;;) {
