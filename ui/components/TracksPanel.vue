@@ -523,6 +523,18 @@
                  the GT11.11 hidden-graphs eye that used to sit left of the title is gone. Plain
                  click hides the channel, Ctrl/⌘-click hides the whole graph (PW5.8, unchanged). -->
             <span class="tracks-panel__gtrack-header-title">{{ t('audio.tracksOverallWave') }}</span>
+            <!-- SA3.1 (F-0032, SA-D5): тихий индикатор подготовки звука. НЕ тост — штатная фоновая
+                 работа; гаснет сам, когда все наборы «соло» дошли до ГОТОВ. Проба ищет его по
+                 классу .tracks-panel__sound-prep — приёмка меряет DOM, а не веру на слово. -->
+            <span
+              v-if="soundPrep.preparing"
+              class="tracks-panel__sound-prep"
+              role="status"
+              aria-live="polite"
+            >
+              <q-spinner size="11px" />
+              {{ t('audio.soundPrepIndicator', { n: soundPrep.current, m: soundPrep.total }) }}
+            </span>
             <q-btn
               v-for="ch in headerChannels('waveform')"
               :key="`wave-eye-${ch.channel}`"
@@ -1089,6 +1101,7 @@ import {
 } from '../composables/track-editor-target-memo'
 import { useTrackHistoryPanelState } from '../stores/track-history-panel'
 import { toAnalysisParams, toRenderOptions } from '../composables/spectrogram-settings'
+import { useSoundPrep } from '../composables/sound-prep'
 import { useSpectrogram } from '../composables/use-spectrogram'
 import { resynthDiag, resynthDiagMark } from '../composables/resynth-diag'
 import { editHintWindows, type EditHintWindow } from '../composables/edit-hint-windows'
@@ -1252,6 +1265,9 @@ const spectrogramStore = useSpectrogramStore()
 const spectrumOverrides = useOverallSpectrumOverridesStore()
 // SG3.2 (SG-D7): the overall spectrogram group-header gear toggles the «Параметры» @panel.
 const spectrumSettingsPanel = useSpectrumSettingsPanelState()
+// SA3.1 (F-0032): тихий индикатор «готовлю звук N из M» в шапке общей волны — пока он горит,
+// выход из программы теряет подготовку звука, и следующее открытие платит полным синтезом.
+const soundPrep = useSoundPrep()
 // GT2.2: gtrack editor lanes for the open .gnaural, shown in the spectrogram stack alongside the
 // waveform + spectrum (GT-D2). Lanes appear only for a gnaural file with a loaded schedule.
 // PW5.6 (PW-D10): shared singleton so the AudioPage-hosted «Список треков» panel and this tab edit
@@ -3950,6 +3966,18 @@ onBeforeUnmount(() => {
 /* The ellipsis here needs no `min-width: 0`: `overflow: hidden` already zeroes this flex item's
    automatic minimum size, so the title shrinks on its own. What used to defeat it was the STACK
    growing instead — see .audio-page__gtrack-stack above. */
+/* SA3.1: тихий индикатор подготовки звука — рядом с заголовком, приглушённый, без анимаций краёв. */
+.tracks-panel__sound-prep {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  font-size: 10px;
+  color: #7dd3fc;
+  white-space: nowrap;
+  margin-right: 6px;
+}
+
 .tracks-panel__gtrack-header-title {
   flex: 1 1 auto;
   font-size: 11px;

@@ -350,6 +350,7 @@
     "gtrackUnfold": "Развернуть графики трека",
     "tracksOverallWave": "Общая волна",
     "tracksOverallSpectrum": "Общий спектр",
+    "soundPrepIndicator": "готовлю звук {n} из {m}",
     "scheduleTrackColor": "Цвет",
     "scheduleTrackPatchFailed": "Не удалось обновить состояние дорожки.",
     "scheduleCanvasLabel": "Интерактивное расписание Gnaural",

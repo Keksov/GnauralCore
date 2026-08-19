@@ -350,6 +350,7 @@
     "gtrackUnfold": "Expand track graphs",
     "tracksOverallWave": "Overall waveform",
     "tracksOverallSpectrum": "Overall spectrogram",
+    "soundPrepIndicator": "preparing sound {n} of {m}",
     "scheduleTrackColor": "Color",
     "scheduleTrackPatchFailed": "Failed to update the track state.",
     "scheduleCanvasLabel": "Interactive Gnaural schedule view",

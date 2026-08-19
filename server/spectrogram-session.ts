@@ -27,6 +27,7 @@ import type {
   SpectrogramReconfigureRequest,
   SpectrogramScale,
   SpectrogramServerMessage,
+  SpectrogramSoundPrepMessage,
   SpectrogramTile,
 } from "./protocol"
 
@@ -79,6 +80,13 @@ export interface SpectrogramSessionOptions {
    * logs live; absent = no logging at all.
    */
   readonly diag?: (aLine: string) => void
+  /**
+   * SA3.1 (SA-D5): доставка состояния подготовки звука клиенту. Сервер вычислял это состояние и
+   * раньше (строки «background render … ГОТОВ|УСТАРЕЛ» в следе) — колбэк доносит его до экрана.
+   * Инъекция хостом, потому что транспорт (WS-сокет) — его; absent = состояние никому не нужно
+   * (тесты, безголовые вызыватели).
+   */
+  readonly onSoundPrep?: (aMessage: SpectrogramSoundPrepMessage) => void
 }
 
 const numberOf = (aValue: unknown): number => (typeof aValue === "number" ? aValue : Number.NaN)
@@ -327,6 +335,7 @@ export class SpectrogramSession {
   private readonly tileCacheDir: string
   private readonly chunkCacheDir: string
   private readonly diag: (aLine: string) => void
+  private readonly onSoundPrep: (aMessage: SpectrogramSoundPrepMessage) => void
   // Multiple concurrent analyses per session (e.g. stereo L/R = one analysis per
   // channel), keyed by the worker analysisId, kept warm as an LRU cache (SF7.3):
   // spectrogram:close keeps the entry alive; eviction happens on open past the caps.
@@ -336,6 +345,9 @@ export class SpectrogramSession {
   private readonly revisions = new Map<string, SupersededRevision>()
   // IR8.7: graphs with a background full render in flight -> whether a newer edit wants another one.
   private readonly backgroundRenders = new Map<string, boolean>()
+  // SA3.1: текущая волна подготовки звука, revKey -> {набор, дошёл ли до ГОТОВ}. Счёт для человека
+  // идёт по НАБОРАМ «соло» (несколько графиков одного набора — одна работа с его точки зрения).
+  private readonly soundPrep = new Map<string, { readonly solo: string; done: boolean }>()
   // F-0029 (TW2.1): анализы с идущей фоновой достройкой тайлового кэша -> просит ли новая правка ещё круг.
   private readonly tileWarms = new Map<string, boolean>()
   // IR8.8: edited stretches already synthesized for the CURRENT revision, shared across analyses.
@@ -361,6 +373,27 @@ export class SpectrogramSession {
     this.tileCacheDir = aOptions.tileCacheDir ?? ""
     this.chunkCacheDir = aOptions.chunkCacheDir ?? ""
     this.diag = aOptions.diag ?? ((): void => undefined)
+    this.onSoundPrep = aOptions.onSoundPrep ?? ((): void => undefined)
+  }
+
+  /**
+   * SA3.1: рассказать клиенту, где подготовка звука сейчас. Наборы считаются по «соло»: у одного
+   * набора бывает несколько графиков (mix L и R, спектр и волна) — для человека это одна работа,
+   * готовая, когда готовы все её части. Публикация не имеет права уронить рендер — колбэк хоста
+   * шлёт в сокет, который мог уже закрыться.
+   */
+  private publishSoundPrep(): void {
+    const bySolo = new Map<string, boolean>()
+    for (const entry of this.soundPrep.values()) {
+      bySolo.set(entry.solo, (bySolo.get(entry.solo) ?? true) && entry.done)
+    }
+    const total = bySolo.size
+    const ready = [...bySolo.values()].filter((aDone) => aDone).length
+    try {
+      this.onSoundPrep({ type: "spectrogram:sound-prep", requestId: "", ready, total })
+    } catch {
+      // Транспорт умер — состояние осталось в следе, как и раньше.
+    }
   }
 
   /** Route one client message; never rejects — failures become an error message. */
@@ -984,6 +1017,14 @@ export class SpectrogramSession {
       this.backgroundRenders.set(aRevKey, true) // already running -> ask for one more round after it
       return
     }
+    // SA3.1: прошлая волна подготовки закончилась целиком — новая правка начинает новую, и счёт
+    // «N из M» стартует заново. Пока хоть один набор не ГОТОВ, волна общая: поздний участник
+    // просто увеличивает M.
+    if ([...this.soundPrep.values()].every((aEntry) => aEntry.done)) {
+      this.soundPrep.clear()
+    }
+    this.soundPrep.set(aRevKey, { solo: aSolo.join(",") || "mix", done: false })
+    this.publishSoundPrep()
     this.backgroundRenders.set(aRevKey, false)
     const run = async (): Promise<void> => {
       for (;;) {
@@ -1020,6 +1061,13 @@ export class SpectrogramSession {
         this.backgroundRenders.set(aRevKey, false) // consume the request and go round once more
       }
       this.backgroundRenders.delete(aRevKey)
+      // SA3.1: круг(и) этого набора кончились — ГОТОВ или отказ; в обоих случаях готовить больше
+      // нечего, и индикатор не имеет права висеть (отказ и так виден в следе, IR8.7).
+      const entry = this.soundPrep.get(aRevKey)
+      if (entry !== undefined && !entry.done) {
+        entry.done = true
+        this.publishSoundPrep()
+      }
     }
     void run()
   }
