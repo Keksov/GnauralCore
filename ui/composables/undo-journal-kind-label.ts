@@ -20,6 +20,9 @@ export const KIND_ICONS: Record<string, string> = {
   'checkout': 'history',
   // JF7.11: a change that arrived through the FILE, not through the editor.
   'external': 'insert_drive_file',
+  // F-0024: тот же разрыв «файл ушёл вперёд журнала», но байты НАШИ (тень сверила хеш) — журнал
+  // отстал от собственной записи. Иконка другая намеренно: это не чужой файл, это рассинхрон.
+  'unlogged-write': 'sync_problem',
   // JF6.2: the document's cyclic flag.
   'cyclic': 'loop',
   // JF6.4: the «Свойства расписания» dialog's edits.

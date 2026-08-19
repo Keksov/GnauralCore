@@ -134,6 +134,7 @@
     "undoKind_cyclic": "Schedule cyclicity",
     "undoKind_checkout": "Checkout",
     "undoKind_external": "Edited outside the program",
+    "undoKind_unlogged-write": "Edit that missed the journal",
     "undoKind_track-editor-apply": "Track edit",
     "undoKind_track-editor-apply_plural": "Track edit",
     "undoJournalDeepLoad": "Earlier history…",

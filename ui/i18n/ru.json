@@ -134,6 +134,7 @@
     "undoKind_cyclic": "Цикличность расписания",
     "undoKind_checkout": "Откат к версии",
     "undoKind_external": "Правка вне программы",
+    "undoKind_unlogged-write": "Правка мимо журнала",
     "undoKind_track-editor-apply": "Правка трека",
     "undoKind_track-editor-apply_plural": "Правка трека",
     "undoJournalDeepLoad": "Ранняя история…",

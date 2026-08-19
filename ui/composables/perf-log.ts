@@ -15,8 +15,11 @@
 // real time in daily use.
 // ON again 2026-08-19 (JLR1.2, MindWaveCore/docs/journal-lag-repro): F-0024 repro — the claim
 // «сервер был занят рендером 3-4 с» has to be measured, not eyeballed; flipped together with its
-// server twin UNDO_LOG_PERF_LOG_ENABLED. OFF again by the owner's word at JLR4.2.
-export const PERF_LOG_ENABLED = true
+// server twin UNDO_LOG_PERF_LOG_ENABLED.
+// OFF again 2026-08-20 (JLR5.4): расследование закрыто починкой атрибуции. Замеренное осталось в
+// леджере — рендер занимал 12-27 с и перекрывал жесты, а обработчик append отвечал за 8-16 мс, то
+// есть рендер идёт подпроцессом и событийный цикл сам по себе не держит.
+export const PERF_LOG_ENABLED = false
 
 // 2026-07-22: signature()/commitEdit/exportUndoJournal/refreshEditState's own sub-stages are now
 // CONFIRMED flat and fast (sub-5ms) across two full repros on a 700+-point, 50+-step file — logging

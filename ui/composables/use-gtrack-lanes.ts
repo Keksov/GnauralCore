@@ -42,6 +42,7 @@ import {
   snapshotSig,
   stepToCommitInput,
   undoLogHasEarlierHistory,
+  unloggedWriteKind,
 } from './undo-log-adoption'
 import { canMergeBranch, planBranchMerge, resolveBranchMerge, type MergeChoice, type PlannedBranchMerge } from './undo-branch-merge'
 import { perfLog, perfLogVerbose, perfNow, scheduleSize, visibilityInfo } from './perf-log'
@@ -727,7 +728,17 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     'schedule' | 'currentSignature' | 'rebasePointIdsDetailed' | 'adoptUndoJournal' | 'toScheduleWithIds'
   >
 
-  function adoptExternalChange(m: ExternalChangeModelView, undoChain: ProjectUndoLogChainResponse): readonly GTrackUndoStep[] | null {
+  /**
+   * F-0024 (владелец 2026-08-20, после воспроизведения): вид шага — ПАРАМЕТР, потому что «файл не на
+   * цепочке» бывает двух происхождений, и различает их тень. Чужие байты — «Правка вне программы»
+   * (JF7.11). Наши собственные — журнал отстал от файла, и звать это правкой снаружи значит врать
+   * владельцу про причину. См. развилку ниже по коду.
+   */
+  function adoptExternalChange(
+    m: ExternalChangeModelView,
+    undoChain: ProjectUndoLogChainResponse,
+    kind: 'external' | 'unlogged-write' = 'external',
+  ): readonly GTrackUndoStep[] | null {
     // F-0021: вместе с точками отдаём и свойства расписания файла — иначе внешняя подмена, тронувшая
     // `<loops>` (копия из бэкапа), не проходит ворота и уносит журнал целиком.
     const fileMeta: Partial<GTrackScheduleMeta> = {}
@@ -735,7 +746,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       (fileMeta as Record<string, unknown>)[key] = m.schedule[key]
     }
     const ext = planExternalChangeAdoption(
-      undoChain.commits, m.schedule.voices, m.currentSignature, undoChain.refs.head, 'external', fileMeta,
+      undoChain.commits, m.schedule.voices, m.currentSignature, undoChain.refs.head, kind, fileMeta,
     )
     if (ext === null) return null
     // The state carries the LOG's ids and the FILE's content (gate-verified equal), so this rebase
@@ -746,6 +757,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     undoLogBaseScheduleWithIds = m.toScheduleWithIds()
     deepUndoHasEarlier.value = undoLogHasEarlierHistory(undoChain.commits, undoChain.hasMore)
     journalDiag('OPEN: external change journaled', {
+      kind,
       steps: ext.journal.steps.length,
       cursor: ext.journal.cursor,
       changedVoices: ext.externalStep.voices.length,
@@ -993,9 +1005,27 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
           }
           // F-0022: `??=`, а не `=` — приём внешней правки мог уже отработать выше (совпадение с
           // записанным состоянием при чужих байтах). Второй вызов пересадил бы модель повторно.
-        } else if (plan === null && !rebaseRefused && (externalSynced ??= withReplayProbe(() => adoptExternalChange(m, undoChain))) !== null) {
+        } else if (
+          plan === null && !rebaseRefused &&
+          (externalSynced ??= withReplayProbe(() => adoptExternalChange(m, undoChain, unloggedWriteKind(shadow)))) !== null
+        ) {
           // JF7.11: the file is not on the chain, but the difference IS an edit — made outside the
           // program. It became one journal step; the history continues instead of detaching.
+          //
+          // F-0024 (владелец 2026-08-20: «делаем (а)»): ЧЬЯ это правка — решает тень, а не догадка.
+          // Ночной прогон 2026-08-12 показал картину, где журнал перестал принимать записи, а
+          // write-through продолжал писать файл; следующее открытие честно видело расхождение и
+          // называло его «Правкой вне программы» — хотя байты в файле наши собственные, и владелец
+          // читал в панели ложную причину («правил кто-то снаружи») вместо истинной («журнал
+          // отстал»). Тень отвечает на этот вопрос точно: сервер сверяет sha256 файла с хешем,
+          // снятым СРАЗУ ПОСЛЕ нашей же записи (schedule-shadow.ts), а пишется она после каждой
+          // записи файла. Соседние ветки этим уже пользуются — F-0022 выше (чужие байты при
+          // совпавшем состоянии) и догон хвоста F-0006 ниже, — а эта единственная не спрашивала.
+          //
+          // Премиса измерена, а не предположена (JLR-D4, колонка 6 стенда T-52): за 25 жестов
+          // прогонов 2026-08-19 тень описывала файл в 100% случаев, включая жест, чей POST повис в
+          // зомби-сокете на 20 с. Ворота и содержимое шага не меняются — меняется только ярлык,
+          // поэтому цена ошибки здесь минимальна: шаг остаётся отменяемым, файл не переписывается.
           synced = externalSynced
         } else if (plan === null && !rebaseRefused) {
           // undo-log-perf investigation (2026-07-22): the limit:300 fix needs live confirmation it
