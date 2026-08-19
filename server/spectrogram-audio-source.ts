@@ -468,9 +468,19 @@ export class SpectrogramAudioSource {
             return this.renderToWav(aResolvedPath, aSoloVoiceIds, aOutWavPath)
           },
         })
+        // Три состояния, а не два: после единого пропуска (F-0033) второй желающий ЖДЁТ чужой
+        // рендер и получает готовый файл — по флагу это «из кэша», но по времени видно, что он
+        // простоял секунды. Смешивать это с мгновенным попаданием нельзя: разбирая след, надо
+        // отличать «звук уже был» от «звук доделывали при мне».
+        const elapsed = Date.now() - renderStart
+        const how = rendered
+          ? "ОТРЕНДЕРЕН ЗАНОВО"
+          : elapsed >= 1000
+            ? "дождался чужого рендера"
+            : "взят из кэша"
         this.diag(
-          `wav ${rendered ? "ОТРЕНДЕРЕН ЗАНОВО" : "взят из кэша"} solo=${aSoloVoiceIds.join(",") || "mix"}` +
-          ` fp=${fingerprint.slice(0, 10)} ms=${Date.now() - renderStart} файл=${basename(wavPath)}`,
+          `wav ${how} solo=${aSoloVoiceIds.join(",") || "mix"}` +
+          ` fp=${fingerprint.slice(0, 10)} ms=${elapsed} файл=${basename(wavPath)}`,
         )
         return { wavPath, tempDir: null, refs: 0 }
       }
