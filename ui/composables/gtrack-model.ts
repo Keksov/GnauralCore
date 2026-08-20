@@ -774,6 +774,45 @@ export function describeStepVoiceNameChanges(step: GTrackUndoStep): GTrackStepVo
   return out
 }
 
+/** VNC6.1 (F-0027, владелец req 5 «любая операция … осмысленный тултип»): mono-половина той же
+ *  legacy-формы — «Моно: выкл → вкл» для voice-mono и voice-xml. */
+export interface GTrackStepVoiceMonoChange {
+  readonly voiceId: number
+  readonly before: boolean
+  readonly after: boolean
+}
+
+export function describeStepVoiceMonoChanges(step: GTrackUndoStep): GTrackStepVoiceMonoChange[] {
+  const out: GTrackStepVoiceMonoChange[] = []
+  for (const d of step.voices) {
+    if (isPointsDelta(d)) continue
+    if (d.before.mono !== d.after.mono) {
+      out.push({ voiceId: d.voiceId, before: d.before.mono, after: d.after.mono })
+    }
+  }
+  return out
+}
+
+/** VNC6.1: свойства расписания для тултипов schedule-props и cyclic. Дельта шага несёт ТОЛЬКО
+ *  изменённые ключи (JF6.2/JF6.4) — ровно то, что тултип и должен показать; порядок — как в
+ *  SCHEDULE_META_FIELDS, чтобы две строки журнала читались одинаково. */
+export interface GTrackStepScheduleFieldChange {
+  readonly field: keyof GTrackScheduleMeta
+  readonly before: string | number | boolean | null
+  readonly after: string | number | boolean | null
+}
+
+export function describeStepScheduleChanges(step: GTrackUndoStep): GTrackStepScheduleFieldChange[] {
+  const delta = step.schedule
+  if (delta === undefined) return []
+  const out: GTrackStepScheduleFieldChange[] = []
+  for (const field of SCHEDULE_META_FIELDS) {
+    if (!(field in delta.before) && !(field in delta.after)) continue
+    out.push({ field, before: delta.before[field] ?? null, after: delta.after[field] ?? null })
+  }
+  return out
+}
+
 /** MSR-D7 (owner 2026-07-24, req 4): the TOTAL number of points a step changed/added/removed, using
  *  the exact same counting rules as describeStepChanges but WITHOUT allocating the per-point objects
  *  or applying its display cap — so the journal can label a multi-point step "N points" instead of

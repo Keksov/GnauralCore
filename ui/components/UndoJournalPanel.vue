@@ -219,17 +219,30 @@
              model-value + no-parent-event because a tooltip mounted while the pointer is ALREADY
              inside the row would never receive the mouseenter its own hover handling waits for. -->
         <app-tooltip
-          v-if="(item.row.changes.length > 0 || item.row.nameChanges.length > 0) && hoveredRowKey === item.row.key"
+          v-if="rowHasTip(item.row) && hoveredRowKey === item.row.key"
           max-width="480px"
           :model-value="true"
           no-parent-event
         >
+          <!-- VNC6.1 (req 5): статичное описание вида — для операций без собственной дельты. -->
+          <div v-if="item.row.kindNote !== ''" class="undo-journal-panel__tip-head">{{ item.row.kindNote }}</div>
           <!-- VNC5.1 (F-0027, владелец req 4): переименование голоса — «Название: "старое" → "новое"». -->
           <div
             v-for="nc in item.row.nameChanges"
             :key="`n-${nc.voiceId}`"
             class="undo-journal-panel__tip-head"
           >{{ t('audio.undoTipVoiceName', { before: nc.before, after: nc.after }) }}</div>
+          <!-- VNC6.1 (req 5): mono и свойства расписания — из дельты самого шага. -->
+          <div
+            v-for="mc in item.row.monoChanges"
+            :key="`m-${mc.voiceId}`"
+            class="undo-journal-panel__tip-head"
+          >{{ monoLine(mc) }}</div>
+          <div
+            v-for="sc in item.row.schedChanges"
+            :key="`s-${sc.field}`"
+            class="undo-journal-panel__tip-head"
+          >{{ schedLine(sc) }}</div>
           <!-- MSR-D7 (req 4): a step touching >1 point shows just the count, not per-point tables. -->
           <div v-if="item.row.pointCount > 1" class="undo-journal-panel__tip-head">
             {{ t('audio.undoTipGroupPoints', { n: item.row.pointCount }) }}
@@ -365,13 +378,24 @@
               <q-item-section side>
                 <span class="undo-journal-panel__time">{{ row.time }}</span>
               </q-item-section>
-              <app-tooltip v-if="row.changes.length > 0 || row.nameChanges.length > 0" max-width="480px">
-                <!-- VNC5.1 (F-0027, req 4): переименование — как в основном списке. -->
+              <app-tooltip v-if="rowHasTip(row)" max-width="480px">
+                <!-- VNC5.1/VNC6.1 (req 4, 5): не-точечные строки — как в основном списке. -->
+                <div v-if="row.kindNote !== ''" class="undo-journal-panel__tip-head">{{ row.kindNote }}</div>
                 <div
                   v-for="nc in row.nameChanges"
                   :key="`n-${nc.voiceId}`"
                   class="undo-journal-panel__tip-head"
                 >{{ t('audio.undoTipVoiceName', { before: nc.before, after: nc.after }) }}</div>
+                <div
+                  v-for="mc in row.monoChanges"
+                  :key="`m-${mc.voiceId}`"
+                  class="undo-journal-panel__tip-head"
+                >{{ monoLine(mc) }}</div>
+                <div
+                  v-for="sc in row.schedChanges"
+                  :key="`s-${sc.field}`"
+                  class="undo-journal-panel__tip-head"
+                >{{ schedLine(sc) }}</div>
                 <!-- MSR-D7 (req 4): >1 point -> count only. -->
                 <div v-if="row.pointCount > 1" class="undo-journal-panel__tip-head">
                   {{ t('audio.undoTipGroupPoints', { n: row.pointCount }) }}
@@ -641,12 +665,12 @@ import AppTooltip from '@tooltip/AppTooltip.vue'
 import type { ProjectUndoLogBranch } from '@protocol'
 import { useMainUndoJournalSource, type UndoJournalSource } from '../composables/undo-journal-source'
 import { describeStepOrderBreach } from '../composables/undo-journal-order'
-import { describeStepChanges, describeStepChangeCount, describeStepVoiceNameChanges, describeUniformFieldChanges, type GTrackPoint, type GTrackStepPointChange, type GTrackStepUniformFieldChange, type GTrackStepVoiceNameChange, type GTrackUndoStep } from '../composables/gtrack-model'
+import { describeStepChanges, describeStepChangeCount, describeStepScheduleChanges, describeStepVoiceMonoChanges, describeStepVoiceNameChanges, describeUniformFieldChanges, type GTrackPoint, type GTrackStepPointChange, type GTrackStepScheduleFieldChange, type GTrackStepUniformFieldChange, type GTrackStepVoiceMonoChange, type GTrackStepVoiceNameChange, type GTrackUndoStep } from '../composables/gtrack-model'
 import { mergeConflictKey, type MergeChoice, type MergeConflict, type PlannedBranchMerge } from '../composables/undo-branch-merge'
 import { perfLog, perfNow } from '../composables/perf-log'
 import { journalDiag } from '../composables/journal-diag'
 import { shouldResetPendingSelection, stepsShapeSignature } from '../composables/undo-journal-selection'
-import { KIND_ICONS, kindLabel as resolveKindLabel, type KindLabelI18n } from '../composables/undo-journal-kind-label'
+import { KIND_ICONS, hasMessage, kindLabel as resolveKindLabel, type KindLabelI18n } from '../composables/undo-journal-kind-label'
 
 const { t, te } = useI18n()
 // TE4.3 (TE-D16): the journal this panel renders arrives as a SOURCE. Default = the project's main
@@ -696,6 +720,9 @@ interface JournalRow {
   atMs: number // OB-D7: raw commit time — the inline branch blocks interleave by it (0 = initial)
   changes: GTrackStepPointChange[] // UG3.2b (req 12): the structured hover diff per point
   nameChanges: GTrackStepVoiceNameChange[] // VNC5.1 (F-0027, req 4): rename diff — «Название: "старое" → "новое"»
+  monoChanges: GTrackStepVoiceMonoChange[] // VNC6.1 (req 5): «Моно: выкл → вкл» (voice-mono, voice-xml)
+  schedChanges: GTrackStepScheduleFieldChange[] // VNC6.1 (req 5): дельта свойств расписания (schedule-props, cyclic)
+  kindNote: string // VNC6.1 (req 5): статичное описание вида для операций без собственной дельты ('' = нет)
   pointCount: number // MSR-D7 (req 4): TOTAL points the step touched (uncapped); >1 => show a count summary
   uniformFields: GTrackStepUniformFieldChange[] // PGS-D10 (problem 3): fields set to a uniform value (Было→Стало)
   doomed: boolean // UG4.1b (req 13): will NOT survive closing the file under the current settings
@@ -710,6 +737,56 @@ function fmt(n: number): number {
 
 function fieldShort(field: string): string {
   return t(`audio.undoField_${field}`)
+}
+
+// --- VNC6.1 (F-0027, req 5): строки тултипа для не-точечных операций ----------------------------
+// «Любая операция, попадающая в журнал, должна иметь осмысленный тултип»: где у шага есть дельта —
+// показываем её (mono, свойства расписания), где дельты нет по построению (checkout, external…) —
+// статичное описание вида. Наличие ключа спрашивается через te (правило F-0034: t() на промахе
+// печатает intlify-предупреждения на каждой перерисовке).
+
+function kindNoteOf(kind: string): string {
+  const key = `audio.undoTipKind_${kind}`
+  return hasMessage(labelI18n, key) ? t(key) : ''
+}
+
+function onOff(value: boolean): string {
+  return t(value ? 'audio.undoTipOn' : 'audio.undoTipOff')
+}
+
+function monoLine(change: GTrackStepVoiceMonoChange): string {
+  return `${t('audio.trackEditorMono')}: ${onOff(change.before)} → ${onOff(change.after)}`
+}
+
+// Ярлыки — те же, что в диалоге «Свойства расписания»: тултип и форма называют поле одинаково.
+const SCHED_FIELD_LABEL_KEYS: Record<string, string> = {
+  title: 'audio.schedulePropsName',
+  author: 'audio.schedulePropsAuthor',
+  description: 'audio.schedulePropsDescription',
+  loopCount: 'audio.schedulePropsLoops',
+  overallVolL: 'audio.schedulePropsVolL',
+  overallVolR: 'audio.schedulePropsVolR',
+  stereoSwap: 'audio.schedulePropsStereoSwap',
+  cyclic: 'audio.schedulePropsCyclic',
+}
+
+function schedValue(value: string | number | boolean | null): string {
+  if (value === null) return '—'
+  if (typeof value === 'boolean') return onOff(value)
+  if (typeof value === 'number') return String(fmt(value))
+  return `"${value}"`
+}
+
+function schedLine(change: GTrackStepScheduleFieldChange): string {
+  const key = SCHED_FIELD_LABEL_KEYS[change.field]
+  const label = key === undefined ? change.field : t(key)
+  return `${label}: ${schedValue(change.before)} → ${schedValue(change.after)}`
+}
+
+/** Есть ли у строки хоть что-то для тултипа — общее условие обеих точек рендера. */
+function rowHasTip(row: JournalRow): boolean {
+  return row.changes.length > 0 || row.nameChanges.length > 0 || row.monoChanges.length > 0
+    || row.schedChanges.length > 0 || row.kindNote !== ''
 }
 
 function fmtField(field: string, value: number): number {
@@ -800,6 +877,9 @@ const rows = computed<JournalRow[]>(() => {
     atMs: 0,
     changes: [],
     nameChanges: [],
+    monoChanges: [],
+    schedChanges: [],
+    kindNote: '',
     pointCount: 0,
     uniformFields: [],
     doomed: false,
@@ -832,6 +912,9 @@ const rows = computed<JournalRow[]>(() => {
       atMs: step.atMs,
       changes,
       nameChanges: describeStepVoiceNameChanges(step),
+      monoChanges: describeStepVoiceMonoChanges(step),
+      schedChanges: describeStepScheduleChanges(step),
+      kindNote: kindNoteOf(step.kind),
       pointCount: pc,
       uniformFields: pc > 1 ? describeUniformFieldChanges(step) : [],
       doomed,
@@ -867,6 +950,9 @@ const deepRows = computed<JournalRow[]>(() => {
       atMs: row.atMs,
       changes,
       nameChanges: row.step === null ? [] : describeStepVoiceNameChanges(row.step),
+      monoChanges: row.step === null ? [] : describeStepVoiceMonoChanges(row.step),
+      schedChanges: row.step === null ? [] : describeStepScheduleChanges(row.step),
+      kindNote: kindNoteOf(row.kind),
       pointCount: pc,
       uniformFields: row.step !== null && pc > 1 ? describeUniformFieldChanges(row.step) : [],
       doomed: false,
@@ -1218,6 +1304,9 @@ const branchGroups = computed<BranchGroup[]>(() => {
           atMs: row.atMs,
           changes,
           nameChanges: row.step === null ? [] : describeStepVoiceNameChanges(row.step),
+          monoChanges: row.step === null ? [] : describeStepVoiceMonoChanges(row.step),
+          schedChanges: row.step === null ? [] : describeStepScheduleChanges(row.step),
+          kindNote: kindNoteOf(row.kind),
           pointCount: pc,
           uniformFields: row.step !== null && pc > 1 ? describeUniformFieldChanges(row.step) : [],
           doomed: false,

@@ -7,6 +7,8 @@ import {
   clampPointTime,
   createGTrackHistory,
   describeStepChanges,
+  describeStepScheduleChanges,
+  describeStepVoiceMonoChanges,
   describeStepVoiceNameChanges,
   describeUniformFieldChanges,
   editableToSchedule,
@@ -350,6 +352,23 @@ describe('gtrack voice identity mutators (TE2.2)', () => {
     expect(describeStepVoiceNameChanges(model.historySteps[1]!)).toEqual([])
     model.edit(() => model.setPointField(7, 0, 'baseFreq', 123))
     expect(describeStepVoiceNameChanges(model.historySteps[2]!)).toEqual([])
+  })
+
+  test('VNC6.1 (req 5): describeStepVoiceMonoChanges и describeStepScheduleChanges — дельты для тултипов', () => {
+    const model = new GTrackModel(fixture([entry(0, 10)]))
+    model.edit(() => model.setVoiceMono(7, true), 'voice-mono')
+    expect(describeStepVoiceMonoChanges(model.historySteps[0]!)).toEqual([
+      { voiceId: 7, before: false, after: true },
+    ])
+    expect(describeStepScheduleChanges(model.historySteps[0]!)).toEqual([]) // дельты расписания нет
+    // Дельта расписания несёт ТОЛЬКО изменённые ключи (JF6.4) — тултип показывает ровно их,
+    // в порядке SCHEDULE_META_FIELDS.
+    model.edit(() => model.setScheduleMeta({ title: 'T2', overallVolL: 0.25 }), 'schedule-props')
+    expect(describeStepScheduleChanges(model.historySteps[1]!)).toEqual([
+      { field: 'title', before: 'T', after: 'T2' },
+      { field: 'overallVolL', before: 1, after: 0.25 },
+    ])
+    expect(describeStepVoiceMonoChanges(model.historySteps[1]!)).toEqual([])
   })
 
   test('mutating outside a transaction throws, and preparse voices stay locked', () => {
