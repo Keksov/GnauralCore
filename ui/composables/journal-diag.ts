@@ -70,7 +70,19 @@
 // снял подозрение на дефект с живой сессии владельца: по следу было видно, что подмены файла не
 // было вовсе. Цена известна и принята: пакетный POST раз в 250 мс и рост server/var/ui-diag.log.
 // Выключать — только по новому слову владельца.
-export const JOURNAL_DIAG_ENABLED = true
+//
+// 2026-08-20, владелец: «в режиме DEV его нужно всегда включать автоматически». Ручной выключатель
+// ниже остаётся тем, чем был (прод/AppCore, сборка `quasar build`), а под `quasar dev` след горит
+// БЕЗУСЛОВНО — будущий флип выключателя в false больше не гасит след разработчику. Серверная
+// половина живёт по тому же правилу через MW_DEV (server.ts), потому что след бесполезен
+// половинами; правило записано в AGENTS.md.
+const JOURNAL_DIAG_MANUAL = true
+// import.meta.env.DEV подставляет Vite (true под `quasar dev`, false в сборке). Типов `vite/client`
+// в проекте нет — tsconfig несёт только @quasar/app-vite, — а тянуть их ради одного флага значит
+// менять типизацию всего UI; читаем через узкий локальный тип. Под `bun test` поля нет вовсе, и
+// выражение честно падает на ручной выключатель: юниты видят ровно то же, что и раньше.
+const viteEnv = (import.meta as ImportMeta & { env?: { DEV?: boolean } }).env
+export const JOURNAL_DIAG_ENABLED = viteEnv?.DEV === true || JOURNAL_DIAG_MANUAL
 
 const TAG = '[journal]'
 const ENDPOINT = '/api/ui-diag'
