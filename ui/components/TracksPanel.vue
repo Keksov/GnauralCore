@@ -3080,6 +3080,22 @@ const TRACKS_HOTKEYS: readonly HotkeyCommand<null>[] = [
     when: () => inspectorMode.value !== 'none',
     run: () => closeInspector(),
   },
+  // SPC2.3 (owner 2026-08-20: «Диалог свойств расписания должен закрываться по Esc»): the same
+  // chain as the three surfaces above, and LAST in it — their priorities are paid for by their own
+  // steps and this feature does not move them.
+  //
+  // guard 'panel' rather than 'always' (TE4.8-fix): Escape must close the panel from its own FIELDS
+  // — the owner types the schedule's name and presses Esc — yet stay dead under a q-menu/q-dialog
+  // opened on top of it, which 'always' cannot express. Unfinished typing is not lost: unmounting
+  // the dialog commits it (SPC-D3).
+  {
+    id: 'closeScheduleProps',
+    keys: [namedKey('Escape')],
+    guard: 'panel',
+    surfaces: MAIN_SURFACE,
+    when: () => schedulePropsPanel.open,
+    run: () => { schedulePropsPanel.open = false },
+  },
   // JF1.3 (JF-D3): the manual Save is gone, but the Ctrl+S BINDING stays — matched keys are
   // preventDefault'ed, which is what keeps the browser's own Save-page dialog suppressed. The run
   // is now a silent flush of the write-through debounce tail: harmless for the muscle memory, no
