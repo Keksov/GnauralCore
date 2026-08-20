@@ -200,16 +200,29 @@ export function classifyHotkeyTarget(aTarget: EventTarget | null): HotkeyTarget 
   return classifyHotkeyFocus(aTarget).target
 }
 
+/**
+ * SPC2.3: «поверх открыт плавающий слой» — факт о ДОКУМЕНТЕ, а не о цели события. Quasar не всегда
+ * уводит фокус в открытое меню: клик по кнопке-минимапе в заголовке панели оставляет фокус на самой
+ * кнопке, цель Escape остаётся внутри панели — и панель закрывалась ИЗ-ПОД собственного меню
+ * (поймано блоком [E] замка T-55; ровно то, что guard 'panel' и обязан был запретить, TE4.8-fix).
+ * Портал q-menu/q-dialog живёт в DOM только пока слой открыт, поэтому один запрос к документу и
+ * есть ответ.
+ */
+function overlayIsOpen(): boolean {
+  return typeof document !== 'undefined' && document.querySelector(OVERLAY_SELECTOR) !== null
+}
+
 /** DOM half of AH-D9 + TE4.6, in one read of the target. */
 export function classifyHotkeyFocus(aTarget: EventTarget | null): HotkeyFocus {
-  if (!(aTarget instanceof HTMLElement)) return classifyHotkeyFocusFacts(NON_ELEMENT_FACTS)
+  const inOverlay = overlayIsOpen()
+  if (!(aTarget instanceof HTMLElement)) return classifyHotkeyFocusFacts({ ...NON_ELEMENT_FACTS, inOverlay })
   return classifyHotkeyFocusFacts({
     isElement: true,
     inSidebar: aTarget.closest(SIDEBAR_SELECTOR) !== null,
     isContentEditable: aTarget.isContentEditable,
     inTypingControl: aTarget.closest(TYPING_SELECTOR) !== null,
     surface: aTarget.closest<HTMLElement>('[data-hotkey-surface]')?.dataset.hotkeySurface ?? null,
-    inOverlay: aTarget.closest(OVERLAY_SELECTOR) !== null,
+    inOverlay: inOverlay || aTarget.closest(OVERLAY_SELECTOR) !== null,
   })
 }
 
