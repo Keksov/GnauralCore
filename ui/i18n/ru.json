@@ -111,6 +111,7 @@
     "undoTipPointAdded": "Добавлена точка {n} · t {time} с",
     "undoTipPointRemoved": "Удалена точка {n} · t {time} с",
     "undoTipGroupPoints": "Затронуто точек: {n}",
+    "undoTipVoiceName": "Название: \"{before}\" → \"{after}\"",
     "undoTipWas": "Было",
     "undoTipBecame": "Стало",
     "undoField_timeSec": "Время, с",

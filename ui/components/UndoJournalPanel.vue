@@ -219,11 +219,17 @@
              model-value + no-parent-event because a tooltip mounted while the pointer is ALREADY
              inside the row would never receive the mouseenter its own hover handling waits for. -->
         <app-tooltip
-          v-if="item.row.changes.length > 0 && hoveredRowKey === item.row.key"
+          v-if="(item.row.changes.length > 0 || item.row.nameChanges.length > 0) && hoveredRowKey === item.row.key"
           max-width="480px"
           :model-value="true"
           no-parent-event
         >
+          <!-- VNC5.1 (F-0027, владелец req 4): переименование голоса — «Название: "старое" → "новое"». -->
+          <div
+            v-for="nc in item.row.nameChanges"
+            :key="`n-${nc.voiceId}`"
+            class="undo-journal-panel__tip-head"
+          >{{ t('audio.undoTipVoiceName', { before: nc.before, after: nc.after }) }}</div>
           <!-- MSR-D7 (req 4): a step touching >1 point shows just the count, not per-point tables. -->
           <div v-if="item.row.pointCount > 1" class="undo-journal-panel__tip-head">
             {{ t('audio.undoTipGroupPoints', { n: item.row.pointCount }) }}
@@ -359,7 +365,13 @@
               <q-item-section side>
                 <span class="undo-journal-panel__time">{{ row.time }}</span>
               </q-item-section>
-              <app-tooltip v-if="row.changes.length > 0" max-width="480px">
+              <app-tooltip v-if="row.changes.length > 0 || row.nameChanges.length > 0" max-width="480px">
+                <!-- VNC5.1 (F-0027, req 4): переименование — как в основном списке. -->
+                <div
+                  v-for="nc in row.nameChanges"
+                  :key="`n-${nc.voiceId}`"
+                  class="undo-journal-panel__tip-head"
+                >{{ t('audio.undoTipVoiceName', { before: nc.before, after: nc.after }) }}</div>
                 <!-- MSR-D7 (req 4): >1 point -> count only. -->
                 <div v-if="row.pointCount > 1" class="undo-journal-panel__tip-head">
                   {{ t('audio.undoTipGroupPoints', { n: row.pointCount }) }}
@@ -629,7 +641,7 @@ import AppTooltip from '@tooltip/AppTooltip.vue'
 import type { ProjectUndoLogBranch } from '@protocol'
 import { useMainUndoJournalSource, type UndoJournalSource } from '../composables/undo-journal-source'
 import { describeStepOrderBreach } from '../composables/undo-journal-order'
-import { describeStepChanges, describeStepChangeCount, describeUniformFieldChanges, type GTrackPoint, type GTrackStepPointChange, type GTrackStepUniformFieldChange, type GTrackUndoStep } from '../composables/gtrack-model'
+import { describeStepChanges, describeStepChangeCount, describeStepVoiceNameChanges, describeUniformFieldChanges, type GTrackPoint, type GTrackStepPointChange, type GTrackStepUniformFieldChange, type GTrackStepVoiceNameChange, type GTrackUndoStep } from '../composables/gtrack-model'
 import { mergeConflictKey, type MergeChoice, type MergeConflict, type PlannedBranchMerge } from '../composables/undo-branch-merge'
 import { perfLog, perfNow } from '../composables/perf-log'
 import { journalDiag } from '../composables/journal-diag'
@@ -683,6 +695,7 @@ interface JournalRow {
   time: string
   atMs: number // OB-D7: raw commit time — the inline branch blocks interleave by it (0 = initial)
   changes: GTrackStepPointChange[] // UG3.2b (req 12): the structured hover diff per point
+  nameChanges: GTrackStepVoiceNameChange[] // VNC5.1 (F-0027, req 4): rename diff — «Название: "старое" → "новое"»
   pointCount: number // MSR-D7 (req 4): TOTAL points the step touched (uncapped); >1 => show a count summary
   uniformFields: GTrackStepUniformFieldChange[] // PGS-D10 (problem 3): fields set to a uniform value (Было→Стало)
   doomed: boolean // UG4.1b (req 13): will NOT survive closing the file under the current settings
@@ -786,6 +799,7 @@ const rows = computed<JournalRow[]>(() => {
     time: '',
     atMs: 0,
     changes: [],
+    nameChanges: [],
     pointCount: 0,
     uniformFields: [],
     doomed: false,
@@ -817,6 +831,7 @@ const rows = computed<JournalRow[]>(() => {
       time: formatTime(step.atMs),
       atMs: step.atMs,
       changes,
+      nameChanges: describeStepVoiceNameChanges(step),
       pointCount: pc,
       uniformFields: pc > 1 ? describeUniformFieldChanges(step) : [],
       doomed,
@@ -851,6 +866,7 @@ const deepRows = computed<JournalRow[]>(() => {
       time: formatTime(row.atMs),
       atMs: row.atMs,
       changes,
+      nameChanges: row.step === null ? [] : describeStepVoiceNameChanges(row.step),
       pointCount: pc,
       uniformFields: row.step !== null && pc > 1 ? describeUniformFieldChanges(row.step) : [],
       doomed: false,
@@ -1201,6 +1217,7 @@ const branchGroups = computed<BranchGroup[]>(() => {
           time: formatTime(row.atMs),
           atMs: row.atMs,
           changes,
+          nameChanges: row.step === null ? [] : describeStepVoiceNameChanges(row.step),
           pointCount: pc,
           uniformFields: row.step !== null && pc > 1 ? describeUniformFieldChanges(row.step) : [],
           doomed: false,

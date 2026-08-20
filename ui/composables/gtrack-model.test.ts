@@ -7,6 +7,7 @@ import {
   clampPointTime,
   createGTrackHistory,
   describeStepChanges,
+  describeStepVoiceNameChanges,
   describeUniformFieldChanges,
   editableToSchedule,
   pointBalance,
@@ -334,6 +335,21 @@ describe('gtrack voice identity mutators (TE2.2)', () => {
     expect(model.redo()).toBe(true)
     expect(model.schedule.voices[0]!.description).toBe('Alpha')
     expect(model.schedule.voices[0]!.mono).toBe(true)
+  })
+
+  test('VNC5.1 (F-0027, req 4): describeStepVoiceNameChanges даёт diff имени для тултипа журнала', () => {
+    const model = new GTrackModel(fixture([entry(0, 10)]))
+    const orig = model.schedule.voices[0]!.description
+    model.edit(() => model.setVoiceDescription(7, 'Alpha'), 'voice-name')
+    expect(describeStepVoiceNameChanges(model.historySteps[0]!)).toEqual([
+      { voiceId: 7, before: orig, after: 'Alpha' },
+    ])
+    // Шаг без смены имени тултипа не получает: mono — та же legacy-форма, но имя не двигалось;
+    // точечный шаг — компактная форма без voice-level полей вовсе.
+    model.edit(() => model.setVoiceMono(7, true), 'voice-mono')
+    expect(describeStepVoiceNameChanges(model.historySteps[1]!)).toEqual([])
+    model.edit(() => model.setPointField(7, 0, 'baseFreq', 123))
+    expect(describeStepVoiceNameChanges(model.historySteps[2]!)).toEqual([])
   })
 
   test('mutating outside a transaction throws, and preparse voices stay locked', () => {

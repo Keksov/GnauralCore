@@ -752,6 +752,28 @@ export function describeStepChanges(step: GTrackUndoStep, maxChanges = 8): GTrac
   return out
 }
 
+/** VNC5.1 (F-0027, владелец 2026-08-20: «В журнале нужно отображать тултип у записи Правка:
+ *  название "старое" -> "новое"»): the rename diff for the journal tooltip. A voice-name step
+ *  commits in the legacy whole-voice form (GTrackVoiceDelta) — both names already sit in the step,
+ *  nothing new is stored (VNC-D7). Pure, like describeStepChanges; the compact point form carries
+ *  no voice-level fields and yields nothing. */
+export interface GTrackStepVoiceNameChange {
+  readonly voiceId: number
+  readonly before: string
+  readonly after: string
+}
+
+export function describeStepVoiceNameChanges(step: GTrackUndoStep): GTrackStepVoiceNameChange[] {
+  const out: GTrackStepVoiceNameChange[] = []
+  for (const d of step.voices) {
+    if (isPointsDelta(d)) continue
+    if (d.before.description !== d.after.description) {
+      out.push({ voiceId: d.voiceId, before: d.before.description, after: d.after.description })
+    }
+  }
+  return out
+}
+
 /** MSR-D7 (owner 2026-07-24, req 4): the TOTAL number of points a step changed/added/removed, using
  *  the exact same counting rules as describeStepChanges but WITHOUT allocating the per-point objects
  *  or applying its display cap — so the journal can label a multi-point step "N points" instead of

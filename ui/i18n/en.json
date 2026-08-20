@@ -111,6 +111,7 @@
     "undoTipPointAdded": "Point {n} added · t {time} s",
     "undoTipPointRemoved": "Point {n} removed · t {time} s",
     "undoTipGroupPoints": "{n} points affected",
+    "undoTipVoiceName": "Name: \"{before}\" → \"{after}\"",
     "undoTipWas": "Was",
     "undoTipBecame": "Now",
     "undoField_timeSec": "Time, s",
