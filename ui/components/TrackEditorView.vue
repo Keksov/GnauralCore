@@ -96,10 +96,10 @@
             <q-input
               dense
               outlined
-              :model-value="voiceNameDisplay(voice.id, voice.description)"
+              :model-value="nameBufs.display(voice.id)"
               :label="t('audio.trackEditorVoiceName')"
               :disable="voice.preparse"
-              @update:model-value="(v) => onNameInput(voice.id, v)"
+              @update:model-value="(v) => nameBufs.input(voice.id, v)"
               @keyup.enter="commitVoiceName(voice.id)"
               @blur="commitVoiceName(voice.id)"
             />
@@ -185,12 +185,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useQuasar } from 'quasar'
 import AppTooltip from '@tooltip/AppTooltip.vue'
 import PointTableView from './PointTableView.vue'
 import VoiceXmlEditor, { type VoiceXmlMarker } from './VoiceXmlEditor.vue'
+import { useCommitBuffers } from '../composables/commit-buffer'
 import {
   classifyHotkeyFocus,
   findHotkeyCommand,
@@ -219,64 +220,30 @@ const emit = defineEmits<{ action: [action: TrackEditorAction] }>()
 const { t } = useI18n()
 const $q = useQuasar()
 
-// VNC3.1 (F-0027, QA-I12/QA-I04): локальный буфер имени голоса. Форма не своя — повторён приём
-// полей точки (F-0002/point-edit-commit, reconcileTableRows/PEC3.1) вместе с его ИНВАРИАНТАМИ
-// (правило adapter-must-replicate-guarantees):
-//  * набор живёт в буфере, ни одного шага журнала до Enter/blur; одна фиксация = один шаг;
-//  * повторная фиксация тем же значением — no-op без шага (аналог PEC-D6), Enter затем blur —
-//    ОДИН коммит (pristine, аналог TD3.3);
-//  * буфер НЕПОТОПЛЯЕМ для перестроек модели с НЕИЗМЕНИВШИМСЯ именем (VNC-D3) — ровно такая
-//    перестройка и стирала набор в F-0027 (post-save REBASE re-эмитит старое имя), — но честно
-//    пересеивается, когда модельное значение ДВИНУЛОСЬ (undo/redo обязаны быть видны в поле,
-//    как и в таблице точек);
-//  * буфер живёт ВО VIEW и не попадает в снапшот (VNC-D6/TD-D7: через postMessage едет только
-//    простой JSON).
-interface VoiceNameBuf {
-  value: string
-  /** Имя из снапшота, ПОВЕРХ которого начали набирать, — тест «модель двинулась под буфером». */
-  seededFrom: string
-  /** Зафиксировано (или совпало с моделью): буфер больше ничего не защищает и уходит со следующим
-   *  снапшотом — в отсоединённом окне это ровно эхо коммита, приехавшее через мост. */
-  pristine: boolean
-}
-const nameBufs = reactive(new Map<number, VoiceNameBuf>())
-
-function snapshotNameOf(voiceId: number): string {
-  return props.snapshot.voices.find((v) => v.id === voiceId)?.description ?? ''
-}
-
-function voiceNameDisplay(voiceId: number, snapshotName: string): string {
-  return nameBufs.get(voiceId)?.value ?? snapshotName
-}
-
-function onNameInput(voiceId: number, value: string | number | null): void {
-  const seededFrom = nameBufs.get(voiceId)?.seededFrom ?? snapshotNameOf(voiceId)
-  nameBufs.set(voiceId, { value: value === null ? '' : String(value), seededFrom, pristine: false })
-}
+// VNC3.1 (F-0027, QA-I12/QA-I04): имя голоса набирается в ЛОКАЛЬНЫЙ буфер и фиксируется по
+// Enter/blur, и только так — покадрового коммита (шаг журнала на каждую букву) здесь больше нет.
+//
+// SPC2.1 (SPC-D1): сам буфер — общий модуль `commit-buffer.ts`. Ту же дисциплину держат поля
+// «Свойств расписания», и держать её обязан ОДИН код (правило adapter-must-replicate-guarantees):
+// инварианты (набор без шагов; повторная фиксация — no-op; Enter затем blur — один коммит; буфер
+// переживает перестройку с НЕИЗМЕНИВШИМСЯ именем — ровно она стирала набор в F-0027 — и честно
+// пересеивается, когда имя двинулось под ним) живут там и описаны там же.
+//
+// Здесь остаётся только то, что про ЭТУ поверхность: буфер живёт ВО VIEW и не попадает в снапшот
+// (VNC-D6/TD-D7: через postMessage едет только простой JSON), а ключ — `voice.id`, примитив,
+// стабильный между поколениями снапшота: ловушка устаревшего проваливающегося слушателя Quasar
+// (F-0002/PEC3.1) не кусает, потому что фиксация ищет ТЕКУЩЕЕ состояние по id.
+const nameBufs = useCommitBuffers<number>(
+  (voiceId) => props.snapshot.voices.find((v) => v.id === voiceId)?.description,
+)
 
 function commitVoiceName(voiceId: number): void {
-  const buf = nameBufs.get(voiceId)
-  if (buf === undefined || buf.pristine) return // нечего фиксировать — no-op не рождает шага
-  buf.pristine = true
-  if (buf.value === snapshotNameOf(voiceId)) return // совпало с моделью — шаг не нужен
-  emit('action', { kind: 'rename', voiceId, description: buf.value })
+  const description = nameBufs.commit(voiceId)
+  if (description !== null) emit('action', { kind: 'rename', voiceId, description })
 }
 
-watch(
-  () => props.snapshot.voices,
-  (voices) => {
-    for (const [voiceId, buf] of [...nameBufs]) {
-      const voice = voices.find((v) => v.id === voiceId)
-      // Пересев: голос исчез, буфер отработал (pristine — снапшот снова истина), или модельное
-      // имя двинулось под буфером (undo/redo/чужая правка — показываем правду модели, не молча
-      // держим устаревший черновик). Перестройка с НЕИЗМЕНИВШИМСЯ именем сюда не попадает —
-      // набор переживает её, в этом и починка поверхности F-0027.
-      if (voice === undefined || buf.pristine || voice.description !== buf.seededFrom) {
-        nameBufs.delete(voiceId)
-      }
-    }
-  },
-)
+// Пересев на каждой перестройке снапшота — правило в commit-buffer.ts.
+watch(() => props.snapshot.voices, () => { nameBufs.reseed() })
 
 /**
  * TE4.6 (TE-D13), moved here by TD-D4: the editor's own hotkeys. They live in the same command table
@@ -337,7 +304,9 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onEditorKeyDown)
   // VNC3.1, риск QA-I23: закрытие панели/окна (Escape, докинг) размонтирует поле БЕЗ браузерного
   // blur — незафиксированный набор имени иначе умер бы молча. Закрытие поверхности = уход из поля.
-  for (const voiceId of [...nameBufs.keys()]) commitVoiceName(voiceId)
+  for (const { key, value } of nameBufs.commitAll()) {
+    emit('action', { kind: 'rename', voiceId: key, description: value })
+  }
 })
 
 // TE5.1 (TE-D12): the per-voice XML hatch. Reading shows the block the editor would write; applying
