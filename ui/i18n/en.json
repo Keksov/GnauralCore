@@ -120,6 +120,7 @@
     "undoTipKind_external": "The file was changed outside the program — this entry records the state adopted from disk",
     "undoTipKind_unlogged-write": "Our own write that missed the journal: identified by the shadow, the file's state was adopted",
     "undoTipKind_merge": "The abandoned branch's steps were applied to the current state",
+    "undoTipKind_snapshot": "A full snapshot of the schedule — the anchor the journal counts later steps from",
     "undoTipKind_meta": "Journal housekeeping entry (history import)",
     "undoTipWas": "Was",
     "undoTipBecame": "Now",

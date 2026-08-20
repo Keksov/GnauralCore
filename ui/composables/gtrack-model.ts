@@ -813,6 +813,16 @@ export function describeStepScheduleChanges(step: GTrackUndoStep): GTrackStepSch
   return out
 }
 
+/** VNC7.1 (владелец req 5): объясняет ли шаг себя СВОИМИ данными — те же четыре источника, которые
+ *  панель складывает в строку журнала (`rowHasTip` в UndoJournalPanel.vue). Замок T-56 проверяет им,
+ *  что вид, помеченный в KIND_TIP_SOURCE как 'delta', и правда несёт дельту, а не обещает её. */
+export function stepHasDeltaTip(step: GTrackUndoStep): boolean {
+  return describeStepChanges(step, 1).length > 0
+    || describeStepVoiceNameChanges(step).length > 0
+    || describeStepVoiceMonoChanges(step).length > 0
+    || describeStepScheduleChanges(step).length > 0
+}
+
 /** MSR-D7 (owner 2026-07-24, req 4): the TOTAL number of points a step changed/added/removed, using
  *  the exact same counting rules as describeStepChanges but WITHOUT allocating the per-point objects
  *  or applying its display cap — so the journal can label a multi-point step "N points" instead of

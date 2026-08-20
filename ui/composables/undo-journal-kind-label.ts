@@ -34,6 +34,42 @@ export const KIND_ICONS: Record<string, string> = {
   'meta': 'archive',
 }
 
+/**
+ * VNC7.1 (владелец 2026-08-20: «Любая операция, попадающая в журнал, должна иметь осмысленный
+ * тултип»): ЧЕМ вид шага объясняет себя при наведении.
+ *
+ *  * `'delta'` — данными самого шага: точки, имя/mono голоса, свойства расписания. Собирают
+ *    `describe*`-хелперы в `gtrack-model.ts`, ничего дополнительно не хранится.
+ *  * `'static'` — своей дельты у шага нет ПО ПОСТРОЕНИЮ (откат к версии, правка снаружи, мердж),
+ *    поэтому объясняет строка `audio.undoTipKind_<вид>`.
+ *
+ * Таблица НЕСУЩАЯ, а не справочная: `kindTipNote` ниже спрашивает её, и панель показывает статичное
+ * описание только тем видам, что помечены здесь. Новый вид обязан появиться в ней — замок T-56 не
+ * пропустит ни вид с иконкой, но без тултипа, ни статичный вид без перевода в обеих локалях.
+ */
+export const KIND_TIP_SOURCE: Record<string, 'delta' | 'static'> = {
+  'point-edit': 'delta',
+  'point-move': 'delta',
+  'point-insert': 'delta',
+  'point-remove': 'delta',
+  // Правки голоса (с 2026-08-20 читаются «Свойства голоса»): имя, mono, вставка XML целым блоком.
+  'voice-name': 'delta',
+  'voice-mono': 'delta',
+  'voice-xml': 'delta',
+  'schedule-props': 'delta',
+  'cyclic': 'delta',
+  'lint-fix': 'delta',
+  'track-editor-apply': 'delta',
+  // Дельты нет: шаг описывает СОБЫТИЕ, а не разницу значений.
+  'fix-preparse': 'static',
+  'checkout': 'static',
+  'external': 'static',
+  'unlogged-write': 'static',
+  'merge': 'static',
+  'snapshot': 'static',
+  'meta': 'static',
+}
+
 /** Ровно два вызова vue-i18n, которые нужны ярлыку — чтобы тест мог передать настоящий Composer. */
 export interface KindLabelI18n {
   /** vue-i18n `t`: переводит и ПРЕДУПРЕЖДАЕТ, когда ключа нет. */
@@ -50,6 +86,18 @@ export function hasMessage(i18n: KindLabelI18n, key: string): boolean {
 
 // PGS-D11 (problem 4): a step touching >1 point reads «Правка точек» (plural) when a plural variant
 // exists; otherwise fall back to the singular label, then to the generic «Правка».
+/**
+ * VNC7.1: статичное описание вида для тултипа — ТОЛЬКО у видов без собственной дельты
+ * (`KIND_TIP_SOURCE`). Пустая строка = вид объясняет себя дельтой, статичной строки ему не нужно.
+ * Ключ спрашивается через `te` (правило F-0034: `t()` на промахе печатает три предупреждения
+ * intlify на КАЖДОЙ перерисовке строки).
+ */
+export function kindTipNote(i18n: KindLabelI18n, kind: string): string {
+  if (KIND_TIP_SOURCE[kind] !== 'static') return ''
+  const key = `audio.undoTipKind_${kind}`
+  return hasMessage(i18n, key) ? i18n.t(key) : ''
+}
+
 export function kindLabel(i18n: KindLabelI18n, kind: string, plural = false): string {
   if (plural) {
     const pkey = `audio.undoKind_${kind}_plural`

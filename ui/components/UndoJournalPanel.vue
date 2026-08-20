@@ -670,7 +670,7 @@ import { mergeConflictKey, type MergeChoice, type MergeConflict, type PlannedBra
 import { perfLog, perfNow } from '../composables/perf-log'
 import { journalDiag } from '../composables/journal-diag'
 import { shouldResetPendingSelection, stepsShapeSignature } from '../composables/undo-journal-selection'
-import { KIND_ICONS, hasMessage, kindLabel as resolveKindLabel, type KindLabelI18n } from '../composables/undo-journal-kind-label'
+import { KIND_ICONS, kindLabel as resolveKindLabel, kindTipNote, type KindLabelI18n } from '../composables/undo-journal-kind-label'
 
 const { t, te } = useI18n()
 // TE4.3 (TE-D16): the journal this panel renders arrives as a SOURCE. Default = the project's main
@@ -745,9 +745,10 @@ function fieldShort(field: string): string {
 // статичное описание вида. Наличие ключа спрашивается через te (правило F-0034: t() на промахе
 // печатает intlify-предупреждения на каждой перерисовке).
 
+// VNC7.1: решает НЕ панель, а таблица KIND_TIP_SOURCE рядом с ярлыками видов — её же проверяет
+// замок T-56, поэтому вид без тултипа виден тесту, а не только глазам.
 function kindNoteOf(kind: string): string {
-  const key = `audio.undoTipKind_${kind}`
-  return hasMessage(labelI18n, key) ? t(key) : ''
+  return kindTipNote(labelI18n, kind)
 }
 
 function onOff(value: boolean): string {
@@ -783,7 +784,10 @@ function schedLine(change: GTrackStepScheduleFieldChange): string {
   return `${label}: ${schedValue(change.before)} → ${schedValue(change.after)}`
 }
 
-/** Есть ли у строки хоть что-то для тултипа — общее условие обеих точек рендера. */
+/** Есть ли у строки хоть что-то для тултипа — общее условие обеих точек рендера. Те же четыре
+ *  источника дельты перечисляет `stepHasDeltaTip` в gtrack-model.ts (по нему замок T-56 проверяет,
+ *  что вид, помеченный 'delta', действительно объясняет себя) — пятый источник придётся добавить в
+ *  оба места. */
 function rowHasTip(row: JournalRow): boolean {
   return row.changes.length > 0 || row.nameChanges.length > 0 || row.monoChanges.length > 0
     || row.schedChanges.length > 0 || row.kindNote !== ''
