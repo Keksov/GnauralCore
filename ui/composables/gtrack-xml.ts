@@ -119,6 +119,13 @@ function applyCyclicTag(xml: string, cyclic: boolean): string {
 // Match one voice block (voices do not nest in the .gnaural format, so a lazy body is safe).
 const VOICE_BLOCK = /<voice\b[^>]*>([\s\S]*?)<\/voice>/g
 const VOICE_ID = /<id>\s*(-?\d+)\s*<\/id>/
+// VNC3.2 (F-0027): the voice-level fields the EDITOR edits. Until 2026-08-20 the patcher wrote only
+// <entries>, so a rename (and a mono toggle) never reached the file — the post-save reload's dump
+// then carried the OLD value, and buildModel's post-save REBASE silently resurrected it (the F-0027
+// rollback, measured by probe-voice-name-commit). The voice's own <description> tag is matched
+// inside the voice BODY, so the schedule-level <schedule_description> is never at risk.
+const VOICE_DESCRIPTION = /<description>([\s\S]*?)<\/description>/
+const VOICE_MONO = /<voice_mono>\s*(-?\d*)\s*<\/voice_mono>/
 // Match the <entries> block (open+close) or a self-closing empty <entries/>.
 const ENTRIES_BLOCK = /<entries\b[^>]*>([\s\S]*?)<\/entries>|<entries\b[^>]*\/>/
 /** TE5.5: the bookkeeping tag that must follow the entries it counts (M points -> M-1 entries). */
@@ -139,6 +146,34 @@ export function findPreparseVoiceIds(sourceXml: string): Set<number> {
     if (idMatch !== null && PREPARSE_ENTRY.test(body)) ids.add(Number(idMatch[1]))
   }
   return ids
+}
+
+/**
+ * VNC3.2: write the voice-level fields the model edits — <description> (rename) and <voice_mono> —
+ * into one voice's body. Same discipline as applyScheduleMeta:
+ *  * repair, never invent: a tag the file does not carry stays absent (Gnaural reads its default;
+ *    the edge cost is that such a field still cannot persist — the format always writes both tags,
+ *    so a file without them has been edited by hand);
+ *  * compare BEFORE rewriting (mono numerically: `0` == `00`): the server's computeChangedRange
+ *    compares voice shells as TEXT, and a byte-identical no-op rewrite would force a full re-render
+ *    with the tile caches dropped (the JF8.1 lesson). A REAL change is honest work: mono changes
+ *    the sound, and a non-PCM rename is blanked by canonicalizeInaudible (F-0009) — no re-render.
+ */
+function applyVoiceMeta(body: string, voice: GTrackVoice): string {
+  let result = body
+  const description = escapeXmlText(voice.description)
+  const descFound = VOICE_DESCRIPTION.exec(result)
+  if (descFound !== null && (descFound[1] ?? '') !== description) {
+    result = result.slice(0, descFound.index) + `<description>${description}</description>` +
+      result.slice(descFound.index + descFound[0].length)
+  }
+  const mono = voice.mono ? '1' : '0'
+  const monoFound = VOICE_MONO.exec(result)
+  if (monoFound !== null && Number((monoFound[1] ?? '').trim() || '0') !== Number(mono)) {
+    result = result.slice(0, monoFound.index) + `<voice_mono>${mono}</voice_mono>` +
+      result.slice(monoFound.index + monoFound[0].length)
+  }
+  return result
 }
 
 /** The whitespace indent used for entries inside a voice body (reuse the existing style). */
@@ -217,6 +252,10 @@ export function patchGnauralXml(
     // entries, not points.
     const entryCount = Math.max(0, voice.points.length - (schedule.cyclic ? 1 : 0))
     newBody = newBody.replace(ENTRY_COUNT, () => `<entrycount>${entryCount}</entrycount>`)
+    // VNC3.2 (F-0027): the voice's own fields ride the same patch as its entries — a rename or a
+    // mono toggle that never reaches the file is resurrected as the OLD value by the post-save
+    // reload (see applyVoiceMeta).
+    newBody = applyVoiceMeta(newBody, voice)
     patchedIds.add(id)
     return block.replace(body, newBody)
   })

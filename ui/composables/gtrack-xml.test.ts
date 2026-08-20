@@ -216,6 +216,42 @@ describe('patchGnauralXml (GT1.2)', () => {
     })
     expect(() => patchGnauralXml(STANDARD_XML, model.schedule)).toThrow(GTrackXmlError)
   })
+
+  // --- VNC3.2 (F-0027): voice-level поля доезжают до файла --------------------------------------
+  // До 2026-08-20 патчер писал только <entries>: переименование и mono НИКОГДА не попадали в файл,
+  // дамп нашей же записи нёс старые значения, и post-save REBASE молча их воскрешал (механизм
+  // F-0027, снят пробником probe-voice-name-commit).
+
+  /** Оболочка голоса — то, что серверный computeChangedRange сравнивает ДОСЛОВНО. */
+  const shellOf = (aXml: string, aVoiceId: number): string =>
+    (extractVoiceBlock(aXml, aVoiceId) ?? '').replace(/<entries\b[\s\S]*?<\/entries>|<entries\b[^>]*\/>/, '<entries/>')
+
+  test('VNC3.2: переименование голоса записывается в его <description> (с экранированием), чужой голос не тронут', () => {
+    const model = new GTrackModel(standardXmlAsDump())
+    model.edit(() => model.setVoiceDescription(1, 'renamed & <checked>'), 'voice-name')
+    const out = patchGnauralXml(STANDARD_XML, model.schedule)
+    expect(extractVoiceBlock(out, 1)).toContain('<description>renamed &amp; &lt;checked&gt;</description>')
+    expect(extractVoiceBlock(out, 2)).toContain('<description>noise</description>') // сосед не тронут
+    expect(out).toContain('<schedule_description>round-trip</schedule_description>') // тег расписания цел
+  })
+
+  test('VNC3.2: тумблер mono записывается в <voice_mono>', () => {
+    const model = new GTrackModel(standardXmlAsDump())
+    model.edit(() => model.setVoiceMono(1, true), 'voice-mono')
+    const out = patchGnauralXml(STANDARD_XML, model.schedule)
+    expect(extractVoiceBlock(out, 1)).toContain('<voice_mono>1</voice_mono>')
+    expect(extractVoiceBlock(out, 2)).toContain('<voice_mono>1</voice_mono>') // у соседа так и было
+  })
+
+  test('VNC3.2: правка точки не трогает оболочку голоса ни на байт (дисциплина JF8.1 для голосов)', () => {
+    // computeChangedRange сравнивает оболочку голоса текстом: no-op-перезапись <description> или
+    // <voice_mono> объявила бы «settings outside the entries changed» и уронила кэши плиток.
+    const model = new GTrackModel(standardXmlAsDump())
+    model.edit(() => model.setPointField(1, 1, 'baseFreq', 150))
+    const out = patchGnauralXml(STANDARD_XML, model.schedule)
+    expect(shellOf(out, 1)).toBe(shellOf(STANDARD_XML, 1))
+    expect(shellOf(out, 2)).toBe(shellOf(STANDARD_XML, 2))
+  })
 })
 
 // --- Integration round-trip through the real Gnaural.exe (skips if the exe is absent) ------------
