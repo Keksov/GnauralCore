@@ -1080,6 +1080,7 @@ import WaveformView from './WaveformView.vue'
 import ViewModeDropdown from './ViewModeDropdown.vue'
 import LaneViewDropdown from './LaneViewDropdown.vue'
 import { AUDIO_VIEW_MODES, type AudioViewMode } from '../composables/audio-view-mode'
+import { syncChannelHeights } from '../composables/channel-heights'
 import GTrackView from './GTrackView.vue'
 import TrackStatusBar from './TrackStatusBar.vue'
 import { autoPickFormat, TIME_FORMATS, type TimeFormat } from '../composables/time-format'
@@ -2440,13 +2441,14 @@ watch(waveformTrackHeights, (v) => {
 // hidden channels filtered OUT — so hiding L truncated the array to one entry: R started rendering
 // with L's height, and restoring L found nothing at [1] and fell back to `base`. Both channels ended
 // up the same, which is exactly what the owner saw. Channel count only changes on mono↔stereo.
+// F-0028: …and on the START transient — overallChannelCount is 1 until the backend analysis
+// arrives, so this immediate watch used to TRIM the stored [170,110] to [170] before topping it
+// back up to [170,170]. syncChannelHeights never shortens the array and returns the SAME reference
+// when there is nothing to add, so the deep-watch above writes nothing during startup.
 watch(overallChannelCount, (aCount) => {
-  const cur = waveformTrackHeights.value
-  if (cur.length === aCount) return
-  const base = cur[0] ?? WAVEFORM_TRACK_HEIGHT_DEFAULT
-  const next: number[] = []
-  for (let i = 0; i < aCount; i += 1) next.push(clampWaveformHeight(cur[i] ?? base))
-  waveformTrackHeights.value = next
+  waveformTrackHeights.value = syncChannelHeights(
+    waveformTrackHeights.value, aCount, WAVEFORM_TRACK_HEIGHT_DEFAULT, clampWaveformHeight,
+  )
 }, { immediate: true })
 
 // Waveform resize handlers (mirror the spectrogram: mutual divider + uniform bottom handle).
@@ -2749,13 +2751,12 @@ const spectrogramTracks = computed<SpectrogramTrack[]>(() => {
 // Keep the per-track heights array length in sync with the track count; new tracks get
 // the first track's height (or the Audacity default), preserving existing sizes.
 // LS5.4: keyed by CHANNEL, exactly like the waveform heights above — same defect, same fix.
+// F-0028: same start-transient trim as the waveform watch above — syncChannelHeights never
+// shortens the array and keeps the reference when there is nothing to add.
 watch(overallChannelCount, (aCount) => {
-  const cur = spectrogramTrackHeights.value
-  if (cur.length === aCount) return
-  const base = cur[0] ?? SPECTROGRAM_TRACK_HEIGHT_DEFAULT
-  const next: number[] = []
-  for (let i = 0; i < aCount; i += 1) next.push(clampTrackHeight(cur[i] ?? base))
-  spectrogramTrackHeights.value = next
+  spectrogramTrackHeights.value = syncChannelHeights(
+    spectrogramTrackHeights.value, aCount, SPECTROGRAM_TRACK_HEIGHT_DEFAULT, clampTrackHeight,
+  )
 }, { immediate: true })
 
 // GT11.7: the waveform + spectrogram channel resize bars are handled by the unified onOverallResize*
