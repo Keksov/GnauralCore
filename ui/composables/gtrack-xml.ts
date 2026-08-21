@@ -126,6 +126,10 @@ const VOICE_ID = /<id>\s*(-?\d+)\s*<\/id>/
 // inside the voice BODY, so the schedule-level <schedule_description> is never at risk.
 const VOICE_DESCRIPTION = /<description>([\s\S]*?)<\/description>/
 const VOICE_MONO = /<voice_mono>\s*(-?\d*)\s*<\/voice_mono>/
+// PVF2.1 (F-0036): the voice's own type tag. `vtPCM = 2` in GnauralSchedule.pas — the one type for
+// which <description> is a file path rather than a caption.
+const VOICE_TYPE = /<type>\s*(-?\d+)\s*<\/type>/
+const PCM_TYPE_INDEX = 2
 // Match the <entries> block (open+close) or a self-closing empty <entries/>.
 const ENTRIES_BLOCK = /<entries\b[^>]*>([\s\S]*?)<\/entries>|<entries\b[^>]*\/>/
 /** TE5.5: the bookkeeping tag that must follow the entries it counts (M points -> M-1 entries). */
@@ -149,6 +153,21 @@ export function findPreparseVoiceIds(sourceXml: string): Set<number> {
 }
 
 /**
+ * PVF2.1 (F-0036, QA-I43): is THIS voice one whose <description> is the address of a wav?
+ *
+ * Two witnesses, and the answer is yes if EITHER says so, because they can disagree honestly: the
+ * model carries the parser's verdict (`typeIndex`), while the XML body is what is about to be
+ * written. PVF-D7 settles the tie conservatively — a `<type>` that is absent or unreadable counts
+ * as PCM, exactly like `canonicalizeInaudible` does on the server: refusing a rename costs a
+ * gesture, losing the path costs the sound, and the file keeps that path nowhere else.
+ */
+function isPcmVoiceBody(body: string, voice: GTrackVoice): boolean {
+  if (voice.typeIndex === PCM_TYPE_INDEX) return true
+  const found = VOICE_TYPE.exec(body)
+  return found === null || Number(found[1]) === PCM_TYPE_INDEX
+}
+
+/**
  * VNC3.2: write the voice-level fields the model edits — <description> (rename) and <voice_mono> —
  * into one voice's body. Same discipline as applyScheduleMeta:
  *  * repair, never invent: a tag the file does not carry stays absent (Gnaural reads its default;
@@ -161,11 +180,21 @@ export function findPreparseVoiceIds(sourceXml: string): Set<number> {
  */
 function applyVoiceMeta(body: string, voice: GTrackVoice): string {
   let result = body
-  const description = escapeXmlText(voice.description)
-  const descFound = VOICE_DESCRIPTION.exec(result)
-  if (descFound !== null && (descFound[1] ?? '') !== description) {
-    result = result.slice(0, descFound.index) + `<description>${description}</description>` +
-      result.slice(descFound.index + descFound[0].length)
+  // PVF2.1 (F-0036, QA-I43): for a PCM voice this tag is NOT a caption — it is the ADDRESS of the
+  // wav (GnauralSchedule.pas:790-802 turns it into voice.AudioFilePath), and the file keeps the
+  // path nowhere else. VNC3.2 taught the patcher to write <description> and so let a typed name
+  // destroy the sound source. The patcher is the layer where the byte is lost, so the guard stands
+  // here; the surface that lets the owner RE-POINT the voice at another existing file — the
+  // legitimate half of the owner's verdict — is phase 4 of the same feature. Until it lands, an
+  // attempted rename of a PCM voice silently fails to arrive: that is QA-I37 from the other side,
+  // deliberately temporary (PVF-D2), never the finished state.
+  if (!isPcmVoiceBody(result, voice)) {
+    const description = escapeXmlText(voice.description)
+    const descFound = VOICE_DESCRIPTION.exec(result)
+    if (descFound !== null && (descFound[1] ?? '') !== description) {
+      result = result.slice(0, descFound.index) + `<description>${description}</description>` +
+        result.slice(descFound.index + descFound[0].length)
+    }
   }
   const mono = voice.mono ? '1' : '0'
   const monoFound = VOICE_MONO.exec(result)
