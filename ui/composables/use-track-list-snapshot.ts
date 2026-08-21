@@ -14,7 +14,10 @@ export function useTrackListSnapshot(): ComputedRef<TrackListSnapshot> {
   const gtracks = useSharedGtrackLanes()
   const overall = useOverallGraphs()
 
-  // BK8a: mute lives in the schedule dump (the editor model drops it), not in gtracks.
+  // BK8a: mute lives in the schedule dump (the editor model drops it), not in gtracks. The project's
+  // voiceState is merged into that dump SERVER-side — server.ts::dumpGnauralSchedule via
+  // project-voice-state.ts::applyVoiceStateToDump (VSD2.1, F-0037/QA-I44). Two names to grep, so this
+  // line can be checked instead of believed.
   const isVoiceMuted = (voiceId: number): boolean =>
     audio.gnauralSchedule?.voices.find((v) => v.id === voiceId)?.muted ?? false
 

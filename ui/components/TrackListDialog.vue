@@ -51,6 +51,9 @@ const overallGraphs = useOverallGraphs()
 // shared singletons recomputes it, and PanelWindow forwards the change to the child.
 const snapshot = useTrackListSnapshot()
 
+// Mute is read from the schedule dump; the project's voiceState is merged into that dump
+// SERVER-side — server.ts::dumpGnauralSchedule via project-voice-state.ts::applyVoiceStateToDump
+// (VSD2.1, F-0037/QA-I44). Two names to grep, so this line can be checked instead of believed.
 function isVoiceMuted(voiceId: number): boolean {
   return audio.gnauralSchedule?.voices.find((v) => v.id === voiceId)?.muted ?? false
 }

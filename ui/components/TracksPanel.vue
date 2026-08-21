@@ -2796,9 +2796,13 @@ const trackEditorNav = computed(() => spectrogramNavRef.value ?? waveformNavRef.
 // flush that reload would race the pending write and raise a false JF1.2 conflict.
 
 // BK8a (owner 2026-07-13): per-voice playback mute, migrated from the removed "Воспроизведение"
-// tab's GnauralScheduleView. The muted flag is persisted in the .gnaural (voice_mute); AudioPage owns
-// the server patch + reload via patch-voice-state. Mute state is read from the dump — the editor
-// model does not carry it (editableToSchedule drops mute/hidden).
+// tab's GnauralScheduleView. AudioPage owns the patch via patch-voice-state. Mute state is read from
+// the dump — the editor model does not carry it (editableToSchedule drops mute/hidden).
+//
+// It is NOT persisted in the .gnaural: since PR2.4 it lives in the project's voiceState section, and
+// the file's <voice_mute> tag is stale (nothing writes it). That section is merged into the dump
+// SERVER-side — server.ts::dumpGnauralSchedule via project-voice-state.ts::applyVoiceStateToDump
+// (VSD2.1, F-0037/QA-I44). Two names to grep, so this line can be checked instead of believed.
 function isVoiceMuted(aVoiceId: number): boolean {
   return audio.gnauralSchedule?.voices.find((v) => v.id === aVoiceId)?.muted ?? false
 }

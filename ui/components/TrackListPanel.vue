@@ -32,9 +32,14 @@ const overallGraphs = useOverallGraphs()
 
 const snapshot = useTrackListSnapshot()
 
-// BK8a: mute state is read from the dump (the editor model drops it); the actual voice_mute patch +
-// reload is owned by AudioPage. From here we just emit — AudioPage.applyScheduleVoiceStatePatches
-// saves unsaved curve edits first (PW5.6b), so this is safe even when the Треки tab is unmounted.
+// BK8a: mute state is read from the dump (the editor model drops it); the patch itself is owned by
+// AudioPage. From here we just emit — AudioPage.applyScheduleVoiceStatePatches saves unsaved curve
+// edits first (PW5.6b), so this is safe even when the Треки tab is unmounted.
+//
+// The project's voiceState is merged into that dump SERVER-side — server.ts::dumpGnauralSchedule via
+// project-voice-state.ts::applyVoiceStateToDump (VSD2.1, F-0037/QA-I44). Two names to grep, so this
+// line can be checked instead of believed. (Not «voice_mute» in the file: that tag is stale since
+// PR2.4 and nothing writes it.)
 function isVoiceMuted(voiceId: number): boolean {
   return audio.gnauralSchedule?.voices.find((v) => v.id === voiceId)?.muted ?? false
 }

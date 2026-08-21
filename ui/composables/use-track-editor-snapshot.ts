@@ -57,7 +57,9 @@ export function useTrackEditorSnapshot(): ComputedRef<TrackEditorSnapshot> {
     return last > 0 ? last : gtracks.durationSec.value
   })
 
-  // Mute is read from the raw schedule (voiceState is merged into it server-side), like TrackListPanel.
+  // Mute is read from the schedule dump; the project's voiceState is merged into that dump
+  // SERVER-side — server.ts::dumpGnauralSchedule via project-voice-state.ts::applyVoiceStateToDump
+  // (VSD2.1, F-0037/QA-I44). Two names to grep, so this line can be checked instead of believed.
   const isVoiceMuted = (voiceId: number): boolean =>
     audio.gnauralSchedule?.voices.find((v) => v.id === voiceId)?.muted ?? false
 
