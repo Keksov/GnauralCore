@@ -21,7 +21,7 @@ import {
   type TrackEditorSnapshot,
   type TrackEditorXmlApi,
 } from '../composables/track-editor-model'
-import type { VoiceXmlReplaceResult } from '../composables/use-track-editor'
+import type { AudioFileRefCheck, VoiceXmlReplaceResult } from '../composables/use-track-editor'
 import type { VoiceXmlIssue } from '../composables/voice-xml-edit'
 
 const props = defineProps<{
@@ -56,6 +56,10 @@ const xmlApi: TrackEditorXmlApi = {
     ((await call(TRACK_EDITOR_RPC.lint, voiceId, block)) ?? []) as readonly VoiceXmlIssue[],
   replaceVoiceXml: async (voiceId: number, block: string): Promise<VoiceXmlReplaceResult> =>
     (await call(TRACK_EDITOR_RPC.replace, voiceId, block)) as VoiceXmlReplaceResult,
+  // PVF4.2: ворота идут через главное окно — в отсоединённом нет ни документа, ни модели (PW-D11),
+  // и заводить там вторую реализацию правила нельзя тем более (PVF-D3).
+  applyAudioFileRef: async (voiceId: number, reference: string): Promise<AudioFileRefCheck> =>
+    (await call(TRACK_EDITOR_RPC.applyAudioRef, voiceId, reference)) as AudioFileRefCheck,
 }
 
 function onAction(action: TrackEditorAction): void {

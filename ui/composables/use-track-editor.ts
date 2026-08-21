@@ -28,6 +28,7 @@ import {
   patchGnauralXml,
   replaceVoiceBlock,
   voiceBlockId,
+  withVoiceDescription,
 } from './gtrack-xml'
 import {
   documentLineToBlockLine,
@@ -36,6 +37,7 @@ import {
   stripServiceTags,
   type VoiceXmlIssue,
 } from './voice-xml-edit'
+import { audioRefMatchesResolved, proposeAudioFileRef } from './audio-file-ref'
 import { audioApi } from '../audio-api'
 import type { GnauralScheduleData } from '@protocol'
 import type { PointTableAction, PointTableGroup } from './point-inspector-model'
@@ -56,12 +58,36 @@ export interface TrackEditorVoiceRow {
   readonly mono: boolean
   readonly preparse: boolean
   readonly pointCount: number
+  /**
+   * PVF4.2 (F-0036, QA-I43): this voice's `description` is a REFERENCE TO A FILE, not a caption —
+   * `vtPCM` (typeIndex 2), the one type whose `<description>` the parser turns into the wav path.
+   * The bar shows it as a link with a file chooser beside it, and a value that does not resolve is
+   * refused visibly instead of silently destroying the sound.
+   */
+  readonly audioFileRef: boolean
 }
+
+/** PVF4.2: `vtPCM` in GnauralSchedule.pas — the voice type whose `<description>` is a file path. */
+const PCM_VOICE_TYPE_INDEX = 2
 
 /** TE5.4: a refusal carries the lines to mark, so the gutter can point at them. */
 export type VoiceXmlReplaceResult =
   | { readonly ok: true }
   | { readonly ok: false; readonly message: string; readonly issues?: readonly VoiceXmlIssue[] }
+
+/**
+ * PVF4.1 (F-0036, QA-I43): the answer to «is this a usable audio-file reference for THIS document?».
+ *
+ * `resolved` is the absolute path the PARSER made of it — the same string that becomes the voice's
+ * sound. `unresolved` is every way it can fail at once, and deliberately so: the file may be
+ * missing, or the relative path may climb out of the document's directory (the parser blanks both
+ * the same way). `error` means we never got an answer — the document could not be read or Gnaural
+ * could not be reached; the caller must NOT treat that as a refusal.
+ */
+export type AudioFileRefCheck =
+  | { readonly kind: 'resolved'; readonly audioFilePath: string }
+  | { readonly kind: 'unresolved' }
+  | { readonly kind: 'error'; readonly message: string }
 
 export interface TrackEditor {
   readonly laneId: Ref<number | null>
@@ -92,6 +118,17 @@ export interface TrackEditor {
    * findings for this voice only, already placed on the lines of the text the user is editing.
    */
   readonly lintVoiceXml: (voiceId: number, block: string) => Promise<readonly VoiceXmlIssue[]>
+  /**
+   * PVF4.1 (F-0036, QA-I43): THE one place that answers whether `reference` is a usable audio-file
+   * reference for this voice. Asked of the parser (PVF-D3) — never re-implemented on this side.
+   */
+  readonly checkAudioFileRef: (voiceId: number, reference: string) => Promise<AudioFileRefCheck>
+  /**
+   * PVF4.2: ворота пользовательской правки ссылки на аудиофайл — проверить у парсера и, только если
+   * путь разрешился, зафиксировать ссылку ВМЕСТЕ с разрешённым путём. Отказ возвращается вызывающему:
+   * показать его человеку (QA-I37) обязана поверхность.
+   */
+  readonly applyAudioFileRef: (voiceId: number, reference: string) => Promise<AudioFileRefCheck>
 }
 
 const editorLaneId = ref<number | null>(null)
@@ -152,6 +189,7 @@ function buildTrackEditor(): TrackEditor {
         mono: voice.mono,
         preparse: voice.preparse,
         pointCount: voice.points.length,
+        audioFileRef: voice.typeIndex === PCM_VOICE_TYPE_INDEX,
       })
     }
     return rows
@@ -402,6 +440,75 @@ function buildTrackEditor(): TrackEditor {
     }
   }
 
+  /**
+   * PVF4.1 (F-0036, QA-I43): «годная ли это ссылка на аудиофайл ЭТОГО документа?» — в одном месте.
+   *
+   * The question is put to the PARSER (PVF-D3), because the parser is the only side that answers it
+   * for real: `GnauralSchedule.pas:790-802` resolves a PCM voice's `<description>` into
+   * `AudioFilePath` — an absolute path must pass `FileExists`, a relative one is expanded from the
+   * document's `baseDir` and must stay under it. Re-implementing those two rules in TypeScript is
+   * forbidden here: F-0036 IS the story of a second implementation that did not know the rule.
+   *
+   * The mechanics: take the document as the editor sees it, put `reference` into THIS voice's
+   * `<description>`, and hand the candidate to the same `validateEditorDocument(withSchedule)` the
+   * XML hatch already uses. The parsed voice comes back with `audioFilePath` filled in when the
+   * reference resolved and EMPTY when it did not. Nothing is written to disk on the way.
+   *
+   * Cost: one Gnaural.exe run per call (measured in PVF4.1 — ~0.2 s on the sandbox fixture), so it
+   * belongs on a COMMIT, never on a keystroke.
+   */
+  async function checkAudioFileRef(voiceId: number, reference: string): Promise<AudioFileRefCheck> {
+    const filePath = audio.displayFilePath
+    if (filePath === null || filePath === '') return { kind: 'error', message: 'no-file' }
+    try {
+      const docXml = await documentXml()
+      const block = extractVoiceBlock(docXml, voiceId)
+      if (block === null) return { kind: 'error', message: 'voice-missing' }
+      const candidateBlock = withVoiceDescription(block, reference)
+      // No <description> tag at all: the patcher would not write one either (it repairs, never
+      // invents), so there is nothing this reference could become. Not a refusal of the VALUE.
+      if (candidateBlock === null) return { kind: 'error', message: 'no-description-tag' }
+      const candidate = replaceVoiceBlock(docXml, voiceId, candidateBlock)
+      if (candidate === null) return { kind: 'error', message: 'voice-missing' }
+      const answer = await audioApi.validateEditorDocument({
+        path: filePath,
+        content: candidate,
+        withSchedule: true,
+      })
+      const parsed = answer.schedule?.voices.find((v) => v.id === voiceId)
+      if (parsed === undefined) return { kind: 'error', message: 'voice-missing-after-parse' }
+      return parsed.audioFilePath === ''
+        ? { kind: 'unresolved' }
+        : { kind: 'resolved', audioFilePath: parsed.audioFilePath }
+    } catch (error) {
+      return { kind: 'error', message: error instanceof Error ? error.message : String(error) }
+    }
+  }
+
+  /**
+   * PVF4.2 (F-0036, QA-I43): THE GATE. Every user edit of a voice's audio reference goes through
+   * here — the field the owner types into and the canonical file chooser alike, in this window and
+   * in a detached one. A reference the parser did not resolve is REFUSED (and the caller shows the
+   * refusal — QA-I37); one it did resolve is committed together with the resolved path, so every
+   * layer below can tell a backed reference from a typed caption (gtrack-xml's pcmRefIsBacked).
+   *
+   * The journal replay is deliberately NOT routed here (PVF-D4): it restores the state as it WAS,
+   * including a path that no longer resolves, or undo on a file whose wav has moved would refuse.
+   *
+   * The stored spelling agrees with the parser's answer: `./nature.wav` resolves fine but is not
+   * the tail of the expanded path, so it is stored as the parser's own spelling of the same file.
+   * Otherwise the pair would disagree and the patcher would quietly refuse to write it.
+   */
+  async function applyAudioFileRef(voiceId: number, reference: string): Promise<AudioFileRefCheck> {
+    const check = await checkAudioFileRef(voiceId, reference)
+    if (check.kind !== 'resolved') return check
+    const stored = audioRefMatchesResolved(reference, check.audioFilePath)
+      ? reference
+      : proposeAudioFileRef(audio.displayFilePath, check.audioFilePath)
+    editStaging('voice-name', [voiceId], (m) => m.setVoiceAudioRef(voiceId, stored, check.audioFilePath))
+    return check
+  }
+
   /** TE5.5: the live pass — what the gutter shows while the user types. Never touches staging. */
   async function lintVoiceXml(voiceId: number, block: string): Promise<readonly VoiceXmlIssue[]> {
     if (block.trim() === '') return []
@@ -436,6 +543,21 @@ function buildTrackEditor(): TrackEditor {
 
     const parsed = schedule.voices.find((v) => v.id === voiceId)
     if (parsed === undefined) return { ok: false, message: 'voice-missing-after-parse' }
+    // PVF4.3 (F-0036, QA-I43): the hatch writes <description> too, so it is the SECOND way to
+    // destroy a PCM voice's wav path — and the rule must live here as well (PVF-D8: a copy that
+    // does not know the rule is exactly how this finding was born). The check costs nothing: the
+    // answer in hand IS the parser's, and it already says whether the reference resolved
+    // (audioFilePath is empty when it did not) — no extra Gnaural run (PVF-D5).
+    // Only a CHANGED reference is judged: a file whose wav has already moved must still be
+    // editable through the hatch — the paste is not what broke it.
+    const currentDescription = liveVoice(voiceId)?.description ?? ''
+    if (
+      parsed.typeIndex === PCM_VOICE_TYPE_INDEX &&
+      parsed.description !== currentDescription &&
+      parsed.audioFilePath === ''
+    ) {
+      return { ok: false, message: 'audio-ref-unresolved' }
+    }
     const points = segmentsToPoints(parsed.entries)
     if (points.length < 2) return { ok: false, message: 'too-few-points' }
     // The editor's own invariant, not Gnaural's: every operation assumes the point list is sorted
@@ -453,7 +575,10 @@ function buildTrackEditor(): TrackEditor {
     // Through the one mutation funnel: the draft journal gets this voice's delta and nothing else, and
     // a paste that changes nothing is dropped like any other no-op edit.
     const changed = editStaging('voice-xml', [voiceId], (m) => {
-      m.setVoiceDescription(voiceId, parsed.description)
+      // PVF4.3: имя и разрешённый путь — парой, как их отдал парсер (см. setVoiceAudioRef): у
+      // PCM-голоса это одно и то же сведение, и половина пары ниже по течению неотличима от
+      // набранной подписи.
+      m.setVoiceAudioRef(voiceId, parsed.description, parsed.audioFilePath)
       m.setVoiceMono(voiceId, parsed.mono)
       m.replaceVoicePoints(voiceId, points)
     })
@@ -482,6 +607,8 @@ function buildTrackEditor(): TrackEditor {
     readVoiceXml,
     replaceVoiceXml,
     lintVoiceXml,
+    checkAudioFileRef,
+    applyAudioFileRef,
     // JF3.1 (JF-D7): the editor's undo state IS the global journal's.
     canUndo: computed<boolean>(() => gtracks.canUndo.value),
     canRedo: computed<boolean>(() => gtracks.canRedo.value),

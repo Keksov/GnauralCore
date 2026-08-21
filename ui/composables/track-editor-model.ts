@@ -9,7 +9,7 @@
 // Mirrors point-inspector-model.ts, which the detached «Параметры точки» already proved (PI-D8).
 import type { PointTableAction, PointTableGroup } from './point-inspector-model'
 import type { VoiceXmlIssue } from './voice-xml-edit'
-import type { VoiceXmlReplaceResult } from './use-track-editor'
+import type { AudioFileRefCheck, VoiceXmlReplaceResult } from './use-track-editor'
 
 /** One voice bar of the edited track, as the editor renders it. */
 export interface TrackEditorVoiceSnapshot {
@@ -18,6 +18,9 @@ export interface TrackEditorVoiceSnapshot {
   readonly mono: boolean
   /** A generator-produced voice: name/mono are read-only and the bar says so (TE2.2). */
   readonly preparse: boolean
+  /** PVF4.2 (F-0036, QA-I43): this voice's name is a REFERENCE TO A FILE (vtPCM), not a caption —
+   *  the bar shows a link with a file chooser beside it and refuses a value that does not resolve. */
+  readonly audioFileRef: boolean
   readonly pointCount: number
   /** TE-D4: mute is NOT a model field — it comes from the schedule's voiceState overlay. */
   readonly muted: boolean
@@ -68,6 +71,10 @@ export type TrackEditorAction =
   // TD-D4: Escape. In-window the applier closes the panel; the remote adapter turns it into the
   // standard 'close' event instead, so the child window closes itself (PW-D6 brings the panel back).
   | { readonly kind: 'close-panel' }
+  /** PVF4.2 (требование владельца 3: «поле-ссылка + кнопка выбора»): открыть КАНОНИЧЕСКИЙ выбор
+   *  файла с адресатом «этот голос». Своей формы не заводим (PVF-D6) — открывается тот же
+   *  FileOpenPanel, что и «Открыть файл», только его выбор уходит в переуказание голоса. */
+  | { readonly kind: 'pick-audio-file'; readonly voiceId: number }
 
 /**
  * TD-D3: the XML hatch is request-RESPONSE (fetch + `gnaural --validate-strict`), which the
@@ -79,6 +86,12 @@ export interface TrackEditorXmlApi {
   readonly readVoiceXml: (voiceId: number) => Promise<string>
   readonly lintVoiceXml: (voiceId: number, block: string) => Promise<readonly VoiceXmlIssue[]>
   readonly replaceVoiceXml: (voiceId: number, block: string) => Promise<VoiceXmlReplaceResult>
+  /**
+   * PVF4.2: ворота ссылки на аудиофайл — проверка у парсера (PVF-D3) и фиксация, если путь
+   * разрешился. Как и три вызова люка, в главном окне это метод useTrackEditor, а в отсоединённом —
+   * bridge-RPC: поверхность одна и та же, и правило у обеих одно.
+   */
+  readonly applyAudioFileRef: (voiceId: number, reference: string) => Promise<AudioFileRefCheck>
 }
 
 /** The three bridge-RPC names, in ONE place: the child asks by name, the parent answers by name. */
@@ -86,6 +99,8 @@ export const TRACK_EDITOR_RPC = {
   read: 'read-voice-xml',
   lint: 'lint-voice-xml',
   replace: 'replace-voice-xml',
+  /** PVF4.2: ворота ссылки на аудиофайл — тот же вызов из отсоединённого окна (TD-D3). */
+  applyAudioRef: 'apply-audio-file-ref',
 } as const
 
 /** A voice's display label: its name, or `#id` while it has none (TE2.2, one rule for all bars). */

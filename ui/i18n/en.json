@@ -42,6 +42,10 @@
     "trackEditorDuration": "Duration:",
     "trackEditorShellOnly": "Voices and the point table arrive here in the next steps.",
     "trackEditorVoiceName": "Voice name",
+    "trackEditorVoiceAudioRef": "Voice audio file (reference)",
+    "trackEditorPickAudioFile": "Choose an audio file…",
+    "trackEditorAudioRefMissing": "No file «{value}» next to the schedule: a PCM voice's name is a reference to a file, not a caption. The edit was not applied.",
+    "trackEditorAudioRefFailed": "Could not check the audio-file reference: {message}. The edit was not applied.",
     "trackEditorMono": "Mono",
     "trackEditorMute": "Mute",
     "trackEditorMuteHint": "Mute applies immediately — it is a project setting, not part of the file, and the main Undo does not roll it back.",
@@ -59,6 +63,7 @@
     "trackEditorVoiceXmlMissing": "No such voice in the document.",
     "trackEditorVoiceXmlTooFewPoints": "The parsed voice has fewer than two points — the editor will not take it.",
     "trackEditorVoiceXmlTimeOrder": "The parsed points go backwards in time (a negative <entry> duration). The editor only works with non-decreasing time.",
+    "trackEditorVoiceXmlAudioRef": "The block's audio-file reference did not resolve: no such file next to the schedule (or the path leads outside its directory). A PCM voice's <description> is the wav's address, so the block was not applied.",
     "trackEditorVoiceXmlEntryCount": "entrycount={declared} but there are {actual} <entry> nodes. The tag is bookkeeping: drop it and it is generated.",
     "trackEditorVoiceXmlNotANumber": "{attr}=\"{value}\" is not a number.",
     "trackEditorVoiceXmlNoEntries": "The block has no <entries>.",
@@ -613,7 +618,6 @@
     },
     "gtrackUndo": "Undo",
     "gtrackRedo": "Redo",
-
     "stageSchedule": "Reading the schedule (--dump-schedule)",
     "stageRender": "Rendering WAV on the server",
     "stageAnalysis": "Opening the spectrum analysis (backend)"

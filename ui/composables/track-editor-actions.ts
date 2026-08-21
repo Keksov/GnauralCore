@@ -19,6 +19,8 @@ export interface TrackEditorApi {
   readonly toggleHistory: () => void
   /** TD-D4: Escape in-window. The detached child never gets here — its remote closes the window. */
   readonly closePanel: () => void
+  /** PVF4.2 (F-0036): open the CANONICAL file chooser addressed at this voice's audio reference. */
+  readonly pickAudioFile: (voiceId: number) => void
 }
 
 export function applyTrackEditorAction(action: TrackEditorAction, api: TrackEditorApi): void {
@@ -46,6 +48,9 @@ export function applyTrackEditorAction(action: TrackEditorAction, api: TrackEdit
       break
     case 'close-panel':
       api.closePanel()
+      break
+    case 'pick-audio-file':
+      api.pickAudioFile(action.voiceId)
       break
   }
 }

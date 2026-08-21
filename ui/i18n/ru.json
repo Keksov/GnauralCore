@@ -42,6 +42,10 @@
     "trackEditorDuration": "Длительность:",
     "trackEditorShellOnly": "Голоса и таблица точек появятся здесь на следующих шагах.",
     "trackEditorVoiceName": "Название голоса",
+    "trackEditorVoiceAudioRef": "Аудиофайл голоса (ссылка)",
+    "trackEditorPickAudioFile": "Выбрать аудиофайл…",
+    "trackEditorAudioRefMissing": "Файла «{value}» нет рядом с расписанием: имя PCM-голоса — это ссылка на файл, а не подпись. Правка не применена.",
+    "trackEditorAudioRefFailed": "Не удалось проверить ссылку на аудиофайл: {message}. Правка не применена.",
     "trackEditorMono": "Моно",
     "trackEditorMute": "Без звука",
     "trackEditorMuteHint": "«Без звука» применяется сразу — это настройка проекта, а не файла, и общим Undo не откатывается.",
@@ -59,6 +63,7 @@
     "trackEditorVoiceXmlMissing": "Такого голоса нет в документе.",
     "trackEditorVoiceXmlTooFewPoints": "После разбора у голоса меньше двух точек — редактор такой голос не примет.",
     "trackEditorVoiceXmlTimeOrder": "Время точек после разбора идёт назад (отрицательная длительность в <entry>). Редактор работает только с возрастающим временем.",
+    "trackEditorVoiceXmlAudioRef": "Ссылка на аудиофайл в блоке не разрешилась: такого файла рядом с расписанием нет (или путь уводит за его каталог). У PCM-голоса <description> — это адрес wav, поэтому блок не применён.",
     "trackEditorVoiceXmlEntryCount": "entrycount={declared}, а записей <entry> — {actual}. Тег служебный: уберите его, он сформируется сам.",
     "trackEditorVoiceXmlNotANumber": "{attr}=\"{value}\" — не число.",
     "trackEditorVoiceXmlNoEntries": "В блоке нет <entries>.",
@@ -613,7 +618,6 @@
     },
     "gtrackUndo": "Отменить",
     "gtrackRedo": "Повторить",
-
     "stageSchedule": "Чтение расписания (--dump-schedule)",
     "stageRender": "Рендер WAV на сервере",
     "stageAnalysis": "Открытие анализа спектра (бэкенд)"

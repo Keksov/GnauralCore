@@ -279,6 +279,12 @@ import { bindProjectViewState } from '../composables/use-project-view-state'
 import { bindProjectPanelLayout } from '../composables/use-project-panel-layout'
 import { flushPendingProjectWrites } from '../composables/use-project'
 import { writeVoiceStatePatches } from '../composables/use-voice-state'
+import { documentDirectory } from '../composables/audio-file-ref'
+import {
+  applyPickedAudioFile,
+  audioFilePickTarget,
+  clearAudioFilePickTarget,
+} from '../composables/use-audio-file-pick'
 import { useAudioStore } from '../stores/audio'
 import PanelDock from '@panel/PanelDock.vue'
 import PanelWindow from '@panel/PanelWindow.vue'
@@ -392,7 +398,13 @@ let selectionChangeToken = 0
 // floating panel that was open at shutdown reappears at its saved place on the next launch.
 // audio-panel-cleanup AC3.3: presetsRoot was removed, so the open dialog no longer seeds from it —
 // it starts at the fs-browser roots (whole machine) like any first open.
-const fileDialogInitialPath = computed<string | undefined>(() => undefined)
+// PVF4.2: выбирая аудиофайл ГОЛОСА, открываем обозреватель там, где лежит расписание — wav-ы
+// почти всегда рядом с ним (в ForestMeditation все 30). В обычном режиме — как было, без указания.
+const fileDialogInitialPath = computed<string | undefined>(() => {
+  if (audioFilePickTarget().value.kind !== 'voice-audio') return undefined
+  const dir = documentDirectory(audio.displayFilePath)
+  return dir === '' ? undefined : dir
+})
 
 // FB4.3 (FB-D13): the open dialog is a dockable panel. When floating it teleports to <body>; when
 // docked it is a flex sibling of the page inner, and the form reflows around it.
@@ -580,6 +592,25 @@ function onMenuSelect(node: MenuNode): void {
 }
 
 async function handleExternalFileOpen(path: string, fileKind: AudioFileKind): Promise<void> {
+  // PVF4.2 (F-0036, требование владельца 3): тот же канонический диалог, но АДРЕСАТ выбора может
+  // быть другим — ссылка на аудиофайл конкретного голоса. Своей формы под это не заводится
+  // (PVF-D6): меняется только куда уходит выбранное. Годность пути решает парсер, отказ виден.
+  const pickTarget = audioFilePickTarget().value
+  if (pickTarget.kind === 'voice-audio') {
+    clearAudioFilePickTarget()
+    const { reference, check } = await applyPickedAudioFile(pickTarget.voiceId, path, audio.displayFilePath)
+    if (check.kind !== 'resolved') {
+      $q.notify({
+        type: 'negative',
+        timeout: 6000,
+        message: check.kind === 'unresolved'
+          ? t('audio.trackEditorAudioRefMissing', { value: reference })
+          : t('audio.trackEditorAudioRefFailed', { message: check.message }),
+      })
+    }
+    return
+  }
+
   const selectionToken = selectionChangeToken + 1
   selectionChangeToken = selectionToken
 

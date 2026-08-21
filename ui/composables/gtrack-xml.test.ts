@@ -329,7 +329,7 @@ function pcmXmlAsDump(): GnauralScheduleData {
       {
         id: 1, type: 'pcm', typeIndex: 2, description: '00Nature.wav', hidden: false,
         muted: false, mono: false, color: null,
-        audioFilePath: 'C:\corpus\ForestMeditation\00Nature.wav', totalDurationSec: 60,
+        audioFilePath: 'C:\\corpus\\ForestMeditation\\00Nature.wav', totalDurationSec: 60,
         entryCount: 2, entries: [flat(0, 0, 0, 0.1), flat(30, 0, 0, 0.1)],
       },
     ],
@@ -379,6 +379,27 @@ describe('PCM-голос: <description> — путь к wav, переимено�
     model.edit(() => model.setVoiceDescription(0, 'Другое имя'), 'voice-name')
     const block = extractVoiceBlock(patchGnauralXml(PCM_XML, model.schedule), 0) ?? ''
     expect(block).toContain('<description>Другое имя</description>')
+  })
+
+  test('PVF4.2: ПЕРЕУКАЗАНИЕ на другой файл доезжает — ссылка, подкреплённая разрешённым путём', () => {
+    // Законная половина вердикта владельца: «переименовать можно, если есть файл с новым именем».
+    // Ворота (applyAudioFileRef) фиксируют ссылку ВМЕСТЕ с путём, который вернул парсер, — и патчер
+    // отличает такую пару от набранной подписи, у которой разрешённого пути нет.
+    const model = new GTrackModel(pcmXmlAsDump())
+    model.edit(
+      () => model.setVoiceAudioRef(1, '01Nature.wav', 'C:\\corpus\\ForestMeditation\\01Nature.wav'),
+      'voice-name',
+    )
+    const block = extractVoiceBlock(patchGnauralXml(PCM_XML, model.schedule), 1) ?? ''
+    expect(block).toContain('<description>01Nature.wav</description>')
+  })
+
+  test('PVF4.2: пара, которая НЕ сходится, не пишется — подпись рядом со старым путём', () => {
+    // Тот самый F-0036 через чёрный ход: имя сменили, а разрешённый путь остался от ПРЕЖНЕГО файла.
+    const model = new GTrackModel(pcmXmlAsDump())
+    model.edit(() => model.setVoiceDescription(1, 'Лес'), 'voice-name')
+    const block = extractVoiceBlock(patchGnauralXml(PCM_XML, model.schedule), 1) ?? ''
+    expect(block).toContain('<description>00Nature.wav</description>')
   })
 
   test('у PCM-голоса mono и точки доезжают до файла — заперт ровно один тег', () => {

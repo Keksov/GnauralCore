@@ -93,16 +93,34 @@
                  адресуются voice.id — примитив, стабильный между поколениями снапшота, поэтому
                  ловушка устаревшего проваливающегося слушателя Quasar (F-0002/PEC3.1) не кусает:
                  commitVoiceName ищет ТЕКУЩЕЕ состояние по id, а не по захваченному объекту. -->
+            <!-- PVF4.2 (F-0036, QA-I43, требование владельца 3 «И то и другое: поле-ссылка +
+                 кнопка выбора»): у PCM-голоса это поле — НЕ подпись, а ссылка на wav. Набор пути
+                 руками остаётся, но на фиксации значение проверяет ПАРСЕР, и не разрешившийся путь
+                 отвергается ВИДИМО (сообщение под полем + уведомление), а поле возвращается к
+                 прежней ссылке. Кнопка рядом открывает КАНОНИЧЕСКИЙ выбор файла. -->
             <q-input
               dense
               outlined
               :model-value="nameBufs.display(voice.id)"
-              :label="t('audio.trackEditorVoiceName')"
+              :label="voice.audioFileRef ? t('audio.trackEditorVoiceAudioRef') : t('audio.trackEditorVoiceName')"
               :disable="voice.preparse"
-              @update:model-value="(v) => nameBufs.input(voice.id, v)"
-              @keyup.enter="commitVoiceName(voice.id)"
-              @blur="commitVoiceName(voice.id)"
-            />
+              :error="audioRefError.has(voice.id)"
+              :error-message="audioRefError.get(voice.id)"
+              @update:model-value="(v) => onNameInput(voice.id, v)"
+              @keyup.enter="() => { void commitVoiceName(voice.id) }"
+              @blur="() => { void commitVoiceName(voice.id) }"
+            >
+              <template v-if="voice.audioFileRef" #append>
+                <q-btn
+                  dense flat round
+                  icon="folder_open"
+                  :disable="voice.preparse"
+                  @click="emit('action', { kind: 'pick-audio-file', voiceId: voice.id })"
+                >
+                  <app-tooltip>{{ t('audio.trackEditorPickAudioFile') }}</app-tooltip>
+                </q-btn>
+              </template>
+            </q-input>
             <div class="track-editor-view__voice-toggles">
               <q-toggle
                 dense
@@ -185,7 +203,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useQuasar } from 'quasar'
 import AppTooltip from '@tooltip/AppTooltip.vue'
@@ -237,9 +255,45 @@ const nameBufs = useCommitBuffers<number>(
   (voiceId) => props.snapshot.voices.find((v) => v.id === voiceId)?.description,
 )
 
-function commitVoiceName(voiceId: number): void {
+/** PVF4.2: отказ по ссылке на аудиофайл — по голосу; живёт во View, в снапшот не едет (TD-D7). */
+const audioRefError = reactive(new Map<number, string>())
+
+/**
+ * PVF4.2 (F-0036, QA-I43): фиксация имени. У обычного голоса это подпись и правка уходит как была;
+ * у ГОЛОСА-ССЫЛКИ (vtPCM) набранное — адрес wav, и до модели оно доходит, только если ПАРСЕР этот
+ * путь разрешил (PVF-D3: спрашиваем ту сторону, которая превращает файл в звук, и не заводим второй
+ * реализации правила). Отказ виден человеку (QA-I37): сообщение под полем и уведомление, а поле
+ * возвращается к прежней ссылке — «молча не доехало» здесь запрещено ровно так же, как «молча
+ * затёрло».
+ */
+async function commitVoiceName(voiceId: number): Promise<void> {
   const description = nameBufs.commit(voiceId)
-  if (description !== null) emit('action', { kind: 'rename', voiceId, description })
+  if (description === null) return
+  const voice = props.snapshot.voices.find((v) => v.id === voiceId)
+  if (voice?.audioFileRef === true) {
+    // Ворота применяют правку САМИ (ссылка и разрешённый путь фиксируются парой) — действия
+    // 'rename' здесь не будет: половина пары ниже по течению неотличима от набранной подписи.
+    const check = await props.xmlApi.applyAudioFileRef(voiceId, description)
+    if (check.kind !== 'resolved') {
+      const message = check.kind === 'unresolved'
+        ? t('audio.trackEditorAudioRefMissing', { value: description })
+        : t('audio.trackEditorAudioRefFailed', { message: check.message })
+      audioRefError.set(voiceId, message)
+      $q.notify({ type: 'negative', message, timeout: 6000 })
+      // Буфер отработал (commit пометил его pristine) — пересев возвращает поле к модельной ссылке.
+      nameBufs.reseed()
+      return
+    }
+    audioRefError.delete(voiceId)
+    return
+  }
+  emit('action', { kind: 'rename', voiceId, description })
+}
+
+/** Набирают дальше — прежний отказ снимается: он относился к прежнему значению. */
+function onNameInput(voiceId: number, value: string | number | null): void {
+  nameBufs.input(voiceId, value)
+  audioRefError.delete(voiceId)
 }
 
 // Пересев на каждой перестройке снапшота — правило в commit-buffer.ts.
@@ -305,6 +359,10 @@ onBeforeUnmount(() => {
   // VNC3.1, риск QA-I23: закрытие панели/окна (Escape, докинг) размонтирует поле БЕЗ браузерного
   // blur — незафиксированный набор имени иначе умер бы молча. Закрытие поверхности = уход из поля.
   for (const { key, value } of nameBufs.commitAll()) {
+    // PVF4.2: набранное у ГОЛОСА-ССЫЛКИ здесь применить нельзя — годность пути знает только парсер,
+    // а его ответ придёт уже после размонтирования. Применить вслепую значило бы вернуть F-0036
+    // через чёрный ход; незафиксированный набор пути пропадает, и поле снова покажет прежнюю ссылку.
+    if (props.snapshot.voices.find((v) => v.id === key)?.audioFileRef === true) continue
     emit('action', { kind: 'rename', voiceId: key, description: value })
   }
 })
@@ -404,6 +462,9 @@ function voiceXmlErrorText(code: string): string {
     case 'voice-missing-after-parse': return t('audio.trackEditorVoiceXmlMissing')
     case 'too-few-points': return t('audio.trackEditorVoiceXmlTooFewPoints')
     case 'time-not-sorted': return t('audio.trackEditorVoiceXmlTimeOrder')
+    // PVF4.3: вставленный блок переуказал PCM-голос на файл, которого нет (или увёл путь за
+    // каталог расписания) — отказ виден там же, где остальные отказы люка.
+    case 'audio-ref-unresolved': return t('audio.trackEditorVoiceXmlAudioRef')
     case 'no-file': return t('audio.trackEditorNoTrack')
     default: return code
   }

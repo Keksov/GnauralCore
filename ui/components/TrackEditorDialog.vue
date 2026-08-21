@@ -89,6 +89,8 @@ const xmlRequestHandlers: Record<string, (...args: unknown[]) => unknown> = {
   [TRACK_EDITOR_RPC.read]: (voiceId) => staging.readVoiceXml(Number(voiceId)),
   [TRACK_EDITOR_RPC.lint]: (voiceId, block) => staging.lintVoiceXml(Number(voiceId), String(block)),
   [TRACK_EDITOR_RPC.replace]: (voiceId, block) => staging.replaceVoiceXml(Number(voiceId), String(block)),
+  [TRACK_EDITOR_RPC.applyAudioRef]: (voiceId, reference) =>
+    staging.applyAudioFileRef(Number(voiceId), String(reference)),
 }
 
 // The editor follows the panel's target lane. JF4.2: retargeting is just a lane id now — there is no

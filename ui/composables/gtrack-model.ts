@@ -1387,6 +1387,23 @@ export class GTrackModel {
     this.replaceVoice(voiceId, (voice) => ({ ...voice, description }))
   }
 
+  /**
+   * PVF4.2 (F-0036, QA-I43): re-point a PCM voice at another audio file — its `description` (which
+   * for `vtPCM` IS the address of the wav) and the path the parser resolved it to, in ONE mutation.
+   *
+   * The two travel together on purpose. `audioFilePath` is what lets every later layer tell a
+   * BACKED reference from a typed caption: the patcher writes a PCM `<description>` only when the
+   * model can show where it resolved (gtrack-xml, `pcmRefIsBacked`). Setting the name alone would
+   * leave the pair inconsistent — the resolved path of the PREVIOUS file beside the new name — and
+   * that is precisely the state F-0036 wrote to disk. Both fields already ride the whole-voice
+   * delta (commitEdit's non-point branch compares them), so undo restores the pair, not half of it.
+   */
+  public setVoiceAudioRef(voiceId: number, description: string, audioFilePath: string): void {
+    this.ensureOpen()
+    this.assertEditable(voiceId)
+    this.replaceVoice(voiceId, (voice) => ({ ...voice, description, audioFilePath }))
+  }
+
   /** track-editor TE2.2: mono flag of a voice (one volume instead of L/R). See setVoiceDescription. */
   public setVoiceMono(voiceId: number, mono: boolean): void {
     this.ensureOpen()

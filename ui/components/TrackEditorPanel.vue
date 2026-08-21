@@ -29,6 +29,7 @@ const xmlApi: TrackEditorXmlApi = {
   readVoiceXml: staging.readVoiceXml,
   lintVoiceXml: staging.lintVoiceXml,
   replaceVoiceXml: staging.replaceVoiceXml,
+  applyAudioFileRef: staging.applyAudioFileRef,
 }
 
 // TD3.1: the same api object the chrome builds for bridged actions — one behaviour for both windows.

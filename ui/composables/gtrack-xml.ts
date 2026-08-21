@@ -17,6 +17,7 @@
 
 import type { GTrackPoint, GTrackSchedule, GTrackVoice } from './gtrack-model'
 import { pointBeatFreq } from './gtrack-model'
+import { audioRefMatchesResolved } from './audio-file-ref'
 
 export class GTrackXmlError extends Error {}
 
@@ -168,6 +169,19 @@ function isPcmVoiceBody(body: string, voice: GTrackVoice): boolean {
 }
 
 /**
+ * PVF4.2: does the model BACK this voice's reference — can it show where the parser resolved it to?
+ *
+ * The gate writes the reference and its resolved path together (`setVoiceAudioRef`), so a reference
+ * that went through it always agrees with `audioFilePath`. A caption typed into the field does not:
+ * either nothing resolved it (empty path) or the path still points at the PREVIOUS file. Comparing
+ * two strings we already hold is not a second implementation of path resolution (PVF-D3) — the
+ * resolving was done by the parser, and this only asks whether its answer belongs to this value.
+ */
+function pcmRefIsBacked(voice: GTrackVoice): boolean {
+  return audioRefMatchesResolved(voice.description, voice.audioFilePath)
+}
+
+/**
  * VNC3.2: write the voice-level fields the model edits — <description> (rename) and <voice_mono> —
  * into one voice's body. Same discipline as applyScheduleMeta:
  *  * repair, never invent: a tag the file does not carry stays absent (Gnaural reads its default;
@@ -180,15 +194,17 @@ function isPcmVoiceBody(body: string, voice: GTrackVoice): boolean {
  */
 function applyVoiceMeta(body: string, voice: GTrackVoice): string {
   let result = body
-  // PVF2.1 (F-0036, QA-I43): for a PCM voice this tag is NOT a caption — it is the ADDRESS of the
-  // wav (GnauralSchedule.pas:790-802 turns it into voice.AudioFilePath), and the file keeps the
-  // path nowhere else. VNC3.2 taught the patcher to write <description> and so let a typed name
-  // destroy the sound source. The patcher is the layer where the byte is lost, so the guard stands
-  // here; the surface that lets the owner RE-POINT the voice at another existing file — the
-  // legitimate half of the owner's verdict — is phase 4 of the same feature. Until it lands, an
-  // attempted rename of a PCM voice silently fails to arrive: that is QA-I37 from the other side,
-  // deliberately temporary (PVF-D2), never the finished state.
-  if (!isPcmVoiceBody(result, voice)) {
+  // PVF2.1/PVF4.2 (F-0036, QA-I43): for a PCM voice this tag is NOT a caption — it is the ADDRESS
+  // of the wav (GnauralSchedule.pas:790-802 turns it into voice.AudioFilePath), and the file keeps
+  // that path nowhere else. VNC3.2 taught the patcher to write <description> and so let a typed
+  // name destroy the sound source.
+  //
+  // The guard stands here because this is the layer where the byte is lost, and it asks the one
+  // question this layer CAN answer from data in hand: does the model back this reference with the
+  // path the parser resolved it to (pcmRefIsBacked)? A re-point that came through the gate carries
+  // both (setVoiceAudioRef), so the legitimate half of the owner's verdict — pointing the voice at
+  // ANOTHER EXISTING file — reaches the file. A typed caption never does: nothing resolved it.
+  if (!isPcmVoiceBody(result, voice) || pcmRefIsBacked(voice)) {
     const description = escapeXmlText(voice.description)
     const descFound = VOICE_DESCRIPTION.exec(result)
     if (descFound !== null && (descFound[1] ?? '') !== description) {
@@ -316,6 +332,21 @@ export function extractVoiceBlock(sourceXml: string, voiceId: number): string | 
     if (Number(idMatch[1]) === voiceId) return match[0]
   }
   return null
+}
+
+/**
+ * PVF4.1 (F-0036): the same voice block with its `<description>` set to `description` (escaped).
+ * Null when the block carries no such tag — this repairs, it never invents (the same rule the rest
+ * of the patcher follows). Lives here rather than at the call site so the ONE regex that knows what
+ * a voice's own `<description>` looks like stays in one module: a second spelling of it is exactly
+ * how F-0036 was born.
+ */
+export function withVoiceDescription(block: string, description: string): string | null {
+  const found = VOICE_DESCRIPTION.exec(block)
+  if (found === null) return null
+  return block.slice(0, found.index) +
+    `<description>${escapeXmlText(description)}</description>` +
+    block.slice(found.index + found[0].length)
 }
 
 /** The id a `<voice>` block declares — how a pasted block is checked to be the SAME voice. */

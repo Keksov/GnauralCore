@@ -67,6 +67,7 @@ export function useTrackEditorSnapshot(): ComputedRef<TrackEditorSnapshot> {
       description: voice.description,
       mono: voice.mono,
       preparse: voice.preparse,
+      audioFileRef: voice.audioFileRef,
       pointCount: voice.pointCount,
       muted: isVoiceMuted(voice.id),
       // voiceGroups() already rebuilds every row as a plain object (TE3.3) — nothing reactive escapes.
