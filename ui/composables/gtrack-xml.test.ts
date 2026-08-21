@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 
-import type { GnauralScheduleData } from '@protocol'
+import type { GnauralScheduleData, GnauralScheduleEntry } from '@protocol'
 
 import { GTrackModel } from './gtrack-model'
 import {
@@ -251,6 +251,144 @@ describe('patchGnauralXml (GT1.2)', () => {
     const out = patchGnauralXml(STANDARD_XML, model.schedule)
     expect(shellOf(out, 1)).toBe(shellOf(STANDARD_XML, 1))
     expect(shellOf(out, 2)).toBe(shellOf(STANDARD_XML, 2))
+  })
+})
+
+// --- PVF1.1 (F-0036): имя PCM-голоса — ССЫЛКА НА ФАЙЛ, а не подпись -----------------------------
+//
+// У голоса `vtPCM` (`<type>2</type>`) тег <description> — адрес wav: GnauralSchedule.pas:790-802
+// превращает его в voice.AudioFilePath (абсолютный проверяется FileExists, относительный
+// разворачивается от baseDir и обязан остаться под ним). Шаг VNC3.2 научил патчер писать
+// <description> — и набранное в поле «Название голоса» имя стало затирать путь к звуку (F-0036,
+// регресс e39b598). Замок стоит там, где байт теряется: в самом патчере.
+//
+// Фикстура — настоящей формы корпуса ForestMeditation: корень <schedule>, <description> ПЕРЕД
+// <id>/<type>, без отступов. Форма важна: правило читается из XML-тела голоса, а порядок тегов и
+// отступы в нём не такие, как в STANDARD_XML.
+
+const PCM_XML = `<!-- See http://gnaural.sourceforge.net -->
+<schedule>
+<gnauralfile_version>1.20101006</gnauralfile_version>
+<title>Forest Sounds</title>
+<schedule_description>Meditation beats mixed with forest sounds</schedule_description>
+<author>Gnaural</author>
+<totaltime>60</totaltime>
+<voicecount>2</voicecount>
+<loops>1</loops>
+<overallvolume_left>1</overallvolume_left>
+<overallvolume_right>1</overallvolume_right>
+<stereoswap>0</stereoswap>
+<voice>
+<description>Meditative voice</description>
+<id>0</id>
+<type>0</type>
+<voice_state>1</voice_state>
+<voice_hide>0</voice_hide>
+<voice_mute>0</voice_mute>
+<voice_mono>0</voice_mono>
+<entrycount>2</entrycount>
+<entries>
+<entry duration="30" basefreq="262" beatfreq="8" volume_left="0.7" volume_right="0.7"/>
+<entry duration="30" basefreq="262" beatfreq="8" volume_left="0.7" volume_right="0.7"/>
+</entries>
+</voice>
+<voice>
+<description>00Nature.wav</description>
+<id>1</id>
+<type>2</type>
+<voice_state>0</voice_state>
+<voice_hide>0</voice_hide>
+<voice_mute>0</voice_mute>
+<voice_mono>0</voice_mono>
+<entrycount>2</entrycount>
+<entries>
+<entry duration="30" basefreq="0" beatfreq="0" volume_left="0.1" volume_right="0.1"/>
+<entry duration="30" basefreq="0" beatfreq="0" volume_left="0.1" volume_right="0.1"/>
+</entries>
+</voice>
+</schedule>
+`
+
+/** Дамп PCM_XML — ровно то, что отдаёт Gnaural.exe --dump-schedule: у PCM-голоса `typeIndex` 2,
+ *  `type` 'pcm' (GnauralSchedule.pas:186), а `audioFilePath` — разрешённый парсером путь к wav. */
+function pcmXmlAsDump(): GnauralScheduleData {
+  const flat = (aStart: number, aBase: number, aHalf: number, aVol: number): GnauralScheduleEntry => ({
+    startSec: aStart, endSec: aStart + 30, durationSec: 30,
+    baseFreqStart: aBase, baseFreqEnd: aBase, beatFreqHalfStart: aHalf, beatFreqHalfEnd: aHalf,
+    volLStart: aVol, volLEnd: aVol, volRStart: aVol, volREnd: aVol,
+  })
+  return {
+    title: 'Forest Sounds', author: 'Gnaural', description: 'Meditation beats mixed with forest sounds',
+    totalTimeSec: 60, loopCount: 1, overallVolL: 1, overallVolR: 1, stereoSwap: false, voiceCount: 2,
+    voices: [
+      {
+        id: 0, type: 'binaural', typeIndex: 0, description: 'Meditative voice', hidden: false,
+        muted: false, mono: false, color: null, audioFilePath: '', totalDurationSec: 60,
+        entryCount: 2, entries: [flat(0, 262, 4, 0.7), flat(30, 262, 4, 0.7)],
+      },
+      {
+        id: 1, type: 'pcm', typeIndex: 2, description: '00Nature.wav', hidden: false,
+        muted: false, mono: false, color: null,
+        audioFilePath: 'C:\corpus\ForestMeditation\00Nature.wav', totalDurationSec: 60,
+        entryCount: 2, entries: [flat(0, 0, 0, 0.1), flat(30, 0, 0, 0.1)],
+      },
+    ],
+  }
+}
+
+/** Тот же дамп, но парсер НЕ распознал тип второго голоса (нечитаемый/отсутствующий <type>):
+ *  он приходит обычным binaural. PVF-D7: решает консервативная сторона — XML-тело голоса. */
+function pcmDumpWithVoice1Type(aType: string, aTypeIndex: number): GnauralScheduleData {
+  const base = pcmXmlAsDump()
+  return {
+    ...base,
+    voices: base.voices.map((v) => (v.id === 1 ? { ...v, type: aType, typeIndex: aTypeIndex, audioFilePath: '' } : v)),
+  }
+}
+
+describe('PCM-голос: <description> — путь к wav, переименование его не трогает (PVF1.1, F-0036)', () => {
+  test('набранное имя НЕ затирает путь к wav', () => {
+    const model = new GTrackModel(pcmXmlAsDump())
+    model.edit(() => model.setVoiceDescription(1, 'Лес'), 'voice-name')
+    const out = patchGnauralXml(PCM_XML, model.schedule)
+    const block = extractVoiceBlock(out, 1) ?? ''
+    expect(block).toContain('<description>00Nature.wav</description>') // путь цел
+    expect(block).not.toContain('Лес') // подписи в этом теге не бывает
+  })
+
+  test('PVF-D7: <type> отсутствует — голос считается PCM (не дать переименовать дешевле, чем потерять путь)', () => {
+    const xml = PCM_XML.replace('<type>2</type>\n', '')
+    const model = new GTrackModel(pcmDumpWithVoice1Type('binaural', 0))
+    model.edit(() => model.setVoiceDescription(1, 'Лес'), 'voice-name')
+    const block = extractVoiceBlock(patchGnauralXml(xml, model.schedule), 1) ?? ''
+    expect(block).toContain('<description>00Nature.wav</description>')
+    expect(block).not.toContain('Лес')
+  })
+
+  test('PVF-D7: <type> нечитаем — тоже PCM', () => {
+    const xml = PCM_XML.replace('<type>2</type>', '<type>corrupted</type>')
+    const model = new GTrackModel(pcmDumpWithVoice1Type('binaural', 0))
+    model.edit(() => model.setVoiceDescription(1, 'Лес'), 'voice-name')
+    const block = extractVoiceBlock(patchGnauralXml(xml, model.schedule), 1) ?? ''
+    expect(block).toContain('<description>00Nature.wav</description>')
+    expect(block).not.toContain('Лес')
+  })
+
+  test('не-PCM переименовывается по-прежнему (VNC3.2 не отменяется)', () => {
+    const model = new GTrackModel(pcmXmlAsDump())
+    model.edit(() => model.setVoiceDescription(0, 'Другое имя'), 'voice-name')
+    const block = extractVoiceBlock(patchGnauralXml(PCM_XML, model.schedule), 0) ?? ''
+    expect(block).toContain('<description>Другое имя</description>')
+  })
+
+  test('у PCM-голоса mono и точки доезжают до файла — заперт ровно один тег', () => {
+    const model = new GTrackModel(pcmXmlAsDump())
+    model.edit(() => model.setVoiceMono(1, true), 'voice-mono')
+    model.edit(() => model.setPointField(1, 1, 'volL', 0.4))
+    const block = extractVoiceBlock(patchGnauralXml(PCM_XML, model.schedule), 1) ?? ''
+    expect(block).toContain('<voice_mono>1</voice_mono>')
+    expect(block).toContain('volume_left="0.4"')
+    expect(block).toContain('<description>00Nature.wav</description>')
   })
 })
 
