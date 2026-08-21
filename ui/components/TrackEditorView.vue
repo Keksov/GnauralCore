@@ -278,8 +278,10 @@ async function commitVoiceName(voiceId: number): Promise<void> {
       const message = check.kind === 'unresolved'
         ? t('audio.trackEditorAudioRefMissing', { value: description })
         : t('audio.trackEditorAudioRefFailed', { message: check.message })
+      // Под полем — КОРОТКАЯ строка (она стоит в потоке и раздвигает бар), а объяснение и совет
+      // едут подписью уведомления, где для них есть место.
       audioRefError.set(voiceId, message)
-      $q.notify({ type: 'negative', message, timeout: 6000 })
+      $q.notify({ type: 'negative', message, caption: t('audio.trackEditorAudioRefHint'), timeout: 6000 })
       // Буфер отработал (commit пометил его pristine) — пересев возвращает поле к модельной ссылке.
       nameBufs.reseed()
       return
@@ -570,6 +572,22 @@ async function onApplyVoiceXml(): Promise<void> {
   flex-direction: column;
   gap: 8px;
   padding: 8px 16px 12px;
+}
+
+/* PVF4.2-fix (владелец 2026-08-21: «текст ошибки рисуется поверх других контролов»): низ q-field
+   позиционирован АБСОЛЮТНО и места под себя не занимает — однострочный хинт в отведённые 20px
+   влезает, а сообщение об отказе переносится на три строки и ложится на тумблеры «Моно»/«Без
+   звука». Возвращаем низ в поток: сообщение раздвигает бар, а не накрывает его. Скоуп — тело
+   голоса, чтобы формы точек с их хинтами не поехали. */
+.track-editor-view__voice-body :deep(.q-field--with-bottom) {
+  padding-bottom: 0;
+}
+
+.track-editor-view__voice-body :deep(.q-field__bottom) {
+  position: static;
+  transform: none;
+  min-height: 0;
+  padding: 4px 0 0;
 }
 
 .track-editor-view__voice-toggles {
