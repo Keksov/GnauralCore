@@ -105,7 +105,7 @@
               :label="voice.audioFileRef ? t('audio.trackEditorVoiceAudioRef') : t('audio.trackEditorVoiceName')"
               :disable="voice.preparse"
               :error="audioRefError.has(voice.id)"
-              :error-message="audioRefError.get(voice.id)"
+              :error-message="audioRefError.get(voice.id)?.message"
               @update:model-value="(v) => onNameInput(voice.id, v)"
               @keyup.enter="() => { void commitVoiceName(voice.id) }"
               @blur="() => { void commitVoiceName(voice.id) }"
@@ -115,7 +115,7 @@
                   dense flat round
                   icon="folder_open"
                   :disable="voice.preparse"
-                  @click="emit('action', { kind: 'pick-audio-file', voiceId: voice.id })"
+                  @click="onPickAudioFile(voice.id)"
                 >
                   <app-tooltip>{{ t('audio.trackEditorPickAudioFile') }}</app-tooltip>
                 </q-btn>
@@ -255,8 +255,21 @@ const nameBufs = useCommitBuffers<number>(
   (voiceId) => props.snapshot.voices.find((v) => v.id === voiceId)?.description,
 )
 
-/** PVF4.2: отказ по ссылке на аудиофайл — по голосу; живёт во View, в снапшот не едет (TD-D7). */
-const audioRefError = reactive(new Map<number, string>())
+/**
+ * PVF4.2: отказ по ссылке на аудиофайл — по голосу; живёт во View, в снапшот не едет (TD-D7).
+ *
+ * Вместе с текстом хранится ССЫЛКА, на которую отказ был показан. Отказ относится к ЗНАЧЕНИЮ, а
+ * не к голосу: как только значение под ним сменилось — любым путём, — сообщение обязано погаснуть.
+ * Замечено владельцем на приёмке 2026-08-21: указать неправильный файл руками, потом выбрать
+ * правильный ДИАЛОГОМ — сообщение оставалось висеть, потому что гасил его только набор в поле.
+ */
+const audioRefError = reactive(new Map<number, { message: string; ref: string }>())
+
+/** Показать отказ по этому голосу, привязав его к ссылке, которая в нём сейчас. */
+function showAudioRefError(voiceId: number, message: string): void {
+  const current = props.snapshot.voices.find((v) => v.id === voiceId)?.description ?? ''
+  audioRefError.set(voiceId, { message, ref: current })
+}
 
 /**
  * PVF4.2 (F-0036, QA-I43): фиксация имени. У обычного голоса это подпись и правка уходит как была;
@@ -280,7 +293,7 @@ async function commitVoiceName(voiceId: number): Promise<void> {
         : t('audio.trackEditorAudioRefFailed', { message: check.message })
       // Под полем — КОРОТКАЯ строка (она стоит в потоке и раздвигает бар), а объяснение и совет
       // едут подписью уведомления, где для них есть место.
-      audioRefError.set(voiceId, message)
+      showAudioRefError(voiceId, message)
       $q.notify({ type: 'negative', message, caption: t('audio.trackEditorAudioRefHint'), timeout: 6000 })
       // Буфер отработал (commit пометил его pristine) — пересев возвращает поле к модельной ссылке.
       nameBufs.reseed()
@@ -298,8 +311,23 @@ function onNameInput(voiceId: number, value: string | number | null): void {
   audioRefError.delete(voiceId)
 }
 
+/** Пошли выбирать файл — прежний отказ снимается по той же причине: он про прежнюю попытку. */
+function onPickAudioFile(voiceId: number): void {
+  audioRefError.delete(voiceId)
+  emit('action', { kind: 'pick-audio-file', voiceId })
+}
+
 // Пересев на каждой перестройке снапшота — правило в commit-buffer.ts.
-watch(() => props.snapshot.voices, () => { nameBufs.reseed() })
+watch(() => props.snapshot.voices, () => {
+  nameBufs.reseed()
+  // Тем же пересевом гаснет и отказ, под которым СМЕНИЛОСЬ значение: выбор файла диалогом,
+  // отмена, внешняя правка файла — все они меняют ссылку мимо этого поля, и висящее сообщение
+  // про уже несуществующее значение врёт человеку.
+  for (const [voiceId, shown] of [...audioRefError]) {
+    const voice = props.snapshot.voices.find((v) => v.id === voiceId)
+    if (voice === undefined || voice.description !== shown.ref) audioRefError.delete(voiceId)
+  }
+})
 
 /**
  * TE4.6 (TE-D13), moved here by TD-D4: the editor's own hotkeys. They live in the same command table
