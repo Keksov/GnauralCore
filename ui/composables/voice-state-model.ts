@@ -23,21 +23,16 @@ export interface VoiceStatePatch {
 
 const isEntry = (value: unknown): value is VoiceStateEntry => value !== null && typeof value === 'object'
 
-/** Overlay the section onto a freshly-dumped schedule (fields absent from an entry fall back to
- *  the file's value, so voices added to the file later still show up sanely). */
-export function mergeVoiceStateIntoSchedule(data: GnauralScheduleData, section: VoiceStateSection): GnauralScheduleData {
-  const voices = data.voices.map((voice) => {
-    const entry = section[String(voice.id)]
-    if (entry === undefined || !isEntry(entry)) return voice
-    return {
-      ...voice,
-      color: entry.color !== undefined ? entry.color : voice.color,
-      hidden: typeof entry.hidden === 'boolean' ? entry.hidden : voice.hidden,
-      muted: typeof entry.muted === 'boolean' ? entry.muted : voice.muted,
-    }
-  })
-  return { ...data, voices }
-}
+// voice-state-in-dump VSD2.1 (F-0037, QA-I44, VSD-D6): the OVERLAY used to live here
+// (mergeVoiceStateIntoSchedule) and is gone. It never actually ran — the guard that installed its
+// result compared the object put into a deep `ref` with the reactive proxy read back out, which is
+// false always — so the section was invisible to every reader while its unit tests stayed green.
+// The rule now lives ONCE, on the server: MindWaveCore/server/project-voice-state.ts
+// (applyVoiceStateToDump), applied by dumpGnauralSchedule to every dump the UI reads. Two agreed
+// implementations would be second-best (VSD-D6); a dead one is worse than either.
+//
+// What stays here is what the server does NOT do: the first-open migration seed below, and the
+// patch merge the UI writes back into the section.
 
 /** First-open migration seed: capture the file's current values as the project's own. */
 export function seedVoiceStateFromSchedule(data: GnauralScheduleData): VoiceStateSection {

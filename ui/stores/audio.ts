@@ -14,7 +14,7 @@ import type {
 } from '@protocol'
 import { audioApi } from '../audio-api'
 import { closeCurrentProject, openProjectForFile } from '../composables/use-project'
-import { applyProjectVoiceState } from '../composables/use-voice-state'
+import { seedProjectVoiceState } from '../composables/use-voice-state'
 import { playRegionAction, regionSurvivesSeek, type PlayRegion } from '../composables/play-region'
 // JF8.1: the schedule reload is the START of every graph redraw — the reload key each view watches
 // is bumped from it. Which reload this is (our own post-save one, or the server file watcher
@@ -359,16 +359,15 @@ export const useAudioStore = defineStore('audio', () => {
       gnauralScheduleErrorMessage.value = null
     }
 
-    // project-store PR2.4 (owner req 9): the project's voiceState section is the source of truth
-    // for colour/hidden/muted — overlay it asynchronously (and seed it on a file's first open).
-    // The raw dump above stays visible for the few ms the read takes; the guard keeps a stale
-    // merge from clobbering a newer schedule.
-    void applyProjectVoiceState(filePath, schedule).then((merged) => {
-      if (merged !== schedule && gnauralScheduleCache.value[filePath] === schedule) {
-        console.info(`[undo-diag] schedule object replaced (voiceState merge) for ${filePath}`) // UG1.1
-        gnauralScheduleCache.value = { ...gnauralScheduleCache.value, [filePath]: merged }
-      }
-    }).catch(() => undefined)
+    // project-store PR2.4 (owner req 9): the project's voiceState section is the source of truth for
+    // colour/hidden/muted. VSD2.1 (F-0037, QA-I44): the OVERLAY is server-side now — the dump above
+    // already carries the section (dumpGnauralSchedule / project-voice-state.ts), on the same side
+    // that feeds the renders, so sound and picture cannot come from two rules (VSD-D6).
+    //
+    // What was here before was an overlay that never ran: its guard compared `schedule` with
+    // `gnauralScheduleCache.value[filePath]`, and a deep `ref` hands back a reactive PROXY, not the
+    // object put in — false always. Only the seed below ever had an effect.
+    void seedProjectVoiceState(filePath, schedule).catch(() => undefined)
   }
 
   /** project-store PR2.4: reflect a voice-state patch in the cached schedule immediately (the

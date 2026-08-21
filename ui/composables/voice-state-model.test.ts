@@ -3,7 +3,6 @@ import { describe, expect, test } from 'bun:test'
 import type { GnauralScheduleData } from '@protocol'
 
 import {
-  mergeVoiceStateIntoSchedule,
   mergeVoiceStatePatchesInto,
   seedVoiceStateFromSchedule,
 } from './voice-state-model'
@@ -38,16 +37,11 @@ function schedule(): GnauralScheduleData {
   }
 }
 
+// VSD2.1 (F-0037, QA-I44): the overlay test that used to open this block is gone with the overlay.
+// The rule lives once now, server-side — MindWaveCore/server/project-voice-state.test.ts covers it,
+// including that an absent field falls back to the file's value. Keeping a copy of the test here
+// would keep a copy of the rule here, which is what VSD-D6 forbids.
 describe('voice-state section (project-store PR2.4 / PR-D11)', () => {
-  test('merge overlays only the fields an entry carries; unknown voices keep file values', () => {
-    const merged = mergeVoiceStateIntoSchedule(schedule(), {
-      '1': { muted: true },
-      '999': { hidden: true },
-    })
-    expect(merged.voices[0]).toMatchObject({ id: 1, muted: true, hidden: false, color: '#111111' })
-    expect(merged.voices[1]).toMatchObject({ id: 2, muted: true, color: '#222222' })
-  })
-
   test('seed captures the file values for every voice (one-time migration)', () => {
     const seeded = seedVoiceStateFromSchedule(schedule())
     expect(seeded['1']).toEqual({ color: '#111111', hidden: false, muted: false })

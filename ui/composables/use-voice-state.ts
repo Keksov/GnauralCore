@@ -4,12 +4,15 @@
 // (one-time migration); after that the project is the source of truth: the file's tags are
 // ignored on read and never written again (stale tags stay in old files, see plan R9).
 //
-// The pure merge/seed/patch logic lives in voice-state-model.ts (unit-tested there).
+// VSD2.1 (F-0037): «the project is the source of truth on read» became true only here — until then
+// nothing merged the section into the dump, and the state was visible solely through the optimistic
+// in-memory overlay. The merge now happens server-side; this module keeps the seed and the writes.
+//
+// The pure seed/patch logic lives in voice-state-model.ts (unit-tested there).
 import type { GnauralScheduleData } from '@protocol'
 import { readProjectSectionFor, writeProjectSectionFor, writeProjectSectionNowFor } from './use-project'
 import {
   VOICE_STATE_SECTION,
-  mergeVoiceStateIntoSchedule,
   mergeVoiceStatePatchesInto,
   seedVoiceStateFromSchedule,
   type VoiceStatePatch,
@@ -19,14 +22,24 @@ import {
 export type { VoiceStateEntry, VoiceStatePatch, VoiceStateSection } from './voice-state-model'
 export { VOICE_STATE_SECTION } from './voice-state-model'
 
-/** Merge the project's voiceState over a schedule dump; seed the section on first open. */
-export async function applyProjectVoiceState(path: string, data: GnauralScheduleData): Promise<GnauralScheduleData> {
+/**
+ * First open of a file whose project has no section yet: capture the file's own values as the
+ * project's (one-time migration). No-op afterwards.
+ *
+ * The MERGE is NOT here anymore (VSD2.1, F-0037/QA-I44): the schedule dump arrives with the section
+ * already overlaid, done server-side in MindWaveCore/server/server.ts::dumpGnauralSchedule via
+ * project-voice-state.ts::applyVoiceStateToDump — the same reader the renders take their mute from,
+ * so what is heard and what is shown cannot come from two different rules (VSD-D6).
+ *
+ * The seed still belongs on this side: it is a migration of the FILE's values, and the server has no
+ * business inventing project data. It reads the section first, so a project that already has one is
+ * never overwritten — including the case where the dump it seeds from was itself already overlaid.
+ */
+export async function seedProjectVoiceState(path: string, data: GnauralScheduleData): Promise<void> {
   const stored = await readProjectSectionFor<VoiceStateSection>(path, VOICE_STATE_SECTION)
   if (stored === null || typeof stored !== 'object') {
     writeProjectSectionFor(path, VOICE_STATE_SECTION, seedVoiceStateFromSchedule(data))
-    return data
   }
-  return mergeVoiceStateIntoSchedule(data, stored)
 }
 
 /**
