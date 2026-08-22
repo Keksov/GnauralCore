@@ -15,7 +15,12 @@
        half — the three handlers below are the main window's answers.
        TE4.6 (TE-D13): the SURFACE marker. Everything inside this panel belongs to the track editor, so
        Ctrl+Z/Ctrl+Y here walk the editor's own commands and the tracks panel's stay out. The view
-       carries the same marker for its own realm (TD-D4). -->
+       carries the same marker for its own realm (TD-D4).
+       F-0039: it travels as a PROP, not as a bare attribute. PanelWindow's root is a <Teleport>, and
+       Vue cannot inherit an attribute onto such a root — it drops it and warns in dev. Written as an
+       attribute (as it was until 2026-08-22) the marker never reached the DOM at all, so the promise
+       one line above held only for the view's own subtree: the chrome — titlebar and its buttons —
+       fell through to the main surface, and the editor's own Escape was dead there. -->
   <PanelWindow
     :state="panel"
     :title="panelTitle"
@@ -24,7 +29,7 @@
     :bridge-request-handlers="xmlRequestHandlers"
     :companions="companions"
     @panel-event="onBridgedEvent"
-    data-hotkey-surface="track-editor"
+    hotkey-surface="track-editor"
   >
     <TrackEditorPanel @patch-voice-state="(p) => emit('patch-voice-state', p)" />
   </PanelWindow>
