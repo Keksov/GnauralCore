@@ -114,6 +114,7 @@ import {
   type GTrackBaseScale,
   type GTrackMode,
 } from '../composables/gtrack-render'
+import { voiceDotColor } from '../composables/gtrack-voice-color'
 import { formatTimeSec, timeAxisTicksWithMinor } from '../composables/spectrogram-axes'
 import {
   FULL_UNIT,
@@ -286,14 +287,9 @@ function yToValueUnit(plotY: number, plotH: number, offsetY: number): number {
   return Math.max(0, Math.min(1, 1 - (offsetY - plotY - VERTEX_VPAD) / Math.max(1, plotH - 2 * VERTEX_VPAD)))
 }
 
-// Fallback palette when a voice has no explicit colour.
-const FALLBACK_COLORS = ['#67e8f9', '#fbbf24', '#a3be8c', '#f472b6', '#c084fc', '#f87171']
-const HEX = /^#[0-9a-fA-F]{6}$/
-function colorForVoice(voice: GTrackVoice, index: number): string {
-  return voice.color !== null && HEX.test(voice.color)
-    ? voice.color
-    : FALLBACK_COLORS[index % FALLBACK_COLORS.length]!
-}
+// VSF4.1: цвет голоса — из общего модуля (см. его шапку). Своя копия под именем colorForVoice жила
+// здесь до 2026-08-22 и совпадала с ним побайтово; на этом совпадении и держалось то, ради чего
+// палитра вообще одна — точка в панели того же цвета, что кривая этой дорожки.
 
 const hasData = computed(() => props.durationSec > 0 && props.voices.length > 0)
 // GT3.7: true when any voice in this lane is a locked generator (preparse) voice.
@@ -434,7 +430,7 @@ function draw(): void {
   props.voices.forEach((voice, vi) => {
     const pts = voice.points
     if (pts.length === 0) return
-    const color = colorForVoice(voice, vi)
+    const color = voiceDotColor(voice, vi)
     // owner 2026-07-14: shade the binaural beat band (base ± beat/2) under the base curve — the two
     // carrier frequencies the ears actually hear — mirroring the Schedule tab. 'base' mode only.
     if (props.mode === 'base' && props.showBeatBand) {

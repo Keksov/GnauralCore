@@ -1081,6 +1081,7 @@ import ViewModeDropdown from './ViewModeDropdown.vue'
 import LaneViewDropdown from './LaneViewDropdown.vue'
 import { AUDIO_VIEW_MODES, type AudioViewMode } from '../composables/audio-view-mode'
 import { syncChannelHeights } from '../composables/channel-heights'
+import { voiceDotColor } from '../composables/gtrack-voice-color'
 import GTrackView from './GTrackView.vue'
 import TrackStatusBar from './TrackStatusBar.vue'
 import { autoPickFormat, TIME_FORMATS, type TimeFormat } from '../composables/time-format'
@@ -1111,7 +1112,6 @@ import { bindProjectViewState } from '../composables/use-project-view-state'
 import { readProjectSectionFor, writeProjectSectionFor } from '../composables/use-project'
 import { laneFocusStop, useSharedGtrackLanes, type GTrackAddPoint, type GTrackBalanceDragMove, type GTrackBeatDragMove, type GTrackDragMove, type GTrackPointDragMode, type GTrackPointRef, type GTrackSoloMode } from '../composables/use-gtrack-lanes'
 import type { GTrackDiagnostic } from '../composables/gtrack-lint'
-import type { GTrackVoice } from '../composables/gtrack-model'
 import { GTRACK_MODES, type GTrackMode } from '../composables/gtrack-render'
 import { usePointInspector } from '../composables/use-point-inspector'
 import { buildHotkeyHelp, classifyHotkeyFocus, codeKey, findHotkeyCommand, formatHotkey, letterKey, namedKey, type HotkeyCommand } from '../composables/editor-hotkeys'
@@ -1380,14 +1380,8 @@ function onAddPoint(laneId: number, e: GTrackAddPoint): void {
   if (sel !== null) openPointDialog(laneId, { voiceId: sel.voiceId, pointIndex: sel.pointIndex })
 }
 
-// Same fallback palette as GTrackView so the panel dots match the lane curves.
-const VOICE_FALLBACK_COLORS = ['#67e8f9', '#fbbf24', '#a3be8c', '#f472b6', '#c084fc', '#f87171']
-const VOICE_HEX = /^#[0-9a-fA-F]{6}$/
-function voiceDotColor(v: GTrackVoice, index: number): string {
-  return v.color !== null && VOICE_HEX.test(v.color)
-    ? v.color
-    : VOICE_FALLBACK_COLORS[index % VOICE_FALLBACK_COLORS.length]!
-}
+// VSF4.1: цвет голоса — из общего модуля (см. его шапку). Своя копия жила здесь до 2026-08-22 и
+// совпадала с ним побайтово; «точка панели совпадает с кривой дорожки» держалось на этом совпадении.
 // GT2.6 fix: gtracks come from the schedule, not the rendered WAV — show them even when the
 // spectrogram buffer is missing (e.g. AndromedaHell renders a 868 MB WAV from 4900 loops that the
 // GT7.2/GT7.4 (thin client): spectrogram metadata (channel count, duration, ready gate) comes from
