@@ -136,6 +136,34 @@ begin
 end;
 
 {*******************************************************************************
+* bufferedStdinHasWholeLine
+*
+* F-0038 / QA-I45: в текстовом буфере Input лежит ЦЕЛАЯ непрочитанная строка?
+*
+* ReadLn(Input, ...) читает не построчно, а блоками до TextRecBufSize (в FPC это 256 байт — около
+* пяти управляющих команд), поэтому после одной прочитанной строки в буфере обычно остаются
+* следующие. Для PeekNamedPipe их не существует: труба уже отдала эти байты. Отсюда и был дефект —
+* пачка команд залипала до следующего байта в трубе (mute целой дорожки гасил не все голоса).
+*
+* Спрашивается именно про ПОЛНУЮ строку (ESD-D3): на оборванном хвосте ReadLn ушёл бы ждать
+* продолжения и остановил бы обработку команд — новый дефект вместо старого. Оборванный хвост
+* по-прежнему дожидается трубы, как и раньше.
+*******************************************************************************}
+function bufferedStdinHasWholeLine: Boolean;
+var
+    rec: ^TextRec;
+    i: SizeInt;
+begin
+    rec := @TextRec(Input);
+    if rec^.BufPtr = nil then
+        Exit(False);
+    for i := rec^.BufPos to rec^.BufEnd - 1 do
+        if rec^.BufPtr^[i] = #10 then
+            Exit(True);
+    Result := False;
+end;
+
+{*******************************************************************************
 * tryReadStdinLineWithTimeout
 *******************************************************************************}
 function tryReadStdinLineWithTimeout(out aLine: string;
@@ -149,6 +177,16 @@ begin
     Result := False;
     aLine := '';
     aReachedEof := False;
+
+    // F-0038 (QA-I45): сначала — то, что уже прочитано в буфер, и только потом вопрос трубе.
+    // Спрашивать про наличие данных надо там же, где их читаешь.
+    if bufferedStdinHasWholeLine then
+    begin
+        Result := readStdinLine(aLine);
+        aReachedEof := not Result;
+        Exit;
+    end;
+
     stdinHandle := GetStdHandle(STD_INPUT_HANDLE);
 
     if stdinHandle = INVALID_HANDLE_VALUE then
