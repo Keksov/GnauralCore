@@ -564,6 +564,14 @@
             </q-btn>
           </div>
           <div v-show="!overallWaveFolded" class="audio-page__waveform-stack">
+          <!-- SK2.2 (seek-any-graph, F-0040; владелец 2026-08-22: «клик должен срабатывать в любом
+               состоянии, в том числе и сразу после открытия файла»): здесь стоял :seekable="canSeek",
+               и клик по общей волне глотался молча, пока кривые дорожки (:seekable="true")
+               перематывали — canSeek для .gnaural требует, чтобы движок УЖЕ загрузил этот файл, то
+               есть ложен до первого «пуска» в сессии. Кликабельность графика не зависит от состояния
+               транспорта: seek в простое штатный (сервер записывает его и проигрывает после load), а
+               видимый курсор в простое и так локальный. Гейт ДАННЫХ остаётся в самом обработчике
+               (hasAudio) — по ненарисованному графику мотать некуда (SK-D8). -->
           <template v-for="(wtrack, wIndex) in waveformTracks" :key="wtrack.key">
             <waveform-view
               :ref="(el) => setPrimaryWaveformRef(el, wIndex)"
@@ -576,7 +584,7 @@
               :scale="wfScale(wtrack.channel)"
               :color="wfColor(wtrack.channel)"
               :playhead-sec="gtrackPlayheadSec"
-              :seekable="canSeek"
+              :seekable="true"
               :show-time-axis-top="wIndex === 0"
               :show-time-axis-bottom="wIndex === waveformTracks.length - 1 && !showSpectrogram"
               :height="waveformTrackHeights[wtrack.channel]"
@@ -680,6 +688,10 @@
             </q-btn>
           </div>
           <div v-show="!overallSpectrumFolded" class="audio-page__spectrogram-stack">
+        <!-- SK2.2 (seek-any-graph, F-0040): та же правка, что у общей волны выше — :seekable="canSeek"
+             делал клик по общему спектру мёртвым до первого запуска проигрывателя. Здесь гейт данных
+             в обработчике — hasAnalysis: пока анализ не готов (спиннер подготовки), кликать
+             по-прежнему некуда, и это НЕ та дыра (SK-D8). -->
         <template v-for="(track, index) in spectrogramTracks" :key="track.key">
           <spectrogram-view
             :ref="(el) => setPrimarySpectrogramRef(el, index)"
@@ -695,7 +707,7 @@
             :waveform-opacity="wfOpacity(track.channel)"
             :waveform-channel="track.channel"
             :playhead-sec="gtrackPlayheadSec"
-            :seekable="canSeek"
+            :seekable="true"
             :label="''"
             :primary="track.primary"
             :show-time-axis-top="index === 0 && (!showWaveform || overallWaveFolded)"
