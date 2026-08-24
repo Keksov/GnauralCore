@@ -846,6 +846,10 @@ export const useAudioStore = defineStore('audio', () => {
 
   // audio-panel-cleanup AC-D3: fileKind comes from the path extension now (the presets tree is gone).
   // Called by the toolbar recent-files quick-pick; unknown extensions clear the selection.
+  //
+  // FS2.2 (F-0041): ИЗ ИНТЕРФЕЙСА звать не отсюда, а через composables/use-audio-file-selection —
+  // остановку живой сессии (FS-D5) стор сделать не может, вебсокет ему недоступен, и вызов в обход
+  // общей точки возвращает дефект «выбрал файл, а редактор остался на старом».
   function selectPath(path: string | null): void {
     const nextFileKind = path === null ? null : getFileKindFromPath(path)
     const nextNode: SelectedAudioFile | null =
@@ -887,6 +891,8 @@ export const useAudioStore = defineStore('audio', () => {
   // FB3.2 (file-browser FB-D7): select a file chosen from the universal open dialog, building the
   // minimal node from the known path + fileKind it returns. (audio-panel-cleanup: the presets tree
   // that selectPath used to resolve from is gone; both paths now build a SelectedAudioFile.)
+  //
+  // FS2.2 (F-0041): из интерфейса — через composables/use-audio-file-selection, см. selectPath выше.
   function selectExternalPath(path: string, fileKind: AudioFileKind): void {
     const node: SelectedAudioFile = { path, isDir: false, fileKind }
 

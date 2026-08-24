@@ -34,7 +34,7 @@
               clickable
               v-close-popup
               :active="path === audio.selectedPath"
-              @click="audio.selectPath(path)"
+              @click="fileSelection.selectPath(path)"
             >
               <q-item-section>
                 <q-item-label lines="1">{{ fileBasename(path) }}</q-item-label>
@@ -271,6 +271,7 @@ import { audioApi } from '../audio-api'
 import { useSharedGtrackLanes } from '../composables/use-gtrack-lanes'
 import GnauralSettingsTab from '../settings/GnauralSettingsTab.vue'
 import { useAudioTransport } from '../composables/use-audio-transport'
+import { useAudioFileSelection } from '../composables/use-audio-file-selection'
 import { useWsService } from '../composables/use-ws'
 import GnauralTransportControls from '../components/GnauralTransportControls.vue'
 import FileOpenDialog from '../components/FileOpenDialog.vue'
@@ -384,6 +385,11 @@ const {
   handlePauseResume,
   handleSeek,
 } = useAudioTransport()
+
+// FS2.2 (F-0041): ЕДИНСТВЕННАЯ точка выбора файла — и список «Текущий файл», и диалог открытия
+// ходят через неё, чтобы правило «выбор файла останавливает сессию и переключает» (FS-D5) было
+// записано один раз, а не по копии на каждый путь выбора (FS-D4).
+const fileSelection = useAudioFileSelection({ stopPlayback })
 
 const wsService = useWsService()
 
@@ -614,11 +620,9 @@ async function handleExternalFileOpen(path: string, fileKind: AudioFileKind): Pr
 
   // TE1.1: the XML editor's unsaved-changes gate is gone with the editor itself; the visual
   // editor keeps its own guard (gtracks dirty state), so nothing to ask here before switching.
-  if (audio.canStop) {
-    stopPlayback()
-  }
-
-  audio.selectExternalPath(path, fileKind)
+  // FS2.2 (F-0041): остановка перед переключением была ЗДЕСЬ своей копией — теперь она внутри
+  // fileSelection, общей для этого пути и для списка «Текущий файл» (FS-D4).
+  fileSelection.selectExternalPath(path, fileKind)
 
   if (isLocalAudioFileKind(fileKind)) {
     void audio.ensureLocalAudioReady(path, fileKind)
