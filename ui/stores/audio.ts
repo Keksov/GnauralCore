@@ -276,6 +276,14 @@ export const useAudioStore = defineStore('audio', () => {
   const canStop = computed(() => {
     return activePlaybackMode.value !== null
   })
+  // SK2.4 (seek-any-graph, SK-D3 corrected 2026-08-24): this computed STAYS, but it no longer has
+  // anything to do with the Tracks-editor graphs. Its idle branch for .gnaural WAS the defect
+  // F-0040 — it demanded `displayFilePath === remoteFilePath && remoteDurationSec > 0`, i.e. that
+  // the ENGINE had already loaded this file, so before the first Play in a session the overall wave
+  // and spectrum swallowed every click (SK2.2 unhooked them). What still reads it, through
+  // use-audio-transport, is BodyMonitorCore's MonitoringPage: it mounts GnauralScheduleView (the
+  // classic schedule editor) and feeds this flag to ITS gestures. That page was not part of the
+  // owner's 2026-08-22 requirement, so its behaviour is left exactly as it was.
   const canSeek = computed(() => {
     if (isLocalAudioFileKind(activePlaybackMode.value)) {
       return localDurationSec.value > 0

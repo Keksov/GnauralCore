@@ -177,7 +177,6 @@
                      in the TracksPanel #toolbar slot (same slot pattern as before). -->
                 <tracks-panel
                   :position-sec="displayedPositionSec"
-                  :can-seek="canSeek"
                   @seek="handleSeek"
                   @toggle-play="handleTracksTogglePlay"
                   @patch-voice-state="handleScheduleVoiceStatePatch"
@@ -255,8 +254,8 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, defineComponent, h, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, watch, type AsyncComponentLoader, type Component } from 'vue'
 import SpectrogramMinimap from '../components/SpectrogramMinimap.vue'
-import SpectrogramView from '../components/SpectrogramView.vue'
-import WaveformView from '../components/WaveformView.vue'
+// SK2.4 (seek-any-graph): SpectrogramView / WaveformView imports dropped — both stacks live in
+// TracksPanel, and nothing in this page's template mounts them (checked for the kebab form too).
 import {
   fullWindow,
   isFullWindow,
@@ -369,7 +368,6 @@ const exportDialog = reactive({
 })
 const {
   canStart,
-  canSeek,
   startStopButtonLabel,
   startStopButtonIcon,
   startStopButtonColor,

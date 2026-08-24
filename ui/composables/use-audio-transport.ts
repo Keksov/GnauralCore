@@ -40,6 +40,12 @@ export function useAudioTransport() {
     return true
   })
 
+  // SK2.4 (seek-any-graph, SK-D3 corrected 2026-08-24): the Tracks editor no longer reads this —
+  // SK2.2 made the overall wave/spectrum unconditionally seekable, because clickability must not
+  // depend on the transport (owner 2026-08-22), and a dead socket is reported by the seek itself
+  // (sendAudioMessage -> audio.wsSendFailed) rather than pre-authorized by a flag. The ONE consumer
+  // left is BodyMonitorCore's MonitoringPage, which mounts GnauralScheduleView and gates its
+  // gestures on this — a page outside that requirement, so it keeps the old behaviour.
   const canSeek = computed(() => {
     if (!audio.canSeek) {
       return false

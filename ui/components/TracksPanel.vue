@@ -1160,7 +1160,6 @@ import AppTooltip from '@tooltip/AppTooltip.vue'
 interface Props {
   /** Displayed playback position (drives the playheads). */
   positionSec: number | null
-  canSeek: boolean
 }
 const props = defineProps<Props>()
 const emit = defineEmits<{
@@ -1181,7 +1180,12 @@ const emit = defineEmits<{
 
 // Aliases keep the moved template byte-identical to the frozen original.
 const displayedPositionSec = computed(() => props.positionSec)
-const canSeek = computed(() => props.canSeek)
+// SK2.4 (seek-any-graph, SK-D3): the `canSeek` prop and its alias are GONE from HERE. They fed
+// exactly one thing — :seekable on the two overall stacks — and SK2.2 made that unconditionally
+// true, because clickability must not depend on the transport (owner 2026-08-22). Whether a click
+// has anywhere to go is decided inside the graph by its own data gate, not by a transport flag
+// threaded down from the page. The flag itself still exists one layer up (use-audio-transport ->
+// stores/audio): BodyMonitorCore's MonitoringPage gates the classic schedule editor on it.
 // GT10.32 (owner 2026-07-12): the Tracks editor keeps a PERSISTENT local playhead so clicking a
 // curve (or arrow-key seek) places a visible position cursor even when the transport is STOPPED —
 // the shared optimistic seek reverts to 0 once the transport is idle, which made the cursor snap
