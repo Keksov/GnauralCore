@@ -1220,16 +1220,20 @@ function onClick(aEvent: MouseEvent): void {
   // multi-selection on pointerup, and the browser's trailing click must neither open the inspector on
   // top of it nor (when a Shift-drag was released over empty space) jump the playhead there.
   if (aEvent.ctrlKey || aEvent.metaKey || aEvent.shiftKey) return
-  if (!hasData.value) return
   // GT10.25 (owner req. 74): in NORMAL mode a single click on a vertex opens its dialog.
-  const hit = pointAtPixel(aEvent.offsetX, aEvent.offsetY)
+  // SK2.3 (seek-any-graph, SK-D4): `hasData` gates ONLY this hit-test now. It used to return from
+  // the whole handler, so a click on an EMPTY lane (just added, no voices yet) was silently dead —
+  // the same hole as the overall graphs' seekable gate, seen from the other side: there is no vertex
+  // to hit there, but the time axis is the very same one, and the owner's rule is «a click on ANY
+  // graph moves the playhead». Seeking needs a time axis, not data: `durationSec > 0` below.
+  const hit = hasData.value ? pointAtPixel(aEvent.offsetX, aEvent.offsetY) : null
   if (hit !== null) {
     emit('edit-point', hit)
     return
   }
   // GT10.32 (revised 2026-07-12): a click on EMPTY space DOES move the playhead (owner wants the
   // position cursor to follow the click). Keyboard arrows also seek (seekBy).
-  if (props.seekable !== true) return
+  if (props.seekable !== true || props.durationSec <= 0) return
   const f = xFraction(aEvent)
   if (f === null) return
   emit('seek', Math.max(0, Math.min(props.durationSec, fractionToTime(f, view.value))))
