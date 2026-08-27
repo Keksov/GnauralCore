@@ -610,6 +610,7 @@
     "fileConflictReload": "Reload file",
     "fileConflictKeepMine": "Keep mine",
     "wsSendFailed": "Failed to send audio command to the server.",
+    "stillPlayingOnServer": "{file} is still playing on the server — the stop has not been confirmed yet. The editor already shows the file you picked; this message disappears as soon as the server answers.",
     "transport": {
       "idle": "Idle",
       "loading": "Loading",

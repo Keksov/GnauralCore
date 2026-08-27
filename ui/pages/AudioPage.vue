@@ -160,6 +160,16 @@
             </q-banner>
           </q-card-section>
 
+          <!-- FSC3.3 (решение FSC-D9 п.4): пока остановка не подтверждена, пользователю ВИДНО, что
+               на сервере ещё играет старый файл. Это не ошибка, а состояние окна расхождения:
+               источник вычисляемый (audio.unconfirmedRemoteFilePath), поэтому сообщение не может
+               ни залипнуть, ни быть затёртым чужой ошибкой из общего поля lastError. -->
+          <q-card-section v-if="audio.unconfirmedRemoteFilePath !== null">
+            <q-banner dense rounded class="bg-orange-1 text-orange-10 audio-page__still-playing">
+              {{ t('audio.stillPlayingOnServer', { file: fileBasename(audio.unconfirmedRemoteFilePath) }) }}
+            </q-banner>
+          </q-card-section>
+
           <!-- TE1.1 (track-editor, owner req. 2): the «Редактор» tab is gone together with the
                general XML editor. That left «Плеер» as the only view, so the one-item q-tabs strip
                (and its separator) went with it — the per-track editor opens from a track bar

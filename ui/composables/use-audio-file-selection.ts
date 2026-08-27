@@ -83,19 +83,35 @@ export function useAudioFileSelection(aOptions: AudioFileSelectionOptions): Audi
     return aOptions.stopPlayback()
   }
 
+  /**
+   * FSC3.3, требование 4 — ПОРЯДОК ЗДЕСЬ И ЕСТЬ ПОЧИНКА, а не украшение.
+   *
+   * Было: `stopLiveSession()` выставлял отказ, а `audio.selectPath()` заканчивался
+   * `clearLocalError()` и тут же его стирал (проверено A/B в F-0043: один stopPlayback — ошибка
+   * есть; он же плюс selectPath — ошибки нет). Стало: гасим ПРОШЛУЮ ошибку ПЕРЕД попыткой, а из
+   * стора гашение убрано. Свежий отказ теперь доживает до экрана.
+   *
+   * Правило «ошибка принадлежит ЗНАЧЕНИЮ, а не полю» при этом цело: любая смена выбора — обоими
+   * маршрутами — гасит прежнюю ошибку. Обратный дефект («вечная ошибка на экране»), о котором
+   * предупреждал план, не заводится: гасит КАЖДЫЙ выбор, а не «когда-нибудь потом».
+   */
+  function selectWith(aApply: () => void): void {
+    audio.setClientError(null)
+    void stopLiveSession()
+    aApply()
+  }
+
   return {
     selectPath(aPath: string | null): void {
-      // FSC3.2: признак ДОСТУПЕН здесь — раньше он терялся внутри stopLiveSession. Что с ним
-      // делать (отложить стоп, показать пользователю, что на сервере ещё играет старый файл),
-      // решает шаг FSC3.3: там это меняет наблюдаемое поведение, а FSC3.2 — только проводка.
-      // Пока выброшен ВИДИМО, префиксом void (образец — ui/stores/replay.ts).
-      void stopLiveSession()
-      audio.selectPath(aPath)
+      selectWith(() => {
+        audio.selectPath(aPath)
+      })
     },
     selectExternalPath(aPath: string, aFileKind: AudioFileKind): void {
-      // То же самое для второго маршрута выбора — диалога открытия (см. selectPath выше).
-      void stopLiveSession()
-      audio.selectExternalPath(aPath, aFileKind)
+      // Тот же порядок для второго маршрута выбора — диалога открытия.
+      selectWith(() => {
+        audio.selectExternalPath(aPath, aFileKind)
+      })
     },
   }
 }

@@ -97,6 +97,20 @@ const getFileKindFromPath = (path: string): AudioFileKind | null => {
   return dot < 0 ? null : AUDIO_FILE_EXTENSIONS.get(path.slice(dot).toLowerCase()) ?? null
 }
 
+/**
+ * FSC3.4 (план file-selection-command, решение FSC-D9 п.6) — СВЕЖАЯ КОМАНДА ВЫБОРА.
+ *
+ * ПОКОЛЕНИЕ, А НЕ БУЛЕВ ФЛАГ. Урок QA-I48 дословно: «флаг переживает ровно одну гонку и залипает на
+ * второй». Здесь у каждой команды выбора свой номер, поэтому «свежесть» — это не «да/нет», а «чей
+ * именно выбор ещё не исполнен».
+ */
+interface FreshSelectionCommand {
+  readonly generation: number
+  /** Что выбрал пользователь. `null` — выбор снят. */
+  readonly path: string | null
+  readonly fileKind: AudioFileKind | null
+}
+
 type LocalAudioFileKind = Exclude<AudioFileKind, 'gnaural'>
 
 const isLocalAudioFileKind = (
@@ -143,6 +157,43 @@ export const useAudioStore = defineStore('audio', () => {
   const lastError = ref<string | null>(null)
   const lastExitCode = ref<number | null>(null)
 
+  // ── FSC3.3 + FSC3.4 — ЕДИНСТВЕННАЯ ТОЧКА СВЕРКИ «СВЕЖИЙ ВЫБОР ПРОТИВ СНИМКА СЕРВЕРА» ─────────
+  //
+  // ЗАЧЕМ ОНА ЗДЕСЬ, А НЕ В СЛОЕ, У КОТОРОГО ЕСТЬ ВЕБСОКЕТ. Сверять надо ДВА факта: что пользователь
+  // только что выбрал и что сервер сообщает о движке. Оба видны отсюда: `selectPath` кладёт первый,
+  // `handleStatus` приносит второй (его ПУШИТ снаружи register-ws-handlers.ts). Вебсокет для
+  // РЕШЕНИЯ не нужен — он нужен для ДЕЙСТВИЯ, и действие остаётся снаружи: стор только объявляет
+  // долг остановки, а отправляет его use-audio-transport, у которого сервис есть. Так правило
+  // QA-I47 («остановка живой сессии — это сообщение по вебсокету, стору он недоступен») остаётся
+  // в силе, а сверка не размазывается по маршрутам (FSC-D3).
+  //
+  // ЧТО ЭТО ЗАКРЫВАЕТ ОДНИМ КОДОМ:
+  //   * F-0045 — первый снимок после подключения приходит с `playing` и СТАРЫМ файлом, хотя
+  //     пользователь уже выбрал другой;
+  //   * позднюю половину F-0043 — после того как признак живости (FSC3.2a) переподключит сокет,
+  //     придёт РОВНО ТАКОЙ ЖЕ снимок. Это одно и то же место, и оно одно.
+  //
+  // ГЛАВНАЯ ЛОВУШКА, ОТ КОТОРОЙ ЗДЕСЬ ЗАЩИЩАЕМСЯ (FSC-D6). Соблазн «игнорировать первый снимок»
+  // чинит F-0045 и ЛОМАЕТ честное восстановление: вторая вкладка, возврат после сна, просто запуск
+  // приложения при живой сессии — там первый снимок законный и единственный механизм синхронизации.
+  // Поэтому перекрывается ТОЛЬКО снимок, противоречащий СВЕЖЕЙ команде пользователя: пока
+  // `freshSelection` пуст, `handleStatus` работает буква в букву как раньше. На свежей странице он
+  // пуст всегда — выбор при загрузке не восстанавливается (SF20, см. `selectedPath` выше).
+  const freshSelection = ref<FreshSelectionCommand | null>(null)
+  let selectionGenerationCounter = 0
+
+  /**
+   * FSC3.3 — ДОЛГ ОСТАНОВКИ: «сервера попросили остановиться, и он ещё не подтвердил». Хранится
+   * ПОКОЛЕНИЕ долга, а не булев флаг (та же причина, что и у freshSelection).
+   *
+   * Зачем долг вообще нужен: на полуоткрытом сокете `send()` возвращает `true`, а команда не
+   * доезжает (измерено 19 из 19). Источник правды здесь — не возврат отправки, а ОТСУТСТВИЕ
+   * подтверждения. Долг гасится только статусом `idle` от сервера; до тех пор он переотправляется
+   * на каждом новом подключении (сторож живёт в use-audio-transport).
+   */
+  const remoteStopDebt = ref<number | null>(null)
+  let stopDebtCounter = 0
+
   const selectedFileKind = computed(() => selectedNode.value?.fileKind ?? null)
   const activePlaybackMode = computed<AudioFileKind | null>(() => {
     if (remoteTransportState.value !== 'idle') {
@@ -159,10 +210,27 @@ export const useAudioStore = defineStore('audio', () => {
 
     return null
   })
+  // FSC3.3/FSC3.4: ВЫБОР ПОЛЬЗОВАТЕЛЯ ВЫИГРЫВАЕТ У ПОКАЗА, пока сервер ему не подчинился.
+  //
+  // До этой правки показ при живой gnaural-сессии был ЖЁСТКО приколот к `remoteFilePath`, и поэтому
+  // выбор нового файла менял только надпись на кнопке (она читает `selectedPath`), а весь редактор
+  // — дорожки, кривые, волна, спектр — оставался на старом файле. Ровно это владелец сообщал трижды.
+  //
+  // Врать о ТРАНСПОРТЕ при этом нельзя: `activePlaybackMode`, `canStop`, `remoteTransportState`
+  // остаются правдой — на сервере действительно ещё играет старый файл. Именно эту правду и
+  // показывает `unconfirmedRemoteFilePath` ниже. Подменяется ТОЛЬКО показ файла.
   const displayMode = computed<AudioFileKind | null>(() => {
+    if (freshSelection.value !== null) {
+      return freshSelection.value.fileKind
+    }
+
     return activePlaybackMode.value ?? selectedFileKind.value
   })
   const displayFilePath = computed(() => {
+    if (freshSelection.value !== null) {
+      return freshSelection.value.path
+    }
+
     if (activePlaybackMode.value === 'gnaural') {
       return remoteFilePath.value
     }
@@ -174,6 +242,10 @@ export const useAudioStore = defineStore('audio', () => {
     return selectedPath.value
   })
   const displayFileKind = computed(() => {
+    if (freshSelection.value !== null) {
+      return freshSelection.value.fileKind
+    }
+
     if (activePlaybackMode.value === 'gnaural') {
       return remoteFileKind.value
     }
@@ -183,6 +255,36 @@ export const useAudioStore = defineStore('audio', () => {
     }
 
     return selectedFileKind.value
+  })
+  /**
+   * FSC3.3 (решение FSC-D9 п.4) — ЧТО НА САМОМ ДЕЛЕ ИГРАЕТ НА СЕРВЕРЕ, пока остановка не
+   * подтверждена. `null` — расхождения нет, показывать нечего.
+   *
+   * ЭТО ВЫЧИСЛЯЕМОЕ, А НЕ СОХРАНЁННОЕ СООБЩЕНИЕ — и это осознанный выбор, а не мелочь:
+   *   * оно НЕ МОЖЕТ ЗАЛИПНУТЬ: исчезает в тот же такт, когда сервер подтвердил `idle`;
+   *   * его НЕ МОЖЕТ ЗАТЕРЕТЬ чужая ошибка: `lastError` — одно поле на все ошибки, и класть сюда
+   *     ещё и это уведомление значило бы, что свежий отказ и чужая ошибка стирают друг друга;
+   *   * его не надо «не забыть погасить» при смене выбора: сменился `freshSelection` — сменилось и
+   *     оно, потому что выведено из него.
+   * План предупреждал об обратном дефекте — «вечная ошибка на экране» — прямо; носитель, который
+   * невозможно забыть погасить, эту ловушку закрывает по устройству, а не дисциплиной.
+   */
+  const unconfirmedRemoteFilePath = computed<string | null>(() => {
+    const fresh = freshSelection.value
+    if (fresh === null) {
+      return null
+    }
+
+    if (remoteTransportState.value === 'idle') {
+      return null
+    }
+
+    const playing = remoteFilePath.value
+    if (playing === null || playing === fresh.path) {
+      return null
+    }
+
+    return playing
   })
   const gnauralSchedule = computed(() => {
     if (displayMode.value !== 'gnaural' || displayFilePath.value === null) {
@@ -840,8 +942,82 @@ export const useAudioStore = defineStore('audio', () => {
     localPositionSec.value = nextPosition
   }
 
+  /** FSC3.3: объявить долг остановки. Повторный вызов при непогашенном долге ничего не меняет. */
+  function oweRemoteStop(): void {
+    if (remoteStopDebt.value !== null) {
+      return
+    }
+
+    stopDebtCounter += 1
+    remoteStopDebt.value = stopDebtCounter
+  }
+
+  function settleRemoteStopDebt(): void {
+    remoteStopDebt.value = null
+  }
+
+  /**
+   * FSC3.3/FSC3.4: записать СВЕЖУЮ команду выбора и, если на сервере играет НЕ она, объявить долг
+   * остановки. Зовётся обоими маршрутами выбора — и списком «Текущий файл», и диалогом открытия, —
+   * поэтому правило не может разъехаться по маршрутам (FSC-D3).
+   */
+  function noteUserSelection(aPath: string | null, aFileKind: AudioFileKind | null): void {
+    selectionGenerationCounter += 1
+    freshSelection.value = { generation: selectionGenerationCounter, path: aPath, fileKind: aFileKind }
+
+    if (remoteTransportState.value !== 'idle' && remoteFilePath.value !== aPath) {
+      oweRemoteStop()
+    }
+  }
+
+  /**
+   * FSC3.4 — ТА САМАЯ ЕДИНСТВЕННАЯ СВЕРКА. Зовётся из `handleStatus` ПОСЛЕ того, как снимок уже
+   * разложен по полям: сверяем не сырое событие, а состояние, которое из него получилось.
+   *
+   * Три исхода, и первый — самый важный:
+   *   1. свежей команды нет → НЕ ДЕЛАЕМ НИЧЕГО. Это и есть защита FSC-D6: штатное восстановление по
+   *      снимку (вторая вкладка, возврат после сна, запуск приложения при живой сессии) идёт мимо;
+   *   2. сервер молчит про игру (`idle`) или играет ИМЕННО ВЫБРАННОЕ → команда исполнена, свежесть
+   *      снимается, показ снова живёт по общим правилам;
+   *   3. сервер играет ДРУГОЕ → снимок противоречит свежей команде: показ остаётся на выбранном
+   *      (см. displayFilePath), а серверу объявляется долг остановки. «Только перекрыть показ»
+   *      измеренно неверно — движок продолжал бы играть, и инвариант сломался бы в другую сторону
+   *      (FSC-D9 п.5).
+   */
+  function settleFreshSelection(aEventFilePath: string | undefined): void {
+    const fresh = freshSelection.value
+    if (fresh === null) {
+      return
+    }
+
+    if (remoteTransportState.value === 'idle') {
+      freshSelection.value = null
+      return
+    }
+
+    // СУДИМ ТОЛЬКО ПО СНИМКУ, КОТОРЫЙ САМ НАЗВАЛ ФАЙЛ. `remoteFilePath` — «последний известный», он
+    // переживает смену состояний; сверять с ним снимок, в котором файла нет, значит объявить
+    // противоречие там, где сервер о файле вообще ничего не сказал. Дешевле промолчать: следующий
+    // снимок файл назовёт. (Иначе запуск нового файла после старой сессии мог бы сам себя
+    // остановить — статус без filePath сравнился бы со старым путём.)
+    if (aEventFilePath === undefined) {
+      return
+    }
+
+    if (aEventFilePath === fresh.path) {
+      freshSelection.value = null
+      return
+    }
+
+    oweRemoteStop()
+  }
+
   function queueLocalStartAfterRemoteStop(filePath: string): void {
     pendingLocalStartPath.value = filePath
+    // FSC3.3, требование 5 (дыра, названная на FSC3.2). Локальный запуск ждёт статуса `idle`, а тот
+    // придёт, только если сервер получит стоп. На мёртвом канале стоп не доезжает, и «Пуск» молча
+    // не делает НИЧЕГО. Долг остановки доотправляется после переподключения — и очередь оживает.
+    oweRemoteStop()
   }
 
   // audio-panel-cleanup AC-D3: fileKind comes from the path extension now (the presets tree is gone).
@@ -862,6 +1038,8 @@ export const useAudioStore = defineStore('audio', () => {
 
     selectedNode.value = nextNode
     selectedPath.value = nextSelectedPath
+    // FSC3.4: свежая команда — ДО загрузки расписания, чтобы показ переключился в этом же такте.
+    noteUserSelection(nextSelectedPath, nextNode?.fileKind ?? null)
 
     // SF20: remember picked files for the toolbar quick-pick.
     if (nextSelectedPath !== null) recordRecentFile(nextSelectedPath)
@@ -885,7 +1063,10 @@ export const useAudioStore = defineStore('audio', () => {
       void loadGnauralSchedule(nextSelectedPath)
     }
 
-    clearLocalError()
+    // FSC3.3, требование 4: `clearLocalError()` ОТСЮДА УБРАН. Он стоял в конце и стирал свежий
+    // отказ, который выставила попытка остановки строкой выше по стеку (доказано A/B в F-0043).
+    // Гашение «прошлой ошибки при смене значения» никуда не делось — оно переехало в
+    // composables/use-audio-file-selection.ts, где стоит ПЕРЕД попыткой остановки, а не после.
   }
 
   // FB3.2 (file-browser FB-D7): select a file chosen from the universal open dialog, building the
@@ -902,6 +1083,8 @@ export const useAudioStore = defineStore('audio', () => {
 
     selectedNode.value = node
     selectedPath.value = path
+    // FSC3.4: та же запись, что и в selectPath — одна на оба маршрута выбора.
+    noteUserSelection(path, fileKind)
     recordRecentFile(path)
 
     // project-store PR1.5: files picked outside the presets tree get their project too.
@@ -919,7 +1102,8 @@ export const useAudioStore = defineStore('audio', () => {
       void loadGnauralSchedule(path)
     }
 
-    clearLocalError()
+    // FSC3.3, требование 4: см. selectPath выше — гашение прошлой ошибки переехало в общую точку
+    // выбора файла и стоит ПЕРЕД попыткой остановки.
   }
 
   function setClientError(message: string | null): void {
@@ -951,8 +1135,15 @@ export const useAudioStore = defineStore('audio', () => {
 
     if (event.transportState === 'idle') {
       remoteCurrentLoop.value = null // TP2.2: no current loop when playback stops
+      // FSC3.3: сервер подтвердил остановку — долг погашен. Только это его и гасит: возврат
+      // отправки для этого не годится (на полуоткрытом сокете он врёт).
+      settleRemoteStopDebt()
       void maybeStartQueuedLocalPlayback()
     }
+
+    // FSC3.4: ЕДИНСТВЕННАЯ СВЕРКА свежего выбора со снимком — последней строкой, когда поля уже
+    // разложены. Пока свежего выбора нет, не делает НИЧЕГО (FSC-D6).
+    settleFreshSelection(event.filePath)
   }
 
   function handleProgress(event: AudioProgressEvent): void {
@@ -990,6 +1181,10 @@ export const useAudioStore = defineStore('audio', () => {
       remoteTransportState.value = 'idle'
       remotePositionSec.value = 0
       remoteCurrentLoop.value = null
+      // FSC3.3/FSC3.4: движок вышел — это то же подтверждение остановки, что и статус `idle`
+      // (в settleFreshSelection сработает ветка `idle`, файл для этого не нужен).
+      settleRemoteStopDebt()
+      settleFreshSelection(undefined)
       void maybeStartQueuedLocalPlayback()
     }
   }
@@ -1040,6 +1235,11 @@ export const useAudioStore = defineStore('audio', () => {
     spectrogramError,
     lastError,
     lastExitCode,
+    // FSC3.3/FSC3.4: расхождение «выбрано одно — на сервере играет другое» и долг остановки.
+    // `remoteFilePath` отдаётся наружу впервые: без него нельзя показать, ЧТО именно ещё играет.
+    unconfirmedRemoteFilePath,
+    remoteStopDebt,
+    remoteFilePath,
     canStart,
     canPause,
     canResume,
