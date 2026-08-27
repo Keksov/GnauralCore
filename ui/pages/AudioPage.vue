@@ -722,10 +722,14 @@ function withHotkey(aLabel: string, aCombo: string): string {
 // AH5.2 (audacity-hotkeys, AH-D1/AH-D5): the transport hotkeys of the Треки tab. X stops outright
 // where Space only pauses; P is pause/resume only, never a start.
 function handleTracksStop(): void {
-  if (audio.canStop) stopPlayback()
+  // FSC3.2: возврат stopPlayback выброшен НАМЕРЕННО и видимо. Это прямой жест пользователя по
+  // кнопке/хоткею: неудачу отправки ему уже показал sendAudioMessage, откатывать здесь нечего, и
+  // ничего отложенного этот путь не планирует (в отличие от выбора файла — там F-0043).
+  if (audio.canStop) void stopPlayback()
 }
 function handleTracksPause(): void {
-  if (audio.canPause || audio.canResume) handlePauseResume()
+  // То же самое: прямой жест, сообщение об отказе уже выставлено, откатывать нечего.
+  if (audio.canPause || audio.canResume) void handlePauseResume()
 }
 /**
  * Shift+Space / B. The region is armed BEFORE playback starts, so the frame watcher in the store
@@ -874,7 +878,8 @@ async function handleScheduleVoiceStateBatch(aPatches: readonly ScheduleVoiceSta
 
 function handleStartStop() {
   if (audio.canStop) {
-    stopPlayback()
+    // FSC3.2: выброшено видимо — прямой жест по кнопке «Стоп», отказ уже показан пользователю.
+    void stopPlayback()
     return
   }
 
@@ -889,7 +894,13 @@ function startPlayback() {
   if (isLocalAudioFileKind(audio.selectedFileKind)) {
     if (audio.remoteTransportState !== 'idle') {
       audio.queueLocalStartAfterRemoteStop(audio.selectedPath)
-      sendAudioMessage({ type: 'audio_stop' }, t('audio.wsSendFailed'))
+      // FSC3.2: выброшено видимо, НО ЗДЕСЬ ВОЗВРАТ ОСМЫСЛЕН, и это записано в отчёт как находка
+      // проводки. Мы только что поставили локальный запуск в очередь; он ждёт статуса `idle` от
+      // движка (audio.ts, maybeStartQueuedLocalPlayback). Если стоп не ушёл, `idle` не придёт
+      // никогда, и очередь зависнет молча: пользователь нажал «Пуск», а не случилось ничего.
+      // Обработка (снять очередь при неудаче) МЕНЯЕТ наблюдаемое поведение, поэтому вынесена в
+      // FSC3.3 — на шаге FSC3.2 поведение не меняется по условию.
+      void sendAudioMessage({ type: 'audio_stop' }, t('audio.wsSendFailed'))
       return
     }
 
@@ -899,7 +910,10 @@ function startPlayback() {
 
   audio.cancelPendingLocalStart()
   audio.stopLocalPlayback()
-  sendAudioMessage({ type: 'audio_start', filePath: audio.selectedPath }, t('audio.wsSendFailed'))
+  // FSC3.2: выброшено видимо. Откатывать нечего — оптимистичного состояния этот путь не заводит
+  // (в отличие от перемотки, где возврат обрабатывается), а отказ отправки sendAudioMessage уже
+  // показал пользователю.
+  void sendAudioMessage({ type: 'audio_start', filePath: audio.selectedPath }, t('audio.wsSendFailed'))
 }
 
 // GT10.17 (owner req. 66): audio settings open right here (a dialog on the Audio tab) instead of
@@ -931,19 +945,42 @@ onMounted(async () => {
   }
 })
 
+// FSC3.2 (FSC-D4) — ТРИ ВЫЗОВА `audio_subscribe_schedule` НИЖЕ. Они идут ПРЯМО через
+// `wsService.send`, мимо `sendAudioMessage`, то есть у них нет даже `setClientError`. Разобраны
+// поимённо; общее для всех трёх — ЧТО ТЕРЯЕТСЯ ПРИ НЕУДАЧЕ и ПОЧЕМУ ЭТО САМО ЧИНИТСЯ.
+//
+// Подписка говорит серверу, за каким .gnaural следить, чтобы прислать `audio_schedule_changed`,
+// когда файл поменяли снаружи (JF8.1). Потеря подписки не портит ни расписание, ни звук: теряются
+// только уведомления о ВНЕШНЕЙ правке файла. И она восстанавливается сама — наблюдатель за
+// `connectionState` ниже переподписывается на КАЖДОМ переходе в `connected`.
+//
+// ОГОВОРКА, КОТОРУЮ НАДО ЗНАТЬ: самолечение работает, только пока переход в `connected`
+// действительно случается. На полуоткрытом сокете (F-0043) `connectionState` навсегда остаётся
+// `connected`, `send` возвращает `true`, и подписка теряется молча и навсегда. Чинит это не
+// обработка возврата, а признак живости канала — шаг FSC3.2a.
 onBeforeUnmount(() => {
-  wsService.send({ type: 'audio_subscribe_schedule', filePath: null })
+  // (1) Отписка при уходе со страницы. ПУТЬ ОЧИСТКИ — ровно случай, для которого в
+  // ui/stores/replay.ts заведена пометка `void` (:649, :665, :720): говорить некому, страница
+  // уходит, а сервер снимает подписку и сам, когда сокет закроется.
+  void wsService.send({ type: 'audio_subscribe_schedule', filePath: null })
   delete (window as unknown as { __appcoreRequestExit?: () => void }).__appcoreRequestExit
 })
 
 watch(() => audio.selectedFileKind === 'gnaural' ? audio.selectedPath : null, (gnauralPath, previousGnauralPath) => {
   if (gnauralPath === previousGnauralPath) return
-  wsService.send({ type: 'audio_subscribe_schedule', filePath: gnauralPath })
+  // (2) Смена подписки при смене файла. Выброшено видимо: при неудаче сервер продолжит следить за
+  // прежним файлом, а наблюдатель (3) переподпишется на следующем подключении. Своего сообщения
+  // пользователю здесь нет намеренно — «не доехало уведомление о внешней правке» не тот повод,
+  // ради которого стоит закрывать экран красной плашкой поверх работы.
+  void wsService.send({ type: 'audio_subscribe_schedule', filePath: gnauralPath })
 })
 
 watch(() => wsService.connectionState.value, (state) => {
   if (state !== 'connected') return
-  wsService.send({ type: 'audio_subscribe_schedule', filePath: audio.selectedFileKind === 'gnaural' ? audio.selectedPath : null })
+  // (3) Восстановление подписки после каждого подключения — это и есть тот самый самолечащий путь.
+  // Выброшено видимо: сокет только что перешёл в `connected`, отказ здесь возможен лишь в гонке, а
+  // следующий переход в `connected` повторит попытку.
+  void wsService.send({ type: 'audio_subscribe_schedule', filePath: audio.selectedFileKind === 'gnaural' ? audio.selectedPath : null })
 }, { immediate: true })
 
 // SF8.3: build the spectrum only on an explicit user action -- selecting a file -- NOT on mount

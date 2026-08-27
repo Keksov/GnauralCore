@@ -34,8 +34,13 @@ export interface AudioFileSelectionOptions {
    * Как остановить текущую сессию — обычно `stopPlayback` из useAudioTransport. Передаётся
    * снаружи нарочно: свой вызов useAudioTransport() поднял бы ВТОРОЙ экземпляр транспорта со
    * своими watch-ами и таймером оптимистичной перемотки на той же странице.
+   *
+   * FSC3.2 (FSC-D4): возвращает признак — `false` означает «команду даже не удалось отдать сокету»
+   * (сообщение пользователю при этом уже выставлено). ПОДТВЕРЖДЕНИЕМ ДОСТАВКИ ЭТО НЕ ЯВЛЯЕТСЯ:
+   * измерено (FSC1.1), что на полуоткрытом сокете возврат — `true` 19 раз из 19 при нулевой
+   * доставке.
    */
-  readonly stopPlayback: () => void
+  readonly stopPlayback: () => boolean
 }
 
 export interface AudioFileSelection {
@@ -68,19 +73,28 @@ export function useAudioFileSelection(aOptions: AudioFileSelectionOptions): Audi
    * останавливает, а правило FS-D5 останавливает — так же, как и для gnaural, и это ровно то, что
    * решено: выбор файла останавливает сессию.
    */
-  function stopLiveSession(): void {
-    if (audio.canStop) {
-      aOptions.stopPlayback()
+  function stopLiveSession(): boolean {
+    if (!audio.canStop) {
+      // Останавливать нечего — это не неудача. Именно эта ветка срабатывает после F5, пока не
+      // пришёл первый снимок: стор поднялся чистым, и `canStop` ложно (предпосылка F-0045).
+      return true
     }
+
+    return aOptions.stopPlayback()
   }
 
   return {
     selectPath(aPath: string | null): void {
-      stopLiveSession()
+      // FSC3.2: признак ДОСТУПЕН здесь — раньше он терялся внутри stopLiveSession. Что с ним
+      // делать (отложить стоп, показать пользователю, что на сервере ещё играет старый файл),
+      // решает шаг FSC3.3: там это меняет наблюдаемое поведение, а FSC3.2 — только проводка.
+      // Пока выброшен ВИДИМО, префиксом void (образец — ui/stores/replay.ts).
+      void stopLiveSession()
       audio.selectPath(aPath)
     },
     selectExternalPath(aPath: string, aFileKind: AudioFileKind): void {
-      stopLiveSession()
+      // То же самое для второго маршрута выбора — диалога открытия (см. selectPath выше).
+      void stopLiveSession()
       audio.selectExternalPath(aPath, aFileKind)
     },
   }

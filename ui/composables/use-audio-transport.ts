@@ -137,40 +137,51 @@ export function useAudioTransport() {
     return true
   }
 
-  function pausePlayback(): void {
+  // FSC3.2 (план file-selection-command, FSC-D4): три команды транспорта начинают ВОЗВРАЩАТЬ
+  // признак вместо того, чтобы молча его выбрасывать. Раньше возврат `sendAudioMessage` здесь
+  // терялся, и `stopLiveSession()` при выборе файла не мог узнать, ушла ли остановка (F-0043).
+  //
+  // ЧТО ЗНАЧИТ ВОЗВРАТ — И ЧЕГО ОН НЕ ЗНАЧИТ. Это НЕ подтверждение доставки:
+  //   true  — команду удалось отдать сокету (или её и не надо было слать: локальный путь);
+  //   false — отдать не удалось, и пользователю УЖЕ выставлено сообщение (sendAudioMessage).
+  // Замер FSC1.1 доказал прямо: на полуоткрытом сокете `wsService.send()` вернул `true` 19 раз из
+  // 19 по каналу, куда не доехало ни байта. Поэтому строить на этом возврате ГАРАНТИЮ остановки
+  // нельзя — гарантия строится на подтверждении от сервера и признаке живости канала (FSC3.2a).
+  // Здесь возврат нужен ровно для одного: отличить «даже отдать не смогли» от «отдали».
+  function pausePlayback(): boolean {
     if (isLocalAudioFileKind(audio.activePlaybackMode)) {
       audio.pauseLocalPlayback()
-      return
+      return true
     }
 
-    sendAudioMessage({ type: 'audio_pause' })
+    return sendAudioMessage({ type: 'audio_pause' })
   }
 
-  function resumePlayback(): void {
+  function resumePlayback(): boolean {
     if (isLocalAudioFileKind(audio.activePlaybackMode)) {
       void audio.resumeLocalPlayback()
-      return
+      return true
     }
 
-    sendAudioMessage({ type: 'audio_resume' })
+    return sendAudioMessage({ type: 'audio_resume' })
   }
 
-  function stopPlayback(): void {
+  function stopPlayback(): boolean {
     if (isLocalAudioFileKind(audio.activePlaybackMode)) {
       audio.stopLocalPlayback()
-      return
+      return true
     }
 
-    sendAudioMessage({ type: 'audio_stop' })
+    return sendAudioMessage({ type: 'audio_stop' })
   }
 
-  function handlePauseResume(): void {
+  /** FSC3.2: признак не гасится здесь, а ПРОБРАСЫВАЕТСЯ вызывающему — выбрасывать его решает он. */
+  function handlePauseResume(): boolean {
     if (audio.canResume) {
-      resumePlayback()
-      return
+      return resumePlayback()
     }
 
-    pausePlayback()
+    return pausePlayback()
   }
 
   function handleSeek(value: number | null): void {
