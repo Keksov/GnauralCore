@@ -757,7 +757,10 @@ function handleTracksPlayRegion(region: { startSec: number; endSec: number; loop
 // GT2.4: Space from the Треки tab (TracksPanel owns its hotkeys; transport lives here).
 function handleTracksTogglePlay(): void {
   if (audio.canPause || audio.canResume) {
-    handlePauseResume()
+    // FSC3.6 (пропущено при разборе FSC-D4, найдено рецензентом): возврат выброшен видимо. Тот же
+    // довод, что и у handleTracksPause — прямой жест пользователя (пробел), отказ отправки уже
+    // показан sendAudioMessage, откатывать нечего.
+    void handlePauseResume()
   } else if (canStart.value) {
     startPlayback()
   }
