@@ -396,12 +396,24 @@ const {
   handleSeek,
 } = useAudioTransport()
 
+// LC3.3: объявлен ВЫШЕ точки выбора файла — она берёт отсюда зонд живости канала. Порядок важен
+// только для читателя (инициализация `const` до использования), но менять его местами не надо.
+const wsService = useWsService()
+
 // FS2.2 (F-0041): ЕДИНСТВЕННАЯ точка выбора файла — и список «Текущий файл», и диалог открытия
 // ходят через неё, чтобы правило «выбор файла останавливает сессию и переключает» (FS-D5) было
 // записано один раз, а не по копии на каждый путь выбора (FS-D4).
-const fileSelection = useAudioFileSelection({ stopPlayback })
-
-const wsService = useWsService()
+//
+// LC3.3 (F-0050): туда же подаётся `watchChannelLiveness` — «проверь, жив ли канал». Берётся ПРЯМО
+// из сервиса вебсокета, а не из транспорта: транспорт — это команды движку, а зонд живости движку
+// не шлёт НИЧЕГО (только служебное эхо). Опция обязательная, поэтому забыть её на новом маршруте
+// выбора нельзя — `vue-tsc` не соберёт.
+const fileSelection = useAudioFileSelection({
+  stopPlayback,
+  watchChannelLiveness: () => {
+    wsService.watchChannelLiveness()
+  },
+})
 
 let selectionChangeToken = 0
 

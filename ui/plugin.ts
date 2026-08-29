@@ -8,6 +8,21 @@ export type GnauralConnectionState = 'connecting' | 'connected' | 'disconnected'
 export interface GnauralWsService {
   readonly connectionState: Ref<GnauralConnectionState>
   send(message: BrowserMessage): boolean
+  /**
+   * LC3.3 (план liveness-clock, починка F-0050): «проверь, жив ли канал».
+   *
+   * Заводит часы живости и ОДНИМ ЖЕ действием шлёт парное служебное эхо (`ui_echo`), ответ на
+   * которое эти часы и погасит. ДВИЖКУ НЕ ШЛЁТ НИЧЕГО — ни остановки, ни паузы: чужую живую
+   * сессию зонд не трогает, в этом и был смысл формы, выбранной владельцем (LC-D13).
+   *
+   * Зачем это нужно ЗДЕСЬ: выбор файла при подтверждённом простое не отдаёт серверу ни одной
+   * команды (останавливать нечего), поэтому неотвеченной команды не возникает и смерть канала
+   * распознать нечем — окно остаётся слепым навсегда (F-0050). Единственный вызывающий —
+   * `use-audio-file-selection.ts`, точка выбора файла.
+   *
+   * Повторный вызов безвреден: пока часы идут, второго эха не уходит.
+   */
+  watchChannelLiveness(): void
   /** Send a spectrogram client message (additive protocol, outside BrowserMessage). */
   sendSpectrogram(message: SpectrogramClientMessage): boolean
   /** Subscribe to spectrogram server messages; returns an unsubscribe fn. */
