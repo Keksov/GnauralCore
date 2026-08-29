@@ -63,6 +63,12 @@
 //   +476ms {"event":"stdio_ack","cmd":"stop","ok":true}       <- 218 мс спустя закрылось
 // Красными были ровно два теста — сам замок и его двойник на `quit`; КОНТРОЛЬ и «Already running»
 // были зелены и до починки, как и положено.
+//
+// ПЯТЫЙ ТЕСТ — КОНТРАКТ QA-I51 (F-0048, вердикт владельца 2026-08-30): ОБРАТНЫЙ порядок в пачке
+// (`load`+`stop`+`start`) отменой НЕ является. Труба — лента времени, итог определяет ПОСЛЕДНЯЯ
+// команда: стоп исполняется вхолостую (играть ещё нечего) и отвечает ok:true, старт обязан
+// заиграть. Почему «отложенный стоп» отвергнут — в qa-knowledge, QA-I51, и в шапке
+// GnauralControlProtocol.pas.
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
 import { existsSync } from "node:fs"
 import { resolve } from "node:path"
@@ -319,6 +325,52 @@ describe.if(canRun)("ESC1.1: отменяющая команда в буфере
     // Порядок не сломан: quit исполнен своим чередом и процесс вышел.
     expect(engine.acks("quit")[0]?.ok).toBe(true)
     expect(await engine.waitFor(() => engine.exited() !== null)).toBe(true)
+  }, 60_000)
+
+  test("КОНТРАКТ QA-I51 (F-0048): в пачке load+stop+start стоп холостой, старт обязан заиграть", async () => {
+    const engine = startEngine()
+    await awaitReady(engine)
+
+    // ОДНОЙ записью, как и замок выше (ESC-D1), но стоп стоит РАНЬШЕ старта. По контракту трубы
+    // (QA-I51) команды исполняются строго в порядке записи, `stop` гасит только УЖЕ запущенное —
+    // здесь ему гасить нечего, он холостой, и итог пачки определяет последняя команда: `start`.
+    // Тест стережёт контракт от «симметричного улучшения» — отложенного стопа, гасящего будущий
+    // старт из того же чтения буфера: границы чтений (256 байт, опрос раз в 100 мс) клиенту не
+    // видны, итог стал бы случайным, а законная пачка перезапуска stop+load+start молча перестала
+    // бы играть.
+    engine.write(
+      JSON.stringify({ cmd: "load", file: FIXTURE }) + "\n" +
+        JSON.stringify({ cmd: "stop" }) + "\n" +
+        JSON.stringify({ cmd: "start" }) + "\n",
+    )
+
+    if (!(await engine.waitFor(() => engine.acks("load").length > 0))) {
+      throw new Error(`нет ack на load — движок не дошёл до пачки:\n${engine.transcript()}`)
+    }
+    expect(engine.acks("load")[0]?.ok).toBe(true)
+    assertFixtureIsLongEnough(engine)
+
+    // Холостой стоп отвечает как обычно: он идемпотентен, «останавливать нечего» — не ошибка.
+    if (!(await engine.waitFor(() => engine.acks("stop").length > 0))) {
+      throw new Error(`нет ack на stop — пачка не исполнена:\n${engine.transcript()}`)
+    }
+    expect(engine.acks("stop")[0]?.ok).toBe(true)
+
+    // Последняя команда ленты — start: движок обязан дойти до звука. Требование ПОЛОЖИТЕЛЬНОЕ
+    // (ack + playback_progress), даром не зеленеет: движок с «отложенным стопом» сюда не дошёл бы.
+    // Что оснастка вообще способна довести до звука, доказывает КОНТРОЛЬ первым тестом.
+    const playing = await engine.waitFor(
+      () => engine.acks("start").length > 0 && engine.events("playback_progress").length > 0,
+    )
+    if (!playing) {
+      throw new Error(
+        `стоп, стоявший РАНЬШЕ старта, съел запуск — контракт QA-I51 нарушен:\n${engine.transcript()}`,
+      )
+    }
+    expect(engine.acks("start")[0]?.ok).toBe(true)
+
+    // Отмена здесь не участвует вовсе: к моменту разбора start стоп уже исполнен, позади пусто.
+    expect(engine.events("start_cancelled").length).toBe(0)
   }, 60_000)
 
   test("ESC2.2: start при уже открытом устройстве по-прежнему отвечает «Already running»", async () => {
