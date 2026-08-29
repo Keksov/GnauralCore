@@ -7,7 +7,6 @@
     :state="panel"
     :title="t('fsBrowser.title')"
     icon="folder_open"
-    @keydown="onKeydown"
     @panel-event="onBridgedEvent"
   >
     <FileOpenPanel
@@ -26,7 +25,6 @@ import type { AudioFileKind } from '@protocol'
 import PanelWindow from '@panel/PanelWindow.vue'
 import { usePanelLayout } from '@panel/use-panel-layout'
 import { useFileOpenPanelState } from '../stores/file-open-panel'
-import { useFsBrowserStore } from '../stores/fs-browser'
 import FileOpenPanel from './FileOpenPanel.vue'
 
 const props = defineProps<{
@@ -38,7 +36,6 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
-const store = useFsBrowserStore()
 const panel = useFileOpenPanelState()
 
 // FB4.3-refine 2: the narrow dock uses the single-column accordion layout. PL2.2: side-ness is
@@ -66,13 +63,10 @@ const onBridgedEvent = (name: string, payload: readonly unknown[]): void => {
   }
 }
 
-// Ctrl-S summons the quick filter (TC habit); FsEntryList focuses it when it appears. Never lets
-// the browser's Save dialog through. Lands on PanelWindow's root via attrs fallthrough.
-// UG2.2b: event.code makes the hotkey layout-independent (russian layout: key='ы').
-const onKeydown = (event: KeyboardEvent): void => {
-  if ((event.ctrlKey || event.metaKey) && (event.key.toLowerCase() === 's' || event.code === 'KeyS')) {
-    event.preventDefault()
-    store.setFilterVisible(true)
-  }
-}
+// F-0051: the Ctrl+S quick-filter hotkey that used to live here is GONE by the owner's word
+// (2026-08-29, «Ctrl+S в диалоге открытия файла не требуется, удали его»). It never worked anyway:
+// the @keydown listener was fallthrough onto PanelWindow, whose root is a <Teleport> — Vue drops
+// such listeners with a warning instead of inheriting them (same trap as F-0039). If a panel ever
+// needs keyboard input from its chrome, PanelWindow must expose it as a declared contract
+// (emit/prop), not an attrs-fallthrough listener.
 </script>
