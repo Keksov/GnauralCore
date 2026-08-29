@@ -164,6 +164,77 @@ begin
 end;
 
 {*******************************************************************************
+* bufferedStdinCancellingCommand
+*
+* ESC2.1 / ESC-D1 (план engine-start-cancel, продолжение F-0042): лежит ли в УЖЕ ПРОЧИТАННОМ
+* буфере stdin команда, отменяющая запуск? Возвращает её имя ('stop' / 'quit') или пустую строку.
+*
+* ЗАЧЕМ. Командный цикл однопоточный: пока startAudioOutput открывает поток PortAudio (измерено
+* 135..190 мс), stdin не читается вовсе, и `stop`, посланный следом за `start`, ждёт своей
+* очереди. Звук за это время успевает начаться и держится до закрытия устройства — измерено
+* 208..222 мс. Открывать устройство, зная, что следующая же команда его закроет, незачем.
+*
+* ПОЧЕМУ ПО БУФЕРУ, А НЕ ПО ТРУБЕ (ESC-D1). Здесь видно ровно то, что ReadLn уже забрал у ОС: он
+* читает блоками до TextRecBufSize (256 байт — около пяти команд), поэтому пачка
+* `load`+`start`+`stop`, посланная вплотную, попадает в буфер ОДНИМ чтением. BufPos НЕ ДВИГАЕТСЯ:
+* проверка ничего не потребляет и порядок исполнения команд не меняет (ESC-D5) — отменяется ровно
+* одна, а сам `stop` исполняется своим чередом и отвечает как обычно. Команда, ещё лежащая в трубе
+* ОС и не попавшая в буфер, честно считается «не пришла»: PeekNamedPipe тут не помощник — байты
+* буфера трубе уже не принадлежат, а ждать её появления значило бы задержать сам запуск.
+*
+* Разбирается только ЦЕЛАЯ строка (до #10) и только настоящим парсером команд: оборванный хвост
+* пропускается, а слово «stop» внутри, например, имени файла в `load` отменой не считается.
+*******************************************************************************}
+function bufferedStdinCancellingCommand: string;
+var
+    rec: ^TextRec;
+    i: SizeInt;
+    ch: Char;
+    line: string;
+    cmd: TGnauralCommand;
+begin
+    Result := '';
+    rec := @TextRec(Input);
+    if rec^.BufPtr = nil then
+        Exit;
+
+    line := '';
+    for i := rec^.BufPos to rec^.BufEnd - 1 do
+    begin
+        ch := rec^.BufPtr^[i];
+        if ch <> #10 then
+        begin
+            if ch <> #13 then
+                line := line + ch;
+            Continue;
+        end;
+
+        if parseGnauralCommand(line, cmd) then
+        begin
+            if cmd.CmdType = gctStop then
+                Exit('stop');
+            if cmd.CmdType = gctQuit then
+                Exit('quit');
+        end;
+        line := '';
+    end;
+end;
+
+{*******************************************************************************
+* emitStartCancelledEvent
+*
+* ESC-D2: пропущенный `start` НЕ отвечает stdio_ack. `ok:true` заявил бы, что играем; `ok:false`
+* увёл бы управляющую сторону в ветку отказа, которая показывает пользователю сообщение об ОШИБКЕ,
+* а это штатная отмена, а не ошибка. Отдельное событие TypeScript-сессия молча игнорирует
+* (forwardStream разбирает stdio_ack / server_ready / loaded / playback_completed /
+* playback_progress / level:"error" — и всё), но в логе оно остаётся для разбора.
+*******************************************************************************}
+procedure emitStartCancelledEvent(const aReason: string);
+begin
+    writeStdoutLine('{"event":"start_cancelled","reason":"' + jsonEscape(aReason) + '"}');
+end;
+
+{*******************************************************************************
 * tryReadStdinLineWithTimeout
 *******************************************************************************}
 function tryReadStdinLineWithTimeout(out aLine: string;
@@ -471,6 +542,7 @@ var
     line: string;
     eofReached: Boolean;
     positionSec: Double;
+    cancelReason: string;
 begin
     writeStdoutLine('{"event":"server_ready"}');
 
@@ -533,13 +605,22 @@ begin
                     if FaudioOutput <> nil then
                         raise Exception.Create('Already running.');
 
-                    if Fsynth = nil then
-                        rebuildSynth;
+                    // ESC2.1: отменяющая команда УЖЕ лежит в буфере — устройство не открываем
+                    // вовсе. Проверка стоит ПОСЛЕ охранников: «No schedule loaded» и «Already
+                    // running» — ответы на неверный вызов, и отмена их не подменяет.
+                    cancelReason := bufferedStdinCancellingCommand;
+                    if cancelReason <> '' then
+                        emitStartCancelledEvent(cancelReason)
+                    else
+                    begin
+                        if Fsynth = nil then
+                            rebuildSynth;
 
-                    Fsynth.resume;
-                    FlastProgressPos := -1;
-                    startAudioOutput;
-                    emitCommandAck(gctStart, True);
+                        Fsynth.resume;
+                        FlastProgressPos := -1;
+                        startAudioOutput;
+                        emitCommandAck(gctStart, True);
+                    end;
                 end;
 
                 gctPause:
