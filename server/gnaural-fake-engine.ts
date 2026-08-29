@@ -25,6 +25,12 @@ export const FIXTURE_B = resolve(EXAMPLES_ROOT, "hypnosis/hypnosis.gnaural")
 /** Предел ожидания условия. Это граница ОТКАЗА, а не пауза: успех наступает раньше. */
 export const WAIT_LIMIT_MS = 5000
 
+/**
+ * Код выхода убитого процесса. Значение произвольно и НИ НА ЧТО не влияет — сессия его только
+ * пересылает клиенту в `audio_exit`; важно лишь, что оно не ноль, то есть «умер не сам».
+ */
+export const KILLED_EXIT_CODE = 137
+
 export const sleep = (aMs: number): Promise<void> => new Promise((aResolve) => setTimeout(aResolve, aMs))
 
 export const waitFor = async (aPredicate: () => boolean, aWhat: string): Promise<void> => {
@@ -71,8 +77,15 @@ export interface FakeEngine {
    * ПРЕДЫДУЩЕГО прогона может лежать непрочитанным, пока мы отправляем следующий запуск.
    */
   readonly emitPlaybackCompleted: () => void
-  /** Движок умер: разрешает `exited`, что будит watchExit. */
+  /** Движок умер САМ (не по нашей команде): разрешает `exited`, что будит watchExit. */
   readonly killProcess: () => void
+  /**
+   * Сколько раз ПРОДУКТОВЫЙ код звал `kill()` на процессе (SRK-D5, план
+   * `MindWaveCore/docs/stop-refusal-kill`). Это ДЕЙСТВИТЕЛЬНОСТЬ для замка на F-0046: проверка
+   * «процесс добит» обязана смотреть на сам процесс, а не на опубликованный статус — иначе она
+   * зазеленела бы и от починки, которая просто пишет `idle`, не трогая движок.
+   */
+  readonly killCount: () => number
   readonly restore: () => void
 }
 
@@ -82,10 +95,12 @@ export const installFakeEngine = (): FakeEngine => {
   const encoder = new TextEncoder()
   const decoder = new TextDecoder()
   let spawns = 0
+  let killCalls = 0
   let ackGateOpen = false
   let ackedCount = 0
   let controller: ReadableStreamDefaultController<Uint8Array> | null = null
-  let resolveExited: ((aCode: number) => void) | null = null
+  /** Убить ПОСЛЕДНИЙ порождённый процесс — этим пользуется `killProcess()` из оснастки. */
+  let killLatest: ((aCode: number) => void) | null = null
 
   const flushAcks = (): void => {
     if (!ackGateOpen || controller === null) return
@@ -98,14 +113,31 @@ export const installFakeEngine = (): FakeEngine => {
 
   const fakeSpawn = (): unknown => {
     spawns += 1
-    return {
-      exitCode: null,
-      // Процесс живёт, пока тест сам его не убьёт: если бы он «умирал» сам, watchExit сбросил бы
-      // всё в idle и замок позеленел бы по посторонней причине.
-      exited: new Promise<number>((aResolve) => {
-        resolveExited = aResolve
-      }),
-      kill: () => undefined,
+    // Процесс живёт, пока его не убьют: если бы он «умирал» сам, watchExit сбросил бы всё в idle и
+    // замок позеленел бы по посторонней причине.
+    let settleExited: (aCode: number) => void = () => undefined
+    const exited = new Promise<number>((aResolve) => {
+      settleExited = aResolve
+    })
+    // СМЕРТЬ ОДНОРАЗОВА И ПРИНАДЛЕЖИТ СВОЕМУ ПРОЦЕССУ. Резолвер держится ЗДЕСЬ, в замыкании одного
+    // порождения, а не в общей переменной: сессия при перезапуске порождает второй процесс, и
+    // общая переменная указывала бы уже на него — убийство первого гасило бы второй.
+    const die = (aCode: number): void => {
+      if (child.exitCode !== null) return
+      child.exitCode = aCode
+      settleExited(aCode)
+    }
+    const child = {
+      exitCode: null as number | null,
+      exited,
+      // НАСТОЯЩЕЕ УБИЙСТВО (SRK-D5). Раньше здесь стояла пустышка `() => undefined`, и это было
+      // безвредно ровно до тех пор, пока продуктовый код не начал звать `kill()` сам: на пустышке
+      // процесс не умирал, `exited` не разрешалась, watchExit не просыпался — и замок на F-0046
+      // проверял бы не починку, а собственную заглушку.
+      kill: (): void => {
+        killCalls += 1
+        die(KILLED_EXIT_CODE)
+      },
       stdin: {
         write: (aChunk: Uint8Array): number => {
           for (const line of decoder.decode(aChunk).split("\n")) {
@@ -124,6 +156,8 @@ export const installFakeEngine = (): FakeEngine => {
       }),
       stderr: new ReadableStream<Uint8Array>({ start: () => undefined }),
     }
+    killLatest = die
+    return child
   }
 
   Bun.spawn = fakeSpawn as unknown as typeof Bun.spawn
@@ -163,8 +197,9 @@ export const installFakeEngine = (): FakeEngine => {
       controller?.enqueue(encoder.encode(`${JSON.stringify({ event: "playback_completed" })}\n`))
     },
     killProcess: () => {
-      resolveExited?.(1)
+      killLatest?.(1)
     },
+    killCount: () => killCalls,
     restore: () => {
       Bun.spawn = originalSpawn
     },
