@@ -211,6 +211,11 @@ export interface Harness {
   readonly engine: FakeEngine
   /** Транспортные состояния в том порядке, в каком они опубликованы КЛИЕНТУ. */
   readonly published: () => string[]
+  /**
+   * ВСЕ события, ушедшие клиенту, а не только статусы: замку на F-0046 нужны `audio_error` и
+   * `audio_exit`, по которым клиент гасит долг остановки и будит очередь локального запуска.
+   */
+  readonly events: () => AudioServerEvent[]
   /** filePath последнего опубликованного статуса. */
   readonly lastFilePath: () => string | undefined
   /**
@@ -239,10 +244,12 @@ export const makeHarness = (): Harness => {
   const engine = installFakeEngine()
   installedEngine = engine
   const published: string[] = []
+  const events: AudioServerEvent[] = []
   let lastFilePath: string | undefined
   let lastDurationSec: number | undefined
   const session = createGnauralSession(import.meta.dir, {
     onEvent: (aEvent: AudioServerEvent) => {
+      events.push(aEvent)
       if (aEvent.type === "audio_status") {
         published.push(aEvent.transportState)
         lastFilePath = aEvent.filePath
@@ -255,6 +262,7 @@ export const makeHarness = (): Harness => {
     session,
     engine,
     published: () => [...published],
+    events: () => [...events],
     lastFilePath: () => lastFilePath,
     lastDurationSec: () => lastDurationSec,
   }
