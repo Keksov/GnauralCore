@@ -245,7 +245,24 @@ export interface GnauralSession {
   getStatus(): AudioStatusEvent
   getLoadedSchedule(): GnauralScheduleData | null
   getLoadedScheduleStartedAtMs(): number | null
-  start(aFilePath: string, aAllowedRoots?: readonly string[]): Promise<void>
+  /**
+   * F-0042, ПУТЬ 5 (D-2). Снимает поколение отмены СИНХРОННО — ДО любых `await` у вызывающего.
+   *
+   * Зачем. Обработчики вебсокета делают асинхронную работу ПЕРЕД `start()` (запись пресета, чтение
+   * конфига, обращения к диску). Стоп, попавший в это окно, поднимает поколение, но снимок для
+   * этого запуска берётся ПОЗЖЕ — уже увеличенным, поэтому все сверки внутри проходят и отменять
+   * оказывается нечего. Окно обычно доли миллисекунды, но одна подключённая недоступная сетевая
+   * буква даёт SMB-таймаут в секунды — измерено 4912 мс, — и палец в него попадает.
+   *
+   * Как пользоваться: взять токен ДО первого `await`, передать его в `start()` третьим доводом.
+   */
+  beginStart(): number
+  /**
+   * `aStartToken` — токен от `beginStart()`. Если он разошёлся с текущим поколением к моменту
+   * исполнения, запуск бросается ЦЕЛИКОМ: движку не уходит ничего, транспорт остаётся там, где
+   * его оставил стоп. Без токена поведение прежнее — снимок берётся здесь же, в `start()`.
+   */
+  start(aFilePath: string, aAllowedRoots?: readonly string[], aStartToken?: number): Promise<void>
   stop(): void
   pause(): void
   resume(): void
@@ -296,6 +313,18 @@ class GnauralPlaybackSession implements GnauralSession {
     readonly atPositionSec?: number,
   } | null = null
   private startQueue: Promise<void> = Promise.resolve()
+  // F-0042 (SSW-D2): признак отмены для запуска, уже поставленного в очередь. ПОКОЛЕНИЕ, а не
+  // булев флаг «отменено»: флаг переживает ровно одну гонку и залипает на втором старте подряд,
+  // а счётчик отменяет ровно те запуски, что были поставлены в очередь ДО стопа, и не мешает
+  // следующему. Увеличивает его ТОЛЬКО публичный stop(); внутренние `stop` штатного перезапуска
+  // (start() поверх играющего, resumeInternal) идут мимо и потому не отменяют сами себя.
+  private startGeneration = 0
+  // F-0042, ПУТЬ 4 (D-1): поколение, действовавшее в момент ОТПРАВКИ `{cmd:"start"}` движку.
+  // Подтверждение сверяется с ним, и `playing` не объявляется, если между отправкой и ответом
+  // пользователь нажал Стоп. Это ШТАМП, а не флаг «идёт запуск»: он ничего не «взводит», его не
+  // нужно гасить ни на одном пути выхода, и устаревшее значение безвредно по построению — оно
+  // может только отбросить подтверждение уже отменённого запуска. -1 = `start` не отправлялся.
+  private startCommandGeneration = -1
   private commandWriteQueue: Promise<void> = Promise.resolve()
 
   public constructor(aServerDir: string, aOptions: CreateGnauralSessionOptions) {
@@ -327,8 +356,30 @@ class GnauralPlaybackSession implements GnauralSession {
     return this.loadedScheduleStartedAtMs
   }
 
-  public start(aFilePath: string, aAllowedRoots: readonly string[] = []): Promise<void> {
+  /** F-0042, ПУТЬ 5 (D-2). Чистое чтение поколения — см. договор в интерфейсе выше. */
+  public beginStart(): number {
+    return this.startGeneration
+  }
+
+  public start(
+    aFilePath: string,
+    aAllowedRoots: readonly string[] = [],
+    aStartToken?: number,
+  ): Promise<void> {
+    // Снимок поколения берётся СИНХРОННО здесь, а не внутри runStart: стоп, пришедший между
+    // постановкой в очередь и её исполнением, обязан отменить именно этот запуск. Снимок внутри
+    // runStart подобрал бы уже увеличенное значение и ничего бы не отменил.
+    //
+    // ПУТЬ 5 (D-2): у вызывающего окно ЕЩЁ ШИРЕ — его `await`-ы стоят ДО этого вызова, то есть до
+    // снимка. Токен от beginStart() переносит момент снимка к вызывающему, и тогда стоп, попавший
+    // в его окно, отменяет запуск здесь. Без токена — прежнее поведение, снимок берётся тут.
+    const startGeneration = aStartToken ?? this.startGeneration
+
     const runStart = async (): Promise<void> => {
+      if (this.startGeneration !== startGeneration) {
+        return
+      }
+
       const resolvedFile = resolveAllowedAudioFilePath(aFilePath, aAllowedRoots)
       if (resolvedFile === null) {
         this.emitError("Requested audio file is outside the allowed roots or has an unsupported type", aFilePath)
@@ -342,6 +393,13 @@ class GnauralPlaybackSession implements GnauralSession {
 
       const currentTransportState = this.transportState
       const createdProcess = await this.ensureProcess()
+      // Сверка после КАЖДОГО await (SSW-D2): именно здесь и жил путь 1 находки F-0042 — стоп,
+      // пришедший в тот же тик, что и start(), заставал childProcess === null, уходил по ранней
+      // ветке и очередь запуска не отменял. Проверять currentTransportState вместо поколения
+      // НЕЛЬЗЯ: оно намеренно прочитано ДО await ради ветки штатного перезапуска ниже (SSW-D3).
+      if (this.startGeneration !== startGeneration) {
+        return
+      }
 
       // Owner 2026-07-15: a Save (or a voice mute) rewrites the .gnaural in place, so the path is
       // unchanged while the schedule Gnaural holds in memory is stale. Skipping `load` then replays
@@ -351,6 +409,9 @@ class GnauralPlaybackSession implements GnauralSession {
       // Read it BEFORE the restart branch below: that branch returns early, and the reload it
       // queues still needs to know which revision it is loading.
       const currentMtimeMs = await this.fileMtimeMs(resolvedFile.filePath)
+      if (this.startGeneration !== startGeneration) {
+        return
+      }
       this.pendingLoadMtimeMs = currentMtimeMs
 
       if (currentTransportState !== "idle") {
@@ -383,12 +444,25 @@ class GnauralPlaybackSession implements GnauralSession {
         this.activeFilePath = resolvedFile.filePath
         this.activeFileKind = resolvedFile.fileKind
         this.pendingStartAfterLoad = false
+        // Владелец 2026-08-25: пока `start` летит к движку, транспорт обязан быть `loading`, а не
+        // `idle`. При `idle` у клиента `canStop` ложен, кнопка показывает «Старт», и пользователю
+        // нечем остановить уже начатый запуск — это ложь того же рода, что и сама находка F-0042.
+        // ВАЖНО: `loading` здесь ТОЛЬКО состояние транспорта. Команду `load` слать НЕЛЬЗЯ — файл у
+        // движка уже загружен, в этом весь смысл ветки. И transitionToLoading звать нельзя целиком:
+        // он обнуляет durationSec, а стор на статусе `loading` без длительности схлопывает шкалу
+        // в 0. Поэтому здесь ровно две строки, а не вызов.
+        this.transportState = "loading"
+        this.publishStatus()
         // Nothing is re-loaded here, so Gnaural still sits exactly where the last seek left it —
         // just start. (A seek that never reached it, i.e. no process, is replayed post-start.)
         if (this.pendingSeekPositionSec !== null) {
           this.sendSeekCommand(this.pendingSeekPositionSec)
         }
-        this.sendCommand({ cmd: "start" })
+        // F-0042, ПУТЬ 4 (D-1). Эта ветка НЕ зовёт transitionToLoading, поэтому транспорт остаётся
+        // `idle`, а pendingStartAfterLoad только что снят — то есть условие в stop(), переводящее
+        // в `stopping`, здесь ложно по ОБОИМ членам, и охранник по `stopping` не сработал бы.
+        // Штамп поколения не зависит от состояния транспорта и закрывает окно и здесь.
+        this.sendStartCommand()
         return
       }
 
@@ -406,6 +480,16 @@ class GnauralPlaybackSession implements GnauralSession {
   }
 
   public stop(): void {
+    // F-0042 / SSW2.1. Стоп обязан ОТМЕНИТЬ уже начатый запуск, а не только объявить idle. Раньше
+    // он этого не делал ни на одном из двух путей, и оба пришлось закрывать отдельно (замеряно
+    // пробой, замок — gnaural-stop-start-window.test.ts).
+    //
+    // ПУТЬ 1 — запуск ещё в очереди (`childProcess === null`). Окно узкое: ensureProcess() не
+    // содержит ни одного await (Bun.spawn синхронный), поэтому childProcess перестаёт быть null
+    // уже через ОДНУ микрозадачу — практически это «стоп в том же тике, что и start()». Гасится
+    // поколением, которое runStart сверяет после каждого await.
+    this.startGeneration += 1
+
     if (this.childProcess === null) {
       this.transportState = "idle"
       this.positionSec = 0
@@ -413,6 +497,30 @@ class GnauralPlaybackSession implements GnauralSession {
       this.publishStatus()
       return
     }
+
+    // ПУТЬ 2 — ШИРОКИЙ, и именно в него попадает живой жест (Пуск и Стоп — два разных сообщения):
+    // ~280 мс на настоящем движке (load ack 76..99 мс + start ack 181..207 мс). Процесс уже есть,
+    // `load` ушёл, а `start` пошлёт ОБРАБОТЧИК ЕГО ПОДТВЕРЖДЕНИЯ (handleAck "load" видит
+    // pendingStartAfterLoad). Поколение сюда не достаёт — runStart к этому моменту уже отработал.
+    // Гасим намерение ровно так же, как это делает ветка штатного перезапуска в start(): снимаем
+    // pendingStartAfterLoad и переводим транспорт в `stopping`, отчего охранник в handleAck
+    // отбрасывает подтверждение `load` целиком. Ack на `stop`, посланный ниже, доводит до `idle`.
+    // Заодно опубликованный статус перестаёт лгать: до починки здесь публиковалось `loading`.
+    if (this.transportState === "loading" || this.pendingStartAfterLoad) {
+      this.pendingStartAfterLoad = false
+      this.transportState = "stopping"
+    }
+
+    // ПУТЬ 3 — стоп во время ШТАТНОГО ПЕРЕЗАПУСКА (замерено пробой уже на починенном дереве, тот
+    // же симптом). Перезапуск (start другого файла поверх играющего; resume файла, изменившегося
+    // на диске) взводит pendingRestartRequest и ждёт ack на свой `stop`, а тот обработчик уходит в
+    // transitionToLoading -> load -> start -> playing. Ни поколение, ни ветка выше сюда не
+    // достают: транспорт уже `stopping`, а pendingStartAfterLoad снят самим перезапуском.
+    // Явный стоп пользователя обязан этот отложенный перезапуск снять — тогда ack на `stop`
+    // пройдёт по обычной ветке в `idle`.
+    // САМУ ветку перезапуска это не трогает (SSW-D3): она срабатывает БЕЗ вызова stop(), и её
+    // неизменность стережёт отдельный тест «штатный перезапуск» в замке.
+    this.pendingRestartRequest = null
 
     this.publishStatus()
     this.sendCommand({ cmd: "stop" })
@@ -490,6 +598,17 @@ class GnauralPlaybackSession implements GnauralSession {
     this.awaitingSeekAtMs = Date.now()
     this.awaitingSeekUntilMs = this.awaitingSeekAtMs + GnauralPlaybackSession.SEEK_SETTLE_TIMEOUT_MS
     this.sendCommand({ cmd: "seek", pos: aPositionSec })
+  }
+
+  /**
+   * The ONE place that issues a `start`, so the cancellation stamp can never be forgotten — the
+   * same shape as sendSeekCommand above, and for the same reason: there are THREE call sites
+   * (the fast path in start(), beginStartSequence, and the `load` ack), and F-0042 was reopened
+   * twice precisely because a fix covered some of them and not the rest.
+   */
+  private sendStartCommand(): void {
+    this.startCommandGeneration = this.startGeneration
+    this.sendCommand({ cmd: "start" })
   }
 
   /** Disk mtime of a schedule file, or undefined when it cannot be read (caller then re-loads). */
@@ -599,7 +718,7 @@ class GnauralPlaybackSession implements GnauralSession {
     }
 
     this.pendingStartAfterLoad = false
-    this.sendCommand({ cmd: "start" })
+    this.sendStartCommand()
   }
 
   private transitionToLoading(aFilePath: string, aFileKind: AudioFileKind): void {
@@ -787,7 +906,7 @@ class GnauralPlaybackSession implements GnauralSession {
           // stops answering — every later command (even stop) queues behind it. `load` -> `start`
           // with no seek acks in ~0.7s, and a seek on a started session acks in ~50ms, so the
           // pending position is applied right after the start ack instead (see case "start").
-          this.sendCommand({ cmd: "start" })
+          this.sendStartCommand()
           return
         }
         this.pendingSeekPositionSec = null
@@ -795,6 +914,43 @@ class GnauralPlaybackSession implements GnauralSession {
         this.publishStatus()
         return
       case "start":
+        // F-0042, ПУТЬ 2Б — СИММЕТРИЧНЫЙ охранник к тому, что стоит на ack про `load` в начале
+        // handleAck. Оба закрывают одно и то же: подтверждение уже НЕАКТУАЛЬНОГО намерения.
+        // Случай: `start` ушёл в движок, и лишь ПОТОМ пользователь нажал Стоп (у настоящего движка
+        // ack на `load` приходит за 76..99 мс, так что живой жест попадает сюда всякий раз, когда
+        // человек замешкался хоть на десятую секунды). stop() перевёл транспорт в `stopping` и
+        // послал `stop`, но подтверждение того, уже отправленного `start` прилетает следом и
+        // объявляло `playing` — на экране «нажал Стоп, а написано Играет». Ack на `stop`,
+        // стоящий в трубе сразу за ним, доведёт транспорт до `idle` сам.
+        //
+        // ЧЕСТНО ПРО ГРАНИЦЫ: это убирает ЛОЖЬ КЛИЕНТУ, а не звук. Сам `start` к этому моменту уже
+        // у движка, отменить его из TS нечем — короткий звук (порядка длительности ack на `stop`)
+        // остаётся и гаснет сам. Ветку штатного перезапуска охранник не задевает: к своему ack на
+        // `start` перезапуск приходит в состоянии `loading` (его поставил transitionToLoading), а
+        // не `stopping` — это закреплено отдельным тестом SSW-D3 в замке.
+        // Неудачный `start` (ok:false) сюда не доходит — он разобран выше и по-прежнему сообщает
+        // об ошибке, чтобы охранник не съел диагностику.
+        // F-0042, ПУТЬ 4 (D-1) — ОСНОВНОЙ охранник, и он НЕ зависит от transportState. Поколение
+        // увеличивает каждый stop(), поэтому расхождение штампа означает ровно одно: пользователь
+        // нажал Стоп ПОСЛЕ того, как этот `start` уже ушёл в движок. Объявлять по такому
+        // подтверждению `playing` нельзя ни в каком состоянии транспорта.
+        // Почему штамп, а не признак «идёт запуск»: признак пришлось бы гасить на КАЖДОМ пути
+        // выхода (ошибка `start`, смерть процесса, `quit`), и забытый путь дал бы залипший
+        // `stopping`. Сравнение двух чисел гаснуть не может: устаревший штамп безвреден.
+        if (this.startCommandGeneration !== this.startGeneration) {
+          return
+        }
+
+        // Вторая линия, оставленная с пути 2Б: она проверена мутацией отдельно и стоит дешево.
+        // ВТОРАЯ, НЕЗАВИСИМАЯ линия — и она НЕ лишняя, хотя охранник выше перекрывает её на всех
+        // путях, где стоп исходит от пользователя. Она ловит другое: ШТАТНЫЙ ПЕРЕЗАПУСК поверх
+        // ЗАГРУЖАЮЩЕГОСЯ файла. Там `stop()` не зовут вовсе, поколение не растёт, штамп совпадает —
+        // а подтверждение старого `start` пришло бы уже посреди `stopping` и объявило `playing`
+        // на файле, который мы бросаем. Закреплено отдельным тестом в замке.
+        if (this.transportState === "stopping") {
+          return
+        }
+
         this.transportState = "playing"
         // Apply a cursor position parked before playback began, now that the session is live and
         // a seek is cheap. Costs a brief moment of audio from 0 before it takes effect.
