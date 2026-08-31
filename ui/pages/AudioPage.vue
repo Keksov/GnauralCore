@@ -678,7 +678,13 @@ function ensureSpectrogramPrepared(): void {
     return
   }
 
-  if (audio.spectrogramBuffer !== null || audio.spectrogramLoading) {
+  // GT7.4: рядом стояла ещё проверка `audio.spectrogramBuffer !== null` — она ушла вместе с самим
+  // буфером. Повторную загрузку отсекает сам стор: `ensureLocalAudioReady` возвращает true, если
+  // этот файл уже загружен. И делает это ТОЧНЕЕ: буфер был привязан к `displayFilePath`, а готовим
+  // мы `selectedPath`, — при активном воспроизведении это разные файлы, и старая проверка могла
+  // отменить подготовку только что выбранного. Здесь остаётся только защита от гонки: повторный
+  // вызов во время загрузки прервал бы её и начал заново.
+  if (audio.spectrogramLoading) {
     return
   }
 

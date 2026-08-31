@@ -153,7 +153,6 @@ export const useAudioStore = defineStore('audio', () => {
   const wavLoading = ref(false)
   const wavObjectUrl = ref<string | null>(null)
   const wavSourcePath = ref<string | null>(null)
-  const wavAudioBuffer = ref<AudioBuffer | null>(null)
   const gnauralScheduleCache = ref<Record<string, GnauralScheduleData>>({})
   const gnauralScheduleLoadingPath = ref<string | null>(null)
   const gnauralScheduleErrorPath = ref<string | null>(null)
@@ -375,15 +374,11 @@ export const useAudioStore = defineStore('audio', () => {
 
     return false
   })
-  /** The decoded local wav/flac buffer, when it is the file on display. Gnaural has no client-side
-   *  buffer (see spectrogramLoading above) — its spectrum is the backend analysis. */
-  const spectrogramBuffer = computed(() => {
-    if (isLocalAudioFileKind(displayMode.value) && displayFilePath.value === wavSourcePath.value) {
-      return wavAudioBuffer.value
-    }
-
-    return null
-  })
+  // GT7.4: здесь был `spectrogramBuffer` — декодированный клиентом буфер, который отдавался наружу
+  // для отрисовки. Ни волна, ни спектр его больше не читают (и то и другое приходит с бэкенда,
+  // GT7.1-GT7.3), поэтому computed и его ref `wavAudioBuffer` удалены. Декод в
+  // `fetchLocalAudioBlob` ОСТАЁТСЯ, но обслуживает только локальное воспроизведение: по его отказу
+  // выбирается запасной wav для flac, который браузер на деле не тянет.
   const canStart = computed(() => selectedNode.value?.isDir === false)
   const canPause = computed(() => {
     if (isLocalAudioFileKind(activePlaybackMode.value)) {
@@ -772,8 +767,10 @@ export const useAudioStore = defineStore('audio', () => {
   // GT7.5/GT7.4 (owner 2026-07-13): the spectrogram + waveform are rendered from the BACKEND analysis
   // now, so a client-side decode failure (e.g. a browser that can't decode FLAC via Web Audio) must
   // NOT surface a "spectrogram" error — it only means the optional client-decoded buffer is absent.
-  // Fail silently; the display comes from the backend regardless. (The decoded buffer only still
-  // feeds the wave overlay + duration until GT7.3/GT7.4 finish the thin-client cleanup.)
+  // Fail silently; the display comes from the backend regardless. (GT7.4 done: nothing on screen
+  // reads the decoded buffer any more. It survives for LOCAL PLAYBACK only — a failed decode is the
+  // signal to re-fetch a flac as wav, and the buffer's duration seeds localDurationSec until
+  // `loadedmetadata` reports the element's own.)
   async function decodeAudioBuffer(arrayBuffer: ArrayBuffer): Promise<AudioBuffer | null> {
     const context = getDecodeContext()
     if (context === null) {
@@ -857,7 +854,6 @@ export const useAudioStore = defineStore('audio', () => {
       releaseWavObjectUrl()
       wavObjectUrl.value = objectUrl
       wavSourcePath.value = filePath
-      wavAudioBuffer.value = decodedBuffer
       localFileKind.value = fileKind
       localPositionSec.value = 0
       localDurationSec.value = decodedBuffer?.duration ?? 0
@@ -1283,7 +1279,6 @@ export const useAudioStore = defineStore('audio', () => {
     durationSec,
     wavLoading,
     spectrogramLoading,
-    spectrogramBuffer,
     spectrogramError,
     lastError,
     lastExitCode,
