@@ -1,5 +1,14 @@
 <template>
-  <div ref="rootEl" :style="overlayFrame" class="audio-page__output-section audio-page__output-section--spectrogram">
+  <!-- VF1.2: стабильный хук пробы для ВРЕМЕННÓГО ОКНА панели. Окно живёт в объекте
+       spectrogramShared (свой у этой панели, GT-D10), рисуется на канве и в DOM не
+       отражается никак — иначе замок на «вьюпорт доехал / вьюпорт не дёрнулся» пришлось бы
+       писать по пикселям канвы. Формат: «full» (окно не зумировано) либо «start:end» в
+       секундах с тремя знаками. -->
+  <div
+    ref="rootEl" :style="overlayFrame"
+    class="audio-page__output-section audio-page__output-section--spectrogram"
+    :data-time-view="timeViewHook"
+  >
     <!-- GT2.6 fix: a spectrum error (e.g. a huge WAV that won't decode) is a non-blocking notice —
          the gtrack lanes still render from the schedule below it. -->
     <q-banner v-if="audio.spectrogramError !== null" dense rounded class="bg-orange-1 text-orange-10 q-mb-md">
@@ -1126,6 +1135,8 @@ import { laneFocusStop, useSharedGtrackLanes, type GTrackAddPoint, type GTrackBa
 import type { GTrackDiagnostic } from '../composables/gtrack-lint'
 import { GTRACK_MODES, type GTrackMode } from '../composables/gtrack-render'
 import { usePointInspector } from '../composables/use-point-inspector'
+import { useFollowViewport } from '../composables/use-follow-viewport'
+import { selectionRevealPlan } from '../composables/selection-reveal'
 import { buildHotkeyHelp, classifyHotkeyFocus, codeKey, findHotkeyCommand, formatHotkey, letterKey, namedKey, type HotkeyCommand } from '../composables/editor-hotkeys'
 import { clampFocus, focusByDelta, focusEdge } from '../composables/lane-focus'
 import { muteSnapshot, restoreMutePatches, soloMutePatches, type VoiceMutePatch } from '../composables/lane-solo'
@@ -2562,6 +2573,49 @@ bindProjectViewState({
 const spectrogramDuration = computed(
   () => backendAnalysis.value?.durationSec || gtracks.durationSec.value,
 )
+
+// VF1.2 (viewport-follow-point, VF-D5): «Показывать выбранную точку». Здесь — ЕДИНСТВЕННОЕ место,
+// где сходятся селекция (gtracks) и временнóе окно (spectrogramShared, свой у этой панели по
+// GT-D10): из инспектора точки до окна не дотянуться. Поэтому охват получается сам собой —
+// счётчик номера точки, клик в журнале, перенос фокуса на undo (GT10.36), удаление, диагностики,
+// и отсоединённые окна тоже (их действия применяются к авторитетным синглтонам здесь).
+//
+// Следим за ИДЕНТИЧНОСТЬЮ селекции, а не за временем выбранной точки: иначе при перетаскивании
+// вершины вьюпорт бежал бы за курсором каждый кадр. Разбор случаев — в чистом selectionRevealPlan,
+// здесь только ПРИМЕНЕНИЕ плана.
+const { followViewport } = useFollowViewport()
+/** VF1.2: см. комментарий у корня — окно панели в виде строки, чтобы проба читала состояние,
+ *  а не пиксели канвы. */
+const timeViewHook = computed<string>(() => {
+  const v = spectrogramShared.view.value
+  return v === null ? 'full' : `${v.startSec.toFixed(3)}:${v.endSec.toFixed(3)}`
+})
+watch(gtracks.selection, (sel, prevSel) => {
+  const plan = selectionRevealPlan({
+    sel,
+    prevSel: prevSel ?? null,
+    // Время точки разрешает вызывающий: планировщик Vue-free и до модели не дотягивается. null =
+    // точки под этим индексом уже нет (отмена унесла её), и это определённый случай, а не NaN.
+    pointSec: sel === null ? null : gtracks.getVoice(sel.voiceId)?.points[sel.pointIndex]?.timeSec ?? null,
+    lanes: gtracks.lanes.value,
+    view: spectrogramShared.view.value,
+    durationSec: spectrogramDuration.value,
+    // Читается В МОМЕНТ срабатывания: в дефолтном crossover селекция меняется ПОСРЕДИ жеста.
+    suppressed: gtracks.isPointDragOpen(),
+    enabled: followViewport.value,
+  })
+  if (plan === null) return
+  if (plan.view !== undefined) spectrogramShared.view.value = plan.view
+  if (plan.scrollLaneId !== undefined) {
+    const laneId = plan.scrollLaneId
+    void nextTick(() => {
+      document.querySelector(`[data-gtrack-lane-wrap="${laneId}"]`)?.scrollIntoView({ block: 'nearest' })
+    })
+  }
+  // VF-D8: только при ВХОДЕ селекции в голос без видимых кривых — иначе серия Ctrl+Z по такому
+  // голосу выдала бы тост на каждый шаг с наслаивающимися таймаутами.
+  if (plan.notice !== undefined) $q.notify({ type: 'info', message: t('audio.gtrackFollowVoiceHidden') })
+})
 
 // SB2.2 (status-bar plan, req 2b): the position/duration display format. Persisted PER FILE
 // (SB-D5) as a {[filePath]: format} map; with no saved pick the format is auto-chosen from the

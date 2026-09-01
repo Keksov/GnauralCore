@@ -2952,6 +2952,16 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     afterEdit()
     perfLog('endPointDrag', perfStart, scheduleSize(m.schedule))
   }
+  /**
+   * VF1.2 (viewport-follow-point, VF-D5): открыта ли drag-транзакция ПРЯМО СЕЙЧАС. Геттер, а не
+   * ref: флаг и так живёт в замыкании (guard отложенной автозаписи, JF1.1), читателю нужен только
+   * ответ в момент срабатывания. Нужен потому, что селекция меняется ПОСРЕДИ жеста: в дефолтном
+   * режиме crossover (GT-D16) пересечение соседа переприсваивает selection.value, и watch по
+   * идентичности панил бы вьюпорт под курсором.
+   */
+  function isPointDragOpen(): boolean {
+    return dragging
+  }
   function cancelPointDrag(): void {
     resetGroupDrag() // MSR-D3: gesture aborted — drop the block snapshot
     const m = model.value
@@ -3284,6 +3294,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     dragPointBalance,
     endPointDrag,
     cancelPointDrag,
+    isPointDragOpen,
     undoEdit,
     redoEdit,
     dirty,
