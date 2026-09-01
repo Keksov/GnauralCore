@@ -14,6 +14,8 @@ import type {
 export interface PointInspectorApi {
   /** Commit the single-point form to the current target (one undo unit). */
   readonly commitForm: (values: PointFormValues) => void
+  /** PN1.1: navigate to the point with this 1-based positional number (clamped by the composable). */
+  readonly selectPointNumber: (pointNumber: number) => void
   readonly deleteCurrentPoint: () => void
   readonly addPointRight: () => void
   readonly undo: () => void
@@ -34,6 +36,9 @@ export function applyPointInspectorAction(action: PointInspectorAction, api: Poi
   switch (action.kind) {
     case 'apply':
       api.commitForm(action.values)
+      break
+    case 'select-point-number':
+      api.selectPointNumber(action.pointNumber)
       break
     case 'delete-point':
       api.deleteCurrentPoint()

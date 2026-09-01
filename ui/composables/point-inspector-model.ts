@@ -74,6 +74,10 @@ export interface PointRowValues {
 
 export type PointInspectorAction =
   | { readonly kind: 'apply'; readonly values: PointFormValues }
+  /** PN1.1 (point-number-nav): navigate to the point with this 1-based POSITIONAL number (PN-D2).
+   *  Absolute, not ±1 (PN-D10): a snapshot one bridge round-trip stale in the detached window can
+   *  miss the target, but cannot accumulate drift. Selection change only — never journalled (PN-D4). */
+  | { readonly kind: 'select-point-number'; readonly pointNumber: number }
   | { readonly kind: 'delete-point' }
   | { readonly kind: 'add-point-right' }
   | { readonly kind: 'undo' }
