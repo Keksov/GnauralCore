@@ -46,13 +46,35 @@
            «Точка #<серийник> <номер>/<всего>». После F-0007 это опознание, а не украшение:
            соседние точки бывают неотличимы по значениям (3.88 против 3.87), а позиция переезжает
            при вставках/удалениях — серийник остаётся. -->
+      <!-- PN1.3 (PN-D2, owner req 3.2): «Голос · Точка #<серийник> [ n ]/<всего>» — серийник остаётся
+           текстовой меткой личности, редактируется только ПОЗИЦИОННЫЙ номер. Ключ
+           audio.gtrackPointNumber прежний (PN-D7), но {n} теперь несёт только серийную часть («#7»);
+           позиция и счёт верстаются вокруг редактора, читается строка по-прежнему. data-point-number
+           на корне сохранён, у редактора свой стабильный хук data-point-number-editor (проба PN1.4). -->
       <div
         v-if="snapshot.pointNumber != null"
         class="point-inspector-panel__identity text-caption text-grey"
         :data-point-number="snapshot.pointNumber"
         :data-point-serial="snapshot.pointSerial ?? undefined"
       >
-        {{ snapshot.voiceName }}{{ snapshot.voiceName !== '' ? ' · ' : '' }}{{ t('audio.gtrackPointNumber', { n: pointIdentity }) }}
+        <span>{{ snapshot.voiceName }}{{ snapshot.voiceName !== '' ? ' · ' : '' }}{{ identityPrefix }}</span>
+        <span class="point-inspector-panel__number-wrap">
+          <q-input
+            :model-value="numberBuf"
+            class="point-inspector-panel__number"
+            :style="{ width: numberEditorWidth }"
+            data-point-number-editor
+            dense borderless hide-bottom-space type="number"
+            min="1" :max="snapshot.pointCount ?? undefined" step="1"
+            :disable="snapshot.pointCount === 1"
+            :aria-label="t('audio.gtrackPointNumberEditor')"
+            @update:model-value="(v) => { numberBuf = v ?? '' }"
+            @change="commitPointNumber"
+            @blur="reseedPointNumberIfBlank"
+          />
+          <app-tooltip>{{ t('audio.gtrackPointNumberEditor') }}</app-tooltip>
+        </span>
+        <span v-if="snapshot.pointCount != null">/{{ snapshot.pointCount }}</span>
       </div>
       <div class="point-inspector-panel__body" :class="{ 'point-inspector-panel__body--columns': columnsLayout }">
         <span data-step-field="timeSec" style="display: contents">
@@ -146,13 +168,50 @@ const round3 = (x: number): number => Math.round(x * 1000) / 1000
 
 // PS-D3 (owner req 4): «Точка #<серийник> <номер>/<всего>» — одна форма имени точки на всех
 // поверхностях (канва-тултип, журнал, форма). Легаси-точка без серийника деградирует до позиции.
-const pointIdentity = computed<string>(() => {
-  const n = props.snapshot.pointNumber
-  if (n === null) return ''
-  const c = props.snapshot.pointCount
-  const pos = c === null ? `${n}` : `${n}/${c}`
+// PN1.3 (PN-D7): общей осталась ФОРМА имени, а не способ сборки — здесь ключ отдаёт только
+// «Точка #7», позиция ушла в редактор, «/N» верстается следом.
+const identityPrefix = computed<string>(() => {
   const s = props.snapshot.pointSerial
-  return s === null ? pos : `#${s} ${pos}`
+  return t('audio.gtrackPointNumber', { n: s === null ? '' : `#${s}` }).trim()
+})
+
+// ---- point-number editor (PN1.3, PN-D2/PN-D3) --------------------------------------------------
+// Локальный буфер позиционного номера. Пересев: по смене pointNumber (переход состоялся, снапшот
+// пришёл) И немедленно после эмита локальным клампом — кламп к ТЕКУЩЕМУ номеру («99» на последней
+// точке) не меняет ни селекцию, ни pointNumber, снапшот не приходит, и ждать его пересевом нельзя
+// (отказ принадлежит значению, а не полю).
+const numberBuf = ref<number | string>(1)
+watch(() => props.snapshot.pointNumber, (n) => {
+  if (n !== null) numberBuf.value = n
+}, { immediate: true })
+
+/** PN-D3: ЕДИНСТВЕННЫЙ путь коммита — @change (клик стрелки, Enter, blur с изменённым значением).
+ *  Значение из change приходит строкой — приводим явно; Event-объект (на всякий) игнорируем в
+ *  пользу буфера, который update:model-value держит актуальным. */
+function commitPointNumber(aValue: unknown): void {
+  const cur = props.snapshot.pointNumber
+  const count = props.snapshot.pointCount
+  if (cur === null || count === null) return
+  const raw = (typeof aValue === 'string' || typeof aValue === 'number')
+    ? String(aValue).trim()
+    : String(numberBuf.value).trim()
+  const n = Number(raw)
+  if (raw === '' || !Number.isFinite(n)) { numberBuf.value = cur; return } // пустое/NaN — только пересев
+  const clamped = Math.max(1, Math.min(count, Math.round(n)))
+  numberBuf.value = clamped // пересев сразу, не дожидаясь снапшота (PN-D3)
+  emit('action', { kind: 'select-point-number', pointNumber: clamped })
+}
+/** PN-D3: за blur остаётся только пересев пустого/NaN буфера — change такого значения не несёт. */
+function reseedPointNumberIfBlank(): void {
+  const cur = props.snapshot.pointNumber
+  if (cur === null) return
+  const raw = String(numberBuf.value).trim()
+  if (raw === '' || !Number.isFinite(Number(raw))) numberBuf.value = cur
+}
+/** Ширина по числу разрядов N — поле держит и трёхзначный номер, не расползаясь на «/N». */
+const numberEditorWidth = computed<string>(() => {
+  const digits = String(props.snapshot.pointCount ?? 1).length
+  return `calc(${Math.max(2, digits)}ch + var(--pi-spin-w) + 8px)`
 })
 
 // ---- form layout (PL7.4 / PL-D11) --------------------------------------------------------------
@@ -388,8 +447,44 @@ const { fieldStep } = useFieldBigStep((field, rowKey, direction) => {
 /* The identity line had no padding of its own and sat flush against the panel edge (the first letter
    of the voice name was clipped in a narrow dock) — it lines up with the fields below it now. */
 .point-inspector-panel__identity {
+  align-items: center;
+  display: flex;
   flex: 0 0 auto;
+  flex-wrap: nowrap;
   padding: 4px 12px 0;
+}
+
+/* PN1.3 (PN-D8): редактор номера — в высоту строки caption (line-height 20px), без рамки и
+   плавающей метки: строка идентификации входит в «хром» раскладки PL7.4, и подросшая высота
+   сдвинула бы пороги в сторону строчной раскладки против PL-D11. */
+.point-inspector-panel__number-wrap {
+  display: inline-flex;
+  margin-left: 4px;
+  position: relative;
+}
+.point-inspector-panel__number {
+  font-size: inherit;
+}
+.point-inspector-panel__number :deep(.q-field__control) {
+  height: 18px;
+  min-height: 18px;
+}
+.point-inspector-panel__number :deep(.q-field__native) {
+  /* Стрелки рисует браузер — тёмная схема, как у полей формы (SF16.1). */
+  color-scheme: dark;
+  line-height: 1;
+  min-height: 0;
+  padding: 0 var(--pi-spin-w) 0 4px;
+  position: relative;
+}
+/* Та же геометрия родного спиннера, что у полей (SF16.1): колонка во всю высоту контрола, прижатая
+   к правой границе. Рамки у borderless-поля нет — стрелки занимают весь padding-box. */
+.point-inspector-panel__number :deep(input[type='number']::-webkit-inner-spin-button) {
+  bottom: 0;
+  margin: 0;
+  position: absolute;
+  right: 0;
+  top: 0;
 }
 
 .point-inspector-panel__empty {

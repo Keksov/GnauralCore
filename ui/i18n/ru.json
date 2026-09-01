@@ -136,6 +136,7 @@
     "undoField_volL": "Гром. L",
     "undoField_volR": "Гром. R",
     "gtrackPointNumber": "Точка {n}",
+    "gtrackPointNumberEditor": "Номер точки: введите или шагайте стрелками — переход к точке голоса",
     "gtrackPointLabel": "Точка",
     "undoKind_edit": "Правка",
     "undoKind_voice-name": "Свойства голоса",

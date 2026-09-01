@@ -136,6 +136,7 @@
     "undoField_volL": "Vol L",
     "undoField_volR": "Vol R",
     "gtrackPointNumber": "Point {n}",
+    "gtrackPointNumberEditor": "Point number: type or step with the arrows to jump to a point",
     "gtrackPointLabel": "Point",
     "undoKind_edit": "Edit",
     "undoKind_voice-name": "Voice properties",

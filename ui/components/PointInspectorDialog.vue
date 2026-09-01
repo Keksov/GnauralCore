@@ -57,6 +57,7 @@ const title = computed<string>(() => {
 // same applier/commit methods the in-window adapter uses.
 const api: PointInspectorApi = {
   commitForm: inspector.commitForm,
+  selectPointNumber: inspector.selectPointByNumber,
   deleteCurrentPoint: inspector.deleteCurrentPointFromDialog,
   addPointRight: inspector.addPointToRight,
   undo: inspector.undoWithFocus,
