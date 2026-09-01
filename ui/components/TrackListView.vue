@@ -163,6 +163,22 @@
         ]"
         @update:model-value="(m: GTrackBaseScale) => emit('action', { kind: 'set-base-scale-mode', mode: m })"
       />
+      <!-- VF1.1b (VF-D10, owner 2026-08-31: «и на форме точки, и в настройках»): ВТОРОЙ показ флага
+           «Показывать выбранную точку». Отдельной «шестерёнки настроек» у редактора нет — редакторские
+           настройки живут здесь, рядом с режимом драга и шкалой базы, и внутри того же
+           v-if="snapshot.isGnaural" (без кривых настройка бессмысленна). Состояние ОДНО: и этот
+           чекбокс, и тот, что на форме точки, читают синглтон use-follow-viewport и шлют set с явным
+           значением (VF-D7) — каждый через свой контракт. -->
+      <q-checkbox
+        :model-value="snapshot.followViewport"
+        dense size="xs"
+        class="q-mt-sm text-caption"
+        :label="t('audio.gtrackFollowViewport')"
+        data-follow-viewport
+        @update:model-value="(v: boolean | null) => emit('action', { kind: 'set-follow-viewport', value: v === true })"
+      >
+        <app-tooltip>{{ t('audio.gtrackFollowViewportHint') }}</app-tooltip>
+      </q-checkbox>
     </template>
   </div>
 </template>

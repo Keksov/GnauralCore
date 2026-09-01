@@ -34,6 +34,11 @@ export interface TrackListSnapshot {
   readonly pointDragMode: GTrackPointDragMode
   /** TS-D2 (owner 2026-07-18): global base-frequency display scale (log/linear). */
   readonly baseScaleMode: GTrackBaseScale
+  /** VF1.1b (viewport-follow-point, VF-D10): ЗЕРКАЛО настройки «Показывать выбранную точку» —
+   *  ВТОРОЙ показ того же флага (первый на форме точки). Источник истины один — синглтон
+   *  use-follow-viewport; здесь, как и в снапшоте инспектора, оно есть только чтобы отсоединённое
+   *  окно могло нарисовать чекбокс (PW-D11). Своей копии состояния у панели НЕТ. */
+  readonly followViewport: boolean
   readonly waveHidden: boolean
   readonly spectrumHidden: boolean
   readonly voices: readonly TrackListVoiceSnapshot[]
@@ -54,6 +59,9 @@ export type TrackListAction =
   | { readonly kind: 'set-voice-in-mix'; readonly voiceId: number; readonly inMix: boolean }
   | { readonly kind: 'set-point-drag-mode'; readonly mode: GTrackPointDragMode }
   | { readonly kind: 'set-base-scale-mode'; readonly mode: GTrackBaseScale }
+  /** VF1.1b (VF-D7/VF-D10): второй контракт того же флага — set с явным значением, не тогл.
+   *  Действие своё (у панели свой мост), состояние общее. */
+  | { readonly kind: 'set-follow-viewport'; readonly value: boolean }
   | { readonly kind: 'fix-preparse'; readonly voiceId: number }
   | { readonly kind: 'set-wave-hidden'; readonly hidden: boolean }
   | { readonly kind: 'set-spectrum-hidden'; readonly hidden: boolean }

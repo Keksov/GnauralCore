@@ -12,6 +12,7 @@ import { nextTick, watch } from 'vue'
 
 import { FOLLOW_VIEWPORT_DEFAULT, setFollowViewport, useFollowViewport } from './use-follow-viewport'
 import { usePointInspectorSnapshot } from './use-point-inspector-snapshot'
+import { useTrackListSnapshot } from './use-track-list-snapshot'
 
 beforeAll(() => {
   setActivePinia(createPinia())
@@ -60,5 +61,22 @@ describe('зеркало настройки в снапшоте инспекто
 
     setFollowViewport(true)
     expect(snapshot.value.followViewport).toBe(true)
+  })
+})
+
+describe('два показа одного флага (VF1.1b / VF-D10)', () => {
+  test('снапшот инспектора и снапшот «Списка треков» ходят вместе — состояние ОДНО', () => {
+    const inspectorSnapshot = usePointInspectorSnapshot()
+    const trackListSnapshot = useTrackListSnapshot()
+
+    // Владелец выбрал ДВА места показа, поэтому зеркал два и контракта два. Рассинхрон двух видов
+    // одного флага пользователь заметил бы раньше теста — вот замок, который заметит первым.
+    setFollowViewport(false)
+    expect(inspectorSnapshot.value.followViewport).toBe(false)
+    expect(trackListSnapshot.value.followViewport).toBe(false)
+
+    setFollowViewport(true)
+    expect(inspectorSnapshot.value.followViewport).toBe(true)
+    expect(trackListSnapshot.value.followViewport).toBe(true)
   })
 })
