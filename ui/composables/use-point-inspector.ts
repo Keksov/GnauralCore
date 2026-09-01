@@ -227,6 +227,22 @@ function buildPointInspector() {
     if (voice === undefined || cur === undefined || next === undefined) return
     gtracks.insertPointAt(tgt.laneId, tgt.voiceId, (cur.timeSec + next.timeSec) / 2)
   }
+  // PN1.2 (point-number-nav): navigate to the 1-based POSITIONAL number n (PN-D2, the same numbering
+  // the journal rows/tips use). Selection change only — never journalled (PN-D4). The clamp here is
+  // the INVARIANT (the view's min/max is convenience); the action carries an absolute number, so a
+  // stale detached-window snapshot can miss the target but cannot accumulate drift (PN-D10).
+  function selectPointByNumber(n: number): void {
+    const tgt = pointDialogTarget.value
+    if (tgt === null) return
+    const voice = gtracks.getVoice(tgt.voiceId)
+    if (voice === undefined) return
+    const count = voice.points.length
+    if (count === 0) return // GT10.33: voice emptied, target frozen for Undo — nowhere to go
+    const idx = Math.max(0, Math.min(count - 1, Math.round(Number(n) || 1) - 1))
+    // PTI-D1: намеренный перенос фокуса — цель штампуется личностью точки под новым индексом.
+    pointDialogTarget.value = targetFor(tgt.laneId, tgt.voiceId, idx)
+    gtracks.selectPoint(tgt.laneId, { voiceId: tgt.voiceId, pointIndex: idx })
+  }
 
   // PI3.2 (point-inspector-panel): value-taking commit methods invoked by applyPointInspectorAction — the
   // same authoritative applier used by the in-window adapter and the detached-window parent. The view
@@ -325,6 +341,7 @@ function buildPointInspector() {
     redoWithFocus,
     deleteCurrentPointFromDialog,
     addPointToRight,
+    selectPointByNumber,
     // PI3.2: value-taking commit methods for the remote-control applier
     commitForm,
     commitRow,
