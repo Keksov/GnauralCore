@@ -4,11 +4,13 @@ import { describe, expect, it } from 'bun:test'
 
 import {
   beatFromHalf,
+  formBufIsPristine,
   markRowBufCommitted,
   reconcileTableRows,
   rowBufIsPristine,
   rowModelSig,
   tableValuesToPointPatch,
+  type PointFormValues,
   type PointTableGroup,
   type TableRowBuf,
 } from './point-inspector-model'
@@ -190,5 +192,44 @@ describe('rowBufIsPristine (TD3.3)', () => {
     const next = reconcileTableRows(typed, moved)
     expect(next[0]!.baseFreq).toBe(140)
     expect(rowBufIsPristine(next[0]!)).toBe(true)
+  })
+})
+
+// PN1.0 (PN-D9, point-number-nav): the single-point FORM commits by the same rule as a table row —
+// «commit what the user CHANGED», not «commit on blur». The composable reads the target at apply
+// time, so once point-number navigation makes the target movable, an unconditional blur-commit
+// writes the old point's values into the new one (TD3.3, the form's turn). commitForm in the view
+// consults this predicate: pristine → no `apply` emitted, dirty → emitted.
+describe('formBufIsPristine (PN1.0 / PN-D9)', () => {
+  const model: PointFormValues = { timeSec: 5, baseFreq: 200, beatFreq: 4, volL: 1, volR: 0.5 }
+  const seedForm = (): { timeSec: number; baseFreq: number; beatFreq: number; volL: number; volR: number } => ({ ...model })
+
+  it('a freshly seeded buffer is pristine — blur/Enter stays silent', () => {
+    expect(formBufIsPristine(seedForm(), model)).toBe(true)
+  })
+
+  it('a change in any field makes it dirty — that commit must be emitted', () => {
+    for (const field of ['timeSec', 'baseFreq', 'beatFreq', 'volL', 'volR'] as const) {
+      const buf = seedForm()
+      buf[field] = buf[field] + 1
+      expect(formBufIsPristine(buf, model)).toBe(false)
+    }
+  })
+
+  it('typing a value and typing it back is pristine again — the model already holds it', () => {
+    const buf = seedForm()
+    buf.baseFreq = 321
+    buf.baseFreq = 200
+    expect(formBufIsPristine(buf, model)).toBe(true)
+  })
+
+  it('after the model moves on (Enter committed, formKey re-seeded), the buffer is pristine — no Enter→blur double send', () => {
+    const committed: PointFormValues = { ...model, baseFreq: 321 }
+    const buf = { ...committed }
+    expect(formBufIsPristine(buf, committed)).toBe(true)
+  })
+
+  it('a null snapshot form is pristine by definition — nothing to commit to', () => {
+    expect(formBufIsPristine(seedForm(), null)).toBe(true)
   })
 })

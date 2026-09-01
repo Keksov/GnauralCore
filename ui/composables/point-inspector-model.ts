@@ -209,6 +209,38 @@ export function markRowBufCommitted(buf: TableRowBuf): void {
 }
 
 /**
+ * PN1.0 (PN-D9): the single-point FORM's mirror of rowBufIsPristine — did the user change anything
+ * in the form since it was seeded from the snapshot?
+ *
+ * The form used to emit `apply` on every blur/Enter unconditionally, and the composable reads the
+ * TARGET at apply time. While the target sits still that is a harmless no-op (the journal drops it),
+ * but point-number navigation makes the target movable — and the very blur that accompanies the move
+ * would write the OLD point's values into the NEW one (the same TD3.3 race the table closed with
+ * rowBufIsPristine). So the form commits only what the user actually changed.
+ *
+ * The predicate lives here, not inline in commitForm: the form buffer is a `reactive` inside the
+ * component, and a guard written in place cannot be unit-tested on the pure model. The form's seed
+ * discriminator is `formKey` (a value signature, like `seedSig`); the buffer is compared to the
+ * snapshot form it was seeded from, field by field. A null snapshot form means there is nothing to
+ * commit to — pristine by definition.
+ *
+ * Bonus (same as markRowBufCommitted, without needing one): after Enter commits, the model moves,
+ * the formKey watch re-seeds the buffer, and the follow-up blur finds it pristine — the Enter→blur
+ * double send is gone.
+ */
+export function formBufIsPristine(
+  buf: { readonly timeSec: number; readonly baseFreq: number; readonly beatFreq: number; readonly volL: number; readonly volR: number },
+  snapshotForm: PointFormValues | null,
+): boolean {
+  if (snapshotForm === null) return true
+  return buf.timeSec === snapshotForm.timeSec
+    && buf.baseFreq === snapshotForm.baseFreq
+    && buf.beatFreq === snapshotForm.beatFreq
+    && buf.volL === snapshotForm.volL
+    && buf.volR === snapshotForm.volR
+}
+
+/**
  * Reconcile the previous row buffers against the current snapshot groups. Per row key:
  *   - absent before                → seed from the snapshot (checked);
  *   - present, model UNCHANGED     → keep the buffer (mid-edit typing survives);

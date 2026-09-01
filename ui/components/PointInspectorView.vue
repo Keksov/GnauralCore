@@ -134,6 +134,7 @@ import { useI18n } from 'vue-i18n'
 import AppTooltip from '@tooltip/AppTooltip.vue'
 import PointTableView from './PointTableView.vue'
 import { ctrlStepValue } from '../composables/gtrack-render'
+import { formBufIsPristine } from '../composables/point-inspector-model'
 import type { PointFormValues, PointInspectorAction, PointInspectorSnapshot } from '../composables/point-inspector-model'
 import { useFieldBigStep } from '../composables/use-field-big-step'
 
@@ -336,8 +337,12 @@ function setBalance(b: number): void {
 function formValues(): PointFormValues {
   return { timeSec: Number(form.timeSec) || 0, baseFreq: Number(form.baseFreq) || 0, beatFreq: Number(form.beatFreq) || 0, volL: Number(form.volL) || 0, volR: Number(form.volR) || 0 }
 }
-/** JF3.5 (JF-D6): every field commits on blur/Enter — the journal makes an unwanted value cheap. */
+/** JF3.5 (JF-D6): every field commits on blur/Enter — the journal makes an unwanted value cheap.
+ *  PN1.0 (PN-D9): but only what the user CHANGED — a pristine buffer stays silent. The composable
+ *  reads the target at apply time, so once navigation makes the target movable, an unconditional
+ *  blur-commit would write the old point's values into the new one (TD3.3, the form's turn). */
 function commitForm(): void {
+  if (formBufIsPristine(form, props.snapshot.form)) return
   emit('action', { kind: 'apply', values: formValues() })
 }
 
