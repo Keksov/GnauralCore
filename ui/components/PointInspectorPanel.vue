@@ -10,6 +10,7 @@
 import PointInspectorView from './PointInspectorView.vue'
 import { usePointInspectorSnapshot } from '../composables/use-point-inspector-snapshot'
 import { usePointInspector } from '../composables/use-point-inspector'
+import { setFollowViewport } from '../composables/use-follow-viewport'
 import { applyPointInspectorAction, type PointInspectorApi } from '../composables/point-inspector-actions'
 import type { PointInspectorAction } from '../composables/point-inspector-model'
 
@@ -19,6 +20,7 @@ const inspector = usePointInspector()
 const api: PointInspectorApi = {
   commitForm: inspector.commitForm,
   selectPointNumber: inspector.selectPointByNumber,
+  setFollowViewport,
   deleteCurrentPoint: inspector.deleteCurrentPointFromDialog,
   addPointRight: inspector.addPointToRight,
   undo: inspector.undoWithFocus,

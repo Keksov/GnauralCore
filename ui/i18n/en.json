@@ -137,6 +137,8 @@
     "undoField_volR": "Vol R",
     "gtrackPointNumber": "Point {n}",
     "gtrackPointNumberEditor": "Point number: type or step with the arrows to jump to a point",
+    "gtrackFollowViewport": "Show the selected point",
+    "gtrackFollowViewportHint": "When the selected point is outside the visible area, the viewport moves to it",
     "gtrackPointLabel": "Point",
     "undoKind_edit": "Edit",
     "undoKind_voice-name": "Voice properties",

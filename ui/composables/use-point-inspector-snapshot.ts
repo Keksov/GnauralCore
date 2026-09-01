@@ -7,6 +7,7 @@
 import { computed, type ComputedRef } from 'vue'
 import { useSharedGtrackLanes } from './use-gtrack-lanes'
 import { usePointInspector } from './use-point-inspector'
+import { useFollowViewport } from './use-follow-viewport'
 import type { PointFormValues, PointInspectorSnapshot, PointTableGroup, PointTableRow } from './point-inspector-model'
 
 const r3 = (n: number): number => Number(n.toFixed(3))
@@ -14,6 +15,7 @@ const r3 = (n: number): number => Number(n.toFixed(3))
 export function usePointInspectorSnapshot(): ComputedRef<PointInspectorSnapshot> {
   const gtracks = useSharedGtrackLanes()
   const inspector = usePointInspector()
+  const { followViewport } = useFollowViewport()
 
   return computed<PointInspectorSnapshot>(() => {
     const mode = inspector.inspectorMode.value
@@ -78,6 +80,10 @@ export function usePointInspectorSnapshot(): ComputedRef<PointInspectorSnapshot>
       pointNumber,
       pointSerial,
       pointCount,
+      // VF1.1: ref настройки читается ВНУТРИ computed — только тогда он от неё зависит и пуш
+      // моста срабатывает на переключение; заполнение поля в обход computed молча протушило бы
+      // чекбокс отсоединённого окна (класс F-0039/F-0051).
+      followViewport: followViewport.value,
       groups,
     }
   })

@@ -31,6 +31,11 @@ const EMPTY_SNAPSHOT: PointInspectorSnapshot = {
   pointNumber: null,
   pointSerial: null,
   pointCount: null,
+  // VF1.1: заглушка зеркала настройки. Значение синглтона придёт первым же снапшотом, а сам
+  // синглтон в дочернем окне НЕ заводится (PW-D11: у ребёнка нет своего состояния и своего
+  // localStorage) — поэтому здесь литерал, а не импорт use-follow-viewport. Виден он не бывает:
+  // чекбокс живёт в режиме single, а заглушка — это mode 'none'.
+  followViewport: true,
   groups: [],
 }
 const snapshot = computed<PointInspectorSnapshot>(() => (props.bridgeState as PointInspectorSnapshot | undefined) ?? EMPTY_SNAPSHOT)

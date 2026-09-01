@@ -16,6 +16,8 @@ export interface PointInspectorApi {
   readonly commitForm: (values: PointFormValues) => void
   /** PN1.1: navigate to the point with this 1-based positional number (clamped by the composable). */
   readonly selectPointNumber: (pointNumber: number) => void
+  /** VF1.1 (VF-D7): set the «Показывать выбранную точку» editor setting to an explicit value. */
+  readonly setFollowViewport: (value: boolean) => void
   readonly deleteCurrentPoint: () => void
   readonly addPointRight: () => void
   readonly undo: () => void
@@ -39,6 +41,9 @@ export function applyPointInspectorAction(action: PointInspectorAction, api: Poi
       break
     case 'select-point-number':
       api.selectPointNumber(action.pointNumber)
+      break
+    case 'set-follow-viewport':
+      api.setFollowViewport(action.value)
       break
     case 'delete-point':
       api.deleteCurrentPoint()

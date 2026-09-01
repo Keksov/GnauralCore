@@ -11,6 +11,7 @@ function makeApi(): { api: PointInspectorApi; calls: unknown[][] } {
   const api: PointInspectorApi = {
     commitForm: rec('commitForm'),
     selectPointNumber: rec('selectPointNumber'),
+    setFollowViewport: rec('setFollowViewport'),
     deleteCurrentPoint: rec('deleteCurrentPoint'),
     addPointRight: rec('addPointRight'),
     undo: rec('undo'),
@@ -34,6 +35,9 @@ describe('applyPointInspectorAction (PI3.1)', () => {
     [{ kind: 'apply', values: form }, ['commitForm', form]],
     // PN1.1 (point-number-nav): absolute positional number (PN-D10), selection-only (PN-D4).
     [{ kind: 'select-point-number', pointNumber: 7 }, ['selectPointNumber', 7]],
+    // VF1.1 (viewport-follow-point, VF-D7): редакторская настройка — SET с явным значением, не тогл.
+    [{ kind: 'set-follow-viewport', value: false }, ['setFollowViewport', false]],
+    [{ kind: 'set-follow-viewport', value: true }, ['setFollowViewport', true]],
     [{ kind: 'delete-point' }, ['deleteCurrentPoint']],
     [{ kind: 'add-point-right' }, ['addPointRight']],
     [{ kind: 'undo' }, ['undo']],

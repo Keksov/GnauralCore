@@ -60,6 +60,12 @@ export interface PointInspectorSnapshot {
    *  points that predate serials (display degrades to the positional part). */
   readonly pointSerial: number | null
   readonly pointCount: number | null
+  /** VF1.1 (viewport-follow-point, VF-D3/VF-D10): ЗЕРКАЛО редакторской настройки «Показывать
+   *  выбранную точку». Источник истины — синглтон use-follow-viewport (localStorage главного
+   *  окна), не модель файла; в снапшоте оно есть только потому, что иначе отсоединённому окну
+   *  нечем нарисовать чекбокс (PW-D11). Тот же флаг показан вторым видом в «Списке треков» —
+   *  состояние ОДНО, зеркал два. */
+  readonly followViewport: boolean
   // Table mode:
   readonly groups: readonly PointTableGroup[]
 }
@@ -78,6 +84,11 @@ export type PointInspectorAction =
    *  Absolute, not ±1 (PN-D10): a snapshot one bridge round-trip stale in the detached window can
    *  miss the target, but cannot accumulate drift. Selection change only — never journalled (PN-D4). */
   | { readonly kind: 'select-point-number'; readonly pointNumber: number }
+  /** VF1.1 (VF-D7): редакторская настройка «Показывать выбранную точку» — SET с явным значением,
+   *  как все домашние контракты (set-voice-visible, set-mono, {kind:'set',key,value}), а не тогл:
+   *  чекбокс отсоединённого окна — зеркало, отстающее на круг моста ПО ПОСТРОЕНИЮ, и тогл флипал
+   *  бы дважды. Не мутация модели и не запись в журнал — состояние живёт в синглтоне. */
+  | { readonly kind: 'set-follow-viewport'; readonly value: boolean }
   | { readonly kind: 'delete-point' }
   | { readonly kind: 'add-point-right' }
   | { readonly kind: 'undo' }

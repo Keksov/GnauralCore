@@ -145,6 +145,22 @@
         <q-space />
         <!-- JF3.5 (JF-D6): the «автосохранение» checkbox and this Apply are gone — a field commits
              on blur/Enter, exactly like a table row (owner: «пусть поведение будет однообразно»). -->
+        <!-- VF1.1 (VF-D2/VF-D9/VF-D10): «Показывать выбранную точку» — РЕДАКТОРСКАЯ настройка, не
+             свойство точки: значение приходит зеркалом в снапшоте, а меняется действием контракта
+             (set с явным значением, VF-D7), поэтому и в отсоединённом окне флажок ходит вместе с
+             главным. Второй показ того же флага — в «Списке треков», блок «Свойства редактора».
+             Стоит В СУЩЕСТВУЮЩЕЙ строке действий (nowrap-флекс) намеренно: отдельная строка
+             подняла бы «хром» панели и сдвинула пороги раскладки PL7.4 против PL-D11. -->
+        <q-checkbox
+          dense size="xs"
+          class="point-inspector-panel__follow text-caption"
+          :model-value="snapshot.followViewport"
+          :label="t('audio.gtrackFollowViewport')"
+          data-follow-viewport
+          @update:model-value="(v) => emit('action', { kind: 'set-follow-viewport', value: v === true })"
+        >
+          <app-tooltip>{{ t('audio.gtrackFollowViewportHint') }}</app-tooltip>
+        </q-checkbox>
       </div>
     </template>
   </div>
@@ -508,6 +524,19 @@ const { fieldStep } = useFieldBigStep((field, rowKey, direction) => {
 .point-inspector-panel__body--columns {
   align-content: flex-start;
   flex-wrap: wrap;
+}
+
+/* VF1.1: чекбокс делит nowrap-строку действий с кнопками — даём метке ужиматься многоточием,
+   а не выталкивать строку за панель. Высоту строки он не меняет (dense/xs), поэтому «хром»
+   панели и пороги раскладки PL7.4 остаются прежними. */
+.point-inspector-panel__follow {
+  min-width: 0;
+  overflow: hidden;
+}
+.point-inspector-panel__follow :deep(.q-checkbox__label) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .point-inspector-panel__actions {

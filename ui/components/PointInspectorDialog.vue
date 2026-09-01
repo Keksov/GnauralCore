@@ -27,6 +27,7 @@ import PanelWindow from '@panel/PanelWindow.vue'
 import PointInspectorPanel from './PointInspectorPanel.vue'
 import { usePointInspectorPanelState } from '../stores/point-inspector-panel'
 import { usePointInspector } from '../composables/use-point-inspector'
+import { setFollowViewport } from '../composables/use-follow-viewport'
 import { usePointInspectorSnapshot } from '../composables/use-point-inspector-snapshot'
 import { useSharedGtrackLanes } from '../composables/use-gtrack-lanes'
 import { applyPointInspectorAction, type PointInspectorApi } from '../composables/point-inspector-actions'
@@ -58,6 +59,7 @@ const title = computed<string>(() => {
 const api: PointInspectorApi = {
   commitForm: inspector.commitForm,
   selectPointNumber: inspector.selectPointByNumber,
+  setFollowViewport,
   deleteCurrentPoint: inspector.deleteCurrentPointFromDialog,
   addPointRight: inspector.addPointToRight,
   undo: inspector.undoWithFocus,
