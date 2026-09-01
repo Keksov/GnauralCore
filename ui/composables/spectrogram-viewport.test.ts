@@ -9,6 +9,8 @@ import {
   MIN_WINDOW_SEC,
   panUnitWindow,
   panWindow,
+  REVEAL_MARGIN_FRACTION,
+  revealSec,
   timeToFraction,
   viewportZoomTier,
   windowAroundSec,
@@ -199,5 +201,49 @@ describe('zoomTogglePlan (AH3.1 / AH-D10 — Zoom Toggle)', () => {
   test('a remembered window from a longer file is clamped into the current clip', () => {
     const stale = { startSec: 100, endSec: 130 }
     expect(zoomTogglePlan(fullWindow(DUR), stale, DUR).view).toEqual({ startSec: 30, endSec: 60 })
+  })
+})
+
+describe('revealSec (VF1.0 / VF-D4 — keep a time visible)', () => {
+  const DUR = 60
+
+  test('a time already inside the window returns the SAME window (callers stay a no-op)', () => {
+    const win = { startSec: 10, endSec: 20 }
+    expect(revealSec(win, 15, DUR)).toBe(win)
+    expect(revealSec(win, 10, DUR)).toBe(win) // exactly on an edge counts as visible
+    expect(revealSec(win, 20, DUR)).toBe(win)
+  })
+
+  test('a time left of the window pans back, landing a 10% margin inside the near edge', () => {
+    // width 10 -> margin 1, so the revealed time sits at startSec + 1
+    expect(revealSec({ startSec: 10, endSec: 20 }, 8, DUR)).toEqual({ startSec: 7, endSec: 17 })
+  })
+
+  test('a time right of the window pans forward, landing a 10% margin inside the near edge', () => {
+    expect(revealSec({ startSec: 10, endSec: 20 }, 25, DUR)).toEqual({ startSec: 16, endSec: 26 })
+  })
+
+  test('the window keeps its width — reveal pans, it never zooms', () => {
+    const revealed = revealSec({ startSec: 10, endSec: 20 }, 45, DUR)
+    expect(revealed.endSec - revealed.startSec).toBeCloseTo(10, 9)
+  })
+
+  test('the margin fraction is an argument, not a constant', () => {
+    expect(revealSec({ startSec: 10, endSec: 20 }, 8, DUR, 0)).toEqual({ startSec: 8, endSec: 18 })
+    expect(REVEAL_MARGIN_FRACTION).toBe(0.1)
+  })
+
+  test('clip edges clamp: the margin cannot push the window past the start', () => {
+    expect(revealSec({ startSec: 10, endSec: 20 }, 0, DUR)).toEqual({ startSec: 0, endSec: 10 })
+  })
+
+  test('clip edges clamp: the margin cannot push the window past the end', () => {
+    expect(revealSec({ startSec: 10, endSec: 20 }, DUR, DUR)).toEqual({ startSec: 50, endSec: 60 })
+  })
+
+  test('a full-clip window never moves — everything is already visible', () => {
+    const full = fullWindow(DUR)
+    expect(revealSec(full, 0, DUR)).toBe(full)
+    expect(revealSec(full, DUR, DUR)).toBe(full)
   })
 })

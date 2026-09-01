@@ -63,6 +63,36 @@ export function panWindow(aWindow: TimeWindow, aDeltaSec: number, aDurationSec: 
   )
 }
 
+/** Default reveal margin: the point lands 10% of the window width inside the nearer edge. */
+export const REVEAL_MARGIN_FRACTION = 0.1
+
+/**
+ * Keep a time visible: if it falls outside the window, pan the view minimally so it sits just
+ * inside the nearer edge (Audacity-style follow), leaving a margin of `aMarginFraction` of the
+ * window width. A time already inside the window returns the SAME window object — callers rely on
+ * that to stay a no-op.
+ *
+ * VF1.0 (VF-D4): extracted from the two identical followPlayhead copies (GTrackView.vue,
+ * SpectrogramView.vue, which differed only in where they read the duration) so the gesture is the
+ * SAME BY CONSTRUCTION rather than a lookalike copy that can drift — same precedent as
+ * zoomUnitWindow (GT11.13). viewport-follow-point reuses it for the selected point.
+ */
+export function revealSec(
+  aWindow: TimeWindow,
+  aSec: number,
+  aDurationSec: number,
+  aMarginFraction: number = REVEAL_MARGIN_FRACTION,
+): TimeWindow {
+  const margin = (aWindow.endSec - aWindow.startSec) * aMarginFraction
+  if (aSec < aWindow.startSec) {
+    return panWindow(aWindow, aSec - margin - aWindow.startSec, aDurationSec)
+  }
+  if (aSec > aWindow.endSec) {
+    return panWindow(aWindow, aSec + margin - aWindow.endSec, aDurationSec)
+  }
+  return aWindow
+}
+
 /** True when the window covers (essentially) the whole clip. */
 /**
  * A NORMALIZED [0,1] view window over some full range — the spectrogram's frequency band (SF15.1)

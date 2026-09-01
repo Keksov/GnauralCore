@@ -181,6 +181,7 @@ import {
   MIN_WINDOW_SEC,
   panUnitWindow,
   panWindow,
+  revealSec,
   timeToFraction,
   viewportZoomTier,
   zoomUnitWindow,
@@ -784,10 +785,7 @@ const SEEK_STEP_SEC = 1
 // Keep the playhead visible: if a seek moves it outside the current window, pan the view
 // so it sits just inside the nearer edge (Audacity-style follow).
 function followPlayhead(aSec: number): void {
-  const win = view.value
-  const margin = (win.endSec - win.startSec) * 0.1
-  if (aSec < win.startSec) view.value = panWindow(win, aSec - margin - win.startSec, duration.value)
-  else if (aSec > win.endSec) view.value = panWindow(win, aSec + margin - win.endSec, duration.value)
+  view.value = revealSec(view.value, aSec, duration.value)
 }
 
 function seekBy(aDeltaSec: number): void {

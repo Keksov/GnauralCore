@@ -122,6 +122,7 @@ import {
   fullWindow,
   panUnitWindow,
   panWindow,
+  revealSec,
   timeToFraction,
   zoomUnitWindow,
   zoomWindow,
@@ -1282,10 +1283,7 @@ function voiceCurveAtPixel(offsetX: number, offsetY: number): { voiceId: number;
 // Audacity-style keyboard nav (parity with the waveform lane), exposed for AudioPage delegation.
 const SEEK_STEP_SEC = 1
 function followPlayhead(aSec: number): void {
-  const win = view.value
-  const margin = (win.endSec - win.startSec) * 0.1
-  if (aSec < win.startSec) view.value = panWindow(win, aSec - margin - win.startSec, props.durationSec)
-  else if (aSec > win.endSec) view.value = panWindow(win, aSec + margin - win.endSec, props.durationSec)
+  view.value = revealSec(view.value, aSec, props.durationSec)
 }
 function seekBy(aDeltaSec: number): void {
   const from = props.playheadSec ?? view.value.startSec
