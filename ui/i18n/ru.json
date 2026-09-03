@@ -626,7 +626,9 @@
     "gtrackRedo": "Повторить",
     "stageSchedule": "Чтение расписания (--dump-schedule)",
     "stageRender": "Рендер WAV на сервере",
-    "stageAnalysis": "Открытие анализа спектра (бэкенд)"
+    "stageAnalysis": "Открытие анализа спектра (бэкенд)",
+    "spectrumAutoRange": "Авто-диапазон Y",
+    "spectrumAutoRangeHzUnit": "Гц"
   },
   "settings": {
     "projectsTitle": "Проекты",

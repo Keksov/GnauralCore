@@ -753,10 +753,13 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   }
 
   /** SA2.0/SA2.1 (SA-D5): the «Авто-диапазон Y» toggle. Enabling returns the lane to the tri-state
-   *  DEFAULT (undefined — nothing persisted, PR-D13); disabling stores the explicit false. */
+   *  DEFAULT (undefined — nothing persisted, PR-D13) and drops the lane's MANUAL bounds — flipping
+   *  the toggle back on is the "trust auto again" gesture, the one way to clear a typed bound
+   *  without touching the rest of the lane's override. Disabling stores the explicit false. */
   function setLaneSpectrumAutoRange(id: number, on: boolean): void {
     lanes.value = lanes.value.map((l) => (l.id === id ? { ...l, spectrumAutoRange: on ? undefined : false } : l))
     persist()
+    if (on) clearLaneSpectrumRange(id)
   }
 
   // owner 2026-07-13: per-voice inclusion in the OVERALL (combined) wave/spectrum — independent of the

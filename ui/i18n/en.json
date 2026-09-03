@@ -626,7 +626,9 @@
     "gtrackRedo": "Redo",
     "stageSchedule": "Reading the schedule (--dump-schedule)",
     "stageRender": "Rendering WAV on the server",
-    "stageAnalysis": "Opening the spectrum analysis (backend)"
+    "stageAnalysis": "Opening the spectrum analysis (backend)",
+    "spectrumAutoRange": "Auto Y-range",
+    "spectrumAutoRangeHzUnit": "Hz"
   },
   "settings": {
     "projectsTitle": "Projects",

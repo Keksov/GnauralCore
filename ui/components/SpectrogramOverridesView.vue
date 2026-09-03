@@ -40,6 +40,19 @@
             :label="t('audio.waveformApplyBoth')"
             @update:model-value="(v: boolean) => emit('action', { kind: 'set-link', value: v })"
           />
+          <!-- SA2.2 (SA-D5): «Авто-диапазон Y». Shown ONLY when the host declares autoRange in the
+               snapshot (the lane panel) — the shared form stays toggle-free on the overall stack
+               until SA phase 4. The caption is the «авто» mark of SA-D2 rev: while ON, the
+               Нач./Кон. frequency fields display the EFFECTIVE bounds it names. -->
+          <template v-if="snapshot.autoRange !== undefined">
+            <q-toggle
+              :model-value="snapshot.autoRange.enabled"
+              dense
+              :label="t('audio.spectrumAutoRange')"
+              @update:model-value="(v: boolean) => emit('action', { kind: 'set-auto-range', value: v })"
+            />
+            <span v-if="autoRangeCaption !== null" class="spectrum-overrides__auto-caption">{{ autoRangeCaption }}</span>
+          </template>
           <q-space />
           <q-btn-dropdown dense flat no-caps icon="bookmarks" :disable="formDisabled" :label="t('audio.spectrogramPresets')">
             <q-list dense style="min-width: 200px">
@@ -132,12 +145,29 @@ watch(
 )
 
 // The inner field form renders the effective settings for the active scope (override ?? program).
-const formSnapshot = computed<SpectrumSettingsSnapshot>(() => ({
-  settings: displayedForScope(props.snapshot, scope.value),
-  presets: props.snapshot.presets,
-  activePresetId: null,
-  isModified: false,
-}))
+// SA2.2 (SA-D2 rev): with the host's auto Y-range ON, the Нач./Кон. frequency fields show the
+// EFFECTIVE bounds (auto/manual) instead of the stored 0/20000 — the form must not contradict the
+// picture. The fields stay editable: typing a bound is the manual override that beats auto.
+const formSnapshot = computed<SpectrumSettingsSnapshot>(() => {
+  let settings = displayedForScope(props.snapshot, scope.value)
+  const auto = props.snapshot.autoRange
+  if (auto !== undefined && auto.enabled && auto.startHz !== null && auto.stopHz !== null) {
+    settings = { ...settings, startHz: auto.startHz, stopHz: auto.stopHz }
+  }
+  return {
+    settings,
+    presets: props.snapshot.presets,
+    activePresetId: null,
+    isModified: false,
+  }
+})
+
+// SA2.2: the «авто»-mark caption next to the toggle — the effective bounds while auto is on.
+const autoRangeCaption = computed<string | null>(() => {
+  const auto = props.snapshot.autoRange
+  if (auto === undefined || !auto.enabled || auto.startHz === null || auto.stopHz === null) return null
+  return `${auto.startHz}–${auto.stopHz} ${t('audio.spectrumAutoRangeHzUnit')}`
+})
 
 const hasOverride = computed<boolean>(() => scopeHasOverride(props.snapshot, scope.value))
 
@@ -189,6 +219,12 @@ function onFieldAction(action: SpectrumSettingsAction): void {
   min-height: 0;
   min-width: 0;
   overflow: hidden;
+}
+
+.spectrum-overrides__auto-caption {
+  color: var(--q-primary);
+  font-size: 12px;
+  white-space: nowrap;
 }
 
 .spectrum-overrides__content-head {

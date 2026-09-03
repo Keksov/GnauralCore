@@ -28,7 +28,9 @@ import { useI18n } from 'vue-i18n'
 import { QSpinnerHourglass } from 'quasar'
 import PanelWindow from '@panel/PanelWindow.vue'
 import { useLaneSpectrumPanelState, useLaneSpectrumTarget } from '../stores/lane-spectrum-panel'
-import { useSharedGtrackLanes } from '../composables/use-gtrack-lanes'
+import { isLaneSpectrumAutoRangeOn, useSharedGtrackLanes } from '../composables/use-gtrack-lanes'
+import { autoSpectrumRange, resolveRangeFields } from '../composables/schedule-freq-range'
+import { useAudioStore } from '../stores/audio'
 import { useSpectrogramStore } from '../stores/spectrogram'
 import {
   applyOverridesAction,
@@ -57,6 +59,33 @@ const panel = useLaneSpectrumPanelState()
 const targetLaneId = useLaneSpectrumTarget()
 const gtracks = useSharedGtrackLanes()
 const spectrogramStore = useSpectrogramStore()
+const audio = useAudioStore()
+
+// SA2.2: the target lane's auto Y-range — the flag plus the EFFECTIVE bounds (owner-entered field >
+// auto > inherited, same resolveRangeFields as the graph, SA-D2 rev), so the form never shows the
+// stored 0/20000 while the picture renders the crop. Mute comes from the dump (SA-D3: not in the
+// lane model), matching TracksPanel's isVoiceMuted.
+const laneAutoRange = computed<OverridesSnapshot['autoRange']>(() => {
+  const id = targetLaneId.value
+  const lane = id === null ? null : (gtracks.lanes.value.find((l) => l.id === id) ?? null)
+  if (lane === null) return undefined
+  const enabled = isLaneSpectrumAutoRangeOn(lane)
+  if (!enabled) return { enabled: false, startHz: null, stopHz: null }
+  const byId = new Map(gtracks.voices.value.map((v) => [v.id, v]))
+  const laneVoices = lane.voiceIds.flatMap((vid) => {
+    const v = byId.get(vid)
+    return v !== undefined ? [v] : []
+  })
+  const auto = autoSpectrumRange(
+    laneVoices,
+    (v) => audio.gnauralSchedule?.voices.find((x) => x.id === v.id)?.muted ?? false,
+  )
+  const manual = gtracks.getLaneSpectrumRange(lane.id)
+  if (auto === null && manual === null) return { enabled: true, startHz: null, stopHz: null }
+  const displayed = gtracks.getLaneSpectrum(lane.id) ?? spectrogramStore.settings
+  const eff = resolveRangeFields({ start: displayed.startHz, stop: displayed.stopHz }, auto, manual)
+  return { enabled: true, startHz: eff.start, stopHz: eff.stop }
+})
 
 // VS2.8: «Параметры: <имя голоса>: Спектр» — the voice name(s) of the target lane.
 const laneVoiceNames = computed<string>(() => {
@@ -90,12 +119,28 @@ const snapshot = computed<OverridesSnapshot>(() => {
     presets: spectrogramStore.allPresets.map((p) => ({ id: p.id, name: p.name, builtin: p.builtin })),
     // Mono: no channels to link — the view hides the toggle, the flag is inert.
     linkChannels: true,
+    // SA2.2: presence of this key is what shows the «Авто-диапазон Y» toggle (lane host only).
+    autoRange: laneAutoRange.value,
   }
 })
 
 function applyAction(action: OverridesAction): void {
   const laneId = targetLaneId.value
   if (laneId === null) return
+  // SA2.2 (SA-D2 rev): while auto is ON, a typed Нач./Кон. bound is the owner's MANUAL value — it
+  // goes to the narrow per-field slot (and beats auto in the resolver), NOT into the whole-object
+  // laneSpectrum override (whose seeding cannot tell "typed" from "inherited"). Every other field
+  // keeps the stock set-field path, so editing e.g. brightness never touches the range (SA3.2).
+  if (
+    action.kind === 'set-field'
+    && (action.key === 'startHz' || action.key === 'stopHz')
+    && laneAutoRange.value !== undefined
+    && laneAutoRange.value.enabled
+  ) {
+    const num = typeof action.value === 'number' ? action.value : Number(action.value)
+    if (Number.isFinite(num)) gtracks.setLaneSpectrumRangeField(laneId, action.key, num)
+    return
+  }
   applyOverridesAction(action, {
     overrides: {
       getChannel: () => gtracks.getLaneSpectrum(laneId),
@@ -107,6 +152,9 @@ function applyAction(action: OverridesAction): void {
     },
     program: spectrogramStore.settings,
     findPreset: (id) => spectrogramStore.allPresets.find((p) => p.id === id)?.settings,
+    // SA2.2: the toggle crosses the bridge as set-auto-range; enabling also clears the manual
+    // bounds (the composable does it) — toggling off/on is the "trust auto again" gesture.
+    setAutoRange: (v) => gtracks.setLaneSpectrumAutoRange(laneId, v),
   })
 }
 

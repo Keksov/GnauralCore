@@ -25,6 +25,17 @@ export interface OverridesSnapshot {
   /** SG3.4 (owner): «Применить к обоим каналам» — the waveform-dialog link analog. While ON the
    *  «Левый»/«Правый» scopes are locked in the view, so the channels cannot diverge. */
   readonly linkChannels: boolean
+  /** SA2.2 (SA-D5): «Авто-диапазон Y» of the LANE host (VS2.7 mono panel). ABSENT = the host has
+   *  no auto-range feature — the toggle stays hidden (the overall stack until SA phase 4 — this
+   *  presence gate is what keeps the SHARED form from showing the toggle there prematurely).
+   *  `startHz`/`stopHz` are the EFFECTIVE bounds the graph renders while enabled (owner-entered
+   *  field > auto > inherited, SA-D2 rev) — the form shows them instead of the stored 0/20000 so
+   *  it never contradicts the picture; null = auto is dark (no tonal content). */
+  readonly autoRange?: {
+    readonly enabled: boolean
+    readonly startHz: number | null
+    readonly stopHz: number | null
+  }
 }
 
 // Every gesture the view can perform, as one serializable union (discriminated by `kind`), each
@@ -39,6 +50,10 @@ export type OverridesAction =
   // to a channel; it still crosses the detach bridge as an action so the MAIN window stays the
   // single writer of the persisted flag.
   | { readonly kind: 'set-link'; readonly value: boolean }
+  // SA2.2 (SA-D5): flip «Авто-диапазон Y». Scope-free like set-link (the lane host is mono; the
+  // overall stack gets its own wiring in SA phase 4) — it crosses the detach bridge as an action
+  // so the MAIN window stays the single writer of the lane flag.
+  | { readonly kind: 'set-auto-range'; readonly value: boolean }
 
 function scopeOverride(snapshot: OverridesSnapshot, scope: OverrideScope): SpectrogramSettings | null {
   if (scope === 'both') return snapshot.both
@@ -75,6 +90,9 @@ export interface OverridesActionContext {
   /** SG3.4: persist the «Применить к обоим каналам» flag. Optional — a MONO host (the per-lane
    *  panel, VS2.7) has no channels to link and never shows the toggle. */
   readonly setLinkChannels?: (value: boolean) => void
+  /** SA2.2: persist the «Авто-диапазон Y» flag. Optional — only a host that declares
+   *  snapshot.autoRange (the lane panel) wires it. */
+  readonly setAutoRange?: (value: boolean) => void
 }
 
 export function applyOverridesAction(action: OverridesAction, ctx: OverridesActionContext): void {
@@ -111,6 +129,10 @@ export function applyOverridesAction(action: OverridesAction, ctx: OverridesActi
     }
     case 'set-link': {
       ctx.setLinkChannels?.(action.value)
+      break
+    }
+    case 'set-auto-range': {
+      ctx.setAutoRange?.(action.value)
       break
     }
   }
