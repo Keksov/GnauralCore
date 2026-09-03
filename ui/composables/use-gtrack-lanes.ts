@@ -133,6 +133,19 @@ export interface GTrackLane {
   curveHeight?: number
   soloWaveHeight?: number
   soloSpectrumHeight?: number
+  /** spectrum-auto-range SA2.0 (SA-D5): auto Y-range of the lane's solo spectrum. TRI-STATE on
+   *  purpose: `undefined` means "enabled" (the feature default) and is resolved by
+   *  isLaneSpectrumAutoRangeOn — NEVER via `=== true` (the restore convention for the other
+   *  boolean lane flags), and never seeded into the stored lane (PR-D13: an absent key means
+   *  the default applies). `false` is the owner's explicit off. */
+  spectrumAutoRange?: boolean
+}
+
+/** SA2.0: the resolver of the tri-state — absent field IS enabled. Gate every consumer through
+ *  this helper; a bare `lane.spectrumAutoRange === true` would silently disable the feature on
+ *  every stored lane. */
+export function isLaneSpectrumAutoRangeOn(lane: Pick<GTrackLane, 'spectrumAutoRange'>): boolean {
+  return lane.spectrumAutoRange !== false
 }
 
 /** GT3.1: a vertex reference within a lane. */
@@ -202,7 +215,7 @@ export interface ResolvedGTrackLane {
   readonly soloSpectrumHeight: number
 }
 
-interface StoredLane {
+export interface StoredLane {
   id: number
   voiceIds: number[]
   /** Pre-VS4.1 single mode — still WRITTEN (modes[0]) for downgrade safety, READ as the fallback. */
@@ -225,6 +238,9 @@ interface StoredLane {
   curveHeight?: number
   soloWaveHeight?: number
   soloSpectrumHeight?: number
+  /** SA2.0: tri-state mirror of GTrackLane.spectrumAutoRange — written ONLY when set (absent =
+   *  default "enabled"; JSON.stringify drops undefined, so untouched lanes seed nothing). */
+  spectrumAutoRange?: boolean
 }
 
 const STORAGE_KEY = 'mindwave-gtrack-lanes'
@@ -303,6 +319,64 @@ function toModes(v: unknown, legacyMode: unknown): GTrackMode[] {
     if (valid.length > 0 || v.length === 0) return valid // an explicit [] means "hidden by modes"
   }
   return [toMode(legacyMode)]
+}
+
+/** SA2.0: per-lane persistence projection, extracted pure so the restore convention is unit-testable.
+ *  Tri-state flags (spectrumAutoRange) are written ONLY when set — JSON.stringify drops the
+ *  undefined key, so untouched lanes seed nothing into the project section (PR-D13). */
+export function storedLaneSnapshot(l: GTrackLane): StoredLane {
+  return {
+    id: l.id,
+    voiceIds: l.voiceIds.slice(),
+    mode: l.modes[0] ?? 'base',
+    modes: l.modes.slice(),
+    modeHeights: l.modeHeights === undefined ? undefined : { ...l.modeHeights },
+    hidden: l.hidden,
+    soloMode: l.soloMode ?? 'off',
+    soloInline: l.soloInline ?? false,
+    soloWaveColor: l.soloWaveColor,
+    soloWaveOpacity: l.soloWaveOpacity,
+    soloWaveScale: l.soloWaveScale,
+    beatBand: l.beatBand ?? false,
+    balanceBand: l.balanceBand ?? false,
+    folded: l.folded ?? false,
+    soloWaveHidden: l.soloWaveHidden ?? false,
+    soloSpectrumHidden: l.soloSpectrumHidden ?? false,
+    curvesHidden: l.curvesHidden ?? false,
+    curveHeight: l.curveHeight,
+    soloWaveHeight: l.soloWaveHeight,
+    soloSpectrumHeight: l.soloSpectrumHeight,
+    spectrumAutoRange: l.spectrumAutoRange,
+  }
+}
+
+/** SA2.0: per-lane restore, extracted pure. Booleans follow the historical `=== true` convention
+ *  (absent -> false) EXCEPT tri-state flags, whose absence must stay `undefined` — collapsing
+ *  spectrumAutoRange to false here would silently switch the feature off on every stored lane
+ *  (default is ON, resolved by isLaneSpectrumAutoRangeOn). */
+export function mapStoredLane(s: StoredLane, validIds: ReadonlySet<number>): GTrackLane {
+  return {
+    id: s.id,
+    voiceIds: (Array.isArray(s.voiceIds) ? s.voiceIds : []).filter((id) => validIds.has(id)),
+    modes: toModes(s.modes, s.mode),
+    modeHeights: sanitizeModeHeights(s.modeHeights),
+    hidden: s.hidden === true,
+    soloMode: (SOLO_MODES.includes(s.soloMode as GTrackSoloMode) ? s.soloMode : 'off') as GTrackSoloMode,
+    soloInline: s.soloInline === true,
+    soloWaveColor: typeof s.soloWaveColor === 'string' ? s.soloWaveColor : undefined,
+    soloWaveOpacity: typeof s.soloWaveOpacity === 'number' ? s.soloWaveOpacity : undefined,
+    soloWaveScale: (s.soloWaveScale === 'db' || s.soloWaveScale === 'linear' ? s.soloWaveScale : undefined) as 'linear' | 'db' | undefined,
+    beatBand: s.beatBand === true,
+    balanceBand: s.balanceBand === true,
+    folded: s.folded === true,
+    soloWaveHidden: s.soloWaveHidden === true,
+    soloSpectrumHidden: s.soloSpectrumHidden === true,
+    curvesHidden: s.curvesHidden === true,
+    curveHeight: typeof s.curveHeight === 'number' ? s.curveHeight : undefined,
+    soloWaveHeight: typeof s.soloWaveHeight === 'number' ? s.soloWaveHeight : undefined,
+    soloSpectrumHeight: typeof s.soloSpectrumHeight === 'number' ? s.soloSpectrumHeight : undefined,
+    spectrumAutoRange: typeof s.spectrumAutoRange === 'boolean' ? s.spectrumAutoRange : undefined,
+  }
 }
 
 export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePath: Ref<string | null>) {
@@ -523,7 +597,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
 
   // --- persistence ---
   function storedLanesSnapshot(): StoredLane[] {
-    return lanes.value.map((l) => ({ id: l.id, voiceIds: l.voiceIds.slice(), mode: l.modes[0] ?? 'base', modes: l.modes.slice(), modeHeights: l.modeHeights === undefined ? undefined : { ...l.modeHeights }, hidden: l.hidden, soloMode: l.soloMode ?? 'off', soloInline: l.soloInline ?? false, soloWaveColor: l.soloWaveColor, soloWaveOpacity: l.soloWaveOpacity, soloWaveScale: l.soloWaveScale, beatBand: l.beatBand ?? false, balanceBand: l.balanceBand ?? false, folded: l.folded ?? false, soloWaveHidden: l.soloWaveHidden ?? false, soloSpectrumHidden: l.soloSpectrumHidden ?? false, curvesHidden: l.curvesHidden ?? false, curveHeight: l.curveHeight, soloWaveHeight: l.soloWaveHeight, soloSpectrumHeight: l.soloSpectrumHeight }))
+    return lanes.value.map((l) => storedLaneSnapshot(l))
   }
   function persist(): void {
     const key = filePath.value
@@ -680,27 +754,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   function mapStoredLanes(stored: unknown): GTrackLane[] | null {
     if (!Array.isArray(stored) || stored.length === 0) return null
     const validIds = new Set(voices.value.map((v) => v.id))
-    const restored = (stored as StoredLane[]).map((s) => ({
-      id: s.id,
-      voiceIds: (Array.isArray(s.voiceIds) ? s.voiceIds : []).filter((id) => validIds.has(id)),
-      modes: toModes(s.modes, s.mode),
-      modeHeights: sanitizeModeHeights(s.modeHeights),
-      hidden: s.hidden === true,
-      soloMode: (SOLO_MODES.includes(s.soloMode as GTrackSoloMode) ? s.soloMode : 'off') as GTrackSoloMode,
-      soloInline: s.soloInline === true,
-      soloWaveColor: typeof s.soloWaveColor === 'string' ? s.soloWaveColor : undefined,
-      soloWaveOpacity: typeof s.soloWaveOpacity === 'number' ? s.soloWaveOpacity : undefined,
-      soloWaveScale: (s.soloWaveScale === 'db' || s.soloWaveScale === 'linear' ? s.soloWaveScale : undefined) as 'linear' | 'db' | undefined,
-      beatBand: s.beatBand === true,
-      balanceBand: s.balanceBand === true,
-      folded: s.folded === true,
-      soloWaveHidden: s.soloWaveHidden === true,
-      soloSpectrumHidden: s.soloSpectrumHidden === true,
-      curvesHidden: s.curvesHidden === true,
-      curveHeight: typeof s.curveHeight === 'number' ? s.curveHeight : undefined,
-      soloWaveHeight: typeof s.soloWaveHeight === 'number' ? s.soloWaveHeight : undefined,
-      soloSpectrumHeight: typeof s.soloSpectrumHeight === 'number' ? s.soloSpectrumHeight : undefined,
-    }))
+    const restored = (stored as StoredLane[]).map((s) => mapStoredLane(s, validIds))
     nextLaneId = Math.max(nextLaneId, ...restored.map((l) => l.id + 1))
     return restored
   }
