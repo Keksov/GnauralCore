@@ -18,6 +18,7 @@
 // (editableToSchedule drops them) — the caller owns that state.
 
 import type { GTrackVoice } from './gtrack-model'
+import { SPECTROGRAM_WINDOW_SIZES } from './spectrogram-settings'
 
 export const TONAL_VOICE_TYPES = new Set<string>([
   'binaural',
@@ -134,4 +135,53 @@ export function autoSpectrumRange(
   if (!(stopHz > 0) || !Number.isFinite(stopHz)) return null
   if (stopHz <= startHz) stopHz = quantizeR10Up(startHz * 1.01)
   return { startHz, stopHz }
+}
+
+// ---------------------------------------------------------------------------------
+// SA1.2 / SA-D6 — auto FFT window for the lowest tonal frequency.
+
+export const AUTO_WINDOW_MIN_BINS = 2 // N: гипотеза, калибруется глазами на SA3.2
+export const AUTO_WINDOW_CEILING = 8192 // §7б.7 (owner 2026-09-03): времення ось важнее; не настройка
+
+/** SA-D6: the smallest window from SPECTROGRAM_WINDOW_SIZES that puts fMin into at
+ *  least N canonical bins (fMin / (sampleRate/window) >= N), capped by the ceiling.
+ *  Null when fMin is absent/non-positive — nothing to size the window for.
+ *
+ *  The formula DELIBERATELY ignores zeroPaddingFactor, and that is physically right:
+ *  zero-padding interpolates bins, it does not resolve them — the Hann main lobe stays
+ *  4·SR/window wide no matter how many zeros follow the window. Do not "fix" this by
+ *  multiplying by zeroPad; the unit lock pins the numeric outcomes. */
+export function pickAutoWindow(
+  fMin: number | null | undefined,
+  sampleRate: number,
+  minBins: number = AUTO_WINDOW_MIN_BINS,
+  ceiling: number = AUTO_WINDOW_CEILING,
+): number | null {
+  if (fMin == null || !(fMin > 0) || !(sampleRate > 0) || !(minBins > 0)) return null
+  // Walk the allowed sizes up to the ceiling; the first that reaches N bins wins.
+  // If none does, the largest allowed window is the closest the product can get
+  // (Nizy Face: 15.3 Hz needs >=5765 samples for N=2 -> capped at 8192).
+  let capped: number | null = null
+  for (const w of SPECTROGRAM_WINDOW_SIZES) {
+    if (w > ceiling) break
+    capped = w
+    if (fMin / (sampleRate / w) >= minBins) return w
+  }
+  return capped
+}
+
+/** SA-D7: the seed value for a freshly created spectrum sub-lane — auto only ever
+ *  RAISES the window relative to the global one (a lower "minimal" window on a
+ *  high-pitched schedule would silently degrade the owner's chosen resolution).
+ *  Null = do not seed anything. */
+export function autoWindowSeed(
+  fMin: number | null | undefined,
+  sampleRate: number,
+  globalWindow: number,
+  minBins: number = AUTO_WINDOW_MIN_BINS,
+  ceiling: number = AUTO_WINDOW_CEILING,
+): number | null {
+  const auto = pickAutoWindow(fMin, sampleRate, minBins, ceiling)
+  if (auto == null || auto <= globalWindow) return null
+  return auto
 }

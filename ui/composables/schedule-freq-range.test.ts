@@ -4,6 +4,8 @@ import { describe, expect, test } from 'bun:test'
 import type { GTrackPoint, GTrackVoice } from './gtrack-model'
 import {
   autoSpectrumRange,
+  autoWindowSeed,
+  pickAutoWindow,
   quantizeR10Down,
   quantizeR10Up,
   voiceFreqRange,
@@ -132,5 +134,45 @@ describe('autoSpectrumRange (pad ×0.5/×2, then quantize outward)', () => {
     expect(r).not.toBeNull()
     expect(r!.startHz).toBeLessThan(r!.stopHz)
     expect(r!.stopHz).toBe(2)
+  })
+})
+
+describe('pickAutoWindow / autoWindowSeed (SA1.2, SA-D6/SA-D7)', () => {
+  test('Nizy Face 15.3 Hz @44.1k needs >=5765 samples for N=2 -> capped at 8192', () => {
+    expect(pickAutoWindow(15.3, 44100)).toBe(8192)
+  })
+
+  test('high schedule (200 Hz) is happy with a small window -> auto <= global, no seed', () => {
+    // 200 / (44100/512) = 2.32 >= 2 -> minimal window 512
+    expect(pickAutoWindow(200, 44100)).toBe(512)
+    expect(autoWindowSeed(200, 44100, 2048)).toBeNull()
+  })
+
+  test('seed fires only when auto is ABOVE the global window (SA-D7: only up)', () => {
+    expect(autoWindowSeed(15.3, 44100, 2048)).toBe(8192)
+    expect(autoWindowSeed(15.3, 44100, 8192)).toBeNull()
+    expect(autoWindowSeed(15.3, 44100, 16384)).toBeNull()
+  })
+
+  test('no frequency -> no seed', () => {
+    expect(pickAutoWindow(null, 44100)).toBeNull()
+    expect(pickAutoWindow(0, 44100)).toBeNull()
+    expect(autoWindowSeed(undefined, 44100, 2048)).toBeNull()
+  })
+
+  test('zeroPaddingFactor never enters the formula: zeros interpolate, they do not resolve', () => {
+    // The lock is numeric: if someone "fixes" the formula by multiplying the resolution
+    // by zeroPad (default 2), 15.3 Hz would suddenly fit into 4096 and this fails.
+    expect(pickAutoWindow(15.3, 44100)).toBe(8192)
+    // N=2 and N=4 are indistinguishable for Nizy Face — both hit the ceiling.
+    expect(pickAutoWindow(15.3, 44100, 4)).toBe(8192)
+  })
+
+  test('ceiling is a hard cap and stays a parameter (cheap to revisit after SA3.2)', () => {
+    // 1 Hz can never reach N=2 bins -> falls to the largest window the cap allows.
+    expect(pickAutoWindow(1, 44100, 2, 8192)).toBe(8192)
+    expect(pickAutoWindow(1, 44100, 2, 16384)).toBe(16384)
+    // A raised ceiling does not inflate a window that already suffices (still minimal).
+    expect(pickAutoWindow(15.3, 44100, 2, 16384)).toBe(8192)
   })
 })
