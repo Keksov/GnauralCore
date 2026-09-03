@@ -1131,7 +1131,8 @@ import { editHintWindows, type EditHintWindow } from '../composables/edit-hint-w
 import { audiblyChanged, scheduleAudibleParts } from '../composables/schedule-audible-parts'
 import { bindProjectViewState } from '../composables/use-project-view-state'
 import { readProjectSectionFor, writeProjectSectionFor } from '../composables/use-project'
-import { laneFocusStop, useSharedGtrackLanes, type GTrackAddPoint, type GTrackBalanceDragMove, type GTrackBeatDragMove, type GTrackDragMove, type GTrackPointDragMode, type GTrackPointRef, type GTrackSoloMode } from '../composables/use-gtrack-lanes'
+import { isLaneSpectrumAutoRangeOn, laneFocusStop, useSharedGtrackLanes, type GTrackAddPoint, type GTrackBalanceDragMove, type GTrackBeatDragMove, type GTrackDragMove, type GTrackPointDragMode, type GTrackPointRef, type GTrackSoloMode } from '../composables/use-gtrack-lanes'
+import { autoSpectrumRange, resolveRangeFields, type AutoSpectrumRange } from '../composables/schedule-freq-range'
 import type { GTrackDiagnostic } from '../composables/gtrack-lint'
 import { GTRACK_MODES, type GTrackMode } from '../composables/gtrack-render'
 import { usePointInspector } from '../composables/use-point-inspector'
@@ -2036,9 +2037,12 @@ function laneSpectrumSublane(lane: LaneSoloShape): boolean {
 
 // GT8.1 (GT-D19): a lane's solo spectrum/waveform uses its per-lane settings OVERRIDE if present,
 // otherwise the global settings — so each spectrogram can be configured independently.
+// SA2.1 (SA-D2 rev): with the lane's auto Y-range ON, the auto start/stop overrides the INHERITED
+// bounds per field; a bound the owner actually entered (laneSpectrumRange) beats auto. Resolved
+// through cached computed Maps (laneAutoRanges / laneAnalysisParams below) — this function runs
+// from the template at playhead frequency, so it must not walk voice points itself.
 function laneSpectrogramAnalysis(laneId: number): SpectrogramAnalysisParams {
-  const o = gtracks.getLaneSpectrum(laneId)
-  return o !== null ? { ...toAnalysisParams(o), channel: 0 } : spectrogramLeftAnalysis.value
+  return laneAnalysisParams.value.get(laneId) ?? spectrogramLeftAnalysis.value
 }
 function laneSpectrogramRender(laneId: number): ReturnType<typeof toRenderOptions> {
   const o = gtracks.getLaneSpectrum(laneId)
@@ -2710,6 +2714,49 @@ const spectrogramWindowOverride = computed(() =>
 
 const spectrogramLeftAnalysis = computed(() => ({ ...applyHighZoom(spectrogramStore.analysisParams), channel: 0 }))
 const spectrogramRightAnalysis = computed(() => ({ ...applyHighZoom(spectrogramStore.analysisParams), channel: 1 }))
+
+// SA2.1: the analytic auto Y-range per lane (SA-D3: union of the lane's tonal, non-muted voices;
+// SA-D4: padded ×0.5/×2 and quantized on the R10 grid). A cached computed Map, NOT a function —
+// the stack re-renders at playhead frequency, and walking every point of every voice per tick is
+// the exact cost this Map amortises: it recomputes only when the model / lanes / mute state change.
+// null = auto off for the lane (toggle off, or no tonal content — SA-D3 "авто гаснет").
+const laneAutoRanges = computed<Map<number, AutoSpectrumRange | null>>(() => {
+  const out = new Map<number, AutoSpectrumRange | null>()
+  const byId = new Map(gtracks.voices.value.map((v) => [v.id, v]))
+  for (const lane of gtracks.lanes.value) {
+    if (!isLaneSpectrumAutoRangeOn(lane)) {
+      out.set(lane.id, null)
+      continue
+    }
+    const laneVoices = lane.voiceIds.flatMap((id) => {
+      const v = byId.get(id)
+      return v !== undefined ? [v] : []
+    })
+    out.set(lane.id, autoSpectrumRange(laneVoices, (v) => isVoiceMuted(v.id)))
+  }
+  return out
+})
+
+// SA2.1 (SA-D2 rev): the EFFECTIVE per-lane analysis params, field-priority resolved —
+// owner-entered bound (laneSpectrumRange) > auto range > inherited (lane override / global).
+// One Map so the template gets stable objects between dependency changes.
+const laneAnalysisParams = computed<Map<number, SpectrogramAnalysisParams>>(() => {
+  const out = new Map<number, SpectrogramAnalysisParams>()
+  for (const lane of gtracks.lanes.value) {
+    const o = gtracks.getLaneSpectrum(lane.id)
+    const base = o !== null ? { ...toAnalysisParams(o), channel: 0 } : spectrogramLeftAnalysis.value
+    const auto = laneAutoRanges.value.get(lane.id) ?? null
+    const manual = gtracks.getLaneSpectrumRange(lane.id)
+    if (auto === null && manual === null) {
+      out.set(lane.id, base)
+      continue
+    }
+    // start/stop are optional in the protocol; absent == the 0 sentinels (DC / Nyquist).
+    const r = resolveRangeFields({ start: base.start ?? 0, stop: base.stop ?? 0 }, auto, manual)
+    out.set(lane.id, { ...base, start: r.start, stop: r.stop })
+  }
+  return out
+})
 // SF28.1: analysis params for a given channel (used by both the spectrogram and waveform tracks so
 // each track fetches its own channel regardless of display order). Mono uses the base params.
 function spectrogramAnalysisForChannel(ch: number): SpectrogramAnalysisParams {

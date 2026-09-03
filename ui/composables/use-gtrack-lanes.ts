@@ -250,11 +250,33 @@ const STORAGE_KEY = 'mindwave-gtrack-lanes'
 const STORAGE_SPECTRUM_KEY = 'mindwave-gtrack-lane-spectrum'
 const STORAGE_HEIGHT_KEY = 'mindwave-gtrack-lane-height'
 const STORAGE_MIX_KEY = 'mindwave-gtrack-mix-excluded'
+// SA2.1 (SA-D2 rev): the owner's EXPLICITLY entered start/stop per lane — a narrow per-field slot,
+// deliberately NOT part of the whole-object laneSpectrum override (which set-field seeds from the
+// displayed settings, so it cannot distinguish "typed by the owner" from "inherited").
+const STORAGE_SPECTRUM_RANGE_KEY = 'mindwave-gtrack-lane-spectrum-range'
 // project-store PR2.1 (PR-D11): the per-file lane state now lives in project sections; the
 // localStorage keys above stay as a transition safety net + one-time migration seed.
 const SECTION_LANES = 'gtrackLanes'
 const SECTION_LANE_SPECTRUM = 'laneSpectrum'
 const SECTION_MIX_EXCLUDED = 'mixExcluded'
+const SECTION_LANE_SPECTRUM_RANGE = 'laneSpectrumRange'
+
+/** SA2.1 (SA-D2 rev): per-lane manual Y-range — only the fields the owner actually entered.
+ *  A present field beats the auto range for that field; an absent one lets auto (or the
+ *  inherited settings) through. */
+export interface LaneSpectrumRange {
+  startHz?: number
+  stopHz?: number
+}
+
+function sanitizeLaneSpectrumRange(raw: unknown): LaneSpectrumRange | null {
+  if (typeof raw !== 'object' || raw === null) return null
+  const o = raw as Record<string, unknown>
+  const out: LaneSpectrumRange = {}
+  if (typeof o.startHz === 'number' && Number.isFinite(o.startHz) && o.startHz >= 0) out.startHz = o.startHz
+  if (typeof o.stopHz === 'number' && Number.isFinite(o.stopHz) && o.stopHz > 0) out.stopHz = o.stopHz
+  return out.startHz !== undefined || out.stopHz !== undefined ? out : null
+}
 const LANE_HEIGHT_DEFAULT = 120
 const LANE_HEIGHT_MIN = 60
 const LANE_HEIGHT_MAX = 600
@@ -671,6 +693,72 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     persistSpectrum()
   }
 
+  // SA2.1 (SA-D2 rev): the narrow per-field slot of the owner's manual start/stop, persisted like
+  // laneSpectrum (localStorage safety net + project section; only set fields are stored).
+  const laneSpectrumRange = ref<Record<number, LaneSpectrumRange>>({})
+  function loadAllSpectrumRange(): Record<string, Record<number, unknown>> {
+    try {
+      const raw = localStorage.getItem(STORAGE_SPECTRUM_RANGE_KEY)
+      const parsed = raw === null ? null : (JSON.parse(raw) as unknown)
+      return typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, Record<number, unknown>>) : {}
+    } catch {
+      return {}
+    }
+  }
+  function restoreSpectrumRange(): void {
+    const key = filePath.value
+    const stored = key === null ? undefined : loadAllSpectrumRange()[key]
+    const out: Record<number, LaneSpectrumRange> = {}
+    if (stored !== undefined && stored !== null && typeof stored === 'object') {
+      for (const [idStr, raw] of Object.entries(stored)) {
+        const r = sanitizeLaneSpectrumRange(raw)
+        if (r !== null) out[Number(idStr)] = r
+      }
+    }
+    laneSpectrumRange.value = out
+  }
+  function persistSpectrumRange(): void {
+    const key = filePath.value
+    if (key === null) return
+    try {
+      const all = loadAllSpectrumRange()
+      all[key] = laneSpectrumRange.value
+      localStorage.setItem(STORAGE_SPECTRUM_RANGE_KEY, JSON.stringify(all))
+    } catch {
+      // ignore
+    }
+    writeProjectSectionFor(key, SECTION_LANE_SPECTRUM_RANGE, laneSpectrumRange.value)
+  }
+  function getLaneSpectrumRange(laneId: number): LaneSpectrumRange | null {
+    return laneSpectrumRange.value[laneId] ?? null
+  }
+  /** Record (value) or clear (null) ONE manually entered bound. An empty record is dropped —
+   *  a lane without an entry has no manual bounds at all. */
+  function setLaneSpectrumRangeField(laneId: number, field: 'startHz' | 'stopHz', value: number | null): void {
+    const cur: LaneSpectrumRange = { ...(laneSpectrumRange.value[laneId] ?? {}) }
+    if (value === null) delete cur[field]
+    else cur[field] = value
+    const next = { ...laneSpectrumRange.value }
+    if (cur.startHz === undefined && cur.stopHz === undefined) delete next[laneId]
+    else next[laneId] = cur
+    laneSpectrumRange.value = next
+    persistSpectrumRange()
+  }
+  function clearLaneSpectrumRange(laneId: number): void {
+    if (laneSpectrumRange.value[laneId] === undefined) return
+    const next = { ...laneSpectrumRange.value }
+    delete next[laneId]
+    laneSpectrumRange.value = next
+    persistSpectrumRange()
+  }
+
+  /** SA2.0/SA2.1 (SA-D5): the «Авто-диапазон Y» toggle. Enabling returns the lane to the tri-state
+   *  DEFAULT (undefined — nothing persisted, PR-D13); disabling stores the explicit false. */
+  function setLaneSpectrumAutoRange(id: number, on: boolean): void {
+    lanes.value = lanes.value.map((l) => (l.id === id ? { ...l, spectrumAutoRange: on ? undefined : false } : l))
+    persist()
+  }
+
   // owner 2026-07-13: per-voice inclusion in the OVERALL (combined) wave/spectrum — independent of the
   // eye (curve-lane display) and mute (audio). Persisted per file like the lane config, so a same-file
   // reload (Save / mute) keeps it while a file switch loads the new file's set.
@@ -828,9 +916,10 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   async function restoreFromProject(reqId: number): Promise<void> {
     const key = filePath.value
     if (key === null) return
-    const [storedLanes, storedSpectrum, storedMix, undoChain, shadow] = await Promise.all([
+    const [storedLanes, storedSpectrum, storedRange, storedMix, undoChain, shadow] = await Promise.all([
       readProjectSectionFor<unknown>(key, SECTION_LANES),
       readProjectSectionFor<Record<string, unknown>>(key, SECTION_LANE_SPECTRUM),
+      readProjectSectionFor<Record<string, unknown>>(key, SECTION_LANE_SPECTRUM_RANGE),
       readProjectSectionFor<unknown>(key, SECTION_MIX_EXCLUDED),
       // VL5.2 fix: adopt from MAIN, not head — main moves atomically with every append, while
       // head is a debounced ref that can lag (races its own append; a save snapshot is a CHILD
@@ -1163,6 +1252,20 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       const local = loadAllSpectrum()[key]
       if (local !== undefined && local !== null && Object.keys(local).length > 0) {
         writeProjectSectionFor(key, SECTION_LANE_SPECTRUM, local)
+      }
+    }
+
+    if (storedRange !== null && typeof storedRange === 'object') {
+      const out: Record<number, LaneSpectrumRange> = {}
+      for (const [idStr, raw] of Object.entries(storedRange)) {
+        const r = sanitizeLaneSpectrumRange(raw)
+        if (r !== null) out[Number(idStr)] = r
+      }
+      laneSpectrumRange.value = out
+    } else {
+      const local = loadAllSpectrumRange()[key]
+      if (local !== undefined && local !== null && Object.keys(local).length > 0) {
+        writeProjectSectionFor(key, SECTION_LANE_SPECTRUM_RANGE, local)
       }
     }
 
@@ -2167,6 +2270,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     syncSchedule()
     refreshEditState(false) // reset dirty/undo/redo to the freshly-loaded (saved) baseline
     restoreSpectrum() // GT8.1: per-lane spectrum overrides are per file
+    restoreSpectrumRange() // SA2.1: manual Y-range fields are per file too
     restoreMix() // owner 2026-07-13: per-voice overall-mix exclusions are per file
     const reqId = ++projectRestoreReqId
     if (model.value === null) {
@@ -3477,6 +3581,12 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     ensureLaneSpectrum,
     setLaneSpectrum,
     clearLaneSpectrum,
+    // SA2.1: auto Y-range plumbing — the narrow manual slot + the lane toggle.
+    laneSpectrumRange,
+    getLaneSpectrumRange,
+    setLaneSpectrumRangeField,
+    clearLaneSpectrumRange,
+    setLaneSpectrumAutoRange,
     toggleLaneVoice,
     setLaneHidden,
     swapLanes,

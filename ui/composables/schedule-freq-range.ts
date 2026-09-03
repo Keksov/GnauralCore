@@ -137,6 +137,21 @@ export function autoSpectrumRange(
   return { startHz, stopHz }
 }
 
+/** SA2.1 (SA-D2 rev): the per-FIELD priority of the effective analysis bounds —
+ *  a bound the owner actually entered (manual) beats the auto range; auto beats the
+ *  inherited value (lane override / global settings). The manual slot is structural
+ *  ({startHz?, stopHz?}) so the pure core does not depend on the lanes composable. */
+export function resolveRangeFields(
+  inherited: { start: number; stop: number },
+  auto: AutoSpectrumRange | null,
+  manual: { startHz?: number; stopHz?: number } | null,
+): { start: number; stop: number } {
+  return {
+    start: manual?.startHz !== undefined ? manual.startHz : auto !== null ? auto.startHz : inherited.start,
+    stop: manual?.stopHz !== undefined ? manual.stopHz : auto !== null ? auto.stopHz : inherited.stop,
+  }
+}
+
 // ---------------------------------------------------------------------------------
 // SA1.2 / SA-D6 — auto FFT window for the lowest tonal frequency.
 

@@ -8,6 +8,7 @@ import {
   pickAutoWindow,
   quantizeR10Down,
   quantizeR10Up,
+  resolveRangeFields,
   voiceFreqRange,
   voicesFreqRange,
 } from './schedule-freq-range'
@@ -134,6 +135,30 @@ describe('autoSpectrumRange (pad ×0.5/×2, then quantize outward)', () => {
     expect(r).not.toBeNull()
     expect(r!.startHz).toBeLessThan(r!.stopHz)
     expect(r!.stopHz).toBe(2)
+  })
+})
+
+describe('resolveRangeFields (SA2.1, SA-D2 rev: manual > auto > inherited, per field)', () => {
+  const inherited = { start: 0, stop: 20000 }
+  const auto = { startHz: 6.3, stopHz: 31.5 }
+
+  test('auto overrides the inherited bounds', () => {
+    expect(resolveRangeFields(inherited, auto, null)).toEqual({ start: 6.3, stop: 31.5 })
+  })
+
+  test('an owner-entered bound beats auto — per field, not per object', () => {
+    expect(resolveRangeFields(inherited, auto, { startHz: 10 })).toEqual({ start: 10, stop: 31.5 })
+    expect(resolveRangeFields(inherited, auto, { stopHz: 100 })).toEqual({ start: 6.3, stop: 100 })
+    expect(resolveRangeFields(inherited, auto, { startHz: 10, stopHz: 100 })).toEqual({ start: 10, stop: 100 })
+  })
+
+  test('auto off: manual fields still apply over the inherited ones', () => {
+    expect(resolveRangeFields(inherited, null, { stopHz: 100 })).toEqual({ start: 0, stop: 100 })
+    expect(resolveRangeFields(inherited, null, null)).toEqual(inherited)
+  })
+
+  test('manual startHz=0 is a real entered value (falsy but defined), not "absent"', () => {
+    expect(resolveRangeFields(inherited, auto, { startHz: 0 })).toEqual({ start: 0, stop: 31.5 })
   })
 })
 
