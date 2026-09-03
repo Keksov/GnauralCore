@@ -2809,10 +2809,22 @@ function spectrogramAnalysisForChannel(ch: number): SpectrogramAnalysisParams {
 // falling back to the program-level store (WS-D9 mirror: peer groups, link decides which renders).
 // Kept SEPARATE from spectrogramAnalysisForChannel above, which the WAVEFORM tracks (and the gtrack
 // lane fallback) also use — a spectrum override must not leak into the waveform analysis.
+// SA4.1 (SA-D8 rev): the overall stack's auto Y-range — union over ALL tonal, non-muted voices of
+// the file. One cached computed (not per-channel): the union is file-global; null while the flag
+// is off or the file has no tonal content.
+const overallAutoRange = computed<AutoSpectrumRange | null>(() => {
+  if (!spectrumOverrides.autoRange) return null
+  return autoSpectrumRange(gtracks.voices.value, (v) => isVoiceMuted(v.id))
+})
+
 function overallSpectrumAnalysis(ch: number): SpectrogramAnalysisParams {
   const o = spectrumOverrides.effective(ch)
+  // SA4.2: a channel WITH its own override keeps it entirely — per-channel overrides beat auto.
   if (o !== null) return { ...applyHighZoom(toAnalysisParams(o)), channel: ch }
-  return spectrogramAnalysisForChannel(ch)
+  const base = spectrogramAnalysisForChannel(ch)
+  const auto = overallAutoRange.value
+  if (auto === null) return base
+  return { ...base, start: auto.startHz, stop: auto.stopHz }
 }
 function overallSpectrumRender(ch: number) {
   const o = spectrumOverrides.effective(ch)

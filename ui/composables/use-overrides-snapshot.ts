@@ -4,8 +4,11 @@
 // pushes the SAME snapshot to the detached child and applies its bridged actions here (SS-D3 — only
 // the main window writes the override store). Must run where Pinia is active (main window only).
 import { computed, type ComputedRef } from 'vue'
+import { useAudioStore } from '../stores/audio'
 import { useSpectrogramStore } from '../stores/spectrogram'
 import { useOverallSpectrumOverridesStore } from '../stores/overall-spectrum-overrides'
+import { autoSpectrumRange } from './schedule-freq-range'
+import { useSharedGtrackLanes } from './use-gtrack-lanes'
 import {
   applyOverridesAction,
   type OverridesAction,
@@ -15,10 +18,22 @@ import {
 export function useOverridesSnapshot(): ComputedRef<OverridesSnapshot> {
   const store = useSpectrogramStore()
   const overrides = useOverallSpectrumOverridesStore()
+  const gtracks = useSharedGtrackLanes()
+  const audio = useAudioStore()
   return computed<OverridesSnapshot>(() => {
     const ch0 = overrides.getChannel(0)
     const ch1 = overrides.getChannel(1)
     const both = overrides.getBoth()
+    // SA4.1 (SA-D8 rev): the overall stack's auto Y-range — the union over ALL tonal, non-muted
+    // voices of the file (mute from the dump, SA-D3). Presence of this key shows the toggle; the
+    // view patches the displayed bounds only for scopes WITHOUT their own override (SA4.2:
+    // per-channel overrides beat auto).
+    const auto = overrides.autoRange
+      ? autoSpectrumRange(
+          gtracks.voices.value,
+          (v) => audio.gnauralSchedule?.voices.find((x) => x.id === v.id)?.muted ?? false,
+        )
+      : null
     return {
       // Clone so the snapshot is plain serializable data, not the stores' reactive proxies.
       program: { ...store.settings },
@@ -27,6 +42,11 @@ export function useOverridesSnapshot(): ComputedRef<OverridesSnapshot> {
       both: both === null ? null : { ...both },
       presets: store.allPresets.map((p) => ({ id: p.id, name: p.name, builtin: p.builtin })),
       linkChannels: overrides.linkChannels,
+      autoRange: {
+        enabled: overrides.autoRange,
+        startHz: auto?.startHz ?? null,
+        stopHz: auto?.stopHz ?? null,
+      },
     }
   })
 }
@@ -41,6 +61,8 @@ export function useApplyOverridesAction(): (action: OverridesAction) => void {
       program: store.settings,
       findPreset: (id) => store.allPresets.find((p) => p.id === id)?.settings,
       setLinkChannels: overrides.setLinkChannels,
+      // SA4.1: the overall «Авто-диапазон Y» toggle (a global editor setting, not project data).
+      setAutoRange: overrides.setAutoRange,
     })
   }
 }

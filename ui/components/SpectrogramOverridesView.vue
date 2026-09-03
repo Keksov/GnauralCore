@@ -151,7 +151,11 @@ watch(
 const formSnapshot = computed<SpectrumSettingsSnapshot>(() => {
   let settings = displayedForScope(props.snapshot, scope.value)
   const auto = props.snapshot.autoRange
-  if (auto !== undefined && auto.enabled && auto.startHz !== null && auto.stopHz !== null) {
+  // SA4.1: on the overall stack (non-mono) a scope WITH its own override keeps its stored bounds —
+  // per-channel overrides beat auto (SA4.2). The mono lane host resolves the effective bounds
+  // itself (manual > auto > inherited), so its patch applies regardless of the override.
+  const patchScope = props.mono || !scopeHasOverride(props.snapshot, scope.value)
+  if (auto !== undefined && auto.enabled && auto.startHz !== null && auto.stopHz !== null && patchScope) {
     settings = { ...settings, startHz: auto.startHz, stopHz: auto.stopHz }
   }
   return {

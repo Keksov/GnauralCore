@@ -24,10 +24,22 @@ const STORAGE_KEY = 'mindwave-spectrogram-channel-overrides'
 // SG3.4 (owner): «Применить к обоим каналам» — persisted separately from the overrides themselves
 // (flipping the toggle must not touch the channel data). Default ON, like the waveform's link.
 const LINK_STORAGE_KEY = 'mindwave-spectrogram-overrides-link'
+// SA4.1 (SA-D8 rev): «Авто-диапазон Y» of the OVERALL stack — a GLOBAL editor setting (the
+// pointDragMode mirror, per the SA4.1 decision), default ON. localStorage is per-machine editor
+// state, so the PR-D13 "never seed the project" rule is untouched here.
+const AUTO_RANGE_STORAGE_KEY = 'mindwave-overall-spectrum-auto-range'
 
 function loadLinkFromStorage(): boolean {
   try {
     return localStorage.getItem(LINK_STORAGE_KEY) !== 'false'
+  } catch {
+    return true
+  }
+}
+
+function loadAutoRangeFromStorage(): boolean {
+  try {
+    return localStorage.getItem(AUTO_RANGE_STORAGE_KEY) !== 'false'
   } catch {
     return true
   }
@@ -86,6 +98,19 @@ export const useOverallSpectrumOverridesStore = defineStore('overall-spectrum-ov
     }
   }
 
+  // SA4.1: the overall stack's «Авто-диапазон Y» flag. A channel WITH its own override ignores
+  // auto entirely (SA4.2: per-channel overrides beat auto), so the flag only affects inheriting
+  // channels.
+  const autoRange = ref<boolean>(loadAutoRangeFromStorage())
+  function setAutoRange(value: boolean): void {
+    autoRange.value = value
+    try {
+      localStorage.setItem(AUTO_RANGE_STORAGE_KEY, String(value))
+    } catch {
+      // best-effort, matching the overrides persistence
+    }
+  }
+
   watch(
     overrides,
     (value) => {
@@ -98,5 +123,5 @@ export const useOverallSpectrumOverridesStore = defineStore('overall-spectrum-ov
     { deep: true },
   )
 
-  return { overrides, getChannel, isIndividual, setChannel, ensureChannel, clearChannel, getBoth, setBoth, clearBoth, effective, linkChannels, setLinkChannels }
+  return { overrides, getChannel, isIndividual, setChannel, ensureChannel, clearChannel, getBoth, setBoth, clearBoth, effective, linkChannels, setLinkChannels, autoRange, setAutoRange }
 })
