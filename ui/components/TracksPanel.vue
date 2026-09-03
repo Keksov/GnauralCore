@@ -2813,7 +2813,11 @@ function spectrogramAnalysisForChannel(ch: number): SpectrogramAnalysisParams {
 // the file. One cached computed (not per-channel): the union is file-global; null while the flag
 // is off or the file has no tonal content.
 const overallAutoRange = computed<AutoSpectrumRange | null>(() => {
-  if (!spectrumOverrides.autoRange) return null
+  // owner на приёмке SA4.2 (2026-09-03): авто-диапазон общего стека действует ТОЛЬКО при
+  // включённом «Применить к обоим каналам» — раздельные каналы принадлежат своим настройкам
+  // (пер-канальный оверрайд бьёт авто), поэтому при выключенной связке авто не применяется
+  // вовсе, а его тумблер в форме гаснет (SpectrogramOverridesView).
+  if (!spectrumOverrides.autoRange || !spectrumOverrides.linkChannels) return null
   return autoSpectrumRange(gtracks.voices.value, (v) => isVoiceMuted(v.id))
 })
 

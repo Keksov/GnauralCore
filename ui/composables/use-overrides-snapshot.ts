@@ -28,7 +28,9 @@ export function useOverridesSnapshot(): ComputedRef<OverridesSnapshot> {
     // voices of the file (mute from the dump, SA-D3). Presence of this key shows the toggle; the
     // view patches the displayed bounds only for scopes WITHOUT their own override (SA4.2:
     // per-channel overrides beat auto).
-    const auto = overrides.autoRange
+    // owner на SA4.2 (2026-09-03): авто действует только при включённой связке каналов —
+    // при linkChannels=false границы null (подпись гаснет), а тумблер в форме заблокирован.
+    const auto = overrides.autoRange && overrides.linkChannels
       ? autoSpectrumRange(
           gtracks.voices.value,
           (v) => audio.gnauralSchedule?.voices.find((x) => x.id === v.id)?.muted ?? false,

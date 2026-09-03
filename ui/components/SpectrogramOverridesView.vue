@@ -44,10 +44,15 @@
                snapshot (the lane panel) — the shared form stays toggle-free on the overall stack
                until SA phase 4. The caption is the «авто» mark of SA-D2 rev: while ON, the
                Нач./Кон. frequency fields display the EFFECTIVE bounds it names. -->
+          <!-- owner на SA4.2 (2026-09-03): на общем стеке авто применим только к группе «Оба
+               каналы» — при выключенном «Применить к обоим каналам» тумблер гаснет (авто к одному
+               каналу по тех. причинам не применяется: пер-канальные настройки принадлежат
+               владельцу). Mono-лейн связки не имеет и не блокируется. -->
           <template v-if="snapshot.autoRange !== undefined">
             <q-toggle
               :model-value="snapshot.autoRange.enabled"
               dense
+              :disable="!mono && !snapshot.linkChannels"
               :label="t('audio.spectrumAutoRange')"
               @update:model-value="(v: boolean) => emit('action', { kind: 'set-auto-range', value: v })"
             />
