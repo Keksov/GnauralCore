@@ -254,12 +254,17 @@ const STORAGE_MIX_KEY = 'mindwave-gtrack-mix-excluded'
 // deliberately NOT part of the whole-object laneSpectrum override (which set-field seeds from the
 // displayed settings, so it cannot distinguish "typed by the owner" from "inherited").
 const STORAGE_SPECTRUM_RANGE_KEY = 'mindwave-gtrack-lane-spectrum-range'
+// SA3.1 (SA-D7, §7б.8 owner): the ONE-TIME auto-window seed of a spectrum sub-lane — a narrow slot
+// holding ONLY the window, NOT a whole SpectrogramSettings copy (ensureLaneSpectrum writes 20
+// fields into the project, which PR-D13 forbids: never seed defaults).
+const STORAGE_SPECTRUM_WINDOW_KEY = 'mindwave-gtrack-lane-spectrum-window'
 // project-store PR2.1 (PR-D11): the per-file lane state now lives in project sections; the
 // localStorage keys above stay as a transition safety net + one-time migration seed.
 const SECTION_LANES = 'gtrackLanes'
 const SECTION_LANE_SPECTRUM = 'laneSpectrum'
 const SECTION_MIX_EXCLUDED = 'mixExcluded'
 const SECTION_LANE_SPECTRUM_RANGE = 'laneSpectrumRange'
+const SECTION_LANE_SPECTRUM_WINDOW = 'laneSpectrumWindow'
 
 /** SA2.1 (SA-D2 rev): per-lane manual Y-range — only the fields the owner actually entered.
  *  A present field beats the auto range for that field; an absent one lets auto (or the
@@ -752,6 +757,52 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     persistSpectrumRange()
   }
 
+  // SA3.1 (SA-D7): the auto-window seed slot, persisted like laneSpectrumRange. A lane with a
+  // whole-object laneSpectrum override ignores the seed (the override's window is the owner's).
+  const laneSpectrumWindow = ref<Record<number, number>>({})
+  function loadAllSpectrumWindow(): Record<string, Record<number, unknown>> {
+    try {
+      const raw = localStorage.getItem(STORAGE_SPECTRUM_WINDOW_KEY)
+      const parsed = raw === null ? null : (JSON.parse(raw) as unknown)
+      return typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, Record<number, unknown>>) : {}
+    } catch {
+      return {}
+    }
+  }
+  function restoreSpectrumWindow(): void {
+    const key = filePath.value
+    const stored = key === null ? undefined : loadAllSpectrumWindow()[key]
+    const out: Record<number, number> = {}
+    if (stored !== undefined && stored !== null && typeof stored === 'object') {
+      for (const [idStr, raw] of Object.entries(stored)) {
+        if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) out[Number(idStr)] = raw
+      }
+    }
+    laneSpectrumWindow.value = out
+  }
+  function persistSpectrumWindow(): void {
+    const key = filePath.value
+    if (key === null) return
+    try {
+      const all = loadAllSpectrumWindow()
+      all[key] = laneSpectrumWindow.value
+      localStorage.setItem(STORAGE_SPECTRUM_WINDOW_KEY, JSON.stringify(all))
+    } catch {
+      // ignore
+    }
+    writeProjectSectionFor(key, SECTION_LANE_SPECTRUM_WINDOW, laneSpectrumWindow.value)
+  }
+  function getLaneSpectrumWindow(laneId: number): number | null {
+    return laneSpectrumWindow.value[laneId] ?? null
+  }
+  function setLaneSpectrumWindow(laneId: number, window: number | null): void {
+    const next = { ...laneSpectrumWindow.value }
+    if (window === null) delete next[laneId]
+    else next[laneId] = window
+    laneSpectrumWindow.value = next
+    persistSpectrumWindow()
+  }
+
   /** SA2.0/SA2.1 (SA-D5): the «Авто-диапазон Y» toggle. Enabling returns the lane to the tri-state
    *  DEFAULT (undefined — nothing persisted, PR-D13) and drops the lane's MANUAL bounds — flipping
    *  the toggle back on is the "trust auto again" gesture, the one way to clear a typed bound
@@ -919,10 +970,11 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   async function restoreFromProject(reqId: number): Promise<void> {
     const key = filePath.value
     if (key === null) return
-    const [storedLanes, storedSpectrum, storedRange, storedMix, undoChain, shadow] = await Promise.all([
+    const [storedLanes, storedSpectrum, storedRange, storedWindow, storedMix, undoChain, shadow] = await Promise.all([
       readProjectSectionFor<unknown>(key, SECTION_LANES),
       readProjectSectionFor<Record<string, unknown>>(key, SECTION_LANE_SPECTRUM),
       readProjectSectionFor<Record<string, unknown>>(key, SECTION_LANE_SPECTRUM_RANGE),
+      readProjectSectionFor<Record<string, unknown>>(key, SECTION_LANE_SPECTRUM_WINDOW),
       readProjectSectionFor<unknown>(key, SECTION_MIX_EXCLUDED),
       // VL5.2 fix: adopt from MAIN, not head — main moves atomically with every append, while
       // head is a debounced ref that can lag (races its own append; a save snapshot is a CHILD
@@ -1269,6 +1321,19 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       const local = loadAllSpectrumRange()[key]
       if (local !== undefined && local !== null && Object.keys(local).length > 0) {
         writeProjectSectionFor(key, SECTION_LANE_SPECTRUM_RANGE, local)
+      }
+    }
+
+    if (storedWindow !== null && typeof storedWindow === 'object') {
+      const out: Record<number, number> = {}
+      for (const [idStr, raw] of Object.entries(storedWindow)) {
+        if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) out[Number(idStr)] = raw
+      }
+      laneSpectrumWindow.value = out
+    } else {
+      const local = loadAllSpectrumWindow()[key]
+      if (local !== undefined && local !== null && Object.keys(local).length > 0) {
+        writeProjectSectionFor(key, SECTION_LANE_SPECTRUM_WINDOW, local)
       }
     }
 
@@ -2274,6 +2339,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     refreshEditState(false) // reset dirty/undo/redo to the freshly-loaded (saved) baseline
     restoreSpectrum() // GT8.1: per-lane spectrum overrides are per file
     restoreSpectrumRange() // SA2.1: manual Y-range fields are per file too
+    restoreSpectrumWindow() // SA3.1: the auto-window seeds are per file too
     restoreMix() // owner 2026-07-13: per-voice overall-mix exclusions are per file
     const reqId = ++projectRestoreReqId
     if (model.value === null) {
@@ -3590,6 +3656,10 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     setLaneSpectrumRangeField,
     clearLaneSpectrumRange,
     setLaneSpectrumAutoRange,
+    // SA3.1: the auto-window seed slot.
+    laneSpectrumWindow,
+    getLaneSpectrumWindow,
+    setLaneSpectrumWindow,
     toggleLaneVoice,
     setLaneHidden,
     swapLanes,

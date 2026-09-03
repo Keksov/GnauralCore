@@ -1132,7 +1132,7 @@ import { audiblyChanged, scheduleAudibleParts } from '../composables/schedule-au
 import { bindProjectViewState } from '../composables/use-project-view-state'
 import { readProjectSectionFor, writeProjectSectionFor } from '../composables/use-project'
 import { isLaneSpectrumAutoRangeOn, laneFocusStop, useSharedGtrackLanes, type GTrackAddPoint, type GTrackBalanceDragMove, type GTrackBeatDragMove, type GTrackDragMove, type GTrackPointDragMode, type GTrackPointRef, type GTrackSoloMode } from '../composables/use-gtrack-lanes'
-import { autoSpectrumRange, resolveRangeFields, type AutoSpectrumRange } from '../composables/schedule-freq-range'
+import { autoSpectrumRange, autoWindowSeed, resolveRangeFields, voicesFreqRange, type AutoSpectrumRange } from '../composables/schedule-freq-range'
 import type { GTrackDiagnostic } from '../composables/gtrack-lint'
 import { GTRACK_MODES, type GTrackMode } from '../composables/gtrack-render'
 import { usePointInspector } from '../composables/use-point-inspector'
@@ -2310,8 +2310,37 @@ function laneSoloHiddenParts(lane: LaneSoloGraphsShape): SoloPart[] {
 // its slot's hidden flag — otherwise a chip that reads off because the graph is hidden would light
 // up on click and still show nothing (and a stale flag would swallow the next enable too).
 function onLaneSoloPart(lane: LaneSoloGraphsShape, part: SoloPart, on: boolean): void {
-  gtracks.setLaneSolo(lane.id, toggleSoloPart(lane.soloMode, part, on))
+  const nextMode = toggleSoloPart(lane.soloMode, part, on)
+  gtracks.setLaneSolo(lane.id, nextMode)
   if (on) gtracks.setLaneSoloGraphHidden(lane.id, soloPartSlot(part), false)
+  // SA3.1 (SA-D7): the one-time auto-window seed lives HERE, at the setLaneSolo caller — the
+  // composable can reach neither the sampleRate nor the global window, and without them the
+  // "only up" rule is not computable.
+  if (on && (nextMode === 'spectrum' || nextMode === 'both' || nextMode === 'overlay')) maybeSeedLaneAutoWindow(lane.id)
+}
+
+// SA3.1 (SA-D7, §7б.8): seed the auto FFT window ONCE, when a spectrum sub-lane appears. Narrow
+// slot only (laneSpectrumWindow) — never a whole-object laneSpectrum copy (PR-D13). Guards: an
+// occupied slot is never re-seeded; a lane with a full laneSpectrum override keeps its owner-chosen
+// window; auto only ever RAISES the window (autoWindowSeed returns null otherwise); a lane without
+// tonal content has no fMin and seeds nothing. sampleRate comes from the live backend analysis
+// when present, else the .gnaural synth truth (44100, GnauralVoiceSynth BB_AUDIOSAMPLERATE).
+function maybeSeedLaneAutoWindow(laneId: number): void {
+  if (gtracks.getLaneSpectrumWindow(laneId) !== null) return
+  if (gtracks.getLaneSpectrum(laneId) !== null) return
+  const lane = gtracks.lanes.value.find((l) => l.id === laneId)
+  if (lane === undefined) return
+  const byId = new Map(gtracks.voices.value.map((v) => [v.id, v]))
+  const laneVoices = lane.voiceIds.flatMap((vid) => {
+    const v = byId.get(vid)
+    return v !== undefined ? [v] : []
+  })
+  const range = voicesFreqRange(laneVoices, (v) => isVoiceMuted(v.id))
+  if (range === null) return
+  const sampleRate = backendAnalysis.value?.sampleRate ?? 44100
+  const globalWindow = spectrogramStore.settings.window
+  const seed = autoWindowSeed(range.minHz, sampleRate, globalWindow)
+  if (seed !== null) gtracks.setLaneSpectrumWindow(laneId, seed)
 }
 function setLaneSoloGraphsShown(lane: LaneSoloGraphsShape, shown: boolean): void {
   const slots = laneSoloSlots(lane)
@@ -2747,13 +2776,24 @@ const laneAnalysisParams = computed<Map<number, SpectrogramAnalysisParams>>(() =
     const base = o !== null ? { ...toAnalysisParams(o), channel: 0 } : spectrogramLeftAnalysis.value
     const auto = laneAutoRanges.value.get(lane.id) ?? null
     const manual = gtracks.getLaneSpectrumRange(lane.id)
-    if (auto === null && manual === null) {
+    // SA3.1 (SA-D7): the seeded auto window applies only while the lane INHERITS its settings —
+    // a whole-object laneSpectrum override carries the owner's own window. The hop re-derives
+    // from the seeded window with the base overlap (same formula as toAnalysisParams).
+    const seededWindow = o === null ? gtracks.getLaneSpectrumWindow(lane.id) : null
+    if (auto === null && manual === null && seededWindow === null) {
       out.set(lane.id, base)
       continue
     }
-    // start/stop are optional in the protocol; absent == the 0 sentinels (DC / Nyquist).
-    const r = resolveRangeFields({ start: base.start ?? 0, stop: base.stop ?? 0 }, auto, manual)
-    out.set(lane.id, { ...base, start: r.start, stop: r.stop })
+    let params: SpectrogramAnalysisParams = base
+    if (auto !== null || manual !== null) {
+      // start/stop are optional in the protocol; absent == the 0 sentinels (DC / Nyquist).
+      const r = resolveRangeFields({ start: base.start ?? 0, stop: base.stop ?? 0 }, auto, manual)
+      params = { ...params, start: r.start, stop: r.stop }
+    }
+    if (seededWindow !== null) {
+      params = { ...params, window: seededWindow, hop: Math.max(1, Math.round(seededWindow * (1 - (base.overlap ?? 0.75)))) }
+    }
+    out.set(lane.id, params)
   }
   return out
 })
