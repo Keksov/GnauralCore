@@ -88,6 +88,8 @@ function fakeTile(binValuesPerFrame: number[][]): SpectrogramTile {
     viewStartHz: 0,
     viewStopHz: 22050,
     binFrequenciesHz: Array.from({ length: binCount }, (_v, i) => i),
+    // no blob: this fixture exercises the legacy frames[] fallback on purpose
+    binsB64: '',
     frames: binValuesPerFrame.map((bins, frameIndex) => ({ frameIndex, timeSec: frameIndex, bins })),
   }
 }

@@ -236,7 +236,7 @@ export function tileToImage(
   const height = aTile.binCount
   // SF11.6: prefer the base64 float32 blob; fall back to frames[].bins (legacy/tests).
   const binsF32 = tileBinsFloat32(aTile)
-  const frames = aTile.frames
+  const frames = aTile.frames ?? []
   const width = binsF32 !== null ? aTile.emittedFrameCount : frames.length
   const rgba = new Uint8ClampedArray(Math.max(0, width * height) * 4)
 

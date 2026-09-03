@@ -167,7 +167,10 @@ const toAnalysisInfo = (aAnalysisId: string, aResponse: WorkerResponse): Spectro
 })
 
 const toTile = (aAnalysisId: string, aResponse: WorkerResponse): SpectrogramTile => {
-  const frames = Array.isArray(aResponse.frames) ? (aResponse.frames as Record<string, unknown>[]) : []
+  // CT-D9: live tiles carry no `frames` at all (the worker stopped emitting the empty array).
+  // Kept for a stale worker binary: an absent field stays absent in the tile, it is not
+  // fabricated as [] — an empty array is what made a dead reader look alive (F-0053).
+  const frames = Array.isArray(aResponse.frames) ? (aResponse.frames as Record<string, unknown>[]) : null
   return {
     analysisId: aAnalysisId,
     frameStart: numberOf(aResponse.frameStart),
@@ -182,13 +185,17 @@ const toTile = (aAnalysisId: string, aResponse: WorkerResponse): SpectrogramTile
     viewStopHz: numberOf(aResponse.viewStopHz),
     binFrequenciesHz: numberArrayOf(aResponse.binFrequenciesHz),
     // SF11.6: the worker sends the bin matrix as a base64 float32 blob; pass it straight
-    // through (no per-value parse/stringify). frames[] is empty (metadata only).
+    // through (no per-value parse/stringify). This is the only bin payload.
     binsB64: stringOf(aResponse.binsB64),
-    frames: frames.map((frame) => ({
-      frameIndex: numberOf(frame.frameIndex),
-      timeSec: numberOf(frame.timeSec),
-      bins: numberArrayOf(frame.bins),
-    })),
+    ...(frames === null
+      ? {}
+      : {
+          frames: frames.map((frame) => ({
+            frameIndex: numberOf(frame.frameIndex),
+            timeSec: numberOf(frame.timeSec),
+            bins: numberArrayOf(frame.bins),
+          })),
+        }),
   }
 }
 
