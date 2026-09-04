@@ -438,6 +438,7 @@
                 :class="{ 'audio-page__track--dragging': gtrackDrag === lane.id }"
                 @pointerdown.capture="gtracks.setFocusedLane(lane.id)"
                 @seek="handleSeek"
+                @hide="gtracks.toggleLaneMode(lane.id, gmode, false)"
                 @select-point="(p: GTrackPointRef | null) => { gtracks.selectPoint(lane.id, p); gtracks.clearMultiSelection() }"
                 @drag-start="(p: GTrackPointRef) => gtracks.beginPointDrag(p)"
                 @drag-move="(e: GTrackDragMove) => gtracks.dragPoint(e.point, e.timeSec, e.value, gmode)"

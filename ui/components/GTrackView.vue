@@ -32,6 +32,22 @@
     >{{ label }}</span>
     <!-- GT3.7 (owner req. 10): mark a lane that contains a generated (preparse) voice. -->
     <span v-if="hasPreparse" class="gtrack-view__badge">{{ t('audio.gtrackGenerated') }}</span>
+    <!-- ME1.1 (ME-D1, owner 2026-09-04: «иконка-глаз в каждом типе графика»): the hide-eye every
+         schedule graph now carries, in the same top-right corner as the solo wave/spectrum ones
+         (LS-D10, WaveformView.__actions). No gear beside it — a lane's gear lives in the track bar
+         (VS1.1). SI-D5 is untouched: that decision emptied the LEFT column.
+         The click hides THIS mode's graph by unchecking the mode itself (ME-D2) — one source of
+         truth with the mode checkboxes in LaneViewDropdown, no second visibility flag. -->
+    <div class="gtrack-view__actions" :class="{ 'gtrack-view__actions--under-axis': showTimeAxisTop }">
+      <q-btn
+        dense flat round size="xs"
+        icon="visibility_off"
+        :aria-label="t('audio.gtrackGraphHide')"
+        @click.stop="emit('hide', $event)"
+      >
+        <app-tooltip>{{ t('audio.gtrackGraphHide') }}</app-tooltip>
+      </q-btn>
+    </div>
     <!-- SI4.1 (SI-D5, owner 2026-09-04: «весь левый бар трека становится чистым от иконок»): the
          left side-actions column is GONE, and with it the `showSideActions` prop and the VS4.3 rule
          that only the first graph of a multi-mode stack drew it. Nothing overlays the plot's top-left
@@ -180,6 +196,9 @@ const props = withDefaults(defineProps<Props>(), {
 })
 const emit = defineEmits<{
   (event: 'seek', sec: number): void
+  /** ME1.1 (ME-D1/ME-D2): the hide-eye drawn on the graph. The host unchecks THIS mode for the lane,
+      so the eye and the mode checkbox move one and the same state. */
+  (event: 'hide', mouseEvent: Event): void
   /* SI2.1/SI3.1 (SI-D3): 'toggle-mute' and 'toggle-in-mix' are gone with their buttons — the track
      bar calls onToggleLaneMuted/onToggleLaneInMix directly, so neither click travels through this
      component any more. */
@@ -1399,6 +1418,33 @@ onBeforeUnmount(() => {
   position: absolute;
   top: 4px;
   z-index: 4;
+}
+
+/* ME1.1 (ME-D1): the hide-eye's corner — the same geometry the solo wave/spectrum graphs use
+   (.waveform-view__actions), so the eye sits in one place across every graph of a track. */
+.gtrack-view__actions {
+  display: flex;
+  gap: 2px;
+  position: absolute;
+  right: 4px;
+  top: 2px;
+  z-index: 5;
+}
+
+/* The FIRST graph of the stack carries the time ruler along its top edge (AXIS_TIME_MARGIN = 18px),
+   and at top:2px the button sat on the ruler, hiding its last label. There it drops below the band.
+   Waveform/spectrogram never hit this: their sub-lanes draw no top ruler. */
+.gtrack-view__actions--under-axis {
+  top: 20px;
+}
+
+.gtrack-view__actions .q-btn {
+  color: #cbd5e1;
+  opacity: 0.6;
+}
+
+.gtrack-view__actions .q-btn:hover {
+  opacity: 1;
 }
 
 /* GT3.18 (GT-D20): per-voice accent stripe down the left edge (groups a voice's lanes). */
