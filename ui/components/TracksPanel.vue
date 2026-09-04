@@ -339,6 +339,22 @@
                 @update:beat-band="(v: boolean) => gtracks.setLaneBeatBand(lane.id, v)"
                 @update:balance-band="(v: boolean) => gtracks.setLaneBalanceBand(lane.id, v)"
               />
+              <!-- SI3.1 (SI-D3, owner 2026-09-04 req 3.1: «иконка "отображать в общем спектре/волне"
+                   должна переехать в трекбар и располагаться левее шестерёнки настроек трека»): moved
+                   here from the graph's left column (owner 2026-07-13), immediately left of the gear.
+                   It is a bar ACTION chip (--act), not a --gear one: probe-lane-solo-eye reaches the
+                   settings dialog through the LAST .tracks-panel__gtrack-header-gear of the bar, and a
+                   third element in that class would hand it this button instead. -->
+              <q-btn
+                dense flat size="xs"
+                class="tracks-panel__gtrack-header-act"
+                icon="graphic_eq"
+                :color="laneInMix(lane) ? undefined : 'grey-7'"
+                :aria-label="laneInMix(lane) ? t('audio.gtrackMixExclude') : t('audio.gtrackMixInclude')"
+                @click="onToggleLaneInMix(lane)"
+              >
+                <app-tooltip>{{ laneInMix(lane) ? t('audio.gtrackMixExclude') : t('audio.gtrackMixInclude') }}</app-tooltip>
+              </q-btn>
               <q-btn
                 dense flat size="xs"
                 class="tracks-panel__gtrack-header-gear"
@@ -414,7 +430,6 @@
                 :selection="gtracks.selectionForLane(lane.id)"
                 :multi-selected="gtracks.multiSelection.value"
                 :accent-color="laneAccentColor(lane)"
-                :in-mix="laneInMix(lane)"
                 :show-beat-band="lane.beatBand"
                 :show-balance-band="lane.balanceBand"
                 :base-scale-mode="gtracks.baseScaleMode.value"
@@ -422,7 +437,6 @@
                 :class="{ 'audio-page__track--dragging': gtrackDrag === lane.id }"
                 @pointerdown.capture="gtracks.setFocusedLane(lane.id)"
                 @seek="handleSeek"
-                @toggle-in-mix="onToggleLaneInMix(lane)"
                 @select-point="(p: GTrackPointRef | null) => { gtracks.selectPoint(lane.id, p); gtracks.clearMultiSelection() }"
                 @drag-start="(p: GTrackPointRef) => gtracks.beginPointDrag(p)"
                 @drag-move="(e: GTrackDragMove) => gtracks.dragPoint(e.point, e.timeSec, e.value, gmode)"

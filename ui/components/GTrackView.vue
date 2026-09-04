@@ -44,16 +44,9 @@
            through the props. -->
       <!-- lane-solo-eye LS5.6 (owner 2026-08-14): the lane's hide-eye is GONE from this column — it
            moved to the track's title bar, next to the gear (LS-D1). -->
-      <!-- owner 2026-07-13: include/exclude this voice from the OVERALL wave/spectrum. -->
-      <q-btn
-        dense flat round size="xs"
-        icon="graphic_eq"
-        :color="inMix ? undefined : 'grey-7'"
-        :aria-label="inMix ? t('audio.gtrackMixExclude') : t('audio.gtrackMixInclude')"
-        @click.stop="emit('toggle-in-mix')"
-      >
-        <app-tooltip>{{ inMix ? t('audio.gtrackMixExclude') : t('audio.gtrackMixInclude') }}</app-tooltip>
-      </q-btn>
+      <!-- SI3.1 (SI-D3): the overall-mix button (owner 2026-07-13) left this column for the track
+           bar, immediately left of the settings gear. With it the column holds nothing at all — SI4.1
+           removes the column itself. -->
       <!-- GT10.44 → owner 2026-07-29: the delete-lane icon was REMOVED from the header. Next to the
            eye it read as a second, harsher "hide", while a lane is only a display grouping — deleting
            it drops the layout entry, never the voice or anything in the .gnaural. It also had no way
@@ -171,9 +164,8 @@ interface Props {
   inlineUnderlay?: boolean
   /* SI2.1 (SI-D3): `muted` is gone with the mute button it drove — the lane's mute lives in the track
      bar now, where TracksPanel already holds the state (laneMuted). */
-  /** owner 2026-07-13: whether the lane's voice(s) are included in the OVERALL wave/spectrum. Drives
-   *  the graph-inclusion button under the eye (independent of hide + mute). */
-  inMix?: boolean
+  /* SI3.1 (SI-D3): `inMix` is gone with the graph-inclusion button it drove — the lane's mix toggle
+     lives in the track bar now, off TracksPanel's own laneInMix. */
   /** owner 2026-07-14: shade the binaural beat band (base ± beat/2) around the base curve, like the
    *  Schedule tab. Only has an effect in 'base' mode. Controlled by a per-lane setting. */
   showBeatBand?: boolean
@@ -197,7 +189,6 @@ const props = withDefaults(defineProps<Props>(), {
   multiSelected: null,
   accentColor: null,
   inlineUnderlay: false,
-  inMix: true,
   showBeatBand: false,
   showBalanceBand: false,
   showSideActions: true,
@@ -205,10 +196,9 @@ const props = withDefaults(defineProps<Props>(), {
 })
 const emit = defineEmits<{
   (event: 'seek', sec: number): void
-  /* SI2.1 (SI-D3): 'toggle-mute' is gone with the button — the track bar calls onToggleLaneMuted
-     directly, so the click no longer travels through this component at all. */
-  /** owner 2026-07-13: toggle whether this lane's voice(s) feed the overall wave/spectrum. */
-  (event: 'toggle-in-mix'): void
+  /* SI2.1/SI3.1 (SI-D3): 'toggle-mute' and 'toggle-in-mix' are gone with their buttons — the track
+     bar calls onToggleLaneMuted/onToggleLaneInMix directly, so neither click travels through this
+     component any more. */
   /* SI1.1 (SI-D4): 'reorder-grip' is gone — the lane's drag handle is the colour stripe in the track
      bar now, and TracksPanel starts the drag there directly. WaveformView/SpectrogramView keep the
      event: their channel grips (SF28.3) were not part of the move. */
