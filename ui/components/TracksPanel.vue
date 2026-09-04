@@ -227,16 +227,35 @@
             <!-- AH2.1 (audacity-hotkeys, AH-D3): the FOCUSED stop is what the keyboard addresses.
                  Clicking the header (or any of the lane's graphs, below) moves the focus there, so
                  the keys never act on a lane the user isn't looking at. -->
+            <!-- SI1.1 (SI-D4, owner 2026-09-04): the bar is a DROP target for the reorder drag under
+                 its own attribute, not `data-gtrack-lane`. That one stays 1:1 with the graphs — the
+                 uitest probes count it to count lanes and reach for the canvas inside it, so a second
+                 element per lane carrying it would double their counts and hand them a bar with no
+                 canvas. Needed because the bar is visible while the lane is FOLDED, where there is no
+                 graph to drop on at all. -->
             <div
               class="tracks-panel__gtrack-header"
-              :class="{ 'tracks-panel__gtrack-header--focused': focusedStop === laneFocusStop(lane.id) }"
+              :class="{
+                'tracks-panel__gtrack-header--focused': focusedStop === laneFocusStop(lane.id),
+                'audio-page__track--dragging': gtrackDrag === lane.id,
+              }"
               :data-focus-stop="laneFocusStop(lane.id)"
+              :data-gtrack-lane-bar="lane.id"
               @pointerdown="gtracks.setFocusedLane(lane.id)"
             >
+              <!-- SI1.1 (SI-D4): the track-colour stripe IS the reorder grip now — wider, with three
+                   raised dots; the six-dot `drag_indicator` icon left the graph's side column. NO
+                   `.stop` on the pointerdown: the event must keep bubbling to the bar's own handler
+                   so grabbing the stripe focuses the lane like any other click on the bar (AH2.1).
+                   onGtrackGripDown does the preventDefault itself. -->
               <span
-                class="tracks-panel__gtrack-header-stripe"
+                class="tracks-panel__gtrack-header-stripe tracks-panel__gtrack-header-stripe--grip"
                 :style="{ background: laneHeaderColor(lane) }"
-              />
+                :aria-label="t('audio.gtrackReorder')"
+                @pointerdown="onGtrackGripDown(lane.id, $event)"
+              >
+                <app-tooltip>{{ t('audio.gtrackReorder') }}</app-tooltip>
+              </span>
               <q-btn
                 dense flat round size="xs"
                 class="tracks-panel__gtrack-fold"
@@ -390,7 +409,6 @@
                 @seek="handleSeek"
                 @toggle-mute="onToggleLaneMuted(lane)"
                 @toggle-in-mix="onToggleLaneInMix(lane)"
-                @reorder-grip="onGtrackGripDown(lane.id, $event)"
                 @select-point="(p: GTrackPointRef | null) => { gtracks.selectPoint(lane.id, p); gtracks.clearMultiSelection() }"
                 @drag-start="(p: GTrackPointRef) => gtracks.beginPointDrag(p)"
                 @drag-move="(e: GTrackDragMove) => gtracks.dragPoint(e.point, e.timeSec, e.value, gmode)"
@@ -2155,14 +2173,17 @@ const gtrackSettingsTabs = computed<{ id: GTrackSettingsTab; label: string }[]>(
 // tested; LaneViewDropdown owns the form and emits what to persist.
 
 // gtrack reorder: mirror the SF-D66 grip drag, but swap lanes in the composable via a hit-test.
+// SI1.1 (SI-D4): the drag now starts from the bar's colour stripe, so the BAR has to be a drop
+// target too — it is the only part of a folded lane on screen. Two attributes rather than one:
+// `data-gtrack-lane` belongs to the graph and must stay one-per-lane for the uitest probes.
 const gtrackDrag = ref<number | null>(null)
 function onGtrackGripMove(ev: PointerEvent): void {
   const dragId = gtrackDrag.value
   if (dragId === null) return
   const el = document.elementFromPoint(ev.clientX, ev.clientY)
-  const laneEl = el === null ? null : (el.closest('[data-gtrack-lane]') as HTMLElement | null)
+  const laneEl = el === null ? null : (el.closest('[data-gtrack-lane], [data-gtrack-lane-bar]') as HTMLElement | null)
   if (laneEl === null) return
-  const targetId = Number(laneEl.dataset.gtrackLane)
+  const targetId = Number(laneEl.dataset.gtrackLane ?? laneEl.dataset.gtrackLaneBar)
   if (!Number.isInteger(targetId) || targetId === dragId) return
   gtracks.swapLanes(dragId, targetId)
 }
@@ -4101,6 +4122,41 @@ onBeforeUnmount(() => {
   align-self: stretch;
   flex: 0 0 4px;
   width: 4px;
+}
+/* SI1.1 (SI-D4, owner 2026-09-04): only a LANE's stripe is a grip. The two overall bars (wave,
+   spectrum) share the base class and are not reorderable by this gesture — they keep the 4px strip.
+   The geometry is derived from the bar, not tuned by eye: three dots of diameter d, each sitting in
+   a tile of 2d (dot plus a gap of d), make a column of 6d, which must fit the bar's 22px — d = 3px
+   gives 18px and leaves 2px of stripe above and below. The same d sets the width: the dot plus 3.5px
+   of stripe either side reads as inset rather than as a stripe cut in half, hence 10px. */
+.tracks-panel__gtrack-header-stripe--grip {
+  cursor: grab;
+  flex-basis: 10px;
+  position: relative;
+  touch-action: none;
+  width: 10px;
+}
+.tracks-panel__gtrack-header-stripe--grip:active {
+  cursor: grabbing;
+}
+/* The dots are a pseudo-element, not children: the stripe's colour arrives as an INLINE `background`
+   (the track colour), which would win over any background-image declared here. One tile per dot,
+   background-size = 2d, so the column is exactly three tiles tall and needs no per-dot markup.
+   `filter: drop-shadow` follows the painted alpha — the gaps are transparent, so each dot gets its
+   own shadow and reads as raised («выпуклые») over any track colour, light or dark. */
+.tracks-panel__gtrack-header-stripe--grip::after {
+  background-image: radial-gradient(circle at 50% 50%, rgba(255, 255, 255, 0.95) 0 1.5px, transparent 1.5px);
+  background-repeat: repeat-y;
+  background-size: 3px 6px;
+  content: '';
+  filter: drop-shadow(0 1px 0.5px rgba(0, 0, 0, 0.6));
+  height: 18px;
+  left: 50%;
+  pointer-events: none;
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 3px;
 }
 .tracks-panel__gtrack-fold,
 .tracks-panel__gtrack-header-act,

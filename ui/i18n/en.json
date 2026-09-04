@@ -373,6 +373,7 @@
     "gtrackBalanceBand": "Balance corridor (L/R volume)",
     "gtrackFold": "Collapse track graphs",
     "gtrackUnfold": "Expand track graphs",
+    "gtrackReorder": "Drag the stripe to reorder the track",
     "tracksOverallWave": "Overall waveform",
     "tracksOverallSpectrum": "Overall spectrogram",
     "soundPrepIndicator": "preparing sound {n} of {m}",

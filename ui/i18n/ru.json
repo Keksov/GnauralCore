@@ -373,6 +373,7 @@
     "gtrackBalanceBand": "Полоса баланса (L/R громкость)",
     "gtrackFold": "Свернуть графики трека",
     "gtrackUnfold": "Развернуть графики трека",
+    "gtrackReorder": "Перетащите за полоску, чтобы переставить трек",
     "tracksOverallWave": "Общая волна",
     "tracksOverallSpectrum": "Общий спектр",
     "soundPrepIndicator": "готовлю звук {n} из {m}",

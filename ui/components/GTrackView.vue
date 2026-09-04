@@ -32,18 +32,13 @@
     >{{ label }}</span>
     <!-- GT3.7 (owner req. 10): mark a lane that contains a generated (preparse) voice. -->
     <span v-if="hasPreparse" class="gtrack-view__badge">{{ t('audio.gtrackGenerated') }}</span>
-    <!-- SF28.4-style chrome: drag grip + hide stacked on the LEFT. VS4.3: only the FIRST graph of a
-         multi-mode stack shows them (they act on the whole lane, not one mode graph). -->
+    <!-- SF28.4-style chrome, on the LEFT. VS4.3: only the FIRST graph of a multi-mode stack shows it
+         (it acts on the whole lane, not one mode graph). -->
+    <!-- SI1.1 (SI-D4, owner 2026-09-04): the six-dot `drag_indicator` grip that used to head this
+         column is GONE — reordering is grabbed from the lane's colour stripe in the track bar
+         (TracksPanel), which is on screen even when the lane is folded. The waveform/spectrogram
+         channels keep their own grips (SF28.3); only the gtrack lane's moved. -->
     <div v-if="showSideActions" class="gtrack-view__side-actions">
-      <q-icon
-        name="drag_indicator"
-        size="18px"
-        class="gtrack-view__grip"
-        :aria-label="t('audio.trackReorder')"
-        @pointerdown.stop.prevent="emit('reorder-grip', $event)"
-      >
-        <app-tooltip>{{ t('audio.trackReorder') }}</app-tooltip>
-      </q-icon>
       <!-- BK8a (owner 2026-07-13): per-voice playback mute mirrored on the lane, above the eye. -->
       <q-btn
         dense flat round size="xs"
@@ -222,7 +217,9 @@ const emit = defineEmits<{
   (event: 'toggle-mute'): void
   /** owner 2026-07-13: toggle whether this lane's voice(s) feed the overall wave/spectrum. */
   (event: 'toggle-in-mix'): void
-  (event: 'reorder-grip', ev: PointerEvent): void
+  /* SI1.1 (SI-D4): 'reorder-grip' is gone — the lane's drag handle is the colour stripe in the track
+     bar now, and TracksPanel starts the drag there directly. WaveformView/SpectrogramView keep the
+     event: their channel grips (SF28.3) were not part of the move. */
   (event: 'select-point', point: GTrackPointRef | null): void
   (event: 'drag-start', point: GTrackPointRef): void
   (event: 'drag-move', payload: { point: GTrackPointRef; timeSec: number; value: number }): void
@@ -1486,19 +1483,8 @@ onBeforeUnmount(() => {
   opacity: 1;
 }
 
-.gtrack-view__grip {
-  color: #cbd5e1;
-  cursor: grab;
-  opacity: 0.6;
-}
-
-.gtrack-view__grip:hover {
-  opacity: 1;
-}
-
-.gtrack-view__grip:active {
-  cursor: grabbing;
-}
+/* SI1.1 (SI-D4): .gtrack-view__grip removed with its element — the lane's drag handle is the colour
+   stripe in the track bar (.tracks-panel__gtrack-header-stripe--grip in TracksPanel). */
 
 /* GT3.13: hover-a-vertex tooltip (multi-line — voice, time, frequencies, volumes).
    GT3.17: teleported to <body>, position:fixed in viewport coords, above every lane/panel. */
