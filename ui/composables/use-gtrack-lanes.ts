@@ -3627,6 +3627,9 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     setFocusedStop,
     setFocusedLane,
     visibleLaneStops,
+    // graph-dragbars GD2.1: the block order is built from lane IDS, not from resolveLane's output —
+    // keeping the keyboard traversal off the schedule dependency, exactly as the note above asks.
+    visibleLaneIds,
     addLane,
     removeLane,
     restoreLane,

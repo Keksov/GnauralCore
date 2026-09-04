@@ -215,12 +215,20 @@
     <div class="tracks-panel__scroll">
     <div v-if="showGtracks || hasSpectrogramData" class="row no-wrap items-start" style="gap: 16px;">
       <div class="col column" style="min-width: 0;">
+        <!-- graph-dragbars GD2.1 (GD-D3): ONE loop over the BLOCKS of the stack — the gtrack lanes
+             and the two overall stacks — in whatever order the model resolves. The template used to
+             spell that order out (all lanes, then the wave group, then the spectrum group); now it
+             only says what each kind of block looks like. Order is DOM order on purpose: the
+             keyboard traversal (focusStops), the uitest probes and a screen reader all read the DOM,
+             and a CSS `order` would have moved the pixels out from under all three.
+             Each lane keeps its own .audio-page__gtrack-stack wrapper — see the --lane-block rule
+             for the 1px seam that used to come from the single shared stack's `gap`. -->
         <!-- GT2.2: gtrack editor lanes (schedule curves) above the waveform + spectrum.
              NOTE: MUST be PascalCase. Kebab <gtrack-view> resolves to "GtrackView" (lowercase t)
              and silently fails against the GTrackView import (kebab of GTrackView is g-track-view)
              — the lanes never rendered because of exactly this. -->
-        <div v-if="showGtracks" class="audio-page__gtrack-stack">
-          <template v-for="(lane, gIndex) in gtracks.visibleLanes.value" :key="lane.id">
+        <template v-for="block in renderBlocks" :key="block.id">
+          <div v-if="block.kind === 'lane'" class="audio-page__gtrack-stack tracks-panel__lane-block">
             <!-- GT11.5 (owner 2026-07-14): per-track header bar — track-colour stripe on the left,
                  a Fold/Unfold toggle, and the wave name(s). Folding collapses this track's graphs
                  (curve + solo wave/spectrum sub-lanes) to just this bar. -->
@@ -236,12 +244,12 @@
             <div
               class="tracks-panel__gtrack-header"
               :class="{
-                'tracks-panel__gtrack-header--focused': focusedStop === laneFocusStop(lane.id),
-                'audio-page__track--dragging': gtrackDrag === lane.id,
+                'tracks-panel__gtrack-header--focused': focusedStop === laneFocusStop(block.lane.id),
+                'audio-page__track--dragging': gtrackDrag === block.lane.id,
               }"
-              :data-focus-stop="laneFocusStop(lane.id)"
-              :data-gtrack-lane-bar="lane.id"
-              @pointerdown="gtracks.setFocusedLane(lane.id)"
+              :data-focus-stop="laneFocusStop(block.lane.id)"
+              :data-gtrack-lane-bar="block.lane.id"
+              @pointerdown="gtracks.setFocusedLane(block.lane.id)"
             >
               <!-- SI1.1 (SI-D4): the track-colour stripe IS the reorder grip now — wider, with three
                    raised dots; the six-dot `drag_indicator` icon left the graph's side column. NO
@@ -250,9 +258,9 @@
                    onGtrackGripDown does the preventDefault itself. -->
               <span
                 class="tracks-panel__gtrack-header-stripe tracks-panel__gtrack-header-stripe--grip"
-                :style="{ background: laneHeaderColor(lane) }"
+                :style="{ background: laneHeaderColor(block.lane) }"
                 :aria-label="t('audio.gtrackReorder')"
-                @pointerdown="onGtrackGripDown(lane.id, $event)"
+                @pointerdown="onGtrackGripDown(block.lane.id, $event)"
               >
                 <app-tooltip>{{ t('audio.gtrackReorder') }}</app-tooltip>
               </span>
@@ -265,21 +273,21 @@
               <q-btn
                 dense flat size="xs"
                 class="tracks-panel__gtrack-header-act"
-                :icon="laneMuted(lane) ? 'volume_off' : 'volume_up'"
-                :color="laneMuted(lane) ? 'grey-7' : undefined"
-                :aria-label="laneMuted(lane) ? t('audio.scheduleTrackUnmute') : t('audio.scheduleTrackMute')"
-                @click="onToggleLaneMuted(lane)"
+                :icon="laneMuted(block.lane) ? 'volume_off' : 'volume_up'"
+                :color="laneMuted(block.lane) ? 'grey-7' : undefined"
+                :aria-label="laneMuted(block.lane) ? t('audio.scheduleTrackUnmute') : t('audio.scheduleTrackMute')"
+                @click="onToggleLaneMuted(block.lane)"
               >
-                <app-tooltip>{{ laneMuted(lane) ? t('audio.scheduleTrackUnmute') : t('audio.scheduleTrackMute') }}</app-tooltip>
+                <app-tooltip>{{ laneMuted(block.lane) ? t('audio.scheduleTrackUnmute') : t('audio.scheduleTrackMute') }}</app-tooltip>
               </q-btn>
               <q-btn
                 dense flat round size="xs"
                 class="tracks-panel__gtrack-fold"
-                :icon="lane.folded ? 'chevron_right' : 'expand_more'"
-                :aria-label="lane.folded ? t('audio.gtrackUnfold') : t('audio.gtrackFold')"
-                @click="gtracks.toggleLaneFolded(lane.id)"
+                :icon="block.lane.folded ? 'chevron_right' : 'expand_more'"
+                :aria-label="block.lane.folded ? t('audio.gtrackUnfold') : t('audio.gtrackFold')"
+                @click="gtracks.toggleLaneFolded(block.lane.id)"
               >
-                <app-tooltip>{{ lane.folded ? t('audio.gtrackUnfold') : t('audio.gtrackFold') }}</app-tooltip>
+                <app-tooltip>{{ block.lane.folded ? t('audio.gtrackUnfold') : t('audio.gtrackFold') }}</app-tooltip>
               </q-btn>
               <!-- lane-solo-eye LS4.2 (owner 2026-08-14, req 1): the GT11.8/GT11.11 hidden-graphs
                    eye that used to sit here is GONE. Its job — bringing a hidden solo sub-graph
@@ -294,9 +302,9 @@
                    the track cards in GnauralScheduleView. -->
               <span
                 class="tracks-panel__gtrack-header-title"
-                :style="laneTitleStyle(lane)"
-                :title="gtrackLaneLabel(lane)"
-              >{{ gtrackLaneLabel(lane) }}</span>
+                :style="laneTitleStyle(block.lane)"
+                :title="gtrackLaneLabel(block.lane)"
+              >{{ gtrackLaneLabel(block.lane) }}</span>
               <!-- VS1.1 (owner req. 1): the settings gear moved here from the graph overlay
                    (GTrackView) — the title's flex:1 pushes it to the right edge, matching the
                    wave/spectrum group-header gears (WS1.2/SG3.2a). PM2.1 (owner 2026-07-23): the
@@ -308,9 +316,9 @@
                 dense flat size="xs"
                 class="tracks-panel__gtrack-header-gear"
                 icon="edit_note"
-                :color="trackEditorPanel.open && trackEditorTarget === lane.id ? 'primary' : undefined"
+                :color="trackEditorPanel.open && trackEditorTarget === block.lane.id ? 'primary' : undefined"
                 :aria-label="t('audio.trackEditorTitle')"
-                @click="openTrackEditor(lane.id)"
+                @click="openTrackEditor(block.lane.id)"
               >
                 <app-tooltip>{{ t('audio.trackEditorTitle') }}</app-tooltip>
               </q-btn>
@@ -322,22 +330,22 @@
                    «Список треков» panel. -->
               <LaneViewDropdown
                 class="tracks-panel__gtrack-header-solo"
-                :solo-mode="lane.soloMode"
-                :solo-inline="lane.soloInline"
-                :graphs-shown="laneSoloGraphsShown(lane)"
-                :hidden-parts="laneSoloHiddenParts(lane)"
-                :curves-shown="!lane.curvesHidden"
-                :modes="lane.modes"
-                :beat-band="lane.beatBand"
-                :balance-band="lane.balanceBand"
-                @hide="gtracks.setLaneHidden(lane.id, true)"
-                @toggle-part="(p: SoloPart, on: boolean) => onLaneSoloPart(lane, p, on)"
-                @update:solo-inline="(v: boolean) => gtracks.setLaneSoloInline(lane.id, v)"
-                @update:graphs-shown="(v: boolean) => setLaneSoloGraphsShown(lane, v)"
-                @update:curves-shown="(v: boolean) => gtracks.setLaneCurvesHidden(lane.id, !v)"
-                @toggle-mode="(m: GTrackMode, on: boolean) => gtracks.toggleLaneMode(lane.id, m, on)"
-                @update:beat-band="(v: boolean) => gtracks.setLaneBeatBand(lane.id, v)"
-                @update:balance-band="(v: boolean) => gtracks.setLaneBalanceBand(lane.id, v)"
+                :solo-mode="block.lane.soloMode"
+                :solo-inline="block.lane.soloInline"
+                :graphs-shown="laneSoloGraphsShown(block.lane)"
+                :hidden-parts="laneSoloHiddenParts(block.lane)"
+                :curves-shown="!block.lane.curvesHidden"
+                :modes="block.lane.modes"
+                :beat-band="block.lane.beatBand"
+                :balance-band="block.lane.balanceBand"
+                @hide="gtracks.setLaneHidden(block.lane.id, true)"
+                @toggle-part="(p: SoloPart, on: boolean) => onLaneSoloPart(block.lane, p, on)"
+                @update:solo-inline="(v: boolean) => gtracks.setLaneSoloInline(block.lane.id, v)"
+                @update:graphs-shown="(v: boolean) => setLaneSoloGraphsShown(block.lane, v)"
+                @update:curves-shown="(v: boolean) => gtracks.setLaneCurvesHidden(block.lane.id, !v)"
+                @toggle-mode="(m: GTrackMode, on: boolean) => gtracks.toggleLaneMode(block.lane.id, m, on)"
+                @update:beat-band="(v: boolean) => gtracks.setLaneBeatBand(block.lane.id, v)"
+                @update:balance-band="(v: boolean) => gtracks.setLaneBalanceBand(block.lane.id, v)"
               />
               <!-- SI3.1 (SI-D3, owner 2026-09-04 req 3.1: «иконка "отображать в общем спектре/волне"
                    должна переехать в трекбар и располагаться левее шестерёнки настроек трека»): moved
@@ -349,18 +357,18 @@
                 dense flat size="xs"
                 class="tracks-panel__gtrack-header-act"
                 icon="graphic_eq"
-                :color="laneInMix(lane) ? undefined : 'grey-7'"
-                :aria-label="laneInMix(lane) ? t('audio.gtrackMixExclude') : t('audio.gtrackMixInclude')"
-                @click="onToggleLaneInMix(lane)"
+                :color="laneInMix(block.lane) ? undefined : 'grey-7'"
+                :aria-label="laneInMix(block.lane) ? t('audio.gtrackMixExclude') : t('audio.gtrackMixInclude')"
+                @click="onToggleLaneInMix(block.lane)"
               >
-                <app-tooltip>{{ laneInMix(lane) ? t('audio.gtrackMixExclude') : t('audio.gtrackMixInclude') }}</app-tooltip>
+                <app-tooltip>{{ laneInMix(block.lane) ? t('audio.gtrackMixExclude') : t('audio.gtrackMixInclude') }}</app-tooltip>
               </q-btn>
               <q-btn
                 dense flat size="xs"
                 class="tracks-panel__gtrack-header-gear"
                 icon="settings"
                 :aria-label="t('audio.gtrackSettings')"
-                @click="gtrackSettingsId = lane.id"
+                @click="gtrackSettingsId = block.lane.id"
               >
                 <app-tooltip>{{ t('audio.gtrackSettings') }}</app-tooltip>
               </q-btn>
@@ -374,167 +382,158 @@
             <!-- LS-D14 (owner 2026-08-14): the «Gnaural расписание» checkbox hides the curves while
                  the track itself (its bar and its audio sub-lanes) stays on screen. `modes` is left
                  untouched, so the configuration comes back with the checkbox. -->
-            <template v-for="(gmode, mi) in (lane.curvesHidden ? [] : lane.modes)" :key="`${lane.id}:${gmode}`">
+            <template v-for="g in block.graphs" :key="g.id">
             <div
-              v-show="!lane.folded"
+              v-if="g.kind === 'curve'"
+              v-show="!block.lane.folded"
               class="tracks-panel__gtrack-inline"
-              :class="{ 'tracks-panel__gtrack-inline--new': lane.id === newLaneId && mi === 0 }"
-              :data-gtrack-lane-wrap="mi === 0 ? lane.id : undefined"
-              :style="{ height: `${lane.modeHeights[gmode]!}px` }"
+              :class="{ 'tracks-panel__gtrack-inline--new': block.lane.id === newLaneId && g.firstCurve }"
+              :data-gtrack-lane-wrap="g.firstCurve ? block.lane.id : undefined"
+              :style="{ height: `${g.height}px` }"
             >
               <waveform-view
-                v-if="mi === 0 && laneInlineKind(lane) === 'wave'"
+                v-if="g.firstCurve && laneInlineKind(block.lane) === 'wave'"
                 class="tracks-panel__gtrack-underlay"
-                :style="{ opacity: lane.soloWaveOpacity }"
-                :scale="lane.soloWaveScale"
+                :style="{ opacity: block.lane.soloWaveOpacity }"
+                :scale="block.lane.soloWaveScale"
                 :file-path="audio.displayFilePath"
-                :reload-key="reloadKeyFor(lane.voiceIds)"
-                :solo-voice-ids="lane.voiceIds"
-                :analysis="laneSpectrogramAnalysis(lane.id)"
-                :color="lane.soloWaveColor"
+                :reload-key="reloadKeyFor(block.lane.voiceIds)"
+                :solo-voice-ids="block.lane.voiceIds"
+                :analysis="laneSpectrogramAnalysis(block.lane.id)"
+                :color="block.lane.soloWaveColor"
                 :seekable="false"
-                :height="lane.modeHeights[gmode]!"
-                :show-time-axis-top="gIndex === firstUnfoldedGIndex"
+                :height="g.height"
+                :show-time-axis-top="block.firstUnfolded"
                 :show-time-axis-bottom="false"
               />
               <spectrogram-view
-                v-else-if="mi === 0 && (laneInlineKind(lane) === 'spectrum' || laneInlineKind(lane) === 'overlay')"
+                v-else-if="g.firstCurve && (laneInlineKind(block.lane) === 'spectrum' || laneInlineKind(block.lane) === 'overlay')"
                 class="tracks-panel__gtrack-underlay"
                 :file-path="audio.displayFilePath"
-                :reload-key="reloadKeyFor(lane.voiceIds)"
-                :solo-voice-ids="lane.voiceIds"
-                :analysis="laneSpectrogramAnalysis(lane.id)"
-                :render="laneSpectrogramRender(lane.id)"
-                :waveform-overlay="laneInlineKind(lane) === 'overlay'"
-                :waveform-scale="lane.soloWaveScale"
-                :waveform-color="lane.soloWaveColor"
-                :waveform-opacity="lane.soloWaveOpacity"
+                :reload-key="reloadKeyFor(block.lane.voiceIds)"
+                :solo-voice-ids="block.lane.voiceIds"
+                :analysis="laneSpectrogramAnalysis(block.lane.id)"
+                :render="laneSpectrogramRender(block.lane.id)"
+                :waveform-overlay="laneInlineKind(block.lane) === 'overlay'"
+                :waveform-scale="block.lane.soloWaveScale"
+                :waveform-color="block.lane.soloWaveColor"
+                :waveform-opacity="block.lane.soloWaveOpacity"
                 :seekable="false"
                 :primary="false"
-                :height="lane.modeHeights[gmode]!"
-                :show-time-axis-top="gIndex === firstUnfoldedGIndex"
+                :height="g.height"
+                :show-time-axis-top="block.firstUnfolded"
                 :show-time-axis-bottom="false"
               />
               <GTrackView
                 class="tracks-panel__gtrack-over"
-                :inline-underlay="mi === 0 && laneInlineKind(lane) !== null"
-                :data-gtrack-lane="lane.id"
-                :voices="lane.voices"
-                :mode="gmode"
+                :inline-underlay="g.firstCurve && laneInlineKind(block.lane) !== null"
+                :data-gtrack-lane="block.lane.id"
+                :voices="block.lane.voices"
+                :mode="g.mode"
                 :duration-sec="gtracks.durationSec.value"
-                :label="lane.modes.length > 1 ? t(`audio.gtrackMode_${gmode}`) : ''"
-                :height="lane.modeHeights[gmode]!"
+                :label="block.lane.modes.length > 1 ? t(`audio.gtrackMode_${g.mode}`) : ''"
+                :height="g.height"
                 data-graph-row="1"
                 :playhead-sec="gtrackPlayheadSec"
                 :seekable="true"
-                :show-time-axis-top="gIndex === firstUnfoldedGIndex && mi === 0"
+                :show-time-axis-top="block.firstUnfolded && g.firstCurve"
                 :show-time-axis-bottom="false"
-                :selection="gtracks.selectionForLane(lane.id)"
+                :selection="gtracks.selectionForLane(block.lane.id)"
                 :multi-selected="gtracks.multiSelection.value"
-                :accent-color="laneAccentColor(lane)"
-                :show-beat-band="lane.beatBand"
-                :show-balance-band="lane.balanceBand"
+                :accent-color="laneAccentColor(block.lane)"
+                :show-beat-band="block.lane.beatBand"
+                :show-balance-band="block.lane.balanceBand"
                 :base-scale-mode="gtracks.baseScaleMode.value"
-                :class="{ 'audio-page__track--dragging': gtrackDrag === lane.id }"
-                @pointerdown.capture="gtracks.setFocusedLane(lane.id)"
+                :class="{ 'audio-page__track--dragging': gtrackDrag === block.lane.id }"
+                @pointerdown.capture="gtracks.setFocusedLane(block.lane.id)"
                 @seek="handleSeek"
-                @hide="gtracks.toggleLaneMode(lane.id, gmode, false)"
-                @select-point="(p: GTrackPointRef | null) => { gtracks.selectPoint(lane.id, p); gtracks.clearMultiSelection() }"
+                @hide="gtracks.toggleLaneMode(block.lane.id, g.mode, false)"
+                @select-point="(p: GTrackPointRef | null) => { gtracks.selectPoint(block.lane.id, p); gtracks.clearMultiSelection() }"
                 @drag-start="(p: GTrackPointRef) => gtracks.beginPointDrag(p)"
-                @drag-move="(e: GTrackDragMove) => gtracks.dragPoint(e.point, e.timeSec, e.value, gmode)"
+                @drag-move="(e: GTrackDragMove) => gtracks.dragPoint(e.point, e.timeSec, e.value, g.mode)"
                 @drag-beat-move="(e: GTrackBeatDragMove) => gtracks.dragPointBeat(e.point, e.beatFreqHalf)"
                 @drag-balance-move="(e: GTrackBalanceDragMove) => gtracks.dragPointBalance(e.point, e.balance)"
                 @drag-end="gtracks.endPointDrag()"
                 @drag-cancel="gtracks.cancelPointDrag()"
-                @edit-point="(p: GTrackPointRef) => { gtracks.clearMultiSelection(); openPointDialog(lane.id, p) }"
-                @add-point="(e: GTrackAddPoint) => onAddPoint(lane.id, e)"
+                @edit-point="(p: GTrackPointRef) => { gtracks.clearMultiSelection(); openPointDialog(block.lane.id, p) }"
+                @add-point="(e: GTrackAddPoint) => onAddPoint(block.lane.id, e)"
                 @toggle-multi-select="(p: GTrackPointRef) => gtracks.toggleMultiSelect(p.voiceId, p.pointIndex)"
                 @range-multi-select="(p: GTrackPointRef) => gtracks.rangeMultiSelect(p.voiceId, p.pointIndex)"
               />
             </div>
-            <!-- GT11.7 (owner 2026-07-14): each gtrack graph has its OWN resize handle + height. -->
-            <div
-              v-if="!lane.folded"
-              class="audio-page__spectrogram-bottom-handle"
-              role="separator"
-              aria-orientation="horizontal"
-              :aria-label="t('audio.spectrogramResizeHandle')"
-              @pointerdown="onGraphResizeDown(lane.id, 'curve', lane.modeHeights[gmode]!, $event, gmode)"
-              @pointermove="onGraphResizeMove"
-              @pointerup="onGraphResizeUp"
-              @pointercancel="onGraphResizeUp"
-            />
-            </template>
-            <!-- GT4.3/GT4.1: solo audio shown as sub-lane(s) below (when not inline). -->
-            <div v-if="laneWaveSublane(lane) && !lane.folded && !lane.soloWaveHidden" class="tracks-panel__sublane" :style="sublaneAccentStyle(lane)">
+            <!-- GT4.3/GT4.1: solo audio shown as sub-lane(s) below (when not inline).
+                 GD2.1 (GD-D3): the sub-lanes are branches of the SAME loop as the curves now — that
+                 is what lets one be dragged in among them (owner: «Всё свободно»). Their mount
+                 semantics are unchanged: `v-else-if` still UNMOUNTS a sub-lane when the track folds,
+                 while the curve above stays on `v-show` — unmounting a curve would throw away its
+                 render cache. Whether a sub-lane exists at all is decided in laneGraphsOf, by the
+                 same laneWaveSublane/soloWaveHidden pair that used to sit in these `v-if`s. -->
+            <div v-else-if="g.kind === 'wave' && !block.lane.folded" class="tracks-panel__sublane" :style="sublaneAccentStyle(block.lane)">
               <waveform-view
                 :file-path="audio.displayFilePath"
-                :reload-key="reloadKeyFor(lane.voiceIds)"
-                :solo-voice-ids="lane.voiceIds"
-                :analysis="laneSpectrogramAnalysis(lane.id)"
-                :color="lane.soloWaveColor"
-                :scale="lane.soloWaveScale"
+                :reload-key="reloadKeyFor(block.lane.voiceIds)"
+                :solo-voice-ids="block.lane.voiceIds"
+                :analysis="laneSpectrogramAnalysis(block.lane.id)"
+                :color="block.lane.soloWaveColor"
+                :scale="block.lane.soloWaveScale"
                 :playhead-sec="gtrackPlayheadSec"
                 :seekable="true"
                 :label="''"
-                :height="lane.soloWaveHeight"
+                :height="g.height"
                 data-graph-row="1"
                 :show-time-axis-top="false"
                 :show-time-axis-bottom="false"
                 @seek="handleSeek"
-                @open-settings="openLaneWaveSettings(lane.id)"
-                @hide="gtracks.setLaneSoloGraphHidden(lane.id, 'wave', true)"
+                @open-settings="openLaneWaveSettings(block.lane.id)"
+                @hide="gtracks.setLaneSoloGraphHidden(block.lane.id, 'wave', true)"
               />
             </div>
-            <div
-              v-if="laneWaveSublane(lane) && !lane.folded && !lane.soloWaveHidden"
-              class="audio-page__spectrogram-bottom-handle"
-              role="separator"
-              aria-orientation="horizontal"
-              :aria-label="t('audio.spectrogramResizeHandle')"
-              @pointerdown="onGraphResizeDown(lane.id, 'wave', lane.soloWaveHeight, $event)"
-              @pointermove="onGraphResizeMove"
-              @pointerup="onGraphResizeUp"
-              @pointercancel="onGraphResizeUp"
-            />
-            <div v-if="laneSpectrumSublane(lane) && !lane.folded && !lane.soloSpectrumHidden" class="tracks-panel__sublane" :style="sublaneAccentStyle(lane)">
+            <div v-else-if="g.kind === 'spectrum' && !block.lane.folded" class="tracks-panel__sublane" :style="sublaneAccentStyle(block.lane)">
               <spectrogram-view
                 :file-path="audio.displayFilePath"
-                :reload-key="reloadKeyFor(lane.voiceIds)"
-                :solo-voice-ids="lane.voiceIds"
-                :analysis="laneSpectrogramAnalysis(lane.id)"
-                :render="laneSpectrogramRender(lane.id)"
-                :waveform-overlay="lane.soloMode === 'overlay'"
-                :waveform-scale="lane.soloWaveScale"
-                :waveform-color="lane.soloWaveColor"
-                :waveform-opacity="lane.soloWaveOpacity"
+                :reload-key="reloadKeyFor(block.lane.voiceIds)"
+                :solo-voice-ids="block.lane.voiceIds"
+                :analysis="laneSpectrogramAnalysis(block.lane.id)"
+                :render="laneSpectrogramRender(block.lane.id)"
+                :waveform-overlay="block.lane.soloMode === 'overlay'"
+                :waveform-scale="block.lane.soloWaveScale"
+                :waveform-color="block.lane.soloWaveColor"
+                :waveform-opacity="block.lane.soloWaveOpacity"
                 :playhead-sec="gtrackPlayheadSec"
                 :seekable="true"
                 :primary="false"
                 :show-settings-gear="true"
                 :label="''"
-                :height="lane.soloSpectrumHeight"
+                :height="g.height"
                 data-graph-row="1"
                 :show-time-axis-top="false"
                 :show-time-axis-bottom="false"
                 @seek="handleSeek"
-                @open-settings="openLaneSpectrumSettings(lane.id)"
-                @hide="gtracks.setLaneSoloGraphHidden(lane.id, 'spectrum', true)"
+                @open-settings="openLaneSpectrumSettings(block.lane.id)"
+                @hide="gtracks.setLaneSoloGraphHidden(block.lane.id, 'spectrum', true)"
               />
             </div>
+            <!-- GT11.7 (owner 2026-07-14): each gtrack graph has its OWN resize handle + height.
+                 GD2.1: ONE handle now serves all three kinds — which graph to resize and its start
+                 height come from the descriptor, instead of three near-identical copies whose only
+                 difference was those two arguments. -->
             <div
-              v-if="laneSpectrumSublane(lane) && !lane.folded && !lane.soloSpectrumHidden"
+              v-if="!block.lane.folded"
               class="audio-page__spectrogram-bottom-handle"
               role="separator"
               aria-orientation="horizontal"
               :aria-label="t('audio.spectrogramResizeHandle')"
-              @pointerdown="onGraphResizeDown(lane.id, 'spectrum', lane.soloSpectrumHeight, $event)"
+              @pointerdown="onGraphResizeDown(block.lane.id, g.kind, g.height, $event, g.mode ?? undefined)"
               @pointermove="onGraphResizeMove"
               @pointerup="onGraphResizeUp"
               @pointercancel="onGraphResizeUp"
             />
-          </template>
-        </div>
+            </template>
+          </div>
+          <!-- ===== the OVERALL WAVEFORM block. Its loading placeholder and its «all voices excluded»
+               sibling are parts of the SAME block and ride with it, so dragging the stack among the
+               lanes cannot leave its own placeholder behind (R7). ===== -->
+          <template v-else-if="block.kind === 'wave'">
         <!-- Render-loading placeholders (owner req.: a placeholder for EACH graph that will render).
              The overall wave + spectrum stacks below are BOTH gated on hasSpectrogramData — they need
              the backend analysis (channel count + duration) before a real view can mount, which for a
@@ -684,6 +683,9 @@
         <div v-if="hasSpectrogramData && !overallMixActive" class="audio-page__empty text-grey-7">
           {{ t('audio.gtrackMixAllExcluded') }}
         </div>
+          </template>
+          <!-- ===== the OVERALL SPECTRUM block ===== -->
+          <template v-else>
         <!-- Render-loading placeholder for the spectrum graph (peer of the waveform one above). -->
         <div
           v-if="renderPending && showSpectrogram && overallMixActive && !overallSpectrumHidden"
@@ -806,6 +808,8 @@
             @pointercancel="onOverallResizeUp"
           />
           </div>
+        </template>
+          </template>
         </template>
         <!-- SB2.1: the minimap moved OUT of the scroll flow into the bottom status bar (see below). -->
 
@@ -1179,7 +1183,19 @@ import { editHintWindows, type EditHintWindow } from '../composables/edit-hint-w
 import { audiblyChanged, scheduleAudibleParts } from '../composables/schedule-audible-parts'
 import { bindProjectViewState } from '../composables/use-project-view-state'
 import { readProjectSectionFor, writeProjectSectionFor } from '../composables/use-project'
-import { isLaneSpectrumAutoRangeOn, laneFocusStop, useSharedGtrackLanes, type GTrackAddPoint, type GTrackBalanceDragMove, type GTrackBeatDragMove, type GTrackDragMove, type GTrackPointDragMode, type GTrackPointRef, type GTrackSoloMode } from '../composables/use-gtrack-lanes'
+import { isLaneSpectrumAutoRangeOn, laneFocusStop, useSharedGtrackLanes, type GTrackAddPoint, type GTrackBalanceDragMove, type GTrackBeatDragMove, type GTrackDragMove, type GTrackPointDragMode, type GTrackPointRef, type GTrackSoloMode, type ResolvedGTrackLane } from '../composables/use-gtrack-lanes'
+import {
+  LANE_GRAPH_SPECTRUM,
+  LANE_GRAPH_WAVE,
+  OVERALL_SPECTRUM_BLOCK,
+  OVERALL_WAVE_BLOCK,
+  blockLaneId,
+  graphModeOf,
+  laneBlockId,
+  modeGraphId,
+  resolveOrder,
+} from '../composables/graph-order'
+import { useGraphLayout } from '../composables/use-graph-layout'
 import { autoSpectrumRange, autoWindowSeed, resolveRangeFields, voicesFreqRange, type AutoSpectrumRange } from '../composables/schedule-freq-range'
 import type { GTrackDiagnostic } from '../composables/gtrack-lint'
 import { GTRACK_MODES, type GTrackMode } from '../composables/gtrack-render'
@@ -2043,7 +2059,9 @@ function laneTitleStyle(lane: { voices: readonly { id: number }[] }): { color: s
   return c === null ? undefined : { color: c }
 }
 // GT11.5: the top time-axis rides the first UNFOLDED lane (folding the first lane hides its curve).
-const firstUnfoldedGIndex = computed(() => gtracks.visibleLanes.value.findIndex((l) => !l.folded))
+// GD2.1 (GD-D9): that used to be an INDEX into visibleLanes, compared against the v-for's own index.
+// With the lanes no longer rendered in visibleLanes order the index means nothing — the flag now
+// rides the block itself (RenderBlock.firstUnfolded), decided while walking the render order.
 
 // GT10.2 (owner req. 44): the solo sub-lanes carry the lane's voice accent stripe too.
 function sublaneAccentStyle(lane: { voices: readonly { id: number }[] }): Record<string, string> {
@@ -3209,11 +3227,95 @@ const overallWaveVisible = computed(() =>
 const overallSpectrumVisible = computed(() =>
   showSpectrogram.value && hasSpectrogramData.value && overallMixActive.value && !overallSpectrumHidden.value,
 )
-const focusStops = computed<string[]>(() => [
-  ...gtracks.visibleLaneStops.value,
-  ...(overallWaveVisible.value ? [OVERALL_WAVE_STOP] : []),
-  ...(overallSpectrumVisible.value ? [OVERALL_SPECTRUM_STOP] : []),
-])
+// --- graph-dragbars GD2.1 (GD-D3): the stack renders from the ORDER MODEL, not from the template --
+//
+// Two v-fors replace the hard-coded sequence: one over BLOCKS (the lanes and the two overall stacks,
+// which the owner may interleave freely) and, inside a lane, one over its GRAPHS. DOM order is the
+// model's order — CSS `order` would have moved only the pixels while the keyboard traversal below,
+// the uitest probes and a screen reader all kept reading the old sequence.
+//
+// Until GD4.2 wires the gestures nothing is ever stored, and resolveOrder on an empty stored list
+// returns the canonical one — the very sequence the template used to spell out. That is what makes
+// this step a pure refactor.
+const graphLayout = useGraphLayout(computed(() => audio.displayFilePath))
+
+/** The block sequence as plain ids. Deliberately built from lane IDS (not from `visibleLanes`, whose
+ *  resolveLane depends on the schedule): focusStops below reads this, and the AH2.4 note in
+ *  use-gtrack-lanes asks that keyboard navigation not recompute on every point drag. */
+const blockOrderIds = computed<string[]>(() => resolveOrder(
+  [...gtracks.visibleLaneIds.value.map(laneBlockId), OVERALL_WAVE_BLOCK, OVERALL_SPECTRUM_BLOCK],
+  graphLayout.layout.value.blocks ?? undefined,
+))
+
+/** One graph inside a lane: a schedule curve, or a solo-audio sub-lane. A discriminated union, so
+ *  the template's `v-if="g.kind === 'curve'"` also proves to vue-tsc that `g.mode` is a real mode.
+ *  `firstCurve` (GD-D9) marks the graph that carries the inline solo underlay and the top time axis
+ *  — the two things the old template keyed to `mi === 0`. */
+type LaneGraph =
+  | { readonly kind: 'curve'; readonly id: string; readonly mode: GTrackMode; readonly height: number; readonly firstCurve: boolean }
+  | { readonly kind: 'wave' | 'spectrum'; readonly id: string; readonly mode: null; readonly height: number; readonly firstCurve: false }
+type RenderBlock =
+  | {
+      readonly kind: 'lane'
+      readonly id: string
+      readonly lane: ResolvedGTrackLane
+      readonly graphs: readonly LaneGraph[]
+      /** The old `gIndex === firstUnfoldedGIndex`: the top time axis rides this lane. */
+      readonly firstUnfolded: boolean
+    }
+  | { readonly kind: 'wave'; readonly id: string }
+  | { readonly kind: 'spectrum'; readonly id: string }
+
+/** A lane's graphs in render order. The canonical list is what the lane HAS on screen right now —
+ *  curves (unless curvesHidden), then the solo sub-lanes — i.e. exactly the conditions the template
+ *  used to carry; the stored order then permutes it. */
+function laneGraphsOf(lane: ResolvedGTrackLane): LaneGraph[] {
+  const canonical: string[] = []
+  if (!lane.curvesHidden) for (const m of lane.modes) canonical.push(modeGraphId(m))
+  if (laneWaveSublane(lane) && !lane.soloWaveHidden) canonical.push(LANE_GRAPH_WAVE)
+  if (laneSpectrumSublane(lane) && !lane.soloSpectrumHidden) canonical.push(LANE_GRAPH_SPECTRUM)
+  let seenCurve = false
+  return resolveOrder(canonical, graphLayout.layout.value.laneGraphs[String(lane.id)]).map((id): LaneGraph => {
+    const mode = graphModeOf(id)
+    if (mode !== null) {
+      const firstCurve = !seenCurve
+      seenCurve = true
+      return { kind: 'curve', id, mode, height: lane.modeHeights[mode]!, firstCurve }
+    }
+    return id === LANE_GRAPH_WAVE
+      ? { kind: 'wave', id, mode: null, height: lane.soloWaveHeight, firstCurve: false }
+      : { kind: 'spectrum', id, mode: null, height: lane.soloSpectrumHeight, firstCurve: false }
+  })
+}
+
+const renderBlocks = computed<RenderBlock[]>(() => {
+  // The lane blocks materialize only while the gtrack stack is on screen; the ids stay in
+  // blockOrderIds either way, so the focus list keeps the membership it has always had.
+  const lanes = showGtracks.value ? gtracks.visibleLanes.value : []
+  const byBlock = new Map(lanes.map((l) => [laneBlockId(l.id), l]))
+  const out: RenderBlock[] = []
+  let firstUnfoldedTaken = false
+  for (const id of blockOrderIds.value) {
+    const lane = byBlock.get(id)
+    if (lane !== undefined) {
+      const firstUnfolded = !lane.folded && !firstUnfoldedTaken
+      if (firstUnfolded) firstUnfoldedTaken = true
+      out.push({ kind: 'lane', id, lane, graphs: laneGraphsOf(lane), firstUnfolded })
+    } else if (id === OVERALL_WAVE_BLOCK) {
+      out.push({ kind: 'wave', id })
+    } else if (id === OVERALL_SPECTRUM_BLOCK) {
+      out.push({ kind: 'spectrum', id })
+    }
+  }
+  return out
+})
+
+const focusStops = computed<string[]>(() => blockOrderIds.value.flatMap((id) => {
+  if (id === OVERALL_WAVE_BLOCK) return overallWaveVisible.value ? [OVERALL_WAVE_STOP] : []
+  if (id === OVERALL_SPECTRUM_BLOCK) return overallSpectrumVisible.value ? [OVERALL_SPECTRUM_STOP] : []
+  const laneId = blockLaneId(id)
+  return laneId === null ? [] : [laneFocusStop(laneId)]
+}))
 /** The focus as the UI should read it: a stop that has since disappeared reads as "no focus". */
 const focusedStop = computed<string | null>(() => clampFocus(focusStops.value, gtracks.focusedStop.value))
 function setFocusedStop(aStop: string): void {
@@ -4053,6 +4155,15 @@ onBeforeUnmount(() => {
   gap: 1px;
   margin-bottom: 2px;
   max-width: 100%;
+}
+/* graph-dragbars GD2.1: every lane now has its OWN .audio-page__gtrack-stack, because a lane and an
+   overall stack can be interleaved and there is no single container left to hold "all the lanes".
+   That changes exactly one distance: two adjacent lanes used to be separated by the shared stack's
+   `gap` (1px) and are now separated by its `margin-bottom` (2px). -1px restores it, so the seams are
+   what they were: 1px lane-to-lane, 2px from a lane to an overall stack. A `:has()` rule would read
+   better but is younger than some of the WebView2 runtimes this ships to. */
+.tracks-panel__lane-block + .tracks-panel__lane-block {
+  margin-top: -1px;
 }
 
 /* GT4.2 (GT-D17): inline solo underlay — the solo wave/spectrum sits BEHIND the curve lane, which
