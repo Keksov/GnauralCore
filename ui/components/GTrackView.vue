@@ -32,29 +32,17 @@
     >{{ label }}</span>
     <!-- GT3.7 (owner req. 10): mark a lane that contains a generated (preparse) voice. -->
     <span v-if="hasPreparse" class="gtrack-view__badge">{{ t('audio.gtrackGenerated') }}</span>
-    <!-- SF28.4-style chrome, on the LEFT. VS4.3: only the FIRST graph of a multi-mode stack shows it
-         (it acts on the whole lane, not one mode graph). -->
-    <!-- SI1.1 (SI-D4, owner 2026-09-04): the six-dot `drag_indicator` grip that used to head this
-         column is GONE — reordering is grabbed from the lane's colour stripe in the track bar
-         (TracksPanel), which is on screen even when the lane is folded. The waveform/spectrogram
-         channels keep their own grips (SF28.3); only the gtrack lane's moved. -->
-    <div v-if="showSideActions" class="gtrack-view__side-actions">
-      <!-- SI2.1 (SI-D3): the BK8a mute left this column for the track bar, where it sits left of the
-           fold toggle — TracksPanel drives it from the same laneMuted/onToggleLaneMuted it fed here
-           through the props. -->
-      <!-- lane-solo-eye LS5.6 (owner 2026-08-14): the lane's hide-eye is GONE from this column — it
-           moved to the track's title bar, next to the gear (LS-D1). -->
-      <!-- SI3.1 (SI-D3): the overall-mix button (owner 2026-07-13) left this column for the track
-           bar, immediately left of the settings gear. With it the column holds nothing at all — SI4.1
-           removes the column itself. -->
-      <!-- GT10.44 → owner 2026-07-29: the delete-lane icon was REMOVED from the header. Next to the
-           eye it read as a second, harsher "hide", while a lane is only a display grouping — deleting
-           it drops the layout entry, never the voice or anything in the .gnaural. It also had no way
-           back once its undo toast expired: a removed lane leaves `lanes` entirely, so it is not in
-           the hidden list either, and reopening the file restores the persisted layout without it.
-           Hiding (the eye, or Shift+C) covers the intent reversibly; deleting a lane outright stays
-           available in the lane's settings dialog. -->
-    </div>
+    <!-- SI4.1 (SI-D5, owner 2026-09-04: «весь левый бар трека становится чистым от иконок»): the
+         left side-actions column is GONE, and with it the `showSideActions` prop and the VS4.3 rule
+         that only the first graph of a multi-mode stack drew it. Nothing overlays the plot's top-left
+         corner any more. Where its occupants went:
+           * drag grip (six dots) → the track bar's colour stripe, now wide and dotted (SI1.1);
+           * mute (BK8a) → the track bar, left of the fold toggle (SI2.1);
+           * overall-mix `graphic_eq` (owner 2026-07-13) → the track bar, left of the gear (SI3.1);
+           * hide-eye → the track bar, next to the gear (LS5.6/LS-D1, 2026-08-14);
+           * delete-lane → removed outright (GT10.44, owner 2026-07-29); a lane is only a display
+             grouping, the icon read as a harsher second "hide" and its undo toast was the only way
+             back. Deleting a lane stays in the lane's settings dialog. -->
     <!-- VS1.1: the lane's settings gear lives OUT of the canvas, in the track's header bar
          (TracksPanel) — the header is visible even when the track is folded. -->
     <!-- GT3.13: hover-a-vertex tooltip (time + parameters). Hidden while actively dragging.
@@ -172,10 +160,7 @@ interface Props {
   /** VB-D1 (owner 2026-07-17): shade the stereo-balance corridor [volL, volR] around the volume mean
    *  line. Only has an effect in 'volume' mode. Controlled by a per-lane setting. */
   showBalanceBand?: boolean
-  /** VS4.3: the left lane-chrome — shown only on the FIRST graph of a multi-mode stack (it acts on
-   *  the whole lane, not one mode graph). Defaults to true. SI1.1/SI2.1 emptied it down to the mix
-   *  button; SI4.1 removes the column and this prop with it. */
-  showSideActions?: boolean
+  /* SI4.1 (SI-D5): `showSideActions` is gone with the column it gated — see the template. */
   /** TS-D4 (owner 2026-07-18): the display scale for the base-frequency axis (global editor setting).
    *  Only affects mode==='base'. Defaults to 'log' (the classic auto axis). */
   baseScaleMode?: GTrackBaseScale
@@ -191,7 +176,6 @@ const props = withDefaults(defineProps<Props>(), {
   inlineUnderlay: false,
   showBeatBand: false,
   showBalanceBand: false,
-  showSideActions: true,
   baseScaleMode: 'log',
 })
 const emit = defineEmits<{
@@ -1445,28 +1429,9 @@ onBeforeUnmount(() => {
   z-index: 4;
 }
 
-.gtrack-view__side-actions {
-  align-items: center;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  left: 2px;
-  position: absolute;
-  top: 2px;
-  z-index: 5;
-}
-
-.gtrack-view__side-actions .q-btn {
-  color: #cbd5e1;
-  opacity: 0.6;
-}
-
-.gtrack-view__side-actions .q-btn:hover {
-  opacity: 1;
-}
-
-/* SI1.1 (SI-D4): .gtrack-view__grip removed with its element — the lane's drag handle is the colour
-   stripe in the track bar (.tracks-panel__gtrack-header-stripe--grip in TracksPanel). */
+/* SI1.1/SI4.1 (SI-D4/SI-D5): .gtrack-view__side-actions and .gtrack-view__grip are gone with their
+   elements — every lane action lives in the track bar now (TracksPanel), the drag handle among them
+   as .tracks-panel__gtrack-header-stripe--grip. */
 
 /* GT3.13: hover-a-vertex tooltip (multi-line — voice, time, frequencies, volumes).
    GT3.17: teleported to <body>, position:fixed in viewport coords, above every lane/panel. */

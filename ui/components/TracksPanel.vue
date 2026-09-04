@@ -366,9 +366,11 @@
               </q-btn>
             </div>
             <!-- GT4.2 (GT-D17) → VS4.3 (VS-D5): ONE curve graph per CHECKED display mode, stacked in
-                 canonical order. The inline solo underlay, side-actions and the top time axis belong
-                 to the FIRST graph of the stack; each mode graph keeps its own height + resize handle
-                 (GT11.7). A multi-mode stack labels each graph with its mode name. -->
+                 canonical order. The inline solo underlay and the top time axis belong to the FIRST
+                 graph of the stack; each mode graph keeps its own height + resize handle (GT11.7). A
+                 multi-mode stack labels each graph with its mode name. SI4.1: the side-actions column
+                 was the third thing keyed to the first graph — it is gone, every lane action is in the
+                 bar above. -->
             <!-- LS-D14 (owner 2026-08-14): the «Gnaural расписание» checkbox hides the curves while
                  the track itself (its bar and its audio sub-lanes) stays on screen. `modes` is left
                  untouched, so the configuration comes back with the checkbox. -->
@@ -433,7 +435,6 @@
                 :show-beat-band="lane.beatBand"
                 :show-balance-band="lane.balanceBand"
                 :base-scale-mode="gtracks.baseScaleMode.value"
-                :show-side-actions="mi === 0"
                 :class="{ 'audio-page__track--dragging': gtrackDrag === lane.id }"
                 @pointerdown.capture="gtracks.setFocusedLane(lane.id)"
                 @seek="handleSeek"
