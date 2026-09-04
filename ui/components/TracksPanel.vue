@@ -256,6 +256,22 @@
               >
                 <app-tooltip>{{ t('audio.gtrackReorder') }}</app-tooltip>
               </span>
+              <!-- SI2.1 (SI-D3/SI-D6, owner 2026-09-04 req 3.2: «Mute переезжает в трекбар левее от
+                   тоггл кнопки трека»): mute moved here from the graph's left column (BK8a). It reads
+                   and writes the lane's OWN laneMuted/onToggleLaneMuted — the very pair the column
+                   used through the props — so there is no second copy of the state to drift (R4).
+                   Same chip as the bars' other actions (LS4.3), not the plain chevron look: this is a
+                   button, the chevron is a disclosure triangle. -->
+              <q-btn
+                dense flat size="xs"
+                class="tracks-panel__gtrack-header-act"
+                :icon="laneMuted(lane) ? 'volume_off' : 'volume_up'"
+                :color="laneMuted(lane) ? 'grey-7' : undefined"
+                :aria-label="laneMuted(lane) ? t('audio.scheduleTrackUnmute') : t('audio.scheduleTrackMute')"
+                @click="onToggleLaneMuted(lane)"
+              >
+                <app-tooltip>{{ laneMuted(lane) ? t('audio.scheduleTrackUnmute') : t('audio.scheduleTrackMute') }}</app-tooltip>
+              </q-btn>
               <q-btn
                 dense flat round size="xs"
                 class="tracks-panel__gtrack-fold"
@@ -398,7 +414,6 @@
                 :selection="gtracks.selectionForLane(lane.id)"
                 :multi-selected="gtracks.multiSelection.value"
                 :accent-color="laneAccentColor(lane)"
-                :muted="laneMuted(lane)"
                 :in-mix="laneInMix(lane)"
                 :show-beat-band="lane.beatBand"
                 :show-balance-band="lane.balanceBand"
@@ -407,7 +422,6 @@
                 :class="{ 'audio-page__track--dragging': gtrackDrag === lane.id }"
                 @pointerdown.capture="gtracks.setFocusedLane(lane.id)"
                 @seek="handleSeek"
-                @toggle-mute="onToggleLaneMuted(lane)"
                 @toggle-in-mix="onToggleLaneInMix(lane)"
                 @select-point="(p: GTrackPointRef | null) => { gtracks.selectPoint(lane.id, p); gtracks.clearMultiSelection() }"
                 @drag-start="(p: GTrackPointRef) => gtracks.beginPointDrag(p)"

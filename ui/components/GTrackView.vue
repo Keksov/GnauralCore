@@ -39,16 +39,9 @@
          (TracksPanel), which is on screen even when the lane is folded. The waveform/spectrogram
          channels keep their own grips (SF28.3); only the gtrack lane's moved. -->
     <div v-if="showSideActions" class="gtrack-view__side-actions">
-      <!-- BK8a (owner 2026-07-13): per-voice playback mute mirrored on the lane, above the eye. -->
-      <q-btn
-        dense flat round size="xs"
-        :icon="muted ? 'volume_off' : 'volume_up'"
-        :color="muted ? 'grey-7' : undefined"
-        :aria-label="muted ? t('audio.scheduleTrackUnmute') : t('audio.scheduleTrackMute')"
-        @click.stop="emit('toggle-mute')"
-      >
-        <app-tooltip>{{ muted ? t('audio.scheduleTrackUnmute') : t('audio.scheduleTrackMute') }}</app-tooltip>
-      </q-btn>
+      <!-- SI2.1 (SI-D3): the BK8a mute left this column for the track bar, where it sits left of the
+           fold toggle — TracksPanel drives it from the same laneMuted/onToggleLaneMuted it fed here
+           through the props. -->
       <!-- lane-solo-eye LS5.6 (owner 2026-08-14): the lane's hide-eye is GONE from this column — it
            moved to the track's title bar, next to the gear (LS-D1). -->
       <!-- owner 2026-07-13: include/exclude this voice from the OVERALL wave/spectrum. -->
@@ -176,9 +169,8 @@ interface Props {
   /** GT4.2 (GT-D17): punch a transparent hole in the plot area so a solo audio layer behind this
    *  lane shows through under the curves; also makes the lane root background transparent. */
   inlineUnderlay?: boolean
-  /** BK8a (owner 2026-07-13): the lane's aggregate playback-mute state (all its voices muted) — drives
-   *  the lane mute button mirrored above the eye. */
-  muted?: boolean
+  /* SI2.1 (SI-D3): `muted` is gone with the mute button it drove — the lane's mute lives in the track
+     bar now, where TracksPanel already holds the state (laneMuted). */
   /** owner 2026-07-13: whether the lane's voice(s) are included in the OVERALL wave/spectrum. Drives
    *  the graph-inclusion button under the eye (independent of hide + mute). */
   inMix?: boolean
@@ -188,8 +180,9 @@ interface Props {
   /** VB-D1 (owner 2026-07-17): shade the stereo-balance corridor [volL, volR] around the volume mean
    *  line. Only has an effect in 'volume' mode. Controlled by a per-lane setting. */
   showBalanceBand?: boolean
-  /** VS4.3: the left lane-chrome (grip/mute/hide/mix/delete) — shown only on the FIRST graph of a
-   *  multi-mode stack (the buttons act on the whole lane). Defaults to true. */
+  /** VS4.3: the left lane-chrome — shown only on the FIRST graph of a multi-mode stack (it acts on
+   *  the whole lane, not one mode graph). Defaults to true. SI1.1/SI2.1 emptied it down to the mix
+   *  button; SI4.1 removes the column and this prop with it. */
   showSideActions?: boolean
   /** TS-D4 (owner 2026-07-18): the display scale for the base-frequency axis (global editor setting).
    *  Only affects mode==='base'. Defaults to 'log' (the classic auto axis). */
@@ -204,7 +197,6 @@ const props = withDefaults(defineProps<Props>(), {
   multiSelected: null,
   accentColor: null,
   inlineUnderlay: false,
-  muted: false,
   inMix: true,
   showBeatBand: false,
   showBalanceBand: false,
@@ -213,8 +205,8 @@ const props = withDefaults(defineProps<Props>(), {
 })
 const emit = defineEmits<{
   (event: 'seek', sec: number): void
-  /** BK8a: toggle playback mute for this lane's voice(s) (mirror of the voices-panel mute). */
-  (event: 'toggle-mute'): void
+  /* SI2.1 (SI-D3): 'toggle-mute' is gone with the button — the track bar calls onToggleLaneMuted
+     directly, so the click no longer travels through this component at all. */
   /** owner 2026-07-13: toggle whether this lane's voice(s) feed the overall wave/spectrum. */
   (event: 'toggle-in-mix'): void
   /* SI1.1 (SI-D4): 'reorder-grip' is gone — the lane's drag handle is the colour stripe in the track
