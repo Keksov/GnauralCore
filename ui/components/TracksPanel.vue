@@ -5,7 +5,7 @@
        писать по пикселям канвы. Формат: «full» (окно не зумировано) либо «start:end» в
        секундах с тремя знаками. -->
   <div
-    ref="rootEl" :style="overlayFrame"
+    ref="rootEl"
     class="audio-page__output-section audio-page__output-section--spectrogram"
     :data-time-view="timeViewHook"
   >
@@ -1156,52 +1156,12 @@
       </template>
     </track-status-bar>
 
-    <!-- GT9.2 (owner req. 42, GT-D21): schedule problems (lint) — slide-over list; click navigates. -->
-    <transition name="spectrogram-settings-backdrop">
-      <div v-if="diagnosticsOpen" class="audio-page__spectrogram-settings-backdrop" aria-hidden="true" @click="diagnosticsOpen = false" />
-    </transition>
-    <transition name="gtrack-voices-panel">
-      <aside
-        v-if="diagnosticsOpen"
-        class="tracks-panel__voices-panel"
-        role="dialog"
-        aria-modal="false"
-        :aria-label="t('audio.gtrackProblems')"
-      >
-        <div class="audio-page__spectrogram-settings-header">
-          <div class="audio-page__spectrogram-settings-title">{{ t('audio.gtrackProblems') }} ({{ gtracks.diagnostics.value.length }})</div>
-          <q-btn flat round dense icon="close" :aria-label="t('audio.spectrogramSettingsClose')" @click="diagnosticsOpen = false" />
-        </div>
-        <div class="audio-page__spectrogram-settings-body">
-          <div v-if="gtracks.diagnostics.value.length === 0" class="text-caption text-grey q-pa-sm">
-            {{ t('audio.gtrackNoProblems') }}
-          </div>
-          <q-list v-else dense separator>
-            <q-item
-              v-for="(d, i) in gtracks.diagnostics.value"
-              :key="i"
-              clickable
-              @click="navigateToDiagnostic(d)"
-            >
-              <q-item-section avatar style="min-width: 28px">
-                <q-icon
-                  :name="d.severity === 'error' ? 'error' : 'warning'"
-                  :color="d.severity === 'error' ? 'negative' : 'warning'"
-                  size="20px"
-                />
-              </q-item-section>
-              <q-item-section>
-                <q-item-label caption class="tracks-panel__diag-msg">{{ t(d.messageKey, d.messageParams) }}</q-item-label>
-              </q-item-section>
-              <!-- GT9.3: one-click auto-fix for the fixable rules (undoable; Ctrl+S to persist). -->
-              <q-item-section side v-if="isDiagFixable(d)">
-                <q-btn dense flat no-caps size="sm" color="primary" :label="t('audio.gtrackDiagFix')" @click.stop="fixDiagnostic(d)" />
-              </q-item-section>
-            </q-item>
-          </q-list>
-        </div>
-      </aside>
-    </transition>
+    <!-- LP1.2 (lint-problems-panel, LP-D2/LP-D4): здесь жил самодельный фиксированный флайаут со
+         списком проблем (GT9.2), закрывавшийся кликом по строке — дефект BK3. Теперь это
+         AudioPage-хостируемая PanelWindow (LintProblemsDialog): докуется/плавает, переживает
+         вкладку, и закрыть её может только пользователь. Бейдж в шапке выше переключает её
+         общее состояние; вместе с флайаутом ушла и привязка к рамке редактора (--tp-*),
+         последним потребителем которой он был. -->
 
     <!-- PI2.4 (point-inspector-panel, PI-D4): the bespoke non-modal <aside> point inspector was
          removed — «Параметры точки» is now the AudioPage-hosted PanelWindow (PointInspectorDialog),
@@ -1471,9 +1431,8 @@ const undoJournalPanel = useUndoJournalPanelState()
 // (PI-D7: user-controlled, decoupled from the selection) flips its shared open state.
 const pointInspectorPanel = usePointInspectorPanelState()
 
-// GT9.2 (owner req. 42, GT-D21): schedule-problems (lint) panel. Diagnostics are live from the
-// composable (re-linted on every edit). Clicking one navigates to the offending point.
-const diagnosticsOpen = ref(false)
+// GT9.2 (owner req. 42, GT-D21): schedule-problems (lint). Диагностики живые (релинт на каждую
+// правку); сам список — в LintProblemsPanel, здесь остался только бейдж со счётчиком.
 // LP1.1 (lint-problems-panel, LP-D2): бейдж теперь переключает СТАНДАРТНОЕ окно @panel,
 // захостенное в AudioPage. usePanelWindowState — модульный синглтон, поэтому тулбар здесь и
 // хост там видят один объект без пропов (как кнопка `tune` у панели спектра, SS-D1).
@@ -1491,34 +1450,9 @@ watch(() => gtracks.journalReplayRefused.value, (refused) => {
   if (refused === null) return
   $q.notify({ type: 'warning', message: t('audio.journalReplayRefused'), timeout: 6000 })
 })
-function navigateToDiagnostic(d: GTrackDiagnostic): void {
-  const lane = gtracks.visibleLanes.value.find((l) => l.voiceIds.includes(d.voiceId))
-  if (lane === undefined) {
-    // The voice has no visible lane (e.g. an audiofile/noise voice not shown) — point the user there.
-    $q.notify({ type: 'info', message: t('audio.gtrackProblemVoiceHidden') })
-    return
-  }
-  // PM2.1 (PM-D6): navigating to a diagnostic used to switch the lane into the point-edit mode first;
-  // the mode is gone and vertices are always selectable, so it just selects the offending point.
-  if (d.pointIndex !== null) {
-    gtracks.selectPoint(lane.id, { voiceId: d.voiceId, pointIndex: d.pointIndex })
-    gtracks.clearMultiSelection()
-  }
-  diagnosticsOpen.value = false
-}
-// GT9.3 (owner req. 42, GT-D21): confirmed one-click fixes for the fixable diagnostics. The explicit
-// button + full undo + the separate Ctrl+S Save are the safeguards (nothing persists until Save).
-function isDiagFixable(d: GTrackDiagnostic): boolean {
-  return d.rule === 'end-click' || d.rule === 'loop-click'
-}
-function fixDiagnostic(d: GTrackDiagnostic): void {
-  const ok = d.rule === 'end-click' ? gtracks.fixEndClick(d.voiceId)
-    : d.rule === 'loop-click' ? gtracks.fixLoopClick(d.voiceId)
-    : false
-  $q.notify(ok
-    ? { type: 'positive', message: t('audio.gtrackDiagFixed') }
-    : { type: 'negative', message: t('audio.gtrackDiagFixFailed') })
-}
+// LP1.2 (LP-D4): navigateToDiagnostic / isDiagFixable / fixDiagnostic переехали в
+// LintProblemsPanel.vue вместе со списком — они трогают только общий синглтон gtracks,
+// и держать их здесь значило бы кормить панель через хост, которого больше нет.
 
 // PI1.1 (point-inspector-panel): the inspector's model/form state + logic now lives in a shared
 // singleton composable (use-point-inspector.ts) so the AudioPage-hosted PanelWindow and this tab share
@@ -3588,8 +3522,8 @@ const TRACKS_HOTKEYS: readonly HotkeyCommand<null>[] = [
     keys: [namedKey('Escape')],
     guard: 'always',
     surfaces: MAIN_SURFACE,
-    when: () => diagnosticsOpen.value,
-    run: () => { diagnosticsOpen.value = false },
+    when: () => lintProblemsPanel.open,
+    run: () => { lintProblemsPanel.open = false },
   },
   {
     id: 'closeInspector',
@@ -4119,39 +4053,13 @@ function handleTracksKeyDownCapture(event: KeyboardEvent): void {
 // durationSec don't depend on the FFT params, so it's opened once per file (no reconfigure needed).
 watch(() => audio.displayFilePath, (path) => { void openMetaAnalysis(path) })
 
-// GT10.27 (owner req. 76): the flyout panels (voices / problems / spectrum settings) live inside the
-// scroll container, so as absolutely-positioned children they scroll AWAY with the lane stack and
-// open off-screen when the editor is scrolled. Pin them to the container's on-screen frame instead:
-// publish the container's viewport rect as CSS vars and switch the panels to position:fixed. The
-// vars inherit down the DOM, so the fixed panels track the visible editor regardless of scroll.
+// LP1.2 (LP-D6): здесь жила привязка выплывающих панелей к рамке редактора (GT10.27,
+// --tp-top/left/right/bottom + слушатели resize/scroll): фиксированные флайауты уезжали со
+// скроллом и открывались за экраном. Последний такой флайаут — список проблем — стал
+// PanelWindow, который позиционирует себя сам, поэтому переменные больше некому читать
+// (сверено grep-ом по --tp-/overlayFrame: потребителей не осталось). rootEl остаётся —
+// по нему ищут скроллер и фокус-стопы.
 const rootEl = ref<HTMLElement | null>(null)
-const overlayFrame = ref<Record<string, string>>({})
-// GT10.30 (owner req. 79): the point inspector is pinned to the same frame, so measure while it is open too.
-// PW5.2: the «Список треков» panel is a PanelWindow (owns its own positioning), so it no longer
-// uses the scroll-frame pinning (--tp-*) that the remaining fixed flyouts still need.
-// SS1.1: «Параметры» left for the same reason — the fixed flyouts are now diagnostics + inspector.
-const anyOverlayOpen = computed(() => diagnosticsOpen.value || inspectorMode.value !== 'none')
-function measureOverlayFrame(): void {
-  const el = rootEl.value
-  if (el === null) return
-  const r = el.getBoundingClientRect()
-  overlayFrame.value = {
-    '--tp-top': `${r.top}px`,
-    '--tp-left': `${r.left}px`,
-    '--tp-right': `${Math.max(0, window.innerWidth - r.right)}px`,
-    '--tp-bottom': `${Math.max(0, window.innerHeight - r.bottom)}px`,
-  }
-}
-watch(anyOverlayOpen, (open) => {
-  if (open) {
-    measureOverlayFrame()
-    window.addEventListener('resize', measureOverlayFrame)
-    window.addEventListener('scroll', measureOverlayFrame, true) // capture: also catches inner scrolls
-  } else {
-    window.removeEventListener('resize', measureOverlayFrame)
-    window.removeEventListener('scroll', measureOverlayFrame, true)
-  }
-})
 
 onMounted(() => {
   window.addEventListener('keydown', handleTracksKeyDownCapture, true) // AH1.5: must beat QBtn
@@ -4162,8 +4070,6 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleTracksKeyDownCapture, true)
   window.removeEventListener('keydown', handleTracksKeyDown)
-  window.removeEventListener('resize', measureOverlayFrame)
-  window.removeEventListener('scroll', measureOverlayFrame, true)
   if (newLaneTimer !== null) clearTimeout(newLaneTimer)
   metaSpec.dispose()
 })
@@ -4621,10 +4527,6 @@ onBeforeUnmount(() => {
 }
 
 /* GT9.2: lint diagnostic messages wrap instead of truncating. */
-.tracks-panel__diag-msg {
-  white-space: normal;
-}
-
 /* SF28.3: the track currently being dragged for reorder. */
 .audio-page__track--dragging {
   opacity: 0.6;
@@ -4664,84 +4566,10 @@ onBeforeUnmount(() => {
   background: rgba(148, 163, 184, 0.4);
 }
 
-/* SF3.1 (SF-D4): settings overlay "Параметры" over the plot (no main-content resize). */
-.audio-page__spectrogram-settings-backdrop {
-  background: rgba(2, 6, 23, 0.45);
-  /* GT10.27 (owner req. 76): pinned to the editor's on-screen frame (position:fixed + the rect vars
-     published by measureOverlayFrame), so the overlay stays visible at any scroll position. */
-  position: fixed;
-  top: var(--tp-top, 0px);
-  left: var(--tp-left, 0px);
-  right: var(--tp-right, 0px);
-  bottom: var(--tp-bottom, 0px);
-  /* GT10.19 (owner req. 68): above the sticky header (z-index 40) so flyout panels are not
-     covered by the header's zoom buttons. */
-  z-index: 50;
-}
-
-/* SS1.1: .audio-page__spectrogram-settings-panel (the fixed 300px flyout) is gone with the flyout —
-   PanelWindow owns the geometry now. The -backdrop/-header/-title/-body rules below STAY: the
-   diagnostics and point-inspector overlays reuse them (they are still fixed flyouts, hence --tp-*). */
-.audio-page__spectrogram-settings-header {
-  align-items: center;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.18);
-  display: flex;
-  gap: 12px;
-  justify-content: space-between;
-  padding: 10px 8px 10px 16px;
-}
-
-.audio-page__spectrogram-settings-title {
-  color: #e2e8f0;
-  font-size: 15px;
-  font-weight: 700;
-}
-
-.audio-page__spectrogram-settings-body {
-  flex: 1 1 auto;
-  overflow: auto;
-  padding: 12px;
-}
-
-.spectrogram-settings-backdrop-enter-active,
-.spectrogram-settings-backdrop-leave-active {
-  transition: opacity 0.18s ease;
-}
-
-.spectrogram-settings-backdrop-enter-from,
-.spectrogram-settings-backdrop-leave-to {
-  opacity: 0;
-}
+/* LP1.2 (LP-D6): бэкдроп, шапка/заголовок/тело и переходы выплывающих панелей ушли вместе с
+   последним флайаутом (список проблем стал PanelWindow) — свой хром рисует @panel. */
 
 
-/* GT3.9 (GT-D15): the schedule's voice panel — slides in over the tracks from the LEFT. */
-.tracks-panel__voices-panel {
-  background: #0f172a;
-  border-right: 1px solid rgba(148, 163, 184, 0.24);
-  box-shadow: 18px 0 40px rgba(2, 6, 23, 0.45);
-  display: flex;
-  flex-direction: column;
-  max-width: calc(100vw - 56px);
-  /* GT10.27 (owner req. 76): pinned to the editor frame (see backdrop). */
-  position: fixed;
-  left: var(--tp-left, 0px);
-  top: var(--tp-top, 0px);
-  bottom: var(--tp-bottom, 0px);
-  width: 340px;
-  /* GT10.19 (owner req. 68): above the sticky header (z-index 40). */
-  z-index: 60;
-}
-
-.gtrack-voices-panel-enter-active,
-.gtrack-voices-panel-leave-active {
-  transition: opacity 0.22s ease, transform 0.22s ease;
-}
-
-.gtrack-voices-panel-enter-from,
-.gtrack-voices-panel-leave-to {
-  opacity: 0;
-  transform: translateX(-24px);
-}
 
 .tracks-panel__voices-bulk {
   align-items: center;
