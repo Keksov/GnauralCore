@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import type { GnauralScheduleData } from '@protocol'
 
 import { GTrackModel, quantizeGnauralValue, type GTrackPoint, type GTrackSchedule, type GTrackVoice } from './gtrack-model'
-import { applyEndClickFix, applyLoopClickFix, applyZeroRunFix, lintSchedule, type GTrackLintRule } from './gtrack-lint'
+import { applyEndClickFix, applyLoopClickFix, applyLoopClickFixReverse, applyZeroRunFix, filterIgnored, lintSchedule, type GTrackLintRule } from './gtrack-lint'
 
 function pt(timeSec: number, volL: number, volR: number, baseFreq = 200, beatFreqHalf = 5): GTrackPoint {
   return { timeSec, volL, volR, baseFreq, beatFreqHalf }
@@ -338,5 +338,67 @@ describe('applyZeroRunFix (LP2.1, LP-D7) — кластер нулевых се�
     expect(m.isVoiceEditable(7)).toBe(false)
     expect(applyZeroRunFix(m, 7, 0)).toBe(false)
     expect(m.isDirty).toBe(false)
+  })
+})
+
+
+describe('шов цикла: оба направления и общий эффективный конец (LP3.1, LP-D8)', () => {
+  /** Форма «Manatee»: настоящий сегмент, а за ним структурные терминалы нулевой длительности. */
+  function seamDump(startVol: number, endVol: number): GnauralScheduleData {
+    return { ...dumpRich([
+      { dur: 10, beat: 10, vol: startVol },
+      { dur: 10, beat: 10, vol: endVol },
+      { dur: 0.0004, beat: 10, vol: endVol },
+      { dur: 0.0004, beat: 10, vol: startVol },
+    ]), loopCount: 0 }
+  }
+
+  // ЗАМОК на дефект, найденный замером 2026-09-05: правило судит о шве по ЭФФЕКТИВНОМУ концу, а
+  // фикс писал в последнюю точку — на голосе с терминалами это была запись значения point[0]
+  // поверх его же зеркала. Функция возвращала true, модель грязнилась, диагностика оставалась.
+  test('конец → к началу: диагностика РЕАЛЬНО уходит на голосе со структурными терминалами', () => {
+    const m = new GTrackModel(seamDump(0.72, 0.85))
+    expect(lintSchedule(m.schedule).some((d) => d.rule === 'loop-click')).toBe(true)
+    expect(applyLoopClickFix(m, 7)).toBe(true)
+    expect(lintSchedule(m.schedule).some((d) => d.rule === 'loop-click')).toBe(false)
+    expect(m.isDirty).toBe(true)
+  })
+
+  test('начало → к концу: зеркальный вариант выравнивает тот же шов', () => {
+    const m = new GTrackModel(seamDump(0.72, 0.85))
+    const pts = m.schedule.voices[0]!.points
+    const endVol = pts[2]!.volL // эффективный конец — точка, замыкающая последний настоящий сегмент
+    expect(applyLoopClickFixReverse(m, 7)).toBe(true)
+    expect(m.schedule.voices[0]!.points[0]!.volL).toBe(quantizeGnauralValue(endVol))
+    expect(lintSchedule(m.schedule).some((d) => d.rule === 'loop-click')).toBe(false)
+    expect(m.isDirty).toBe(true)
+  })
+
+  test('два направления ведут к РАЗНЫМ уровням шва — потому и предлагаются на выбор', () => {
+    const a = new GTrackModel(seamDump(0.72, 0.85))
+    const b = new GTrackModel(seamDump(0.72, 0.85))
+    applyLoopClickFix(a, 7)
+    applyLoopClickFixReverse(b, 7)
+    expect(a.schedule.voices[0]!.points[0]!.volL).toBe(0.72)
+    expect(b.schedule.voices[0]!.points[0]!.volL).toBe(0.85)
+  })
+})
+
+describe('filterIgnored (LP3.1, LP-D11) — скрытия вычитаются, линт о них не знает', () => {
+  const base = sched([voice(1, [pt(0, 0.5, 0.5), pt(10, 0.9, 0.9)]), voice(2, [pt(0, 0.5, 0.5), pt(10, 0.9, 0.9)])], 4)
+
+  test('скрытие адресует ГОЛОС и ПРАВИЛО: соседний голос с тем же правилом остаётся', () => {
+    const all = lintSchedule(base)
+    expect(all.filter((d) => d.rule === 'loop-click').length).toBe(2)
+    const left = filterIgnored(all, [{ voiceId: 1, rule: 'loop-click' }])
+    expect(left.some((d) => d.voiceId === 1 && d.rule === 'loop-click')).toBe(false)
+    expect(left.some((d) => d.voiceId === 2 && d.rule === 'loop-click')).toBe(true)
+  })
+
+  test('пустой список скрытий — тождество; сам lintSchedule о скрытиях не знает', () => {
+    const all = lintSchedule(base)
+    expect(filterIgnored(all, [])).toEqual(all)
+    // Правило по-прежнему возвращает ВСЁ: скрытия живут снаружи, поэтому «вернуть» ничего не пересчитывает.
+    expect(lintSchedule(base).length).toBe(all.length)
   })
 })

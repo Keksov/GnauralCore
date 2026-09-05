@@ -112,8 +112,7 @@ function lintVoice(voice: GTrackVoice, schedule: GTrackSchedule, opts: Required<
   //      author's chosen return level single-pass). Flag only a seam MISMATCH (end != start), which
   //      clicks at every loop seam and, single-pass, truncates. end == start is never a click.
   const looped = schedule.loopCount !== 1
-  let eIdx = last
-  while (eIdx >= 1 && pts[eIdx]!.timeSec - pts[eIdx - 1]!.timeSec < opts.zeroDurationEpsilon) eIdx -= 1
+  const eIdx = effectiveEndIndex(pts, opts.zeroDurationEpsilon)
   const endP = pts[eIdx]!
   const startP = pts[0]!
   const trailingZeros = last - eIdx // the structural loop-return anchor contributes exactly 1
@@ -173,6 +172,22 @@ export const END_FADE_SEC = 0.1
 const MIN_TAIL_SEC = 0.02
 
 /**
+ * ЭФФЕКТИВНЫЙ конец голоса — последняя точка, замыкающая настоящий (ненулевой) сегмент.
+ *
+ * Один источник истины для правила и для фиксов шва. LP3.1: они разошлись, и это стоило целого
+ * класса «исправил, а не исправилось»: правило судит о шве по этой точке (GT10.21 — расписание
+ * циклическое, за ней стоят структурные терминалы, зеркалящие point[0]), а applyLoopClickFix писал
+ * в ПОСЛЕДНЮЮ точку. На «Manatee's digress» из DrivingTriplets (46 точек, эффективный конец 42)
+ * это была запись 0.72 поверх 0.72 — модель грязнилась, кнопка рапортовала «Исправлено», а
+ * диагностика оставалась на месте. Замерено 2026-09-05 на настоящем пресете.
+ */
+function effectiveEndIndex(points: readonly GTrackPoint[], zeroDurationEpsilon: number): number {
+  let i = points.length - 1
+  while (i >= 1 && points[i]!.timeSec - points[i - 1]!.timeSec < zeroDurationEpsilon) i -= 1
+  return i
+}
+
+/**
  * The minimal model surface the fixes need. Structural (not the GTrackModel class) because a Vue
  * ref unwraps class instances to a structural type that drops private members — a nominal
  * GTrackModel parameter would reject `model.value` at the call site.
@@ -223,14 +238,44 @@ export function applyEndClickFix(m: GTrackFixTarget, voiceId: number): boolean {
   return true
 }
 
-/** Align the loop seam (fixes 'loop-click'): last point volume := first point volume. */
-export function applyLoopClickFix(m: GTrackFixTarget, voiceId: number): boolean {
+/**
+ * Выровнять шов цикла, подтянув КОНЕЦ к началу (чинит 'loop-click'): громкость эффективного конца
+ * := громкость первой точки.
+ *
+ * LP3.1: пишем в effectiveEndIndex, а не в последнюю точку. Прежняя версия правила не удовлетворяла
+ * (см. комментарий у помощника): на голосе со структурными терминалами она писала значение point[0]
+ * поверх зеркала point[0] и не меняла ничего, кроме флага «грязная модель».
+ */
+export function applyLoopClickFix(m: GTrackFixTarget, voiceId: number, options: GTrackLintOptions = {}): boolean {
   if (!m.isVoiceEditable(voiceId)) return false
   const voice = m.schedule.voices.find((v) => v.id === voiceId)
   if (voice === undefined || voice.points.length < 2) return false
   const first = voice.points[0]!
+  const eIdx = effectiveEndIndex(voice.points, options.zeroDurationEpsilon ?? DEFAULTS.zeroDurationEpsilon)
+  if (eIdx === 0) return false // весь голос вырожден — шов выравнивать не на чем
   try {
-    m.edit(() => m.setPointFields(voiceId, voice.points.length - 1, { volL: first.volL, volR: first.volR }), 'lint-fix')
+    m.edit(() => m.setPointFields(voiceId, eIdx, { volL: first.volL, volR: first.volR }), 'lint-fix')
+  } catch {
+    return false
+  }
+  return true
+}
+
+/**
+ * LP3.1 (LP-D8, бывший BK5-б) — зеркальный вариант того же шва: подтянуть НАЧАЛО к концу.
+ * Первая точка получает громкость эффективного конца. Время и частоты не трогаются: спор идёт
+ * только о громкости на стыке, а какой из двух уровней «правильный» — знает автор пресета, поэтому
+ * оба направления предлагаются ему на выбор, а не решаются за него.
+ */
+export function applyLoopClickFixReverse(m: GTrackFixTarget, voiceId: number, options: GTrackLintOptions = {}): boolean {
+  if (!m.isVoiceEditable(voiceId)) return false
+  const voice = m.schedule.voices.find((v) => v.id === voiceId)
+  if (voice === undefined || voice.points.length < 2) return false
+  const eIdx = effectiveEndIndex(voice.points, options.zeroDurationEpsilon ?? DEFAULTS.zeroDurationEpsilon)
+  if (eIdx === 0) return false
+  const end = voice.points[eIdx]!
+  try {
+    m.edit(() => m.setPointFields(voiceId, 0, { volL: end.volL, volR: end.volR }), 'lint-fix')
   } catch {
     return false
   }
@@ -282,6 +327,31 @@ export function applyZeroRunFix(m: GTrackFixTarget, voiceId: number, pointIndex:
     return false
   }
   return true
+}
+
+// ---------------------------------------------------------------------------
+// LP3.1 (LP-D10/LP-D11) — скрытые диагностики. Линт о них НЕ знает: правила остаются чистой
+// функцией от расписания, а «эту проблему больше не показывать» — решение пользователя про
+// конкретный файл, живущее в секции проекта. Здесь только вычитание.
+// ---------------------------------------------------------------------------
+
+/** Скрытие адресуется ГОЛОСОМ и ПРАВИЛОМ, а не точкой: индексы точек плавают на каждой правке. */
+export interface GTrackLintIgnore {
+  readonly voiceId: number
+  readonly rule: GTrackLintRule
+}
+
+export function isDiagnosticIgnored(d: GTrackDiagnostic, ignores: readonly GTrackLintIgnore[]): boolean {
+  return ignores.some((i) => i.voiceId === d.voiceId && i.rule === d.rule)
+}
+
+/** Диагностики за вычетом скрытых. Пустой список скрытий — тождество (тот же массив не гарантируется). */
+export function filterIgnored(
+  diags: readonly GTrackDiagnostic[],
+  ignores: readonly GTrackLintIgnore[],
+): GTrackDiagnostic[] {
+  if (ignores.length === 0) return [...diags]
+  return diags.filter((d) => !isDiagnosticIgnored(d, ignores))
 }
 
 /** Run all lint rules over a schedule, returning diagnostics (errors first, then by voice). */
