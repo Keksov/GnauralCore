@@ -247,6 +247,9 @@
     />
     <TrackHistoryDialog v-if="trackHistoryPanel.open" />
     <UndoJournalDialog v-if="undoJournalPanel.open" />
+    <!-- LP1.1 (lint-problems-panel, LP-D2): «Проблемы расписания» — бывший самодельный флайаут
+         внутри TracksPanel, теперь обычная панель этого же дока. -->
+    <LintProblemsDialog v-if="lintProblemsPanel.open" />
 
     <!-- SF7.1: small non-blocking load-progress dialog over the tracks screen. -->
     <q-dialog :model-value="audio.spectrogramLoading" persistent no-focus>
@@ -318,6 +321,8 @@ import TrackHistoryDialog from '../components/TrackHistoryDialog.vue'
 import { useTrackHistoryPanelState } from '../stores/track-history-panel'
 import UndoJournalDialog from '../components/UndoJournalDialog.vue'
 import { useUndoJournalPanelState } from '../stores/undo-journal-panel'
+import LintProblemsDialog from '../components/LintProblemsDialog.vue'
+import { useLintProblemsPanelState } from '../stores/lint-problems-panel'
 import AppMenuList from '../components/app-menu/AppMenuList.vue'
 import type { MenuNode } from '../components/app-menu/menu-node'
 import { menuNodeDisabled } from '../components/app-menu/menu-node'
@@ -454,6 +459,8 @@ const trackEditorPanel = useTrackEditorPanelState()
 const trackHistoryPanel = useTrackHistoryPanelState()
 // UG3.1 (undo-global-journal): «Журнал операций» joins the same dock.
 const undoJournalPanel = useUndoJournalPanelState()
+// LP1.1 (lint-problems-panel, LP-D2): «Проблемы расписания» joins the same dock.
+const lintProblemsPanel = useLintProblemsPanelState()
 
 // PL2.3 (panel-layout-tree): the dock is now the layout tree (PL-D1). init() migrates the legacy
 // per-panel '-mode'/'-dock-size' keys into the tree ONCE (PL-D4); the defaults mirror what the
@@ -469,11 +476,14 @@ layout.init([
   { panelId: 'track-editor', defaultMode: 'right', defaultDockSize: 460 },
   { panelId: 'track-history', defaultMode: 'right', defaultDockSize: 360 },
   { panelId: 'undo-journal' },
+  // LP-D2: свежая установка ставит список проблем СПРАВА — рядом с графиком, а не поверх точки,
+  // ради чего владелец и выбрал форму панели вместо самописной авто-репозиции флайаута.
+  { panelId: 'lint-problems', defaultMode: 'right', defaultDockSize: 340 },
 ])
 
 const allDockablePanels = [
   filePanel, tracksListPanel, schedulePropsPanel, pointInspectorPanel, spectrumSettingsPanel,
-  laneSpectrumPanel, trackEditorPanel, trackHistoryPanel, undoJournalPanel,
+  laneSpectrumPanel, trackEditorPanel, trackHistoryPanel, undoJournalPanel, lintProblemsPanel,
 ]
 
 // A docked panel that is closed or detached keeps its CELL in the tree but is not rendered —

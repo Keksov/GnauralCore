@@ -81,7 +81,7 @@
             icon="report_problem"
             :color="diagnosticsSeverity === 'error' ? 'negative' : 'warning'"
             :aria-label="t('audio.gtrackProblems')"
-            @click="diagnosticsOpen = !diagnosticsOpen"
+            @click="lintProblemsPanel.open = !lintProblemsPanel.open"
           >
             <q-badge floating rounded :color="diagnosticsSeverity === 'error' ? 'negative' : 'warning'" text-color="dark">
               {{ gtracks.diagnostics.value.length }}
@@ -1244,6 +1244,7 @@ import { useTracksListPanelState } from '../stores/track-list-panel'
 import { useSchedulePropsPanelState } from '../stores/schedule-props-panel'
 import { useUndoJournalPanelState } from '../stores/undo-journal-panel'
 import { usePointInspectorPanelState } from '../stores/point-inspector-panel'
+import { useLintProblemsPanelState } from '../stores/lint-problems-panel'
 import { useOverallSpectrumOverridesStore } from '../stores/overall-spectrum-overrides'
 import { useSpectrumSettingsPanelState } from '../stores/spectrum-settings-panel'
 import { useOverallGraphs } from '../composables/use-overall-graphs'
@@ -1473,6 +1474,10 @@ const pointInspectorPanel = usePointInspectorPanelState()
 // GT9.2 (owner req. 42, GT-D21): schedule-problems (lint) panel. Diagnostics are live from the
 // composable (re-linted on every edit). Clicking one navigates to the offending point.
 const diagnosticsOpen = ref(false)
+// LP1.1 (lint-problems-panel, LP-D2): бейдж теперь переключает СТАНДАРТНОЕ окно @panel,
+// захостенное в AudioPage. usePanelWindowState — модульный синглтон, поэтому тулбар здесь и
+// хост там видят один объект без пропов (как кнопка `tune` у панели спектра, SS-D1).
+const lintProblemsPanel = useLintProblemsPanelState()
 const diagnosticsSeverity = computed<'error' | 'warning' | null>(() => {
   const ds = gtracks.diagnostics.value
   if (ds.some((d) => d.severity === 'error')) return 'error'
