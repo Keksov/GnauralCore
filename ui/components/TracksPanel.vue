@@ -460,6 +460,13 @@
                 @toggle-multi-select="(p: GTrackPointRef) => gtracks.toggleMultiSelect(p.voiceId, p.pointIndex)"
                 @range-multi-select="(p: GTrackPointRef) => gtracks.rangeMultiSelect(p.voiceId, p.pointIndex)"
               />
+              <!-- GD3.1 (GD-D4/GD-D5): the graph's own drag bar. Last child so it paints over the
+                   curve and the inline underlay; it replaces GTrackView's GT3.18 accent stripe,
+                   which was the same stripe without dots and without a grip. -->
+              <graph-drag-bar
+                :color="laneHeaderColor(block.lane)"
+                :label="t('audio.graphReorder')"
+              />
             </div>
             <!-- GT4.3/GT4.1: solo audio shown as sub-lane(s) below (when not inline).
                  GD2.1 (GD-D3): the sub-lanes are branches of the SAME loop as the curves now — that
@@ -468,7 +475,7 @@
                  while the curve above stays on `v-show` — unmounting a curve would throw away its
                  render cache. Whether a sub-lane exists at all is decided in laneGraphsOf, by the
                  same laneWaveSublane/soloWaveHidden pair that used to sit in these `v-if`s. -->
-            <div v-else-if="g.kind === 'wave' && !block.lane.folded" class="tracks-panel__sublane" :style="sublaneAccentStyle(block.lane)">
+            <div v-else-if="g.kind === 'wave' && !block.lane.folded" class="tracks-panel__sublane">
               <waveform-view
                 :file-path="audio.displayFilePath"
                 :reload-key="reloadKeyFor(block.lane.voiceIds)"
@@ -487,8 +494,12 @@
                 @open-settings="openLaneWaveSettings(block.lane.id)"
                 @hide="gtracks.setLaneSoloGraphHidden(block.lane.id, 'wave', true)"
               />
+              <graph-drag-bar
+                :color="laneHeaderColor(block.lane)"
+                :label="t('audio.graphReorder')"
+              />
             </div>
-            <div v-else-if="g.kind === 'spectrum' && !block.lane.folded" class="tracks-panel__sublane" :style="sublaneAccentStyle(block.lane)">
+            <div v-else-if="g.kind === 'spectrum' && !block.lane.folded" class="tracks-panel__sublane">
               <spectrogram-view
                 :file-path="audio.displayFilePath"
                 :reload-key="reloadKeyFor(block.lane.voiceIds)"
@@ -511,6 +522,10 @@
                 @seek="handleSeek"
                 @open-settings="openLaneSpectrumSettings(block.lane.id)"
                 @hide="gtracks.setLaneSoloGraphHidden(block.lane.id, 'spectrum', true)"
+              />
+              <graph-drag-bar
+                :color="laneHeaderColor(block.lane)"
+                :label="t('audio.graphReorder')"
               />
             </div>
             <!-- GT11.7 (owner 2026-07-14): each gtrack graph has its OWN resize handle + height.
@@ -563,7 +578,15 @@
             :data-focus-stop="OVERALL_WAVE_STOP"
             @pointerdown="setFocusedStop(OVERALL_WAVE_STOP)"
           >
-            <span class="tracks-panel__gtrack-header-stripe" :style="{ background: wfColor(0) }" />
+            <!-- GD3.1 (GD-D1): the overall stacks move among the tracks now (owner: «свободно среди
+                 треков»), so their header stripe became the same grip a track bar carries. -->
+            <span
+              class="tracks-panel__gtrack-header-stripe tracks-panel__gtrack-header-stripe--grip"
+              :style="{ background: wfColor(0) }"
+              :aria-label="t('audio.gtrackReorder')"
+            >
+              <app-tooltip>{{ t('audio.gtrackReorder') }}</app-tooltip>
+            </span>
             <q-btn
               dense flat round size="xs"
               class="tracks-panel__gtrack-fold"
@@ -629,6 +652,10 @@
                видимый курсор в простое и так локальный. Гейт ДАННЫХ остаётся в самом обработчике
                (hasAudio) — по ненарисованному графику мотать некуда (SK-D8). -->
           <template v-for="(wtrack, wIndex) in waveformTracks" :key="wtrack.key">
+            <!-- GD3.1: the channel graph gets a positioning context so its drag bar can lie on top
+                 of it. The colour is the STACK's (GD-D5, wfColor(0)) — the same stripe as the group
+                 header above, so the pair reads as one block the way a track's graphs do. -->
+            <div class="tracks-panel__graph-wrap">
             <waveform-view
               :ref="(el) => setPrimaryWaveformRef(el, wIndex)"
               :file-path="audio.displayFilePath"
@@ -653,8 +680,9 @@
               @pointerdown.capture="setFocusedStop(OVERALL_WAVE_STOP)"
               @seek="handleSeek"
               @hide="onOverallChannelHide('waveform', wtrack.channel, $event)"
-              @reorder-grip="onTrackGripDown('waveform', wtrack.channel, $event)"
             />
+            <graph-drag-bar :color="wfColor(0)" :label="t('audio.trackReorder')" />
+            </div>
             <div
               v-if="wIndex < waveformTracks.length - 1"
               class="audio-page__spectrogram-divider"
@@ -706,7 +734,13 @@
             :data-focus-stop="OVERALL_SPECTRUM_STOP"
             @pointerdown="setFocusedStop(OVERALL_SPECTRUM_STOP)"
           >
-            <span class="tracks-panel__gtrack-header-stripe" :style="{ background: '#64748b' }" />
+            <span
+              class="tracks-panel__gtrack-header-stripe tracks-panel__gtrack-header-stripe--grip"
+              :style="{ background: NEUTRAL_STRIPE }"
+              :aria-label="t('audio.gtrackReorder')"
+            >
+              <app-tooltip>{{ t('audio.gtrackReorder') }}</app-tooltip>
+            </span>
             <q-btn
               dense flat round size="xs"
               class="tracks-panel__gtrack-fold"
@@ -752,6 +786,7 @@
              в обработчике — hasAnalysis: пока анализ не готов (спиннер подготовки), кликать
              по-прежнему некуда, и это НЕ та дыра (SK-D8). -->
         <template v-for="(track, index) in spectrogramTracks" :key="track.key">
+          <div class="tracks-panel__graph-wrap">
           <spectrogram-view
             :ref="(el) => setPrimarySpectrogramRef(el, index)"
             :file-path="audio.displayFilePath"
@@ -781,8 +816,9 @@
             @seek="handleSeek"
             @open-settings="openWaveformSettings(track.channel)"
             @hide="onOverallChannelHide('spectrogram', track.channel, $event)"
-            @reorder-grip="onTrackGripDown('spectrogram', track.channel, $event)"
           />
+          <graph-drag-bar :color="NEUTRAL_STRIPE" :label="t('audio.trackReorder')" />
+          </div>
           <!-- SF9.2: 2px mutual-resize divider between adjacent tracks -->
           <div
             v-if="index < spectrogramTracks.length - 1"
@@ -1156,6 +1192,7 @@ import { AUDIO_VIEW_MODES, type AudioViewMode } from '../composables/audio-view-
 import { syncChannelHeights } from '../composables/channel-heights'
 import { voiceDotColor } from '../composables/gtrack-voice-color'
 import GTrackView from './GTrackView.vue'
+import GraphDragBar from './GraphDragBar.vue'
 import TrackStatusBar from './TrackStatusBar.vue'
 import { autoPickFormat, TIME_FORMATS, type TimeFormat } from '../composables/time-format'
 import { useTracksListPanelState } from '../stores/track-list-panel'
@@ -2050,8 +2087,12 @@ function laneAccentColor(lane: { voices: readonly { id: number }[] }): string | 
 
 // GT11.5 (owner 2026-07-14): colour of the per-track header stripe. Single-voice lanes reuse the
 // accent (voice) colour; a combined (multi-voice) lane gets a neutral stripe (colour is ambiguous).
+/** The stripe of a bar whose colour is ambiguous: a multi-voice lane, and the overall spectrum
+ *  stack. GD-D5 gave it a second job — the drag bars of those blocks' graphs take the same colour —
+ *  so it stopped being a literal repeated at each site. */
+const NEUTRAL_STRIPE = '#64748b'
 function laneHeaderColor(lane: { voices: readonly { id: number }[] }): string {
-  return laneAccentColor(lane) ?? '#64748b'
+  return laneAccentColor(lane) ?? NEUTRAL_STRIPE
 }
 // GT11.5: tint the header title with the voice colour for single-voice lanes only (combined = default).
 function laneTitleStyle(lane: { voices: readonly { id: number }[] }): { color: string } | undefined {
@@ -2063,11 +2104,11 @@ function laneTitleStyle(lane: { voices: readonly { id: number }[] }): { color: s
 // With the lanes no longer rendered in visibleLanes order the index means nothing — the flag now
 // rides the block itself (RenderBlock.firstUnfolded), decided while walking the render order.
 
-// GT10.2 (owner req. 44): the solo sub-lanes carry the lane's voice accent stripe too.
-function sublaneAccentStyle(lane: { voices: readonly { id: number }[] }): Record<string, string> {
-  const c = laneAccentColor(lane)
-  return c === null ? {} : { borderLeft: `3px solid ${c}` }
-}
+// GT10.2 (owner req. 44): the solo sub-lanes carried the lane's voice accent as a 3px left BORDER.
+// GD3.1 (GD-D5) replaced it with the drag bar, which is the same colour in the same place and is
+// also a handle — two stripes down one edge would have been one too many. The border took layout
+// (it pushed the graph 3px right); the drag bar does not, so a sub-lane's canvas is now as wide as
+// every other graph's.
 
 // GT4.2 (GT-D17): solo-audio placement per lane. soloMode = what (wave/spectrum/both); soloInline =
 // where (under the curves vs a sub-lane below). Inline shows ONE underlay (spectrum wins for 'both');
@@ -4403,6 +4444,15 @@ onBeforeUnmount(() => {
 
 /* GT10.2 (owner req. 44): solo sub-lanes carry the lane's accent stripe. */
 .tracks-panel__sublane {
+  position: relative;
+  width: 100%;
+}
+
+/* GD3.1: positioning context for the drag bar of an OVERALL stack's channel graph. The lane graphs
+   already had one (.tracks-panel__gtrack-inline / .tracks-panel__sublane); these did not, because
+   nothing used to be drawn over them. Layout-neutral: the wrapper is a plain flex item that takes
+   the height its graph was given. */
+.tracks-panel__graph-wrap {
   position: relative;
   width: 100%;
 }

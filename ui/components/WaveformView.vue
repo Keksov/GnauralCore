@@ -15,18 +15,12 @@
          only a thin line, never the waveform body. pointer-events:none so clicks reach the body. -->
     <canvas ref="overlayEl" class="waveform-view__overlay" aria-hidden="true" />
     <span v-if="label" class="waveform-view__label-overlay">{{ label }}</span>
-    <!-- SF28.4: drag grip + hide stacked in a column on the LEFT of the track. -->
-    <div class="waveform-view__side-actions">
-      <q-icon
-        name="drag_indicator"
-        size="18px"
-        class="waveform-view__grip"
-        :aria-label="t('audio.trackReorder')"
-        @pointerdown.stop.prevent="emit('reorder-grip', $event)"
-      >
-        <app-tooltip>{{ t('audio.trackReorder') }}</app-tooltip>
-      </q-icon>
-    </div>
+    <!-- graph-dragbars GD3.1 (GD-D7): the SF28.4 six-dot `drag_indicator` grip is GONE, and with it
+         the 'reorder-grip' emit and the .waveform-view__side-actions column that held it. The handle
+         every graph carries now is the colour stripe down its left edge (GraphDragBar), rendered by
+         TracksPanel over the graph — the same move SI1.1 made for the lane grip. The gesture behind
+         the old icon never worked (owner 2026-09-04: «у волны и спектра он не работает»); it is
+         replaced rather than repaired. -->
     <!-- SF27: per-track colour/scale gear, top-right. WS1.2 (WS-D6): the OVERALL wave stack turns
          it off — its gear moved to the group's title bar (owner req 1). The gtrack lanes keep it:
          there it opens the lane's own settings, not the waveform's. -->
@@ -153,7 +147,7 @@ const emit = defineEmits<{
   (event: 'seek', sec: number): void
   (event: 'open-settings'): void
   (event: 'hide', mouseEvent: Event): void
-  (event: 'reorder-grip', ev: PointerEvent): void
+  // GD3.1 (GD-D7): 'reorder-grip' is gone with the icon that emitted it — reordering is the drag bar's.
 }>()
 
 interface SpectrogramSharedState {
@@ -736,41 +730,15 @@ onBeforeUnmount(() => {
   z-index: 5;
 }
 
-/* SF28.4: drag grip + hide stacked in a column on the left edge. */
-.waveform-view__side-actions {
-  align-items: center;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  left: 2px;
-  position: absolute;
-  top: 2px;
-  z-index: 5;
-}
-
-.waveform-view__actions .q-btn,
-.waveform-view__side-actions .q-btn {
+/* GD3.1 (GD-D7): .waveform-view__side-actions and .waveform-view__grip are gone with their elements
+   — the left column of this graph is empty now, like a lane's (SI-D5). */
+.waveform-view__actions .q-btn {
   color: #cbd5e1;
   opacity: 0.6;
 }
 
-.waveform-view__actions .q-btn:hover,
-.waveform-view__side-actions .q-btn:hover {
+.waveform-view__actions .q-btn:hover {
   opacity: 1;
-}
-
-.waveform-view__grip {
-  color: #cbd5e1;
-  cursor: grab;
-  opacity: 0.6;
-}
-
-.waveform-view__grip:hover {
-  opacity: 1;
-}
-
-.waveform-view__grip:active {
-  cursor: grabbing;
 }
 
 /* TT2.10: the box (background, radius, colour, font, padding, positioning, z-index, pointer-events)

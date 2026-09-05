@@ -290,6 +290,7 @@
     "gtrackMode_volume": "Громкость",
     "gtrackMode_balance": "Баланс",
     "gtrackGraphHide": "Скрыть график",
+    "graphReorder": "Перетащите за полоску, чтобы переставить график внутри трека",
     "hiddenTracks": "Скрытые дорожки",
     "trackKindWaveform": "Волна",
     "trackKindSpectrogram": "Спектр",

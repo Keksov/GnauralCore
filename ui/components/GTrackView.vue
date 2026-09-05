@@ -23,8 +23,11 @@
          ~10 Hz) repaints only a thin line, never the body — draw() used to reallocate + repaint the
          whole lane on every tick. pointer-events:none so clicks still reach the body canvas. -->
     <canvas ref="overlayEl" class="gtrack-view__overlay" aria-hidden="true" />
-    <!-- GT3.18 (GT-D20): per-voice accent stripe on the left edge to group a voice's lanes. -->
-    <span v-if="accentColor" class="gtrack-view__accent" :style="{ background: accentColor }" />
+    <!-- GT3.18 (GT-D20): the per-voice accent stripe that used to sit on this edge is GONE —
+         graph-dragbars GD3.1 (GD-D5) put a stripe of the same colour in the same place that is also
+         the graph's drag handle (GraphDragBar, rendered by TracksPanel over every graph). Two
+         stripes down one edge would have been one too many; grouping a voice's lanes by colour is
+         unchanged, and the tinted label below still comes from `accentColor`. -->
     <span
       v-if="label"
       class="gtrack-view__label-overlay"
@@ -1447,16 +1450,8 @@ onBeforeUnmount(() => {
   opacity: 1;
 }
 
-/* GT3.18 (GT-D20): per-voice accent stripe down the left edge (groups a voice's lanes). */
-.gtrack-view__accent {
-  bottom: 0;
-  left: 0;
-  pointer-events: none;
-  position: absolute;
-  top: 0;
-  width: 3px;
-  z-index: 6;
-}
+/* GT3.18 (GT-D20): the accent stripe is gone with its element (GD3.1/GD-D5) — GraphDragBar draws it
+   now, at the same z-index 6 and in the same colour, with dots and a grip. */
 
 /* GT3.7: "generated" badge for a lane containing a preparse (locked) voice. */
 .gtrack-view__badge {

@@ -290,6 +290,7 @@
     "gtrackMode_volume": "Volume",
     "gtrackMode_balance": "Balance",
     "gtrackGraphHide": "Hide this graph",
+    "graphReorder": "Drag the stripe to reorder this graph within its track",
     "hiddenTracks": "Hidden tracks",
     "trackKindWaveform": "Waveform",
     "trackKindSpectrogram": "Spectrum",

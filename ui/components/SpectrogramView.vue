@@ -66,18 +66,10 @@
     </q-menu>
     <!-- SF10.2: channel label as a top-left overlay on the plot, same place for L and R -->
     <span v-if="label" class="spectrogram-view__label-overlay">{{ label }}</span>
-    <!-- SF28.4: drag grip + hide stacked in a column on the LEFT of the track. -->
-    <div class="spectrogram-view__side-actions">
-      <q-icon
-        name="drag_indicator"
-        size="18px"
-        class="spectrogram-view__grip"
-        :aria-label="t('audio.trackReorder')"
-        @pointerdown.stop.prevent="emit('reorder-grip', $event)"
-      >
-        <app-tooltip>{{ t('audio.trackReorder') }}</app-tooltip>
-      </q-icon>
-    </div>
+    <!-- graph-dragbars GD3.1 (GD-D7): the SF28.4 six-dot `drag_indicator` grip is GONE, together
+         with the 'reorder-grip' emit and the side-actions column. Reordering is the colour stripe
+         down the graph's left edge now (GraphDragBar, rendered by TracksPanel) — the gesture behind
+         the old icon never worked and is replaced, not repaired. -->
     <!-- SF27: waveform-overlay colour/scale gear, top-right (only when overlaid).
          GT10.3 (owner req. 46): showSettingsGear forces the gear (gtrack solo sub-lanes). -->
     <!-- lane-solo-eye LS5.1 (owner 2026-08-14): the hide-eye moved here from the LEFT column
@@ -249,7 +241,7 @@ const emit = defineEmits<{
   (event: 'seek', sec: number): void
   (event: 'open-settings'): void
   (event: 'hide', mouseEvent: Event): void
-  (event: 'reorder-grip', ev: PointerEvent): void
+  // GD3.1 (GD-D7): 'reorder-grip' is gone with the icon that emitted it — reordering is the drag bar's.
 }>()
 
 // SF8.1: stacked tracks (stereo L/R) share one time window + area selection so they
@@ -1294,41 +1286,15 @@ onBeforeUnmount(() => {
   z-index: 5;
 }
 
-/* SF28.4: drag grip + hide stacked in a column on the left edge. */
-.spectrogram-view__side-actions {
-  align-items: center;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  left: 2px;
-  position: absolute;
-  top: 2px;
-  z-index: 5;
-}
-
-.spectrogram-view__actions .q-btn,
-.spectrogram-view__side-actions .q-btn {
+/* GD3.1 (GD-D7): .spectrogram-view__side-actions and .spectrogram-view__grip are gone with their
+   elements — the left column of this graph is empty now, like a lane's (SI-D5). */
+.spectrogram-view__actions .q-btn {
   color: #cbd5e1;
   opacity: 0.6;
 }
 
-.spectrogram-view__actions .q-btn:hover,
-.spectrogram-view__side-actions .q-btn:hover {
+.spectrogram-view__actions .q-btn:hover {
   opacity: 1;
-}
-
-.spectrogram-view__grip {
-  color: #cbd5e1;
-  cursor: grab;
-  opacity: 0.6;
-}
-
-.spectrogram-view__grip:hover {
-  opacity: 1;
-}
-
-.spectrogram-view__grip:active {
-  cursor: grabbing;
 }
 
 /* SF-D25: point/area readout tooltip anchored at the cursor. */
