@@ -228,7 +228,11 @@
              and silently fails against the GTrackView import (kebab of GTrackView is g-track-view)
              — the lanes never rendered because of exactly this. -->
         <template v-for="block in renderBlocks" :key="block.id">
-          <div v-if="block.kind === 'lane'" class="audio-page__gtrack-stack tracks-panel__lane-block">
+          <div
+            v-if="block.kind === 'lane'"
+            class="audio-page__gtrack-stack tracks-panel__lane-block"
+            :data-block-id="block.id"
+          >
             <!-- GT11.5 (owner 2026-07-14): per-track header bar — track-colour stripe on the left,
                  a Fold/Unfold toggle, and the wave name(s). Folding collapses this track's graphs
                  (curve + solo wave/spectrum sub-lanes) to just this bar. -->
@@ -245,7 +249,7 @@
               class="tracks-panel__gtrack-header"
               :class="{
                 'tracks-panel__gtrack-header--focused': focusedStop === laneFocusStop(block.lane.id),
-                'audio-page__track--dragging': gtrackDrag === block.lane.id,
+                'audio-page__track--dragging': blockDragging === block.id,
               }"
               :data-focus-stop="laneFocusStop(block.lane.id)"
               :data-gtrack-lane-bar="block.lane.id"
@@ -387,8 +391,13 @@
               v-if="g.kind === 'curve'"
               v-show="!block.lane.folded"
               class="tracks-panel__gtrack-inline"
-              :class="{ 'tracks-panel__gtrack-inline--new': block.lane.id === newLaneId && g.firstCurve }"
+              :class="{
+                'tracks-panel__gtrack-inline--new': block.lane.id === newLaneId && g.firstCurve,
+                'audio-page__track--dragging': graphDragging === g.id,
+              }"
               :data-gtrack-lane-wrap="g.firstCurve ? block.lane.id : undefined"
+              :data-graph-id="g.id"
+              :data-graph-lane="block.lane.id"
               :style="{ height: `${g.height}px` }"
             >
               <waveform-view
@@ -444,7 +453,7 @@
                 :show-beat-band="block.lane.beatBand"
                 :show-balance-band="block.lane.balanceBand"
                 :base-scale-mode="gtracks.baseScaleMode.value"
-                :class="{ 'audio-page__track--dragging': gtrackDrag === block.lane.id }"
+                :class="{ 'audio-page__track--dragging': blockDragging === block.id }"
                 @pointerdown.capture="gtracks.setFocusedLane(block.lane.id)"
                 @seek="handleSeek"
                 @hide="gtracks.toggleLaneMode(block.lane.id, g.mode, false)"
@@ -466,6 +475,7 @@
               <graph-drag-bar
                 :color="laneHeaderColor(block.lane)"
                 :label="t('audio.graphReorder')"
+                @grip-down="onGraphGripDown(block.lane.id, g.id, $event)"
               />
             </div>
             <!-- GT4.3/GT4.1: solo audio shown as sub-lane(s) below (when not inline).
@@ -475,7 +485,13 @@
                  while the curve above stays on `v-show` — unmounting a curve would throw away its
                  render cache. Whether a sub-lane exists at all is decided in laneGraphsOf, by the
                  same laneWaveSublane/soloWaveHidden pair that used to sit in these `v-if`s. -->
-            <div v-else-if="g.kind === 'wave' && !block.lane.folded" class="tracks-panel__sublane">
+            <div
+              v-else-if="g.kind === 'wave' && !block.lane.folded"
+              class="tracks-panel__sublane"
+              :class="{ 'audio-page__track--dragging': graphDragging === g.id }"
+              :data-graph-id="g.id"
+              :data-graph-lane="block.lane.id"
+            >
               <waveform-view
                 :file-path="audio.displayFilePath"
                 :reload-key="reloadKeyFor(block.lane.voiceIds)"
@@ -497,9 +513,16 @@
               <graph-drag-bar
                 :color="laneHeaderColor(block.lane)"
                 :label="t('audio.graphReorder')"
+                @grip-down="onGraphGripDown(block.lane.id, g.id, $event)"
               />
             </div>
-            <div v-else-if="g.kind === 'spectrum' && !block.lane.folded" class="tracks-panel__sublane">
+            <div
+              v-else-if="g.kind === 'spectrum' && !block.lane.folded"
+              class="tracks-panel__sublane"
+              :class="{ 'audio-page__track--dragging': graphDragging === g.id }"
+              :data-graph-id="g.id"
+              :data-graph-lane="block.lane.id"
+            >
               <spectrogram-view
                 :file-path="audio.displayFilePath"
                 :reload-key="reloadKeyFor(block.lane.voiceIds)"
@@ -526,6 +549,7 @@
               <graph-drag-bar
                 :color="laneHeaderColor(block.lane)"
                 :label="t('audio.graphReorder')"
+                @grip-down="onGraphGripDown(block.lane.id, g.id, $event)"
               />
             </div>
             <!-- GT11.7 (owner 2026-07-14): each gtrack graph has its OWN resize handle + height.
@@ -574,16 +598,22 @@
                header, not per L/R channel, since the header is the row that carries the gear. -->
           <div
             class="tracks-panel__gtrack-header tracks-panel__overall-header"
-            :class="{ 'tracks-panel__gtrack-header--focused': focusedStop === OVERALL_WAVE_STOP }"
+            :class="{
+              'tracks-panel__gtrack-header--focused': focusedStop === OVERALL_WAVE_STOP,
+              'audio-page__track--dragging': blockDragging === OVERALL_WAVE_BLOCK,
+            }"
             :data-focus-stop="OVERALL_WAVE_STOP"
+            :data-block-id="OVERALL_WAVE_BLOCK"
             @pointerdown="setFocusedStop(OVERALL_WAVE_STOP)"
           >
-            <!-- GD3.1 (GD-D1): the overall stacks move among the tracks now (owner: «свободно среди
-                 треков»), so their header stripe became the same grip a track bar carries. -->
+            <!-- GD3.1/GD4.2 (GD-D1): the overall stacks move among the tracks now (owner: «свободно
+                 среди треков»), so their header stripe became the same grip a track bar carries,
+                 driving the same block gesture. -->
             <span
               class="tracks-panel__gtrack-header-stripe tracks-panel__gtrack-header-stripe--grip"
               :style="{ background: wfColor(0) }"
               :aria-label="t('audio.gtrackReorder')"
+              @pointerdown="onBlockGripDown(OVERALL_WAVE_BLOCK, $event)"
             >
               <app-tooltip>{{ t('audio.gtrackReorder') }}</app-tooltip>
             </span>
@@ -642,7 +672,9 @@
               <app-tooltip>{{ t('audio.waveformSettingsTitle') }}</app-tooltip>
             </q-btn>
           </div>
-          <div v-show="!overallWaveFolded" class="audio-page__waveform-stack">
+          <!-- GD4.2: the stack is a drop target for the block gesture too, so dragging a lane over
+               the overall wave GRAPHS (not just its header) lands it there. -->
+          <div v-show="!overallWaveFolded" class="audio-page__waveform-stack" :data-block-id="OVERALL_WAVE_BLOCK">
           <!-- SK2.2 (seek-any-graph, F-0040; владелец 2026-08-22: «клик должен срабатывать в любом
                состоянии, в том числе и сразу после открытия файла»): здесь стоял :seekable="canSeek",
                и клик по общей волне глотался молча, пока кривые дорожки (:seekable="true")
@@ -681,7 +713,11 @@
               @seek="handleSeek"
               @hide="onOverallChannelHide('waveform', wtrack.channel, $event)"
             />
-            <graph-drag-bar :color="wfColor(0)" :label="t('audio.trackReorder')" />
+            <graph-drag-bar
+              :color="wfColor(0)"
+              :label="t('audio.trackReorder')"
+              @grip-down="onTrackGripDown('waveform', wtrack.channel, $event)"
+            />
             </div>
             <div
               v-if="wIndex < waveformTracks.length - 1"
@@ -730,14 +766,19 @@
           <!-- GT11.10 (owner 2026-07-14): fold header bar for the OVERALL spectrogram stack. -->
           <div
             class="tracks-panel__gtrack-header tracks-panel__overall-header"
-            :class="{ 'tracks-panel__gtrack-header--focused': focusedStop === OVERALL_SPECTRUM_STOP }"
+            :class="{
+              'tracks-panel__gtrack-header--focused': focusedStop === OVERALL_SPECTRUM_STOP,
+              'audio-page__track--dragging': blockDragging === OVERALL_SPECTRUM_BLOCK,
+            }"
             :data-focus-stop="OVERALL_SPECTRUM_STOP"
+            :data-block-id="OVERALL_SPECTRUM_BLOCK"
             @pointerdown="setFocusedStop(OVERALL_SPECTRUM_STOP)"
           >
             <span
               class="tracks-panel__gtrack-header-stripe tracks-panel__gtrack-header-stripe--grip"
               :style="{ background: NEUTRAL_STRIPE }"
               :aria-label="t('audio.gtrackReorder')"
+              @pointerdown="onBlockGripDown(OVERALL_SPECTRUM_BLOCK, $event)"
             >
               <app-tooltip>{{ t('audio.gtrackReorder') }}</app-tooltip>
             </span>
@@ -780,7 +821,7 @@
               <app-tooltip>{{ t('audio.spectrogramSettingsTitle') }}</app-tooltip>
             </q-btn>
           </div>
-          <div v-show="!overallSpectrumFolded" class="audio-page__spectrogram-stack">
+          <div v-show="!overallSpectrumFolded" class="audio-page__spectrogram-stack" :data-block-id="OVERALL_SPECTRUM_BLOCK">
         <!-- SK2.2 (seek-any-graph, F-0040): та же правка, что у общей волны выше — :seekable="canSeek"
              делал клик по общему спектру мёртвым до первого запуска проигрывателя. Здесь гейт данных
              в обработчике — hasAnalysis: пока анализ не готов (спиннер подготовки), кликать
@@ -817,7 +858,11 @@
             @open-settings="openWaveformSettings(track.channel)"
             @hide="onOverallChannelHide('spectrogram', track.channel, $event)"
           />
-          <graph-drag-bar :color="NEUTRAL_STRIPE" :label="t('audio.trackReorder')" />
+          <graph-drag-bar
+            :color="NEUTRAL_STRIPE"
+            :label="t('audio.trackReorder')"
+            @grip-down="onTrackGripDown('spectrogram', track.channel, $event)"
+          />
           </div>
           <!-- SF9.2: 2px mutual-resize divider between adjacent tracks -->
           <div
@@ -1230,7 +1275,9 @@ import {
   graphModeOf,
   laneBlockId,
   modeGraphId,
+  projectVisibleOrder,
   resolveOrder,
+  swapInOrder,
 } from '../composables/graph-order'
 import { useGraphLayout } from '../composables/use-graph-layout'
 import { useReorderDrag } from '../composables/use-reorder-drag'
@@ -1404,6 +1451,13 @@ const soundPrep = useSoundPrep()
 // PW5.6 (PW-D10): shared singleton so the AudioPage-hosted «Список треков» panel and this tab edit
 // the SAME gtrack state.
 const gtracks = useSharedGtrackLanes()
+// graph-dragbars GD1.2/GD4.2 (GD-D2): every order the drag bars can change, per open file — the
+// vertical sequence of blocks, the graphs inside a lane, and the L/R channels of an overall stack.
+// Created HERE, with the stores, rather than beside the render model that consumes it: the channel
+// order below is derived from it, and anything watching that order evaluates its source during
+// setup — a `const` declared further down would be in its temporal dead zone, which is a crash that
+// vue-tsc and the build both call clean.
+const graphLayout = useGraphLayout(computed(() => audio.displayFilePath))
 const showGtracks = computed(() => audio.displayMode === 'gnaural' && gtracks.visibleLanes.value.length > 0)
 // PW5.6c: «Список треков» is hosted at the AudioPage level (dockable full editor height, cross-tab);
 // this shared store is toggled by the header button below.
@@ -1985,10 +2039,15 @@ function numArr(v: unknown, fallback: number[]): number[] {
   return Array.isArray(v) ? v.filter((x): x is number => typeof x === 'number' && Number.isFinite(x)) : fallback
 }
 const savedLayout = loadTrackLayout()
-const trackOrder = ref<Record<TrackKind, number[]>>({
-  waveform: numArr(savedLayout.order?.waveform, [0, 1]),
-  spectrogram: numArr(savedLayout.order?.spectrogram, [0, 1]),
-})
+// graph-dragbars GD4.2 (GD-D2, owner: «настройки файла»): the L/R order is per FILE now, in the
+// graphLayout project section — it is a layout choice about one project, like every other order the
+// drag bars set. The `hidden` flags stay in localStorage below: visibility is not order.
+// Nothing is migrated out of the old localStorage `order` (R5): the gesture that used to write it
+// never worked (GD-D7), so there is no arrangement of anyone's worth carrying over.
+const trackOrder = computed<Record<TrackKind, number[]>>(() => ({
+  waveform: graphLayout.layout.value.channels.waveform?.slice() ?? [0, 1],
+  spectrogram: graphLayout.layout.value.channels.spectrogram?.slice() ?? [0, 1],
+}))
 const hiddenTracks = ref<Set<string>>(
   new Set(Array.isArray(savedLayout.hidden) ? savedLayout.hidden.filter((x): x is string => typeof x === 'string') : []),
 )
@@ -2005,11 +2064,13 @@ function orderedChannels(kind: TrackKind, count: number): number[] {
   for (let c = 0; c < count; c++) if (!ord.includes(c)) ord.push(c)
   return ord.filter((c) => !isTrackHidden(kind, c))
 }
-watch([trackOrder, hiddenTracks], () => {
+// GD4.2: only `hidden` is written here now — the order moved into the file. The stored `order` key
+// of older installs is left untouched and simply ignored on read.
+watch(hiddenTracks, () => {
   try {
     localStorage.setItem(
       STORAGE_TRACKS_TRACK_LAYOUT,
-      JSON.stringify({ order: trackOrder.value, hidden: Array.from(hiddenTracks.value) }),
+      JSON.stringify({ order: savedLayout.order, hidden: Array.from(hiddenTracks.value) }),
     )
   } catch {
     // ignore
@@ -2037,11 +2098,9 @@ function showTrack(kind: TrackKind, ch: number): void {
 function swapTrackOrder(kind: TrackKind, a: number, b: number): void {
   const ord = trackOrder.value[kind].slice()
   for (const c of [a, b]) if (!ord.includes(c)) ord.push(c)
-  const ia = ord.indexOf(a)
-  const ib = ord.indexOf(b)
-  if (ia < 0 || ib < 0 || ia === ib) return
-  ;[ord[ia], ord[ib]] = [ord[ib], ord[ia]]
-  trackOrder.value = { ...trackOrder.value, [kind]: ord }
+  const next = swapInOrder(ord, a, b)
+  if (next === null) return
+  graphLayout.setChannels(kind, next)
 }
 /** GD-D8: only a graph of the SAME stack is a target — the kind must match the dragged one. */
 function channelTargetAt(kind: TrackKind, x: number, y: number): string | null {
@@ -2076,7 +2135,8 @@ const channelDrag = useReorderDrag<string>({
     }
   },
   cancel: () => {
-    if (channelOrderSnapshot !== null) trackOrder.value = channelOrderSnapshot
+    if (channelOrderSnapshot === null || channelDragFrom === null) return
+    graphLayout.setChannels(channelDragFrom.kind, channelOrderSnapshot[channelDragFrom.kind])
   },
   finish: () => {
     channelOrderSnapshot = null
@@ -2292,33 +2352,91 @@ const gtrackSettingsTabs = computed<{ id: GTrackSettingsTab; label: string }[]>(
 // SI1.1 (SI-D4): the drag now starts from the bar's colour stripe, so the BAR has to be a drop
 // target too — it is the only part of a folded lane on screen. Two attributes rather than one:
 // `data-gtrack-lane` belongs to the graph and must stay one-per-lane for the uitest probes.
-// GD4.1 (GD-D6): on useReorderDrag now, like the channel gesture above — same threshold, same Esc,
-// same edge auto-scroll. What it DOES is unchanged: swap the lane under the pointer with the dragged
-// one, and keep doing it as the pointer walks the stack.
-let laneOrderSnapshot: number[] | null = null
-const gtrackDragCtl = useReorderDrag<number>({
+// GD4.1/GD4.2 (GD-D1/GD-D6/GD-D10): the header-stripe gesture moves a whole BLOCK, and a block is
+// a lane OR one of the two overall stacks — the owner asked for the stacks to travel among the
+// tracks («свободно среди треков»), so all three are one list and one gesture. It is the same grab
+// the track bar always had; what widened is the set of places it can be dropped.
+//
+// blockOrder is the authority for what is rendered; `lanes` stays the authority for lane identity
+// (hidden lanes, the "which is next" hand-off after a removal). One function writes both, so they
+// cannot drift: projectVisibleOrder rewrites the visible lanes into the slots they already occupy
+// and leaves the hidden ones exactly where they are.
+function applyBlockOrder(next: readonly string[]): void {
+  graphLayout.setBlocks(next)
+  const laneIds = next.map(blockLaneId).filter((n): n is number => n !== null)
+  gtracks.reorderLanes(projectVisibleOrder(gtracks.lanes.value.map((l) => l.id), gtracks.visibleLaneIds.value, laneIds))
+}
+let blockOrderSnapshot: string[] | null = null
+const blockDragCtl = useReorderDrag<string>({
   targetAt: (x, y) => {
     const el = document.elementFromPoint(x, y)
-    const laneEl = el === null ? null : (el.closest('[data-gtrack-lane], [data-gtrack-lane-bar]') as HTMLElement | null)
-    if (laneEl === null) return null
-    const id = Number(laneEl.dataset.gtrackLane ?? laneEl.dataset.gtrackLaneBar)
-    return Number.isInteger(id) ? id : null
+    const blockEl = el === null ? null : (el.closest('[data-block-id]') as HTMLElement | null)
+    return blockEl?.dataset.blockId ?? null
   },
-  swap: (dragId, targetId) => gtracks.swapLanes(dragId, targetId),
+  swap: (dragId, targetId) => {
+    const next = swapInOrder(blockOrderIds.value, dragId, targetId)
+    if (next !== null) applyBlockOrder(next)
+  },
   begin: () => {
-    laneOrderSnapshot = gtracks.lanes.value.map((l) => l.id)
+    blockOrderSnapshot = blockOrderIds.value.slice()
   },
   cancel: () => {
-    if (laneOrderSnapshot !== null) gtracks.reorderLanes(laneOrderSnapshot)
+    if (blockOrderSnapshot !== null) applyBlockOrder(blockOrderSnapshot)
   },
   finish: () => {
-    laneOrderSnapshot = null
+    blockOrderSnapshot = null
   },
   scroller: tracksScroller,
 })
-const gtrackDrag = gtrackDragCtl.dragging
+const blockDragging = blockDragCtl.dragging
+function onBlockGripDown(blockId: string, ev: PointerEvent): void {
+  blockDragCtl.start(blockId, ev)
+}
 function onGtrackGripDown(laneId: number, ev: PointerEvent): void {
-  gtrackDragCtl.start(laneId, ev)
+  onBlockGripDown(laneBlockId(laneId), ev)
+}
+
+// GD4.2 (GD-D8): reorder the graphs INSIDE one lane. The lane is captured at the start and every
+// hit-test is filtered by it — a graph dragged onto another track finds no target at all, which is
+// the "silent no-op" the owner's requirement 2 asks for, with no warning and no animation.
+let graphDragFrom: { laneId: number; graphId: string } | null = null
+let graphOrderSnapshot: string[] | null = null
+function laneGraphIds(laneId: number): string[] {
+  const block = renderBlocks.value.find((b) => b.kind === 'lane' && b.lane.id === laneId)
+  return block !== undefined && block.kind === 'lane' ? block.graphs.map((g) => g.id) : []
+}
+const graphDragCtl = useReorderDrag<string>({
+  targetAt: (x, y) => {
+    const from = graphDragFrom
+    if (from === null) return null
+    const el = document.elementFromPoint(x, y)
+    const graphEl = el === null ? null : (el.closest('[data-graph-id]') as HTMLElement | null)
+    if (graphEl === null || Number(graphEl.dataset.graphLane) !== from.laneId) return null
+    return graphEl.dataset.graphId ?? null
+  },
+  swap: (dragId, targetId) => {
+    if (graphDragFrom === null) return
+    const next = swapInOrder(laneGraphIds(graphDragFrom.laneId), dragId, targetId)
+    if (next !== null) graphLayout.setLaneGraphs(graphDragFrom.laneId, next)
+  },
+  begin: () => {
+    graphOrderSnapshot = graphDragFrom === null ? null : laneGraphIds(graphDragFrom.laneId)
+  },
+  cancel: () => {
+    if (graphOrderSnapshot !== null && graphDragFrom !== null) {
+      graphLayout.setLaneGraphs(graphDragFrom.laneId, graphOrderSnapshot)
+    }
+  },
+  finish: () => {
+    graphOrderSnapshot = null
+    graphDragFrom = null
+  },
+  scroller: tracksScroller,
+})
+const graphDragging = graphDragCtl.dragging
+function onGraphGripDown(laneId: number, graphId: string, ev: PointerEvent): void {
+  graphDragFrom = { laneId, graphId }
+  graphDragCtl.start(graphId, ev)
 }
 
 // GT11.7 (owner 2026-07-14): per-graph resize — each gtrack graph (curve / solo wave / solo
@@ -3306,10 +3424,9 @@ const overallSpectrumVisible = computed(() =>
 // model's order — CSS `order` would have moved only the pixels while the keyboard traversal below,
 // the uitest probes and a screen reader all kept reading the old sequence.
 //
-// Until GD4.2 wires the gestures nothing is ever stored, and resolveOrder on an empty stored list
-// returns the canonical one — the very sequence the template used to spell out. That is what makes
-// this step a pure refactor.
-const graphLayout = useGraphLayout(computed(() => audio.displayFilePath))
+// `graphLayout` itself is created much earlier, right after the stores: the channel order reads it
+// (GD4.2), and a `watch` over that order would evaluate its source during setup and hit the
+// temporal dead zone of a const declared down here — the crash that typechecks and builds fine.
 
 /** The block sequence as plain ids. Deliberately built from lane IDS (not from `visibleLanes`, whose
  *  resolveLane depends on the schedule): focusStops below reads this, and the AH2.4 note in
