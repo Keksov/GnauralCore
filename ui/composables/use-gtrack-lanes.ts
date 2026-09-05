@@ -2566,6 +2566,20 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     lanes.value = arr
     persist()
   }
+  /** graph-dragbars GD4.1 (GD-D6): put the lane order back to a snapshot — what Esc does mid-drag.
+   *  Ids absent from `order` keep their relative place at the end, so a snapshot taken before a lane
+   *  was added or removed still leaves a valid list rather than dropping lanes on the floor. */
+  function reorderLanes(order: readonly number[]): void {
+    const byId = new Map(lanes.value.map((l) => [l.id, l]))
+    const out: GTrackLane[] = []
+    for (const id of order) {
+      const lane = byId.get(id)
+      if (lane !== undefined && !out.includes(lane)) out.push(lane)
+    }
+    for (const lane of lanes.value) if (!out.includes(lane)) out.push(lane)
+    lanes.value = out
+    persist()
+  }
 
   // --- GT3.1: vertex selection (ephemeral; not persisted) ---
   // PM2.1 (owner 2026-07-23): the point-edit mode (GT3.1, made global by GT10.5) is gone together with
@@ -3630,6 +3644,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     // graph-dragbars GD2.1: the block order is built from lane IDS, not from resolveLane's output —
     // keeping the keyboard traversal off the schedule dependency, exactly as the note above asks.
     visibleLaneIds,
+    reorderLanes,
     addLane,
     removeLane,
     restoreLane,

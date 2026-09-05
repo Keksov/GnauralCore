@@ -676,7 +676,7 @@
               :data-track-channel="wtrack.channel"
               :show-settings-gear="false"
               :show-hide-eye="false"
-              :class="{ 'audio-page__track--dragging': trackDrag?.kind === 'waveform' && trackDrag?.channel === wtrack.channel }"
+              :class="{ 'audio-page__track--dragging': channelDragging === trackKey('waveform', wtrack.channel) }"
               @pointerdown.capture="setFocusedStop(OVERALL_WAVE_STOP)"
               @seek="handleSeek"
               @hide="onOverallChannelHide('waveform', wtrack.channel, $event)"
@@ -811,7 +811,7 @@
             data-track-kind="spectrogram"
             :data-track-channel="track.channel"
             :show-hide-eye="false"
-            :class="{ 'audio-page__track--dragging': trackDrag?.kind === 'spectrogram' && trackDrag?.channel === track.channel }"
+            :class="{ 'audio-page__track--dragging': channelDragging === trackKey('spectrogram', track.channel) }"
             @pointerdown.capture="setFocusedStop(OVERALL_SPECTRUM_STOP)"
             @seek="handleSeek"
             @open-settings="openWaveformSettings(track.channel)"
@@ -1233,6 +1233,7 @@ import {
   resolveOrder,
 } from '../composables/graph-order'
 import { useGraphLayout } from '../composables/use-graph-layout'
+import { useReorderDrag } from '../composables/use-reorder-drag'
 import { autoSpectrumRange, autoWindowSeed, resolveRangeFields, voicesFreqRange, type AutoSpectrumRange } from '../composables/schedule-freq-range'
 import type { GTrackDiagnostic } from '../composables/gtrack-lint'
 import { GTRACK_MODES, type GTrackMode } from '../composables/gtrack-render'
@@ -2027,9 +2028,12 @@ function showTrack(kind: TrackKind, ch: number): void {
   hiddenTracks.value = s
 }
 
-// SF28.3: drag-and-drop reorder within a kind (swap L↔R). The grip in a track emits a pointerdown;
+// SF28.3: drag-and-drop reorder within a kind (swap L↔R). The drag bar of a channel graph starts it;
 // we hit-test the track under the pointer (same kind) and swap their positions in trackOrder.
-const trackDrag = ref<{ kind: TrackKind; channel: number } | null>(null)
+// GD4.1 (GD-D6): the window listeners this used to hand-roll now come from useReorderDrag, which is
+// where the start threshold, Esc and the edge auto-scroll live — the same three for every drag bar.
+// The id is the `kind:channel` string trackKey already builds: the composable compares ids with
+// ===, and the object this used to carry would never equal another object with the same fields.
 function swapTrackOrder(kind: TrackKind, a: number, b: number): void {
   const ord = trackOrder.value[kind].slice()
   for (const c of [a, b]) if (!ord.includes(c)) ord.push(c)
@@ -2039,28 +2043,51 @@ function swapTrackOrder(kind: TrackKind, a: number, b: number): void {
   ;[ord[ia], ord[ib]] = [ord[ib], ord[ia]]
   trackOrder.value = { ...trackOrder.value, [kind]: ord }
 }
-function onTrackGripMove(ev: PointerEvent): void {
-  const d = trackDrag.value
-  if (d === null) return
-  const el = document.elementFromPoint(ev.clientX, ev.clientY)
+/** GD-D8: only a graph of the SAME stack is a target — the kind must match the dragged one. */
+function channelTargetAt(kind: TrackKind, x: number, y: number): string | null {
+  const el = document.elementFromPoint(x, y)
   const trackEl = el === null ? null : (el.closest('[data-track-kind]') as HTMLElement | null)
-  if (trackEl === null || trackEl.dataset.trackKind !== d.kind) return
-  const targetCh = Number(trackEl.dataset.trackChannel)
-  if (!Number.isInteger(targetCh) || targetCh === d.channel) return
-  swapTrackOrder(d.kind, d.channel, targetCh)
+  if (trackEl === null || trackEl.dataset.trackKind !== kind) return null
+  const ch = Number(trackEl.dataset.trackChannel)
+  return Number.isInteger(ch) ? trackKey(kind, ch) : null
 }
-function onTrackGripUp(): void {
-  trackDrag.value = null
-  window.removeEventListener('pointermove', onTrackGripMove)
-  window.removeEventListener('pointerup', onTrackGripUp)
-  window.removeEventListener('pointercancel', onTrackGripUp)
+function channelOfKey(key: string): number | null {
+  const ch = Number(key.slice(key.lastIndexOf(':') + 1))
+  return Number.isInteger(ch) ? ch : null
 }
+/** The scroller the drag auto-scrolls near the edges of — the tracks stack, not the window. */
+function tracksScroller(): HTMLElement | null {
+  return rootEl.value?.querySelector('.tracks-panel__scroll') ?? null
+}
+// Which stack the gesture started in. Kept beside the composable rather than parsed back out of the
+// id on every hit-test, and it is what enforces "only within this stack" (GD-D8).
+let channelDragFrom: { kind: TrackKind; channel: number } | null = null
+let channelOrderSnapshot: Record<TrackKind, number[]> | null = null
+const channelDrag = useReorderDrag<string>({
+  targetAt: (x, y) => (channelDragFrom === null ? null : channelTargetAt(channelDragFrom.kind, x, y)),
+  swap: (_dragKey, targetKey) => {
+    const to = channelOfKey(targetKey)
+    if (channelDragFrom !== null && to !== null) swapTrackOrder(channelDragFrom.kind, channelDragFrom.channel, to)
+  },
+  begin: () => {
+    channelOrderSnapshot = {
+      waveform: trackOrder.value.waveform.slice(),
+      spectrogram: trackOrder.value.spectrogram.slice(),
+    }
+  },
+  cancel: () => {
+    if (channelOrderSnapshot !== null) trackOrder.value = channelOrderSnapshot
+  },
+  finish: () => {
+    channelOrderSnapshot = null
+    channelDragFrom = null
+  },
+  scroller: tracksScroller,
+})
+const channelDragging = channelDrag.dragging
 function onTrackGripDown(kind: TrackKind, channel: number, ev: PointerEvent): void {
-  ev.preventDefault()
-  trackDrag.value = { kind, channel }
-  window.addEventListener('pointermove', onTrackGripMove)
-  window.addEventListener('pointerup', onTrackGripUp)
-  window.addEventListener('pointercancel', onTrackGripUp)
+  channelDragFrom = { kind, channel }
+  channelDrag.start(trackKey(kind, channel), ev)
 }
 
 // --- GT2.2: gtrack lane chrome (label, settings dialog, drag reorder) ---
@@ -2265,29 +2292,33 @@ const gtrackSettingsTabs = computed<{ id: GTrackSettingsTab; label: string }[]>(
 // SI1.1 (SI-D4): the drag now starts from the bar's colour stripe, so the BAR has to be a drop
 // target too — it is the only part of a folded lane on screen. Two attributes rather than one:
 // `data-gtrack-lane` belongs to the graph and must stay one-per-lane for the uitest probes.
-const gtrackDrag = ref<number | null>(null)
-function onGtrackGripMove(ev: PointerEvent): void {
-  const dragId = gtrackDrag.value
-  if (dragId === null) return
-  const el = document.elementFromPoint(ev.clientX, ev.clientY)
-  const laneEl = el === null ? null : (el.closest('[data-gtrack-lane], [data-gtrack-lane-bar]') as HTMLElement | null)
-  if (laneEl === null) return
-  const targetId = Number(laneEl.dataset.gtrackLane ?? laneEl.dataset.gtrackLaneBar)
-  if (!Number.isInteger(targetId) || targetId === dragId) return
-  gtracks.swapLanes(dragId, targetId)
-}
-function onGtrackGripUp(): void {
-  gtrackDrag.value = null
-  window.removeEventListener('pointermove', onGtrackGripMove)
-  window.removeEventListener('pointerup', onGtrackGripUp)
-  window.removeEventListener('pointercancel', onGtrackGripUp)
-}
+// GD4.1 (GD-D6): on useReorderDrag now, like the channel gesture above — same threshold, same Esc,
+// same edge auto-scroll. What it DOES is unchanged: swap the lane under the pointer with the dragged
+// one, and keep doing it as the pointer walks the stack.
+let laneOrderSnapshot: number[] | null = null
+const gtrackDragCtl = useReorderDrag<number>({
+  targetAt: (x, y) => {
+    const el = document.elementFromPoint(x, y)
+    const laneEl = el === null ? null : (el.closest('[data-gtrack-lane], [data-gtrack-lane-bar]') as HTMLElement | null)
+    if (laneEl === null) return null
+    const id = Number(laneEl.dataset.gtrackLane ?? laneEl.dataset.gtrackLaneBar)
+    return Number.isInteger(id) ? id : null
+  },
+  swap: (dragId, targetId) => gtracks.swapLanes(dragId, targetId),
+  begin: () => {
+    laneOrderSnapshot = gtracks.lanes.value.map((l) => l.id)
+  },
+  cancel: () => {
+    if (laneOrderSnapshot !== null) gtracks.reorderLanes(laneOrderSnapshot)
+  },
+  finish: () => {
+    laneOrderSnapshot = null
+  },
+  scroller: tracksScroller,
+})
+const gtrackDrag = gtrackDragCtl.dragging
 function onGtrackGripDown(laneId: number, ev: PointerEvent): void {
-  ev.preventDefault()
-  gtrackDrag.value = laneId
-  window.addEventListener('pointermove', onGtrackGripMove)
-  window.addEventListener('pointerup', onGtrackGripUp)
-  window.addEventListener('pointercancel', onGtrackGripUp)
+  gtrackDragCtl.start(laneId, ev)
 }
 
 // GT11.7 (owner 2026-07-14): per-graph resize — each gtrack graph (curve / solo wave / solo
