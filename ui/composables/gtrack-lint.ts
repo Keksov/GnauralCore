@@ -14,13 +14,21 @@
 
 import type { GTrackPoint, GTrackSchedule, GTrackVoice } from './gtrack-model'
 
-export type GTrackLintRule =
-  | 'end-click'
-  | 'loop-click'
-  | 'degenerate-tail'
-  | 'zero-run'
-  | 'extreme-value'
-  | 'missing-audiofile'
+/** LP3.2: список правил нужен и в рантайме — санитайзеру скрытий и диалогу вариантов. */
+export const GTRACK_LINT_RULES = [
+  'end-click',
+  'loop-click',
+  'degenerate-tail',
+  'zero-run',
+  'extreme-value',
+  'missing-audiofile',
+] as const
+
+export type GTrackLintRule = (typeof GTRACK_LINT_RULES)[number]
+
+export function isGTrackLintRule(value: unknown): value is GTrackLintRule {
+  return typeof value === 'string' && (GTRACK_LINT_RULES as readonly string[]).includes(value)
+}
 
 export type GTrackLintSeverity = 'error' | 'warning'
 

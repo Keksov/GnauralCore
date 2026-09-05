@@ -76,15 +76,15 @@
                (see <view-mode-dropdown> in the waveform / spectrogram headers below). -->
           <!-- GT9.2 (owner req. 42): schedule problems (lint) badge — count + severity colour. -->
           <q-btn
-            v-if="audio.displayMode === 'gnaural' && gtracks.diagnostics.value.length > 0"
+            v-if="audio.displayMode === 'gnaural' && diagnosticsBadgeCount > 0"
             dense flat round size="sm"
             icon="report_problem"
-            :color="diagnosticsSeverity === 'error' ? 'negative' : 'warning'"
+            :color="diagnosticsBadgeColor"
             :aria-label="t('audio.gtrackProblems')"
             @click="lintProblemsPanel.open = !lintProblemsPanel.open"
           >
-            <q-badge floating rounded :color="diagnosticsSeverity === 'error' ? 'negative' : 'warning'" text-color="dark">
-              {{ gtracks.diagnostics.value.length }}
+            <q-badge floating rounded :color="diagnosticsBadgeColor" text-color="dark">
+              {{ diagnosticsBadgeCount }}
             </q-badge>
             <app-tooltip>{{ t('audio.gtrackProblems') }}</app-tooltip>
           </q-btn>
@@ -1442,6 +1442,15 @@ const diagnosticsSeverity = computed<'error' | 'warning' | null>(() => {
   if (ds.some((d) => d.severity === 'error')) return 'error'
   return ds.length > 0 ? 'warning' : null
 })
+// LP3.4 (LP-D12): бейдж живёт, пока есть ХОТЬ ЧТО-ТО — видимое или скрытое. Иначе, спрятав
+// последнюю проблему, пользователь теряет единственную дорогу назад: панель открывается только
+// отсюда. Когда видимых не осталось, бейдж серый и показывает, сколько скрыто.
+const diagnosticsBadgeCount = computed<number>(() =>
+  gtracks.diagnostics.value.length > 0 ? gtracks.diagnostics.value.length : gtracks.ignoredDiagnostics.value.length,
+)
+const diagnosticsBadgeColor = computed<string>(() =>
+  diagnosticsSeverity.value === 'error' ? 'negative' : diagnosticsSeverity.value === 'warning' ? 'warning' : 'grey',
+)
 
 // JPI2.1 (JPI-D2): the journal refused to apply a step whose points this state does not have — the
 // state is untouched, but «I pressed undo and nothing happened» is exactly the complaint F-0003

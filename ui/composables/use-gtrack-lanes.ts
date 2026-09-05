@@ -13,7 +13,7 @@ import { GTrackModel, SCHEDULE_META_FIELDS, clampPointTime, createGTrackHistory,
 import { useUndoJournalSettings } from './use-undo-journal-settings'
 import { GTRACK_MODES, pointValue, valuePatchForMode, type GTrackBaseScale, type GTrackMode } from './gtrack-render'
 import { findPreparseVoiceIds, patchGnauralXml } from './gtrack-xml'
-import { applyEndClickFix, applyLoopClickFix, applyZeroRunFix, lintSchedule, type GTrackDiagnostic } from './gtrack-lint'
+import { applyEndClickFix, applyLoopClickFix, applyLoopClickFixReverse, applyZeroRunFix, filterIgnored, isGTrackLintRule, lintSchedule, type GTrackDiagnostic, type GTrackLintIgnore, type GTrackLintRule } from './gtrack-lint'
 import { mergeStoredSettings, type SpectrogramSettings } from './spectrogram-settings'
 import {
   appendProjectUndoLogNowFor,
@@ -263,6 +263,9 @@ const STORAGE_SPECTRUM_WINDOW_KEY = 'mindwave-gtrack-lane-spectrum-window'
 const SECTION_LANES = 'gtrackLanes'
 const SECTION_LANE_SPECTRUM = 'laneSpectrum'
 const SECTION_MIX_EXCLUDED = 'mixExcluded'
+// LP3.2 (LP-D10): скрытые пользователем диагностики линта — per file, per voice, per rule.
+// Страховки в localStorage у секции НЕТ намеренно: данные новые, мигрировать нечего (PR-D13).
+const SECTION_LINT_IGNORES = 'lintIgnores'
 const SECTION_LANE_SPECTRUM_RANGE = 'laneSpectrumRange'
 const SECTION_LANE_SPECTRUM_WINDOW = 'laneSpectrumWindow'
 
@@ -453,13 +456,42 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   // edit session while render/points/voices stay flat — this computed's output is rendered directly
   // inline in TracksPanel's own template (badge count + v-for), so an unbounded diagnostics COUNT
   // (not lintSchedule's own cost, which is O(points) and should stay flat) is the leading suspect.
-  const diagnostics = computed<GTrackDiagnostic[]>(() => {
+  // LP3.2 (LP-D11): ВСЕ находки правил — линт о скрытиях не знает и знать не должен.
+  const allDiagnostics = computed<GTrackDiagnostic[]>(() => {
     if (scheduleRef.value === null) return []
     const perfStart = perfNow()
     const result = lintSchedule(scheduleRef.value)
     perfLog('lintSchedule', perfStart, { ...scheduleSize(scheduleRef.value), diagnostics: result.length })
     return result
   })
+  // LP3.2 (LP-D10, бывший BK5-в): «эту проблему больше не показывать» — решение пользователя про
+  // конкретный файл, живущее в секции проекта. Правкой модели оно НЕ является и в журнал отмены не
+  // пишется (как навигация, PN-D4): отменять здесь нечего, а «вернуть» стоит рядом в самой панели.
+  const lintIgnores = ref<GTrackLintIgnore[]>([])
+  /** То, что видят бейдж и список: находки за вычетом скрытых. */
+  const diagnostics = computed<GTrackDiagnostic[]>(() => filterIgnored(allDiagnostics.value, lintIgnores.value))
+  /** Скрытые прямо сейчас — для тумблера «показать скрытые» и кнопок «вернуть». */
+  const ignoredDiagnostics = computed<GTrackDiagnostic[]>(
+    () => allDiagnostics.value.filter((d) => !diagnostics.value.includes(d)),
+  )
+  function persistLintIgnores(): void {
+    const key = filePath.value
+    if (key === null) return
+    writeProjectSectionFor(key, SECTION_LINT_IGNORES, lintIgnores.value.map((i) => ({ voiceId: i.voiceId, rule: i.rule })))
+  }
+  function ignoreDiagnostic(d: GTrackDiagnostic): void {
+    if (lintIgnores.value.some((i) => i.voiceId === d.voiceId && i.rule === d.rule)) return
+    lintIgnores.value = [...lintIgnores.value, { voiceId: d.voiceId, rule: d.rule }]
+    persistLintIgnores()
+  }
+  function unignoreDiagnostic(voiceId: number, rule: GTrackLintRule): void {
+    const next = lintIgnores.value.filter((i) => !(i.voiceId === voiceId && i.rule === rule))
+    if (next.length === lintIgnores.value.length) return
+    lintIgnores.value = next
+    // Опустевший список пишется пустым массивом — как и у соседних секций: «ничего не скрыто» это
+    // осознанное состояние файла, а не отсутствие ответа.
+    persistLintIgnores()
+  }
 
   // GT3.1/3.2: the selected vertex (ephemeral). Declared before the immediate schedule watch (which
   // clears the selection) to avoid a temporal-dead-zone reference.
@@ -970,12 +1002,13 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   async function restoreFromProject(reqId: number): Promise<void> {
     const key = filePath.value
     if (key === null) return
-    const [storedLanes, storedSpectrum, storedRange, storedWindow, storedMix, undoChain, shadow] = await Promise.all([
+    const [storedLanes, storedSpectrum, storedRange, storedWindow, storedMix, storedLintIgnores, undoChain, shadow] = await Promise.all([
       readProjectSectionFor<unknown>(key, SECTION_LANES),
       readProjectSectionFor<Record<string, unknown>>(key, SECTION_LANE_SPECTRUM),
       readProjectSectionFor<Record<string, unknown>>(key, SECTION_LANE_SPECTRUM_RANGE),
       readProjectSectionFor<Record<string, unknown>>(key, SECTION_LANE_SPECTRUM_WINDOW),
       readProjectSectionFor<unknown>(key, SECTION_MIX_EXCLUDED),
+      readProjectSectionFor<unknown>(key, SECTION_LINT_IGNORES),
       // VL5.2 fix: adopt from MAIN, not head — main moves atomically with every append, while
       // head is a debounced ref that can lag (races its own append; a save snapshot is a CHILD
       // of the last delta, so a stale head's ancestor walk missed it → «журнал пуст»).
@@ -1342,6 +1375,16 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       if (Array.isArray(local) && local.length > 0) writeProjectSectionFor(key, SECTION_MIX_EXCLUDED, local)
     } else if (Array.isArray(storedMix)) {
       excludedFromMix.value = new Set(storedMix.filter((n): n is number => typeof n === 'number'))
+    }
+
+    // LP3.2: скрытия линта. Санитайзер строгий — правило сверяется со списком известных: файл
+    // проекта переживает версии редактора, и неизвестное правило иначе висело бы мёртвым скрытием.
+    if (Array.isArray(storedLintIgnores)) {
+      lintIgnores.value = storedLintIgnores.flatMap((raw): GTrackLintIgnore[] => {
+        if (typeof raw !== 'object' || raw === null) return []
+        const { voiceId, rule } = raw as { voiceId?: unknown; rule?: unknown }
+        return typeof voiceId === 'number' && isGTrackLintRule(rule) ? [{ voiceId, rule }] : []
+      })
     }
   }
 
@@ -2341,6 +2384,9 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     restoreSpectrumRange() // SA2.1: manual Y-range fields are per file too
     restoreSpectrumWindow() // SA3.1: the auto-window seeds are per file too
     restoreMix() // owner 2026-07-13: per-voice overall-mix exclusions are per file
+    // LP3.2: скрытия — тоже per file. Сбрасываем СРАЗУ (страховки в localStorage у них нет), а
+    // настоящее значение приедет из секции проекта ниже; иначе чужие скрытия пережили бы смену файла.
+    lintIgnores.value = []
     const reqId = ++projectRestoreReqId
     if (model.value === null) {
       lanes.value = []
@@ -3339,6 +3385,15 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   // LP2.2 (LP-D7, бывший BK4): схлопывание кластера нулевых сегментов. Отличается от соседей
   // вторым аргументом: правило zero-run срабатывает у голоса НЕСКОЛЬКО раз, поэтому чинится не
   // «голос», а конкретный кластер — тот, на который показывает диагностика.
+  function fixLoopClickReverse(voiceId: number): boolean {
+    const m = model.value
+    if (m === null) return false
+    if (!applyLoopClickFixReverse(m, voiceId)) return false
+    syncSchedule()
+    refreshEditState()
+    return true
+  }
+
   function fixZeroRun(voiceId: number, pointIndex: number): boolean {
     const m = model.value
     if (m === null) return false
@@ -3605,7 +3660,13 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     fixPreparseVoice,
     fixEndClick,
     fixLoopClick,
+    fixLoopClickReverse,
     fixZeroRun,
+    allDiagnostics,
+    ignoredDiagnostics,
+    lintIgnores,
+    ignoreDiagnostic,
+    unignoreDiagnostic,
     applyPointEdit,
     insertPointAt,
     removeSelectedPoint,
