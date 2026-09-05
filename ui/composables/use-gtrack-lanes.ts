@@ -13,7 +13,7 @@ import { GTrackModel, SCHEDULE_META_FIELDS, clampPointTime, createGTrackHistory,
 import { useUndoJournalSettings } from './use-undo-journal-settings'
 import { GTRACK_MODES, pointValue, valuePatchForMode, type GTrackBaseScale, type GTrackMode } from './gtrack-render'
 import { findPreparseVoiceIds, patchGnauralXml } from './gtrack-xml'
-import { applyEndClickFix, applyLoopClickFix, lintSchedule, type GTrackDiagnostic } from './gtrack-lint'
+import { applyEndClickFix, applyLoopClickFix, applyZeroRunFix, lintSchedule, type GTrackDiagnostic } from './gtrack-lint'
 import { mergeStoredSettings, type SpectrogramSettings } from './spectrogram-settings'
 import {
   appendProjectUndoLogNowFor,
@@ -3336,6 +3336,18 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     return true
   }
 
+  // LP2.2 (LP-D7, бывший BK4): схлопывание кластера нулевых сегментов. Отличается от соседей
+  // вторым аргументом: правило zero-run срабатывает у голоса НЕСКОЛЬКО раз, поэтому чинится не
+  // «голос», а конкретный кластер — тот, на который показывает диагностика.
+  function fixZeroRun(voiceId: number, pointIndex: number): boolean {
+    const m = model.value
+    if (m === null) return false
+    if (!applyZeroRunFix(m, voiceId, pointIndex)) return false
+    syncSchedule()
+    refreshEditState()
+    return true
+  }
+
   /**
    * PS7.3: возвращает true, когда выделение определил ЖУРНАЛ (шаг нёс пометку). Значение не
    * декоративное: поверх отмены живёт эвристика GT10.36 в инспекторе точки, и она обязана уступить
@@ -3593,6 +3605,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     fixPreparseVoice,
     fixEndClick,
     fixLoopClick,
+    fixZeroRun,
     applyPointEdit,
     insertPointAt,
     removeSelectedPoint,

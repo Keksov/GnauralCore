@@ -71,12 +71,17 @@ function navigateToDiagnostic(d: GTrackDiagnostic): void {
 
 // GT9.3 (owner req. 42, GT-D21): confirmed one-click fixes for the fixable diagnostics. The explicit
 // button + full undo + the separate Ctrl+S Save are the safeguards (nothing persists until Save).
+// LP2.2 (LP-D7): к чинибельным добавился zero-run — кластер «нулевых» сегментов. Он единственный
+// адресуется не голосом, а КОНКРЕТНЫМ местом: правило срабатывает у голоса по нескольку раз,
+// поэтому фикс получает pointIndex диагностики (у неё это индекс первой точки кластера).
 function isDiagFixable(d: GTrackDiagnostic): boolean {
+  if (d.rule === 'zero-run') return d.pointIndex !== null
   return d.rule === 'end-click' || d.rule === 'loop-click'
 }
 function fixDiagnostic(d: GTrackDiagnostic): void {
   const ok = d.rule === 'end-click' ? gtracks.fixEndClick(d.voiceId)
     : d.rule === 'loop-click' ? gtracks.fixLoopClick(d.voiceId)
+    : d.rule === 'zero-run' && d.pointIndex !== null ? gtracks.fixZeroRun(d.voiceId, d.pointIndex)
     : false
   $q.notify(ok
     ? { type: 'positive', message: t('audio.gtrackDiagFixed') }
