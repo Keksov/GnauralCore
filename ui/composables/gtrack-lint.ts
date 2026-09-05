@@ -183,6 +183,9 @@ export interface GTrackFixTarget {
   edit(mutator: () => void, kind?: string): void
   insertPoint(voiceId: number, timeSec: number): number
   setPointFields(voiceId: number, index: number, patch: Partial<Record<'timeSec' | 'baseFreq' | 'beatFreqHalf' | 'volL' | 'volR', number>>): void
+  /** LP2.1 (LP-D7): нужен схлопыванию кластера. У модели метод есть с самого начала — просто не
+   *  был объявлен здесь, потому что первым двум фиксам удалять было нечего. */
+  removePoint(voiceId: number, index: number): void
 }
 
 /**
@@ -228,6 +231,53 @@ export function applyLoopClickFix(m: GTrackFixTarget, voiceId: number): boolean 
   const first = voice.points[0]!
   try {
     m.edit(() => m.setPointFields(voiceId, voice.points.length - 1, { volL: first.volL, volR: first.volR }), 'lint-fix')
+  } catch {
+    return false
+  }
+  return true
+}
+
+/**
+ * LP2.1 (lint-problems-panel, LP-D7; бывший пункт бэклога BK4) — схлопнуть кластер «нулевых»
+ * сегментов в ОДНУ точку (чинит 'zero-run').
+ *
+ * Что значит «нулевой». Не дубликат: в реальном пресете (Manatee's digress из DrivingTriplets)
+ * это четыре РАЗНЫЕ точки с разным биением (58.9 → 39.3 → 29.5 → 24.5 Гц), уложенные в 8.5 мс.
+ * Слышимого содержания в них нет, но значения у них разные, поэтому вопрос «чьи значения
+ * выживают» решается явно: владелец (2026-09-05) выбрал ВРЕМЯ первой точки и ЗНАЧЕНИЯ последней —
+ * то есть то, что реально звучит сразу после кластера. Времена соседей не двигаются, поэтому
+ * длительность голоса сохраняется.
+ *
+ * Кластер пересчитывается ЗДЕСЬ, от pointIndex по текущему расписанию, а не берётся из параметров
+ * сообщения: диагностики живут до следующего релинта, и доверять их числам после чужой правки
+ * нельзя. Отказ (false): голос неправим; под указанным индексом кластера нет (< 2 нулевых
+ * сегментов); кластер упирается в КОНЕЦ голоса — там распоряжаются end-click / degenerate-tail, а
+ * последняя точка при cyclic вообще структурная (JF-D16/GT10.21), её трогать нельзя.
+ */
+export function applyZeroRunFix(m: GTrackFixTarget, voiceId: number, pointIndex: number, options: GTrackLintOptions = {}): boolean {
+  if (!m.isVoiceEditable(voiceId)) return false
+  const voice = m.schedule.voices.find((v) => v.id === voiceId)
+  if (voice === undefined) return false
+  const pts = voice.points
+  if (pointIndex < 0 || pointIndex >= pts.length - 1) return false
+  const eps = options.zeroDurationEpsilon ?? DEFAULTS.zeroDurationEpsilon
+  let runEnd = pointIndex
+  while (runEnd + 1 < pts.length && pts[runEnd + 1]!.timeSec - pts[runEnd]!.timeSec < eps) runEnd += 1
+  // Тот же порог, что у правила: кластером считается ДВА и больше нулевых сегмента.
+  if (runEnd - pointIndex < 2) return false
+  if (runEnd === pts.length - 1) return false
+  const survivor = pts[runEnd]!
+  try {
+    m.edit(() => {
+      m.setPointFields(voiceId, pointIndex, {
+        baseFreq: survivor.baseFreq,
+        beatFreqHalf: survivor.beatFreqHalf,
+        volL: survivor.volL,
+        volR: survivor.volR,
+      })
+      // С конца к началу: удаление с головы сдвинуло бы ещё не удалённые индексы.
+      for (let i = runEnd; i > pointIndex; i -= 1) m.removePoint(voiceId, i)
+    }, 'lint-fix')
   } catch {
     return false
   }

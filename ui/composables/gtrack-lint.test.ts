@@ -2,8 +2,8 @@ import { describe, expect, test } from 'bun:test'
 
 import type { GnauralScheduleData } from '@protocol'
 
-import { GTrackModel, type GTrackPoint, type GTrackSchedule, type GTrackVoice } from './gtrack-model'
-import { applyEndClickFix, applyLoopClickFix, lintSchedule, type GTrackLintRule } from './gtrack-lint'
+import { GTrackModel, quantizeGnauralValue, type GTrackPoint, type GTrackSchedule, type GTrackVoice } from './gtrack-model'
+import { applyEndClickFix, applyLoopClickFix, applyZeroRunFix, lintSchedule, type GTrackLintRule } from './gtrack-lint'
 
 function pt(timeSec: number, volL: number, volR: number, baseFreq = 200, beatFreqHalf = 5): GTrackPoint {
   return { timeSec, volL, volR, baseFreq, beatFreqHalf }
@@ -217,5 +217,126 @@ describe('applyEndClickFix (GT10.26) — pure, on real tail shapes', () => {
     expect(applyLoopClickFix(m, 7)).toBe(true)
     expect(m.isDirty).toBe(true)
     expect(lintSchedule(m.schedule).some((d) => d.rule === 'loop-click')).toBe(false)
+  })
+})
+
+
+// LP2.1 (lint-problems-panel, LP-D7; бывший BK4): схлопывание кластера «нулевых» сегментов.
+// Формы взяты у реального пресета: DrivingTriplets, голос «Manatee's digress» — четыре РАЗНЫЕ точки
+// с разным биением (58.9 → 39.3 → 29.5 → 24.5 Гц) внутри 8.5 мс, а не дубликаты.
+function dumpRich(entries: Array<{ dur: number; beat: number; vol: number }>): GnauralScheduleData {
+  let t = 0
+  const list = entries.map((e, i) => {
+    const next = entries[i + 1] ?? e
+    const seg = { startSec: t, endSec: t + e.dur, durationSec: e.dur,
+      baseFreqStart: 200 + e.beat, baseFreqEnd: 200 + next.beat,
+      beatFreqHalfStart: e.beat, beatFreqHalfEnd: next.beat,
+      volLStart: e.vol, volLEnd: next.vol, volRStart: e.vol, volREnd: next.vol }
+    t += e.dur
+    return seg
+  })
+  return { title: '', author: '', description: '', totalTimeSec: t, loopCount: 1,
+    overallVolL: 1, overallVolR: 1, stereoSwap: false, voiceCount: 1,
+    voices: [{ id: 7, type: 'binaural', typeIndex: 0, description: 'v', hidden: false, muted: false,
+      mono: false, color: null, audioFilePath: '', totalDurationSec: t, entryCount: list.length, entries: list }] }
+}
+
+/** Форма Manatee: 4 нулевых сегмента у самого начала, затем нормальный голос. */
+const MANATEE_START = [
+  { dur: 0.00044, beat: 29.5, vol: 0.72 },
+  { dur: 0.0022, beat: 19.6, vol: 0.73 },
+  { dur: 0.0029, beat: 14.7, vol: 0.73 },
+  { dur: 0.0029, beat: 12.3, vol: 0.73 },
+  { dur: 10, beat: 10.5, vol: 0.74 },
+  { dur: 10, beat: 9, vol: 0.75 },
+]
+
+describe('applyZeroRunFix (LP2.1, LP-D7) — кластер нулевых сегментов схлопывается в одну точку', () => {
+  test('кластер У НАЧАЛА: одна точка со временем первой и значениями последней; длительность цела', () => {
+    const m = new GTrackModel(dumpRich(MANATEE_START))
+    const before = m.schedule.voices[0]!.points
+    const beforeCount = before.length
+    const totalBefore = before[before.length - 1]!.timeSec
+    // Размер кластера НЕ пишем руками: его объявляет само правило (count = число нулевых
+    // сегментов), а N сегментов — это N+1 точка, из которых остаётся одна.
+    const diag = lintSchedule(m.schedule).find((d) => d.rule === 'zero-run' && d.pointIndex === 0)
+    expect(diag).toBeDefined()
+    const zeroSegments = diag!.messageParams!['count'] as number
+    const survivor = before[zeroSegments]! // последняя точка кластера — её значения обязаны выжить
+
+    expect(applyZeroRunFix(m, 7, 0)).toBe(true)
+
+    const pts = m.schedule.voices[0]!.points
+    expect(pts.length).toBe(beforeCount - zeroSegments) // N+1 точка кластера стала одной
+    expect(pts[0]!.timeSec).toBe(0) // время первой
+    // Сравниваем через настоящую quantizeGnauralValue: модель квантует ПРАВЛЕНЫЙ голос до 1e-3 на
+    // коммите (JF1.1/JF-D2) — иначе сохранение и перечитывание разошлись бы. Это касается всей
+    // правки, включая хвост голоса, поэтому «длительность цела» значит «цела в точности пайплайна».
+    expect(pts[0]!.beatFreqHalf).toBe(quantizeGnauralValue(survivor.beatFreqHalf)) // значения последней
+    expect(pts[0]!.volL).toBe(quantizeGnauralValue(survivor.volL))
+    expect(pts[0]!.baseFreq).toBe(quantizeGnauralValue(survivor.baseFreq))
+    expect(pts[pts.length - 1]!.timeSec).toBe(quantizeGnauralValue(totalBefore))
+    expect(lintSchedule(m.schedule).some((d) => d.rule === 'zero-run')).toBe(false)
+    expect(m.isDirty).toBe(true)
+
+    // Одна единица отмены: Undo возвращает и точки, и диагностику.
+    expect(m.canUndo).toBe(true)
+    expect(m.undo()).toBe(true)
+    expect(m.schedule.voices[0]!.points.length).toBe(beforeCount)
+    expect(lintSchedule(m.schedule).some((d) => d.rule === 'zero-run' && d.pointIndex === 0)).toBe(true)
+  })
+
+  test('кластер В СЕРЕДИНЕ: соседи по времени не сдвигаются', () => {
+    const m = new GTrackModel(dumpRich([
+      { dur: 5, beat: 10, vol: 0.5 },
+      { dur: 0.001, beat: 11, vol: 0.5 }, { dur: 0.001, beat: 12, vol: 0.5 }, { dur: 0.001, beat: 13, vol: 0.5 },
+      { dur: 5, beat: 14, vol: 0.6 },
+      { dur: 5, beat: 15, vol: 0.7 },
+    ]))
+    const run = lintSchedule(m.schedule).find((d) => d.rule === 'zero-run')
+    expect(run?.pointIndex).toBe(1)
+    const zeroSegments = run!.messageParams!['count'] as number
+    const timesBefore = m.schedule.voices[0]!.points.map((p) => p.timeSec)
+
+    expect(applyZeroRunFix(m, 7, 1)).toBe(true)
+
+    const pts = m.schedule.voices[0]!.points
+    const q = quantizeGnauralValue // правленый голос квантуется на коммите (JF1.1/JF-D2)
+    expect(pts[0]!.timeSec).toBe(q(timesBefore[0]!)) // предшественник на месте
+    expect(pts[1]!.timeSec).toBe(q(timesBefore[1]!)) // выживший стоит во времени НАЧАЛА кластера
+    // Кластер из N нулевых сегментов занимает точки [1 .. 1+N] (N+1 штука), и ВСЕ они, кроме
+    // первой, удаляются — значит следующей уцелевшей идёт точка 1+N+1, а не 1+N.
+    expect(pts[2]!.timeSec).toBe(q(timesBefore[2 + zeroSegments]!))
+    expect(pts[pts.length - 1]!.timeSec).toBe(q(timesBefore[timesBefore.length - 1]!))
+    expect(lintSchedule(m.schedule).some((d) => d.rule === 'zero-run')).toBe(false)
+  })
+
+  test('кластер У КОНЦА не трогается: там распоряжаются end-click / degenerate-tail', () => {
+    const m = new GTrackModel(dumpRich([
+      { dur: 10, beat: 10, vol: 0.5 },
+      { dur: 0.001, beat: 11, vol: 0.5 }, { dur: 0.001, beat: 12, vol: 0.5 }, { dur: 0.001, beat: 13, vol: 0.5 },
+    ]))
+    const run = lintSchedule(m.schedule).find((d) => d.rule === 'zero-run')
+    expect(run).toBeDefined()
+    const before = m.schedule.voices[0]!.points.length
+
+    expect(applyZeroRunFix(m, 7, run!.pointIndex!)).toBe(false)
+    expect(m.schedule.voices[0]!.points.length).toBe(before)
+    expect(m.isDirty).toBe(false)
+  })
+
+  test('под индексом нет кластера (< 2 нулевых сегментов) — отказ, модель чиста', () => {
+    const m = new GTrackModel(dumpRich(MANATEE_START))
+    expect(applyZeroRunFix(m, 7, 3)).toBe(false) // от точки 3 идёт только один нулевой сегмент
+    expect(applyZeroRunFix(m, 7, 4)).toBe(false) // дальше вообще нормальные сегменты
+    expect(m.isDirty).toBe(false)
+  })
+
+  test('неправимый (preparse) голос — отказ', () => {
+    const dump = dumpRich(MANATEE_START)
+    const m = new GTrackModel(dump, [7]) // 7 — id голоса, помечаем как preparse
+    expect(m.isVoiceEditable(7)).toBe(false)
+    expect(applyZeroRunFix(m, 7, 0)).toBe(false)
+    expect(m.isDirty).toBe(false)
   })
 })
