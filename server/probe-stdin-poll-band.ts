@@ -53,14 +53,31 @@
 // Контроль ветки во всех трёх случаях один: по ЗАПИСЯМ В STDIN — уходил `load` или нет. Ветка,
 // оказавшаяся не той, даёт исключение, а не тихо другую строку в таблице.
 //
+// РАСШИРЕНИЕ ESR1.2 (шаг «START_CANCEL_GRACE_MS как опциональная надстройка», решение ESR-D4).
+// Полоса отмены на движке стала суммой ДВУХ слагаемых: явная пауза START_CANCEL_GRACE_MS плюс
+// бесплатное окно открытия устройства. Обе стороны размена обязаны меряться ОДНИМ инструментом,
+// поэтому ширина паузы задаётся здесь доводом `--grace=N`, а не пересборкой движка: довод
+// выставляет процессу переменную окружения GNAURAL_START_CANCEL_GRACE_MS ДО первого порождения
+// движка, и наследуют её ОБЕ половины пробы — `spawn` из node:child_process ниже и `Bun.spawn`
+// сессии (`gnaural-session.ts` ~682): поле `env` не задаётся ни там, ни там, значит окружение
+// берётся от родителя.
+//
+// ЗНАЧЕНИЕ ПРОВЕРЯЕТСЯ, А НЕ ПРЕДПОЛАГАЕТСЯ. Движок печатает ПРИНЯТУЮ ширину полем
+// `server_ready.startCancelGraceMs`, и проба падает, если оно разошлось с заказанным. Без этой
+// проверки «полоса не сдвинулась» было бы неотличимо от «переменная не дошла» или «движок старее
+// ESR1.2», и в evidence легла бы таблица не о том. Метка exe в каждой строке отчёта несёт `[gN]` —
+// две таблицы с разным N не имеют права слиться. Пауза стоит ТОЛЬКО в ветке `start`, поэтому
+// `--only=ack` при `--grace=100` обязан дать те же задержки ack, что и при 0: дешёвая
+// самопроверка самой ручки.
+//
 // Запуск (режимы гоняются ПО ОДНОМУ, `app`/`first` открывают звуковое устройство):
 //   bun server/probe-stdin-poll-band.ts <Gnaural.exe> [--only=idle,load,ack,app,first]
 //        [--idle=30,50,80,150] [--load=150,200,250] [--app=180,200,250,300]
-//        [--branch=cold,fast,spawn] [--n=<повторов>]
+//        [--branch=cold,fast,spawn] [--n=<повторов>] [--grace=<мс>]
 // `--only` по умолчанию `idle,load` — прежнее поведение пробы. `--n` ПЕРЕОПРЕДЕЛЯЕТ число повторов
 // сразу во всех режимах; без него у каждого режима свой умолчательный объём (idle/load 20, ack 50,
 // app 5, first 10; у `load` это ровно прежние Math.max(3, N/4) при N=20) — так дымовой прогон
-// делается одним `--n=2`.
+// делается одним `--n=2`. `--grace` по умолчанию 0: движок ведёт себя ровно как на ESR1.1b.
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
 import { cpSync, existsSync, mkdtempSync, rmSync, utimesSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -71,7 +88,7 @@ import type { AudioServerEvent } from "./protocol"
 
 const USAGE =
   "usage: bun server/probe-stdin-poll-band.ts <Gnaural.exe> [--only=idle,load,ack,app,first] " +
-  "[--idle=…] [--load=…] [--app=…] [--branch=cold,fast,spawn] [--n=…]"
+  "[--idle=…] [--load=…] [--app=…] [--branch=cold,fast,spawn] [--n=…] [--grace=…]"
 
 const exeArg = process.argv[2]
 if (exeArg === undefined || exeArg.startsWith("--")) throw new Error(USAGE)
@@ -114,8 +131,40 @@ for (const [name, gaps] of [["idle", idleGaps], ["load", loadGaps], ["app", appG
   if (only.has(name) && gaps.length === 0) throw new Error(`режим ${name} включён, но список промежутков пуст`)
 }
 
+// ESR1.2, ШИРИНА ЯВНОЙ ПАУЗЫ ОТМЕНЫ. Проверка строгая (только цифры): `Number` принял бы и
+// `--grace=` (пустое → 0), и `--grace=12.5`, и ` 100 `, а тихо съеденный довод превратил бы замер
+// в замер другой величины. Сам движок к мусору в переменной снисходителен (остаётся его умолчание),
+// но у пробы правило противоположное — см. проверку `--only` выше.
+const graceArg = arg("grace")
+if (graceArg !== undefined && !/^\d+$/.test(graceArg)) {
+  throw new Error(`--grace должен быть целым неотрицательным числом мс, получено «${graceArg}». ${USAGE}`)
+}
+const graceMs = graceArg === undefined ? 0 : Number(graceArg)
+// ДО первого порождения движка — и это единственное требование к месту: ни `startEngine` (node),
+// ни `Bun.spawn` в `gnaural-session.ts` (~682) не задают `env`, поэтому оба наследуют окружение
+// пробы целиком. Ставится всегда, включая 0: явный ноль защищает от переменной, оставшейся в
+// окружении оболочки от предыдущего прогона.
+process.env.GNAURAL_START_CANCEL_GRACE_MS = String(graceMs)
+
 const FIXTURE = resolve(import.meta.dir, "../examples/circle/circle.gnaural")
-const EXE_TAG = basename(exe)
+/** Метка строки отчёта несёт и ширину паузы: таблицы с разным N не имеют права слиться. */
+const EXE_TAG = `${basename(exe)}[g${graceMs}]`
+
+/**
+ * ESR1.2: движок ОБЯЗАН подтвердить принятую ширину паузы полем `server_ready.startCancelGraceMs`.
+ * Расхождение — не «полоса не сдвинулась», а испорченный замер, и он обязан кончиться исключением.
+ */
+const assertGraceAccepted = (aReady: Record<string, unknown> | undefined, aWhere: string): void => {
+  if (aReady === undefined) throw new Error(`нет server_ready (${aWhere}) — подтверждать нечем`)
+  const seen = aReady.startCancelGraceMs
+  if (seen === graceMs) return
+  throw new Error(
+    `движок объявил startCancelGraceMs=${JSON.stringify(seen)}, а заказано ${graceMs} (${aWhere}). ` +
+      (seen === undefined
+        ? "Поля нет вовсе — движок СТАРЕЕ ESR1.2: пересоберите его (cli/build_x64.bat)."
+        : "Переменная GNAURAL_START_CANCEL_GRACE_MS не дошла до процесса."),
+  )
+}
 
 /** ESR-D7 (1): допуск, в пределах которого пара считается СОСТОЯВШЕЙСЯ. */
 const REALIZED_SLACK_MS = 30
@@ -250,6 +299,12 @@ function startEngine(): Engine {
 const isAck = (cmd: string) => (j: Record<string, unknown>) => j.event === "stdio_ack" && j.cmd === cmd
 const isEvent = (ev: string) => (j: Record<string, unknown>) => j.event === ev
 
+/** Дождаться server_ready сырого движка и проверить принятую им ширину паузы (ESR1.2). */
+const awaitServerReady = async (aEngine: Engine, aWhere: string): Promise<void> => {
+  await aEngine.waitFor(() => aEngine.count(isEvent("server_ready")) > 0)
+  assertGraceAccepted(aEngine.records().find((r) => isEvent("server_ready")(r.json))?.json, aWhere)
+}
+
 interface TrialResult {
   /** Старт отменён (устройство не открылось). */
   readonly cancelled: boolean
@@ -290,7 +345,7 @@ function tally(aTrials: readonly TrialResult[], aGapMs: number): BandResult {
 async function measureIdle(aGap: number, aN: number): Promise<BandResult> {
   const e = startEngine()
   try {
-    await e.waitFor(() => e.count(isEvent("server_ready")) > 0)
+    await awaitServerReady(e, "режим idle")
     e.write(JSON.stringify({ cmd: "load", file: FIXTURE }) + "\n")
     await e.waitFor(() => e.count(isAck("load")) > 0)
     await sleep(1500) // движок давно холост
@@ -305,7 +360,7 @@ async function measureLoadPath(aGap: number, aN: number): Promise<BandResult> {
   for (let i = 0; i < aN; i += 1) {
     const e = startEngine()
     try {
-      await e.waitFor(() => e.count(isEvent("server_ready")) > 0)
+      await awaitServerReady(e, "режим load")
       e.write(JSON.stringify({ cmd: "load", file: FIXTURE }) + "\n")
       await e.waitFor(() => e.count(isAck("load")) > 0)
       // путь 2Б: start сразу по ack на load, stop через g
@@ -323,7 +378,7 @@ async function measureLoadPath(aGap: number, aN: number): Promise<BandResult> {
 async function measureAckLatency(aN: number): Promise<number[]> {
   const e = startEngine()
   try {
-    await e.waitFor(() => e.count(isEvent("server_ready")) > 0)
+    await awaitServerReady(e, "режим ack")
     e.write(JSON.stringify({ cmd: "load", file: FIXTURE }) + "\n")
     await e.waitFor(() => e.count(isAck("load")) > 0)
     const latencies: number[] = []
@@ -366,6 +421,8 @@ interface SpawnTap {
   readonly out: () => readonly TapLine[]
   /** Всё, что СЕССИЯ фактически записала в stdin: этим проверяется ветка старта. */
   readonly sent: () => readonly TapCommand[]
+  /** ESR1.2: каждый увиденный server_ready обязан подтвердить заказанную ширину паузы. */
+  readonly assertGrace: (aWhere: string) => void
   readonly killAll: () => void
   readonly restore: () => void
 }
@@ -374,6 +431,7 @@ const installSpawnTap = (): SpawnTap => {
   const originalSpawn = Bun.spawn
   const out: TapLine[] = []
   const sent: TapCommand[] = []
+  const ready: Record<string, unknown>[] = []
   const children: { kill: (aCode?: number) => void }[] = []
 
   const readRaw = async (aStream: ReadableStream<Uint8Array>): Promise<void> => {
@@ -397,6 +455,9 @@ const installSpawnTap = (): SpawnTap => {
           const value: unknown = JSON.parse(raw)
           if (value !== null && typeof value === "object") json = value as Record<string, unknown>
         } catch { /* not json */ }
+        // ESR1.2: server_ready несёт ПРИНЯТУЮ движком ширину паузы. Кладём разобранный объект
+        // целиком — по полю `raw` ниже судить нельзя, оно урезается до 120 символов.
+        if (json !== null && json.event === "server_ready") ready.push(json)
         out.push({
           at,
           event: typeof json?.event === "string" ? json.event : "",
@@ -459,6 +520,10 @@ const installSpawnTap = (): SpawnTap => {
   return {
     out: () => out,
     sent: () => sent,
+    assertGrace: (aWhere) => {
+      if (ready.length === 0) throw new Error(`нет server_ready в сыром stdout движка (${aWhere})`)
+      for (const r of ready) assertGraceAccepted(r, aWhere)
+    },
     killAll: () => { for (const child of children) { try { child.kill() } catch { /* уже мёртв */ } } },
     restore: () => { Bun.spawn = originalSpawn },
   }
@@ -554,6 +619,9 @@ async function primeLiveEngine(aApp: AppSession, aTap: SpawnTap, aFixture: Probe
   )
   aApp.session.stop()
   await waitUntil(() => aApp.transport() === "idle", "прогрев живого движка: сессия вернулась в idle")
+  // ESR1.2: движок этой сессии поднят — проверяем принятую ширину паузы как можно раньше, до
+  // первого замера, чтобы испорченный прогон не шёл до конца.
+  aTap.assertGrace("прогрев живого движка")
   await sleep(IDLE_BETWEEN_REPS_MS)
 }
 
@@ -588,6 +656,7 @@ async function measureAppBand(aBranch: string, aGapMs: number, aN: number): Prom
         app = openSession()
         const result = await appTrial(app, tap, fixture, aGapMs)
         assertBranch(aBranch, result.sentLoad)
+        tap.assertGrace(`app ${aBranch}`)
         trials.push(result)
         await app.dispose()
         app = null
@@ -638,6 +707,7 @@ async function measureFirstProgress(aBranch: string, aN: number): Promise<number
       await waitUntil(() => since().some((l) => l.event === "playback_progress"), "первый playback_progress")
       const first = since().find((l) => l.event === "playback_progress")!
       assertBranch(aBranch, tap.sent().slice(sentMark).some((c) => c.cmd === "load"))
+      tap.assertGrace(`first ${aBranch}`)
       values.push(first.at - tClick)
       live.session.stop()
       await waitUntil(() => live.transport() === "idle", "сессия вернулась в idle после стопа")
@@ -657,10 +727,11 @@ async function measureFirstProgress(aBranch: string, aN: number): Promise<number
 // ВЫВОД — компактная таблица, пригодная для вставки в evidence. Каждая строка помечена exe.
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 
-const row = (aText: string): void => { console.log(`${EXE_TAG.padEnd(22)} ${aText}`) }
+const row = (aText: string): void => { console.log(`${EXE_TAG.padEnd(28)} ${aText}`) }
 
 console.log(`exe: ${exe}`)
 console.log(`режимы: ${[...only].join(",")}; фикстура: ${FIXTURE}`)
+console.log(`явная пауза отмены (ESR1.2): --grace=${graceMs} мс → GNAURAL_START_CANCEL_GRACE_MS`)
 if (only.has("app") || only.has("first")) {
   // Число из этих режимов ложится в evidence — пусть в шапке прогона стоит, на ЧЁМ оно получено.
   console.log("режимы app/first работают на одноразовой копии каталога фикстуры (оригинал не трогается)")
