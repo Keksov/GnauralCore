@@ -43,8 +43,10 @@ private
     procedure   printUsage;
     procedure   rebuildSynth;
     procedure   runServer;
-    // ESR1.1a: одна строка из очереди читателя stdin. True = движку велено завершиться (quit).
-    function    execStdinLine(const aLine: string): Boolean;
+    // ESR1.1b: один элемент вычерпанного пакета stdin — по ИНДЕКСУ в нём (индекс нужен
+    // заглядыванию вперёд, ESR-D3: смотреть можно только на команды ПОСЛЕ текущей).
+    // True = движку велено завершиться (quit).
+    function    execStdinCommand(aIndex: Integer): Boolean;
     // IR9.1: --selftest-rand-jump — bbRandJump must equal stepping the generator.
     function    runRandJumpSelfTest: Integer;
     procedure   startAudioOutput;
@@ -60,8 +62,12 @@ public
 implementation
 
 uses
-    Windows,
-    // ESR-D6: только RTL. Classes даёт TThread, SyncObjs — TCriticalSection и TEvent; оба юнита уже
+    // ESR-D6: только RTL. Юнита Windows здесь больше нет: он держался на одной функции —
+    // tryReadStdinLineWithTimeout (GetStdHandle, GetFileType, WaitForSingleObject, PeekNamedPipe,
+    // Sleep), которую ESR1.1b удалил вместе со всем старым путём ввода. Sleep, оставшийся в
+    // НЕсерверном run, объявлен в SysUtils (rtl/objpas/sysutils/osutilsh.inc), а CP_UTF8 и
+    // SetTextCodePage — в System (rtl/inc/systemh.inc).
+    // Classes даёт TThread, SyncObjs — TCriticalSection и TEvent; оба юнита уже
     // собираются в этом проекте (GnauralSynth.pas, TRenderWorker), новых зависимостей сборки нет.
     Classes,
     SyncObjs,
@@ -135,104 +141,6 @@ begin
 end;
 
 {*******************************************************************************
-* readStdinLine
-*******************************************************************************}
-function readStdinLine(out aLine: string): Boolean;
-begin
-    aLine := '';
-    if EOF(Input) then
-        Exit(False);
-
-    ReadLn(Input, aLine);
-    Result := True;
-end;
-
-{*******************************************************************************
-* bufferedStdinHasWholeLine
-*
-* F-0038 / QA-I45: в текстовом буфере Input лежит ЦЕЛАЯ непрочитанная строка?
-*
-* ReadLn(Input, ...) читает не построчно, а блоками до TextRecBufSize (в FPC это 256 байт — около
-* пяти управляющих команд), поэтому после одной прочитанной строки в буфере обычно остаются
-* следующие. Для PeekNamedPipe их не существует: труба уже отдала эти байты. Отсюда и был дефект —
-* пачка команд залипала до следующего байта в трубе (mute целой дорожки гасил не все голоса).
-*
-* Спрашивается именно про ПОЛНУЮ строку (ESD-D3): на оборванном хвосте ReadLn ушёл бы ждать
-* продолжения и остановил бы обработку команд — новый дефект вместо старого. Оборванный хвост
-* по-прежнему дожидается трубы, как и раньше.
-*******************************************************************************}
-function bufferedStdinHasWholeLine: Boolean;
-var
-    rec: ^TextRec;
-    i: SizeInt;
-begin
-    rec := @TextRec(Input);
-    if rec^.BufPtr = nil then
-        Exit(False);
-    for i := rec^.BufPos to rec^.BufEnd - 1 do
-        if rec^.BufPtr^[i] = #10 then
-            Exit(True);
-    Result := False;
-end;
-
-{*******************************************************************************
-* bufferedStdinCancellingCommand
-*
-* ESC2.1 / ESC-D1 (план engine-start-cancel, продолжение F-0042): лежит ли в УЖЕ ПРОЧИТАННОМ
-* буфере stdin команда, отменяющая запуск? Возвращает её имя ('stop' / 'quit') или пустую строку.
-*
-* ЗАЧЕМ. Командный цикл однопоточный: пока startAudioOutput открывает поток PortAudio (измерено
-* 135..190 мс), stdin не читается вовсе, и `stop`, посланный следом за `start`, ждёт своей
-* очереди. Звук за это время успевает начаться и держится до закрытия устройства — измерено
-* 208..222 мс. Открывать устройство, зная, что следующая же команда его закроет, незачем.
-*
-* ПОЧЕМУ ПО БУФЕРУ, А НЕ ПО ТРУБЕ (ESC-D1). Здесь видно ровно то, что ReadLn уже забрал у ОС: он
-* читает блоками до TextRecBufSize (256 байт — около пяти команд), поэтому пачка
-* `load`+`start`+`stop`, посланная вплотную, попадает в буфер ОДНИМ чтением. BufPos НЕ ДВИГАЕТСЯ:
-* проверка ничего не потребляет и порядок исполнения команд не меняет (ESC-D5) — отменяется ровно
-* одна, а сам `stop` исполняется своим чередом и отвечает как обычно. Команда, ещё лежащая в трубе
-* ОС и не попавшая в буфер, честно считается «не пришла»: PeekNamedPipe тут не помощник — байты
-* буфера трубе уже не принадлежат, а ждать её появления значило бы задержать сам запуск.
-*
-* Разбирается только ЦЕЛАЯ строка (до #10) и только настоящим парсером команд: оборванный хвост
-* пропускается, а слово «stop» внутри, например, имени файла в `load` отменой не считается.
-*******************************************************************************}
-function bufferedStdinCancellingCommand: string;
-var
-    rec: ^TextRec;
-    i: SizeInt;
-    ch: Char;
-    line: string;
-    cmd: TGnauralCommand;
-begin
-    Result := '';
-    rec := @TextRec(Input);
-    if rec^.BufPtr = nil then
-        Exit;
-
-    line := '';
-    for i := rec^.BufPos to rec^.BufEnd - 1 do
-    begin
-        ch := rec^.BufPtr^[i];
-        if ch <> #10 then
-        begin
-            if ch <> #13 then
-                line := line + ch;
-            Continue;
-        end;
-
-        if parseGnauralCommand(line, cmd) then
-        begin
-            if cmd.CmdType = gctStop then
-                Exit('stop');
-            if cmd.CmdType = gctQuit then
-                Exit('quit');
-        end;
-        line := '';
-    end;
-end;
-
-{*******************************************************************************
 * emitStartCancelledEvent
 *
 * ESC-D2: пропущенный `start` НЕ отвечает stdio_ack. `ok:true` заявил бы, что играем; `ok:false`
@@ -247,83 +155,15 @@ begin
 end;
 
 {*******************************************************************************
-* tryReadStdinLineWithTimeout
-*******************************************************************************}
-function tryReadStdinLineWithTimeout(out aLine: string;
-    aTimeoutMs: DWORD; out aReachedEof: Boolean): Boolean;
-var
-    ok: BOOL;
-    waitRes: DWORD;
-    bytesAvail: DWORD;
-    stdinHandle: THandle;
-begin
-    Result := False;
-    aLine := '';
-    aReachedEof := False;
-
-    // F-0038 (QA-I45): сначала — то, что уже прочитано в буфер, и только потом вопрос трубе.
-    // Спрашивать про наличие данных надо там же, где их читаешь.
-    if bufferedStdinHasWholeLine then
-    begin
-        Result := readStdinLine(aLine);
-        aReachedEof := not Result;
-        Exit;
-    end;
-
-    stdinHandle := GetStdHandle(STD_INPUT_HANDLE);
-
-    if stdinHandle = INVALID_HANDLE_VALUE then
-    begin
-        aReachedEof := True;
-        Exit;
-    end;
-
-    if GetFileType(stdinHandle) <> FILE_TYPE_PIPE then
-    begin
-        Result := readStdinLine(aLine);
-        aReachedEof := not Result;
-        Exit;
-    end;
-
-    waitRes := WaitForSingleObject(stdinHandle, aTimeoutMs);
-    if waitRes = WAIT_TIMEOUT then
-        Exit;
-
-    if waitRes <> WAIT_OBJECT_0 then
-    begin
-        aReachedEof := True;
-        Exit;
-    end;
-
-    bytesAvail := 0;
-    ok := PeekNamedPipe(stdinHandle, nil, 0, nil, @bytesAvail, nil);
-    if not ok then
-    begin
-        aReachedEof := GetLastError() = ERROR_BROKEN_PIPE;
-        Exit;
-    end;
-
-    if bytesAvail = 0 then
-    begin
-        // Some PTY/pipe setups can report WAIT_OBJECT_0 with no readable bytes.
-        // Sleep for the caller timeout to avoid a hot spin in server loops.
-        if aTimeoutMs > 0 then
-            Sleep(aTimeoutMs);
-        Exit;
-    end;
-
-    Result := readStdinLine(aLine);
-    aReachedEof := not Result;
-end;
-
-{*******************************************************************************
 * ЧИТАТЕЛЬ STDIN (ESR1.1a; решения ESR-D1, ESR-D2 плана engine-stdin-reader)
 *
-* ЗАЧЕМ. До ESR1.1a командный цикл опрашивал трубу сам: WaitForSingleObject + PeekNamedPipe, а в
-* ветке «труба готова, а байтов нет» — Sleep(100) (F-0047, замок QA-I49). Отсюда задержка ответа
-* 0..100 мс на ЛЮБУЮ команду и — главное — полная слепота цикла на всё время открытия устройства
-* (135..190 мс) и остановки (208..222 мс): команды, пришедшие в это окно, ждали. Здесь ввод делает
-* отдельный поток блокирующим ReadLn, а главный цикл ждёт событие.
+* ЗАЧЕМ. До ESR1.1a командный цикл опрашивал трубу сам, в tryReadStdinLineWithTimeout:
+* WaitForSingleObject на handle анонимной трубы возвращается сразу (файловый handle не сигнализирует
+* о данных), PeekNamedPipe даёт 0 байт, и ветка bytesAvail = 0 делала Sleep(100) — иначе цикл горел
+* бы на 100 % ядра (F-0047, замок QA-I49). Отсюда задержка ответа 0..100 мс на ЛЮБУЮ команду и —
+* главное — полная слепота цикла на всё время открытия устройства (135..190 мс) и остановки
+* (208..222 мс): команды, пришедшие в это окно, ждали. Здесь ввод делает отдельный поток
+* блокирующим ReadLn, а главный цикл ждёт событие.
 *
 * ТРИ ОБЯЗАТЕЛЬСТВА. Каждое — следствие проверенного факта RTL, а не гигиена; поэтому «прибраться»
 * здесь нельзя (ESR-D1):
@@ -363,24 +203,40 @@ type
     // собой (QA-I45: доставленная команда обязана быть обработана).
     TStdinItemKind = (sikLine, sikEof, sikFatal);
 
+    // ESR-D2: сырая строка превращается в TGnauralCommand ОДИН раз — при вычерпывании
+    // (TStdinQueue.parseLines), в главном потоке. Дальше и исполнение (execStdinCommand), и
+    // заглядывание вперёд (stdinCancellingCommandAfter) ходят по УЖЕ РАЗОБРАННОЙ команде и JSON
+    // повторно не трогают.
+    //   slpNone    — разбора не было: элемент ещё лежит в разделяемой очереди либо это не строка;
+    //   slpBlank   — пустая строка: ни ответа, ни действия (так было и до ESR1.1b);
+    //   slpBad     — не разобралась или команда неизвестна: ответ «unknown»;
+    //   slpCommand — поле Cmd заполнено.
+    TStdinLineParse = (slpNone, slpBlank, slpBad, slpCommand);
+
     TStdinItem = record
-        Kind : TStdinItemKind;
-        Text : string;
+        Kind  : TStdinItemKind;
+        Text  : string;
+        Parse : TStdinLineParse;
+        Cmd   : TGnauralCommand;
     end;
+
+    TStdinItems = array of TStdinItem;
 
     {***************************************************************************
      * TStdinQueue — сырые элементы ввода. Сам по себе не потокобезопасен: все обращения идут либо
-     * под GstdinLock (укладка и обмен), либо из главного потока по списку, которым он в этот
-     * момент владеет единолично (см. takeStdinBatch).
+     * под GstdinLock (укладка, обмен и снимок), либо из главного потока по списку, которым он в
+     * этот момент владеет единолично (см. takeStdinBatch).
      ***************************************************************************}
     TStdinQueue = class
     private
-        Fitems  : array of TStdinItem;
+        Fitems  : TStdinItems;
         Fcount  : Integer;
     public
         procedure   add(aKind: TStdinItemKind; const aText: string);
         procedure   clear;
         function    get(aIndex: Integer): TStdinItem;
+        procedure   parseLines;
+        procedure   snapshotTo(out aItems: TStdinItems);
         property    Count: Integer read Fcount;
     end;
 
@@ -416,6 +272,10 @@ begin
 
     Fitems[Fcount].Kind := aKind;
     Fitems[Fcount].Text := aText;
+    // Ячейка переиспользуется (массив не сжимается), поэтому разбор прошлой строки гасится ЯВНО:
+    // иначе заглядывание вперёд увидело бы в снимке очереди чужую, давно исполненную команду.
+    Fitems[Fcount].Parse := slpNone;
+    Fitems[Fcount].Cmd.CmdType := gctUnknown;
     Inc(Fcount);
 end;
 
@@ -423,14 +283,20 @@ end;
 * TStdinQueue.clear
 *
 * Массив намеренно НЕ сжимается — он переиспользуется каждым обменом; строки отпускаются явно,
-* иначе одна длинная пачка держала бы свою память до конца процесса.
+* иначе одна длинная пачка держала бы свою память до конца процесса. Имя файла из разобранной
+* команды — такая же строка, и отпускается здесь же.
 *******************************************************************************}
 procedure TStdinQueue.clear;
 var
     i: Integer;
 begin
     for i := 0 to Fcount - 1 do
+    begin
         Fitems[i].Text := '';
+        Fitems[i].Parse := slpNone;
+        Fitems[i].Cmd.CmdType := gctUnknown;
+        Fitems[i].Cmd.FileName := '';
+    end;
     Fcount := 0;
 end;
 
@@ -440,6 +306,63 @@ end;
 function TStdinQueue.get(aIndex: Integer): TStdinItem;
 begin
     Result := Fitems[aIndex];
+end;
+
+{*******************************************************************************
+* TStdinQueue.parseLines — разбор ПРИ ВЫЧЕРПЫВАНИИ (ESR-D2).
+*
+* Зовётся из главного потока сразу после takeStdinBatch, когда пакетом владеет только он. Каждая
+* строка разбирается ровно один раз за свою жизнь в пакете, и дальше по пакету ходят уже с готовым
+* TGnauralCommand: и исполнение, и заглядывание вперёд (ESR-D3).
+*
+* Классификация повторяет ту, что до ESR1.1b жила внутри обработчика строки: пустая строка —
+* молчание, неразобранная или неизвестная — ответ «unknown», всё остальное — команда.
+*******************************************************************************}
+procedure TStdinQueue.parseLines;
+var
+    i: Integer;
+    line: string;
+begin
+    for i := 0 to Fcount - 1 do
+    begin
+        if Fitems[i].Kind <> sikLine then
+        begin
+            Fitems[i].Parse := slpNone;
+            Continue;
+        end;
+
+        line := Trim(Fitems[i].Text);
+        if line = '' then
+            Fitems[i].Parse := slpBlank
+        else if parseGnauralCommand(line, Fitems[i].Cmd)
+            and (Fitems[i].Cmd.CmdType <> gctUnknown) then
+            Fitems[i].Parse := slpCommand
+        else
+            Fitems[i].Parse := slpBad;
+    end;
+end;
+
+{*******************************************************************************
+* TStdinQueue.snapshotTo — копия элементов для заглядывания вперёд (ESR-D3/ESC-D5).
+*
+* Зовётся ТОЛЬКО под GstdinLock и НИЧЕГО не потребляет: Fcount не двигается, порядок исполнения
+* команд не меняется — заглядывание не имеет права съесть ни строку, ни маркер.
+*
+* Копия делается под секцией намеренно: пока она держится, ячейка очереди сама держит ссылку на
+* свою строку, поэтому счётчик ссылок никогда не падает до нуля в чужом потоке. Строки в копии
+* разбираются уже ПОСЛЕ выхода из секции — под замком не должно происходить ничего, кроме
+* копирования (ESR-D2).
+*******************************************************************************}
+procedure TStdinQueue.snapshotTo(out aItems: TStdinItems);
+var
+    i: Integer;
+begin
+    // Явный nil до SetLength: приёмник — out-параметр, и полагаться на то, что вызывающая сторона
+    // его обнулила, незачем (иначе SetLength прочитал бы неинициализированную ссылку).
+    aItems := nil;
+    SetLength(aItems, Fcount);
+    for i := 0 to Fcount - 1 do
+        aItems[i] := Fitems[i];
 end;
 
 {*******************************************************************************
@@ -481,6 +404,120 @@ begin
         GstdinQueue := swap;
     finally
         GstdinLock.Leave;
+    end;
+end;
+
+{*******************************************************************************
+* stdinCancelReason — отменяет ли ОДИН элемент очереди запуск? ('' — нет.)
+*
+* Строка отменяет, только если она разобралась настоящим парсером в `stop` или `quit`: слово «stop»
+* внутри имени файла в `load` отменой не считается. Маркеры конца ввода и аварии читателя тоже
+* отменяют: открывать устройство ради процесса, который сейчас выйдет, незачем (ESR-D4).
+*******************************************************************************}
+function stdinCancelReason(const aItem: TStdinItem): string;
+begin
+    case aItem.Kind of
+        sikEof:
+            Result := 'eof';
+
+        sikFatal:
+            Result := 'fatal';
+
+    else
+        Result := '';
+        if aItem.Parse = slpCommand then
+        begin
+            if aItem.Cmd.CmdType = gctStop then
+                Result := 'stop'
+            else if aItem.Cmd.CmdType = gctQuit then
+                Result := 'quit';
+        end;
+    end;
+end;
+
+{*******************************************************************************
+* stdinCancellingCommandAfter — заглядывание вперёд (ESR-D3; продолжение ESC2.1/ESC-D1, F-0042).
+*
+* Лежит ли ПОСЛЕ текущей команды та, что отменяет запуск? Возвращает причину ('stop' / 'quit' /
+* 'eof' / 'fatal') или пустую строку.
+*
+* СТРОГО ПОСЛЕ ТЕКУЩЕЙ — и это не гигиена, а контракт трубы QA-I51 (F-0048): труба — лента времени,
+* `stop` гасит только УЖЕ идущее воспроизведение и никакой памяти о себе не оставляет. Поэтому
+* пачка `load`+`start`+`stop` не открывает устройство вовсе, а `load`+`stop`+`start` ОБЯЗАНА
+* заиграть: стоп там холостой. Три случая T-70 — это три взаимоисключающие проверки именно данной
+* формулировки (`load+start+stop`, `load+start+quit`, `load+stop+start`); красный любого из них
+* означает ошибку здесь, а не в тесте.
+*
+* ГДЕ СМОТРИМ, В ПОРЯДКЕ ЛЕНТЫ. (1) Хвост уже вычерпанного пакета за индексом текущей команды.
+* (2) Снимок разделяемой очереди — то, что читатель успел положить, пока главный поток занят.
+* Оба источника лежат СТРОГО ПОЗЖЕ текущей команды, и это следует из устройства обмена, а не из
+* аккуратности: takeStdinBatch забирает очередь ЦЕЛИКОМ, поэтому пакет — всегда префикс ленты, а в
+* разделяемой очереди остаётся только то, что пришло после ВСЕГО пакета. Команда, записанная
+* раньше текущей, к этому моменту либо уже исполнена, либо стоит в пакете ДО индекса — и в обоих
+* случаях сюда не попадает.
+*
+* НИЧЕГО НЕ ПОТРЕБЛЯЕТСЯ (ESC-D5). Ни хвост пакета, ни очередь не сдвигаются: отменяется ровно один
+* запуск, а сам `stop`/`quit` исполняется своим чередом и отвечает как обычно; маркер EOF или
+* fatal тоже остаётся на месте, и выход по нему делает главный цикл, когда до него дойдёт.
+*
+* ОТКУДА ЗНАНИЕ ПРО «ПАЧКУ ОДНИМ ЧТЕНИЕМ» (F-0038/QA-I45, ESC-D1). До ESR1.1b заглядывание делала
+* bufferedStdinCancellingCommand — по текстовому буферу TextRec(Input) главного потока, не двигая
+* BufPos (отсюда и ESC-D5): ReadLn в FPC читает не построчно, а блоками до TextRecBufSize (256 байт
+* — около пяти управляющих команд), поэтому посланная вплотную пачка попадала в буфер ОДНИМ чтением
+* и была видна целиком. Тот же блочный ReadLn теперь стоит в
+* потоке-читателе: та же пачка тем же одним чтением превращается в несколько элементов очереди —
+* видно ровно столько же, сколько раньше. Разница в том, что теперь труба не молчит, пока главный
+* поток открывает устройство: это и есть окно ESR-D4.
+*
+* ПОВТОРНЫЙ РАЗБОР — ЧЕСТНО. По хвосту пакета команды уже разобраны (ESR-D2, parseLines). Строки из
+* снимка очереди разбираются здесь ВТОРОЙ раз: их разберут ещё раз, когда до них дойдёт главный
+* цикл. Это единственное место повторного разбора, и касается оно только тех строк, что пришли ВО
+* ВРЕМЯ старта, — единицы. Буфер целиком на каждом старте здесь не перебирается.
+*******************************************************************************}
+function stdinCancellingCommandAfter(aIndex: Integer): string;
+var
+    i: Integer;
+    item: TStdinItem;
+    pending: TStdinItems;
+    cmd: TGnauralCommand;
+    line: string;
+begin
+    Result := '';
+
+    // (1) хвост уже вычерпанного пакета — строго ПОСЛЕ текущей команды. Всё, что стоит ДО неё,
+    // здесь недостижимо по построению: цикл начинается с aIndex + 1.
+    for i := aIndex + 1 to GstdinBatch.Count - 1 do
+    begin
+        Result := stdinCancelReason(GstdinBatch.get(i));
+        if Result <> '' then
+            Exit;
+    end;
+
+    // (2) снимок разделяемой очереди: под секцией — только копирование.
+    GstdinLock.Enter;
+    try
+        GstdinQueue.snapshotTo(pending);
+    finally
+        GstdinLock.Leave;
+    end;
+
+    for i := 0 to High(pending) do
+    begin
+        item := pending[i];
+        if item.Kind = sikLine then
+        begin
+            line := Trim(item.Text);
+            if (line <> '') and parseGnauralCommand(line, cmd)
+                and (cmd.CmdType <> gctUnknown) then
+            begin
+                item.Parse := slpCommand;
+                item.Cmd := cmd;
+            end;
+        end;
+
+        Result := stdinCancelReason(item);
+        if Result <> '' then
+            Exit;
     end;
 end;
 
@@ -774,7 +811,11 @@ begin
 end;
 
 {*******************************************************************************
-* startAudioOutput
+* startAudioOutput — открыть устройство и сразу запустить.
+*
+* После ESR1.1b это путь ТОЛЬКО НЕсерверного режима (run): там читать нечего и отменять некому.
+* В серверном режиме между открытием и запуском стоит окно отмены, поэтому ветка gctStart делает
+* эти два шага сама и раздельно (ESR-D4) — общей процедуры на оба режима больше нет намеренно.
 *******************************************************************************}
 procedure TGnauralApp.startAudioOutput;
 begin
@@ -843,13 +884,18 @@ begin
         // голодила бы playback_completed.
         takeStdinBatch;
 
+        // ESR-D2: разбор — ЗДЕСЬ и один раз на строку. Дальше по пакету ходят уже с готовыми
+        // TGnauralCommand: и исполнение, и заглядывание вперёд (ESR-D3), которому иначе пришлось
+        // бы разбирать JSON заново на каждом `start`.
+        GstdinBatch.parseLines;
+
         stopLoop := False;
         for i := 0 to GstdinBatch.Count - 1 do
         begin
             item := GstdinBatch.get(i);
             case item.Kind of
                 sikLine:
-                    stopLoop := execStdinLine(item.Text);
+                    stopLoop := execStdinCommand(i);
 
                 sikEof:
                 begin
@@ -881,34 +927,40 @@ begin
 end;
 
 {*******************************************************************************
-* execStdinLine — разобрать и исполнить ОДНУ строку из очереди читателя.
+* execStdinCommand — исполнить ОДИН элемент вычерпанного пакета stdin, по индексу в нём.
 *
 * Результат: True — движку велено завершиться (quit); до ESR1.1a на этом месте стоял Break из
 * командного цикла.
 *
-* Разбор идёт здесь, а не в читателе: сырая строка превращается в TGnauralCommand ровно один раз,
-* при вычерпывании (ESR-D2), и весь вывод остаётся в главном потоке (ESR-D1(в)). Тело перенесено из
-* runServer без изменений — ESR1.1a меняет только СПОСОБ ДОСТАВКИ строк.
+* ПОЧЕМУ ИНДЕКС, А НЕ СТРОКА. Заглядывание вперёд (ESR-D3) обязано видеть границу «текущая
+* команда»: всё, что ДО неё, не рассматривается никогда (QA-I51). Строка своего места в пакете не
+* знает, индекс — знает.
+*
+* Разбор сюда уже НЕ входит: строка превращена в TGnauralCommand один раз, при вычерпывании
+* (ESR-D2, TStdinQueue.parseLines). Весь вывод — из главного потока (ESR-D1(в)).
 *******************************************************************************}
-function TGnauralApp.execStdinLine(const aLine: string): Boolean;
+function TGnauralApp.execStdinCommand(aIndex: Integer): Boolean;
 var
     cmd: TGnauralCommand;
-    line: string;
+    item: TStdinItem;
     cancelReason: string;
 begin
     Result := False;
 
-    line := Trim(aLine);
-    if line = '' then
+    item := GstdinBatch.get(aIndex);
+
+    // Пустая строка: ни ответа, ни действия — как и до ESR1.1b.
+    if item.Parse = slpBlank then
         Exit;
 
-    if not parseGnauralCommand(line, cmd) or
-        (cmd.CmdType = gctUnknown) then
+    if item.Parse <> slpCommand then
     begin
         writeStdoutLine(makeGnauralAck('unknown', False,
             'Unknown or malformed command'));
         Exit;
     end;
+
+    cmd := item.Cmd;
 
     try
         case cmd.CmdType of
@@ -921,27 +973,75 @@ begin
 
             gctStart:
             begin
+                // Охранники — ПЕРВЫМИ: «No schedule loaded» и «Already running» суть ответы на
+                // неверный вызов, и отмена их не подменяет (T-70, случай «Already running»:
+                // повторный старт обязан получить свой ok:false, а не тишину).
                 if Fschedule = nil then
                     raise Exception.Create('No schedule loaded.');
                 if FaudioOutput <> nil then
                     raise Exception.Create('Already running.');
 
-                // ESC2.1: отменяющая команда УЖЕ лежит в буфере — устройство не открываем
-                // вовсе. Проверка стоит ПОСЛЕ охранников: «No schedule loaded» и «Already
-                // running» — ответы на неверный вызов, и отмена их не подменяет.
-                cancelReason := bufferedStdinCancellingCommand;
-                if cancelReason <> '' then
-                    emitStartCancelledEvent(cancelReason)
-                else
+                // ESR-D4. ПОЛОСА ОТМЕНЫ = БЕСПЛАТНОЕ ОКНО ОТКРЫТИЯ УСТРОЙСТВА.
+                //
+                // (1) заглянуть вперёд — пачка ловится даром, как в ESC2.1;
+                // (2) TAudioOutput.Create открывает устройство (измерено 135..190 мс): Pa_Load,
+                //     Pa_Initialize, Pa_OpenDefaultStream. Колбэк там лишь РЕГИСТРИРУЕТСЯ; до
+                //     Pa_StartStream он не вызывается ни разу, звука нет. Всё это время
+                //     поток-читатель наполняет очередь — до ESR1.1a цикл в это окно был слеп, и
+                //     именно ради него заведён поток;
+                // (3) заглянуть ещё раз: пришли stop/quit/EOF/fatal — освободить устройство и
+                //     ответить start_cancelled. Pa_StartStream не звался, колбэк не отработал ни
+                //     разу — тишина буквальная, а не «успели закрыть»;
+                // (4) иначе — resume, Pa_StartStream, ack.
+                //
+                // Полоса вышла шириной в это окно, детерминированная, и стоит НОЛЬ миллисекунд
+                // задержки запуска. Это пересмотр размена F-0047 (замок QA-I49): там полоса брала
+                // ту же ширину из сна опроса на 100 мс, то есть была случайной по фазе. Явная
+                // пауза сверх окна — ESR1.2, умолчание 0.
+                //
+                // Цена, записанная в риски: не-отменяющая команда (seek, mute_voice, set_volume),
+                // пришедшая в окно, ждёт его конца — до +190 мс к своей задержке.
+                cancelReason := stdinCancellingCommandAfter(aIndex);
+                if cancelReason = '' then
                 begin
+                    // Синт нужен уже конструктору: он идёт userData в Pa_OpenDefaultStream.
                     if Fsynth = nil then
                         rebuildSynth;
 
-                    Fsynth.resume;
-                    FlastProgressPos := -1;
-                    startAudioOutput;
-                    emitCommandAck(gctStart, True);
+                    // Шаги (2)–(4) — под ОДНИМ except: открытое, но не запущенное устройство не
+                    // имеет права пережить исключение, иначе все следующие `start` будут вечно
+                    // отвечать «Already running» на молчащем FaudioOutput. Если бросит сам Create,
+                    // присваивания не было и FaudioOutput остался nil — FreeAndNil на нём холост.
+                    try
+                        // (2) окно открытия устройства.
+                        FaudioOutput := TAudioOutput.Create(Fsynth);
+
+                        // (3) то, что приехало, пока устройство открывалось.
+                        cancelReason := stdinCancellingCommandAfter(aIndex);
+
+                        // (4) запуск — только если отменять нечем.
+                        if cancelReason = '' then
+                        begin
+                            Fsynth.resume;
+                            FlastProgressPos := -1;
+                            FaudioOutput.start;
+                        end;
+                    except
+                        FreeAndNil(FaudioOutput);
+                        raise;
+                    end;
                 end;
+
+                if cancelReason <> '' then
+                begin
+                    // Устройство открыто, но не запущено: Destroy закроет поток и выгрузит
+                    // PortAudio. EOF/fatal здесь ТОЛЬКО отменяют старт — сам выход делает главный
+                    // цикл, когда дойдёт до маркера: заглядывание ничего не съело (ESC-D5).
+                    FreeAndNil(FaudioOutput);
+                    emitStartCancelledEvent(cancelReason);
+                end
+                else
+                    emitCommandAck(gctStart, True);
             end;
 
             gctPause:
