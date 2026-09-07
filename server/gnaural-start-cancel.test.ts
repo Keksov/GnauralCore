@@ -402,4 +402,58 @@ describe.if(canRun)("ESC1.1: отменяющая команда в буфере
     expect(String(second?.error ?? "")).toContain("Already running")
     expect(engine.events("start_cancelled").length).toBe(0)
   }, 60_000)
+
+  // QA-I49 (2026-09-07): поведенческая половина замка на Sleep(100). Отмена ДВУМЯ записями — start,
+  // пауза, stop — возможна только если обе строки попали в буфер одним чтением, а это случается
+  // ровно тогда, когда движок спал между ними: WaitForSingleObject на анонимной трубе возвращается
+  // сразу, PeekNamedPipe даёт 0, и ветка bytesAvail = 0 делает Sleep(100). Фаза сна случайна,
+  // поэтому свойство — ДОЛЯ, а не «всегда»: измерено пробой server/probe-stdin-poll-band.ts на
+  // холостом движке — промежуток 30 мс: 14/20 отменено, 50 мс: 14/20, 80 мс: 4/20; мутант с
+  // Sleep(10): 0/20 при любом промежутке. Порог «≥ 4 из 20 при 40 мс» — ложный красный при доле 0,7
+  // имеет вероятность ~1e-6, а Sleep(10) даёт ровно 0. Тест на «≈ 100 мс задержки» здесь нарочно
+  // не пишется (класс F-0001); стережётся выбранный владельцем размен — полоса отмены.
+  test("QA-I49: холостой движок, start и stop ДВУМЯ записями через 40 мс — отменяется не реже 4 раз из 20", async () => {
+    const engine = startEngine()
+    await awaitReady(engine)
+    engine.send({ cmd: "load", file: FIXTURE })
+    if (!(await engine.waitFor(() => engine.acks("load").length > 0))) {
+      throw new Error(`нет ack на load:\n${engine.transcript()}`)
+    }
+    assertFixtureIsLongEnough(engine)
+    await sleep(1500) // движок давно холост: пачка после load уже разобрана
+
+    const TRIALS = 20
+    const GAP_MS = 40
+    const MIN_CANCELLED = 4
+    let cancelled = 0
+    let played = 0
+    for (let i = 0; i < TRIALS; i += 1) {
+      const startAcks0 = engine.acks("start").length
+      const cancelled0 = engine.events("start_cancelled").length
+      const stopAcks0 = engine.acks("stop").length
+      // Случайный сдвиг относительно фазы сна движка — иначе ритм теста мог бы совпасть с ритмом опроса.
+      await sleep(400 + Math.round(Math.random() * 100))
+      engine.write(JSON.stringify({ cmd: "start" }) + "\n")
+      await sleep(GAP_MS)
+      engine.write(JSON.stringify({ cmd: "stop" }) + "\n")
+      // Барьер по условию: ack на stop — пара разобрана целиком (FIFO, stop после start).
+      if (!(await engine.waitFor(() => engine.acks("stop").length > stopAcks0))) {
+        throw new Error(`пара ${i + 1}: нет ack на stop:\n${engine.transcript()}`)
+      }
+      const wasCancelled = engine.events("start_cancelled").length > cancelled0
+      const wasPlayed = engine.acks("start").length > startAcks0
+      // Ровно один из двух исходов — иначе среда неисправна и счёт ничего не значит.
+      if (wasCancelled === wasPlayed) {
+        throw new Error(`пара ${i + 1}: исход неоднозначен (cancelled=${wasCancelled}, played=${wasPlayed}):\n${engine.transcript()}`)
+      }
+      if (wasCancelled) cancelled += 1
+      else played += 1
+      await sleep(300) // устройству — закрыться, движку — успокоиться
+    }
+    console.log(`  · QA-I49: из ${TRIALS} пар через ${GAP_MS} мс отменено ${cancelled}, сыграло ${played}`)
+    // ВНУТРЕННИЙ КОНТРОЛЬ: не все пары отменены — среда играет, тишина не от мёртвого устройства.
+    // При доле ~0,7 «все 20 отменены» имеет вероятность ~8e-4; если это случилось, лучше перепрогон.
+    expect(played, "ни одна пара не сыграла — устройство мертво либо отмена не одноразовая; счёт недоказуем").toBeGreaterThan(0)
+    expect(cancelled, `отменено ${cancelled}/${TRIALS} при промежутке ${GAP_MS} мс — полоса отмены двумя записями исчезла (Sleep(100) в опросе stdin тронут? QA-I49)`).toBeGreaterThanOrEqual(MIN_CANCELLED)
+  }, 120_000)
 })
