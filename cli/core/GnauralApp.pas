@@ -43,6 +43,8 @@ private
     procedure   printUsage;
     procedure   rebuildSynth;
     procedure   runServer;
+    // ESR1.1a: одна строка из очереди читателя stdin. True = движку велено завершиться (quit).
+    function    execStdinLine(const aLine: string): Boolean;
     // IR9.1: --selftest-rand-jump — bbRandJump must equal stepping the generator.
     function    runRandJumpSelfTest: Integer;
     procedure   startAudioOutput;
@@ -59,6 +61,10 @@ implementation
 
 uses
     Windows,
+    // ESR-D6: только RTL. Classes даёт TThread, SyncObjs — TCriticalSection и TEvent; оба юнита уже
+    // собираются в этом проекте (GnauralSynth.pas, TRenderWorker), новых зависимостей сборки нет.
+    Classes,
+    SyncObjs,
     LogCore,
     JsonLogWriter,
     GnauralVoiceSynth,
@@ -66,10 +72,16 @@ uses
 
 const
     // TP3.1: aim for this many playback_progress updates per loop, clamped to [min, max] seconds.
-    // The control loop ticks every 100ms, so 0.1s (10Hz) is the finest achievable; 1s keeps the old
-    // rate for long loops (and single-loop files).
     PROGRESS_UPDATES_PER_LOOP = 20;
-    PROGRESS_MIN_INTERVAL_SEC = 0.1;
+
+    // ESR-D2: шаг главного цикла серверного режима — срок ожидания события читателя stdin, пока
+    // устройство открыто. Он же задаёт ПОТОЛОК частоты прогресса: чаще, чем просыпается цикл,
+    // playback_progress появиться не может. До ESR1.1a эта связь жила только в комментарии
+    // («The control loop ticks every 100ms»), а нижняя граница интервала была отдельным числом 0.1 —
+    // теперь она ВЫЧИСЛЯЕТСЯ из тика, и правка одного числа не может разойтись с другим.
+    PROGRESS_TICK_MS = 100;
+    PROGRESS_MIN_INTERVAL_SEC = PROGRESS_TICK_MS / 1000;
+    // 1s keeps the old rate for long loops (and single-loop files).
     PROGRESS_MAX_INTERVAL_SEC = 1.0;
 
 {*******************************************************************************
@@ -302,6 +314,249 @@ begin
 
     Result := readStdinLine(aLine);
     aReachedEof := not Result;
+end;
+
+{*******************************************************************************
+* ЧИТАТЕЛЬ STDIN (ESR1.1a; решения ESR-D1, ESR-D2 плана engine-stdin-reader)
+*
+* ЗАЧЕМ. До ESR1.1a командный цикл опрашивал трубу сам: WaitForSingleObject + PeekNamedPipe, а в
+* ветке «труба готова, а байтов нет» — Sleep(100) (F-0047, замок QA-I49). Отсюда задержка ответа
+* 0..100 мс на ЛЮБУЮ команду и — главное — полная слепота цикла на всё время открытия устройства
+* (135..190 мс) и остановки (208..222 мс): команды, пришедшие в это окно, ждали. Здесь ввод делает
+* отдельный поток блокирующим ReadLn, а главный цикл ждёт событие.
+*
+* ТРИ ОБЯЗАТЕЛЬСТВА. Каждое — следствие проверенного факта RTL, а не гигиена; поэтому «прибраться»
+* здесь нельзя (ESR-D1):
+*
+* (а) ЧИТАТЕЛЬ, СЕКЦИЯ, СОБЫТИЕ И ОБЕ ОЧЕРЕДИ — ПЕРЕМЕННЫЕ МОДУЛЯ И НЕ ОСВОБОЖДАЮТСЯ НИКОГДА.
+*     TThread.Destroy на Windows зовёт Terminate и WaitFor (rtl/win/tthread.inc, TThread.SysDestroy),
+*     а читатель почти всё время стоит внутри ReadLn и выйдет только по закрытию трубы: освободить
+*     его — встать во взаимозамок на выходе из процесса. Освободить очередь при живом читателе —
+*     use-after-free в чужом потоке. Отсюда: FreeOnTerminate := False, ни одного .Free/FreeAndNil и
+*     ни одной ссылки в полях TGnauralApp (у объекта есть деструктор, у модуля — нет).
+*     Очереди — ОБЪЕКТЫ намеренно: ссылка на класс не имеет неявной финализации, в отличие от
+*     unit-level динамического массива или строки, которые компилятор освободил бы сам на выходе —
+*     то есть ровно в тот момент, когда читатель может в них писать.
+*
+* (б) EXECUTE ЦЕЛИКОМ В try…except. Исключение, вышедшее из Execute, глотается ThreadProc
+*     (Thread.FFatalException := AcquireExceptionObject, rtl/objpas/classes/classes.inc) — поток
+*     умер бы МОЛЧА, а «команд нет» неотличимо от «читать больше некому». Ошибка кладётся в очередь
+*     маркером sikFatal, а событие взводится в finally ВСЕГДА: главный поток обязан проснуться даже
+*     тогда, когда не удалась сама укладка маркера. Образец — TRenderWorker.Execute
+*     (GnauralSynth.pas): явный except и обязательный сигнал.
+*
+* (в) В STDOUT ПИШЕТ ТОЛЬКО ГЛАВНЫЙ ПОТОК. Input/Output/ErrOutput — threadvar
+*     (rtl/inc/systemh.inc), у каждого потока свой TextRec с собственным 256-байтовым буфером
+*     поверх того же handle, и общего замка у текстового ввода-вывода FPC нет. Читатель не печатает
+*     ничего: и ack, и события идут через writeStdoutLine из главного потока.
+*
+* КОДОВАЯ СТРАНИЦА. Первой строкой Execute — SetTextCodePage(Input, CP_UTF8). TextRec потока
+* создаётся в InitThread (SysInitStdio, rtl/inc/thread.inc) заново, и кодовую страницу ему ставят
+* не от DefaultSystemCodePage, а от GetConsoleCP (OpenStdIO в rtl/inc/text.inc, scpConsoleInput →
+* Win32GetStandardCodePage). Расхождение не безобидно: fpc_Read_Text_AnsiStr КОНВЕРТИРУЕТ
+* прочитанное, если CodePage потока не равна кодовой странице строки-приёмника, — то есть путь с
+* кириллицей в `load` превратился бы в мусор (JF6.4 — та же грабелька, только на Output).
+*******************************************************************************}
+type
+    // Вид элемента очереди: строка ввода, конец ввода, авария читателя. Маркеры идут В ОЧЕРЕДИ, а
+    // не отдельным флагом, чтобы порядок «сначала доставленные строки, потом конец» сохранялся сам
+    // собой (QA-I45: доставленная команда обязана быть обработана).
+    TStdinItemKind = (sikLine, sikEof, sikFatal);
+
+    TStdinItem = record
+        Kind : TStdinItemKind;
+        Text : string;
+    end;
+
+    {***************************************************************************
+     * TStdinQueue — сырые элементы ввода. Сам по себе не потокобезопасен: все обращения идут либо
+     * под GstdinLock (укладка и обмен), либо из главного потока по списку, которым он в этот
+     * момент владеет единолично (см. takeStdinBatch).
+     ***************************************************************************}
+    TStdinQueue = class
+    private
+        Fitems  : array of TStdinItem;
+        Fcount  : Integer;
+    public
+        procedure   add(aKind: TStdinItemKind; const aText: string);
+        procedure   clear;
+        function    get(aIndex: Integer): TStdinItem;
+        property    Count: Integer read Fcount;
+    end;
+
+    {***************************************************************************
+     * TStdinReader — единственный, кто читает stdin в серверном режиме.
+     ***************************************************************************}
+    TStdinReader = class(TThread)
+    protected
+        procedure   Execute; override;
+    end;
+
+var
+    // ESR-D1(а): переменные МОДУЛЯ, не поля TGnauralApp, и ни одного освобождения — ни здесь, ни в
+    // TGnauralApp.Destroy, ни в finalization (её у юнита нет намеренно).
+    GstdinLock   : TCriticalSection = nil;
+    GstdinEvent  : TEvent = nil;
+    GstdinQueue  : TStdinQueue = nil;    // в него пишет читатель
+    GstdinBatch  : TStdinQueue = nil;    // из него читает главный поток (снимок)
+    GstdinReader : TStdinReader = nil;
+
+{*******************************************************************************
+* TStdinQueue.add
+*******************************************************************************}
+procedure TStdinQueue.add(aKind: TStdinItemKind; const aText: string);
+begin
+    if Fcount = Length(Fitems) then
+    begin
+        if Fcount = 0 then
+            SetLength(Fitems, 64)
+        else
+            SetLength(Fitems, Fcount * 2);
+    end;
+
+    Fitems[Fcount].Kind := aKind;
+    Fitems[Fcount].Text := aText;
+    Inc(Fcount);
+end;
+
+{*******************************************************************************
+* TStdinQueue.clear
+*
+* Массив намеренно НЕ сжимается — он переиспользуется каждым обменом; строки отпускаются явно,
+* иначе одна длинная пачка держала бы свою память до конца процесса.
+*******************************************************************************}
+procedure TStdinQueue.clear;
+var
+    i: Integer;
+begin
+    for i := 0 to Fcount - 1 do
+        Fitems[i].Text := '';
+    Fcount := 0;
+end;
+
+{*******************************************************************************
+* TStdinQueue.get
+*******************************************************************************}
+function TStdinQueue.get(aIndex: Integer): TStdinItem;
+begin
+    Result := Fitems[aIndex];
+end;
+
+{*******************************************************************************
+* pushStdinItem — положить элемент и разбудить главный поток.
+*
+* Зовётся ТОЛЬКО из потока-читателя. Событие взводится ПОСЛЕ укладки: главный поток, проснувшись,
+* обязан увидеть уже готовый элемент, а не догонять его.
+*******************************************************************************}
+procedure pushStdinItem(aKind: TStdinItemKind; const aText: string);
+begin
+    GstdinLock.Enter;
+    try
+        GstdinQueue.add(aKind, aText);
+    finally
+        GstdinLock.Leave;
+    end;
+
+    GstdinEvent.SetEvent;
+end;
+
+{*******************************************************************************
+* takeStdinBatch — снимок очереди обменом списков.
+*
+* ESR-D2: под секцией не происходит ничего, кроме обмена двумя ссылками — ни разбора, ни вывода, ни
+* Delete(0) по одному элементу. Список, отдаваемый читателю, ОЧИЩАЕТСЯ до входа в секцию: в этот
+* момент им владеет только главный поток. Двойная буферизация двумя постоянными объектами — чтобы
+* ни один из списков никогда не освобождался и не создавался заново (ESR-D1(а)).
+*******************************************************************************}
+procedure takeStdinBatch;
+var
+    swap: TStdinQueue;
+begin
+    GstdinBatch.clear;
+
+    GstdinLock.Enter;
+    try
+        swap := GstdinBatch;
+        GstdinBatch := GstdinQueue;
+        GstdinQueue := swap;
+    finally
+        GstdinLock.Leave;
+    end;
+end;
+
+{*******************************************************************************
+* TStdinReader.Execute
+*******************************************************************************}
+procedure TStdinReader.Execute;
+var
+    line: string;
+begin
+    // ESR-D1: кодовая страница у TextRec этого потока СВОЯ — см. шапку раздела.
+    SetTextCodePage(Input, CP_UTF8);
+
+    try
+        try
+            // Читатель не завершается сам: ни Terminate, ни WaitFor к нему не применяет никто
+            // (ESR-D1(а)). Выйти он может только по закрытию трубы или по ветке except ниже —
+            // иначе вместе с ним пропал бы его собственный 256-байтовый буфер (QA-I45).
+            while True do
+            begin
+                // Здесь и стоит ожидание, ради которого заведён поток. Eof(Input) при пустом буфере
+                // сам дочитывает его через InOutFunc (rtl/inc/text.inc) — то есть блокирует до
+                // первого байта — и возвращает True на закрытой трубе. (Он же считает концом
+                // ввода байт #26, пока CtrlZMarksEOF = true, — это остаётся как было; снимает флаг
+                // ESR1.1c.)
+                if EOF(Input) then
+                begin
+                    pushStdinItem(sikEof, '');
+                    Break;
+                end;
+
+                ReadLn(Input, line);
+                pushStdinItem(sikLine, line);
+            end;
+        except
+            // ESR-D1(б): молча умереть читатель права не имеет.
+            on E: Exception do
+                pushStdinItem(sikFatal, E.ClassName + ': ' + E.Message);
+        end;
+    finally
+        // Разбудить главный поток при ЛЮБОМ исходе — в том числе если не удалась сама укладка
+        // маркера выше.
+        GstdinEvent.SetEvent;
+    end;
+end;
+
+{*******************************************************************************
+* startStdinReader — поднять читателя, один раз за процесс.
+*
+* ПОРЯДОК. Зовётся из runServer ДО события server_ready: команда, записанная управляющей
+* стороной сразу вслед за этим событием, обязана быть прочитана (T-105 «канарейка транспорта»,
+* T-64 «пачка целиком»). На порядок вывода это не влияет — читатель не пишет в stdout вовсе
+* (ESR-D1(в)), поэтому обогнать server_ready в ленте он не может.
+*******************************************************************************}
+procedure startStdinReader;
+begin
+    if GstdinReader <> nil then
+        Exit;
+
+    GstdinLock := TCriticalSection.Create;
+
+    // Событие с АВТОСБРОСОМ (как FwakeEvent у TRenderWorker). Ручной сброс потребовал бы
+    // ResetEvent перед вычерпыванием, и строка, положенная читателем МЕЖДУ сбросом и снимком,
+    // теряла бы своё пробуждение — на холостом движке цикл ждёт бесконечно, и потеря была бы
+    // вечной. При автосбросе SetEvent, случившийся пока главный поток разбирает снимок, остаётся
+    // взведённым, и следующий WaitFor вернётся сразу: лишний холостой проход возможен, потерянная
+    // строка — нет. Цена лишнего прохода — один обмен пустыми списками.
+    GstdinEvent := TEvent.Create(nil, False, False, '');
+
+    GstdinQueue := TStdinQueue.Create;
+    GstdinBatch := TStdinQueue.Create;
+
+    GstdinReader := TStdinReader.Create(True);
+    // ESR-D1(а): поток переживает главный цикл; его никто не ждёт и никто не освобождает.
+    GstdinReader.FreeOnTerminate := False;
+    GstdinReader.Start;
 end;
 
 { TGnauralApp }
@@ -538,12 +793,16 @@ end;
 *******************************************************************************}
 procedure TGnauralApp.runServer;
 var
-    cmd: TGnauralCommand;
-    line: string;
-    eofReached: Boolean;
+    i: Integer;
+    item: TStdinItem;
+    stopLoop: Boolean;
+    waitMs: Cardinal;
     positionSec: Double;
-    cancelReason: string;
 begin
+    // ESR-D1/ESR-D2: ввод отдан отдельному потоку. Читатель поднимается ДО server_ready — см.
+    // startStdinReader.
+    startStdinReader;
+
     writeStdoutLine('{"event":"server_ready"}');
 
     while True do
@@ -567,159 +826,220 @@ begin
             end;
         end;
 
-        if not tryReadStdinLineWithTimeout(line, 100, eofReached) then
+        // ESR-D2: цикл ЖДЁТ событие читателя, а не опрашивает трубу. Пока устройство открыто, срок
+        // ожидания — тик прогресса; когда не играет ничего, просыпаться незачем вовсе, и цикл спит
+        // до первой команды (холостой движок просыпается 0 раз в секунду вместо 10).
+        // High(Cardinal) — то же самое, что INFINITE, но без Windows (ESR-D6; так же ждёт
+        // TRenderWorker в GnauralSynth.pas).
+        if FaudioOutput <> nil then
+            waitMs := PROGRESS_TICK_MS
+        else
+            waitMs := High(Cardinal);
+
+        GstdinEvent.WaitFor(waitMs);
+
+        // ESR-D2: ОДИН проход по снимку — и обратно наверх, к проверке завершения и прогрессу.
+        // Внутреннего «пока очередь не пуста» здесь нет намеренно: плотная пачка команд иначе
+        // голодила бы playback_completed.
+        takeStdinBatch;
+
+        stopLoop := False;
+        for i := 0 to GstdinBatch.Count - 1 do
         begin
-            if eofReached then
-            begin
-                stopPlayback(False);
-                Break;
+            item := GstdinBatch.get(i);
+            case item.Kind of
+                sikLine:
+                    stopLoop := execStdinLine(item.Text);
+
+                sikEof:
+                begin
+                    // Как и до ESR1.1a: труба закрыта — гасим воспроизведение и выходим с кодом 0.
+                    stopPlayback(False);
+                    stopLoop := True;
+                end;
+
+                sikFatal:
+                begin
+                    // ESR-D5 в объёме ESR1.1a: нежурнальный stderr доходит до emitError сервера.
+                    // Код выхода <> 0 и сторож за молча умершим читателем — ESR1.1c.
+                    WriteLn(ErrOutput, 'fatal: ', item.Text);
+                    Flush(ErrOutput);
+                    stopPlayback(False);
+                    stopLoop := True;
+                end;
             end;
-            Continue;
+
+            // quit / EOF / fatal обрывают и проход тоже: строки, записанные ЗА ними, не
+            // исполняются — ровно как до ESR1.1a, где Break из цикла оставлял их непрочитанными.
+            if stopLoop then
+                Break;
         end;
 
-        line := Trim(line);
-        if line = '' then
-            Continue;
+        if stopLoop then
+            Break;
+    end;
+end;
 
-        if not parseGnauralCommand(line, cmd) or
-            (cmd.CmdType = gctUnknown) then
-        begin
-            writeStdoutLine(makeGnauralAck('unknown', False,
-                'Unknown or malformed command'));
-            Continue;
-        end;
+{*******************************************************************************
+* execStdinLine — разобрать и исполнить ОДНУ строку из очереди читателя.
+*
+* Результат: True — движку велено завершиться (quit); до ESR1.1a на этом месте стоял Break из
+* командного цикла.
+*
+* Разбор идёт здесь, а не в читателе: сырая строка превращается в TGnauralCommand ровно один раз,
+* при вычерпывании (ESR-D2), и весь вывод остаётся в главном потоке (ESR-D1(в)). Тело перенесено из
+* runServer без изменений — ESR1.1a меняет только СПОСОБ ДОСТАВКИ строк.
+*******************************************************************************}
+function TGnauralApp.execStdinLine(const aLine: string): Boolean;
+var
+    cmd: TGnauralCommand;
+    line: string;
+    cancelReason: string;
+begin
+    Result := False;
 
-        try
-            case cmd.CmdType of
-                gctLoad:
+    line := Trim(aLine);
+    if line = '' then
+        Exit;
+
+    if not parseGnauralCommand(line, cmd) or
+        (cmd.CmdType = gctUnknown) then
+    begin
+        writeStdoutLine(makeGnauralAck('unknown', False,
+            'Unknown or malformed command'));
+        Exit;
+    end;
+
+    try
+        case cmd.CmdType of
+            gctLoad:
+            begin
+                loadScheduleFile(cmd.FileName);
+                emitLoadedEvent;
+                emitCommandAck(gctLoad, True);
+            end;
+
+            gctStart:
+            begin
+                if Fschedule = nil then
+                    raise Exception.Create('No schedule loaded.');
+                if FaudioOutput <> nil then
+                    raise Exception.Create('Already running.');
+
+                // ESC2.1: отменяющая команда УЖЕ лежит в буфере — устройство не открываем
+                // вовсе. Проверка стоит ПОСЛЕ охранников: «No schedule loaded» и «Already
+                // running» — ответы на неверный вызов, и отмена их не подменяет.
+                cancelReason := bufferedStdinCancellingCommand;
+                if cancelReason <> '' then
+                    emitStartCancelledEvent(cancelReason)
+                else
                 begin
-                    loadScheduleFile(cmd.FileName);
-                    emitLoadedEvent;
-                    emitCommandAck(gctLoad, True);
-                end;
-
-                gctStart:
-                begin
-                    if Fschedule = nil then
-                        raise Exception.Create('No schedule loaded.');
-                    if FaudioOutput <> nil then
-                        raise Exception.Create('Already running.');
-
-                    // ESC2.1: отменяющая команда УЖЕ лежит в буфере — устройство не открываем
-                    // вовсе. Проверка стоит ПОСЛЕ охранников: «No schedule loaded» и «Already
-                    // running» — ответы на неверный вызов, и отмена их не подменяет.
-                    cancelReason := bufferedStdinCancellingCommand;
-                    if cancelReason <> '' then
-                        emitStartCancelledEvent(cancelReason)
-                    else
-                    begin
-                        if Fsynth = nil then
-                            rebuildSynth;
-
-                        Fsynth.resume;
-                        FlastProgressPos := -1;
-                        startAudioOutput;
-                        emitCommandAck(gctStart, True);
-                    end;
-                end;
-
-                gctPause:
-                begin
-                    if (Fsynth = nil) or (FaudioOutput = nil) then
-                        raise Exception.Create('Playback is not running.');
-
-                    Fsynth.pause;
-                    emitCommandAck(gctPause, True);
-                end;
-
-                gctResume:
-                begin
-                    if (Fsynth = nil) or (FaudioOutput = nil) then
-                        raise Exception.Create('Playback is not running.');
-
-                    Fsynth.resume;
-                    emitCommandAck(gctResume, True);
-                end;
-
-                gctSeek:
-                begin
-                    if Fsynth = nil then
-                        raise Exception.Create('No schedule loaded.');
-
-                    Fsynth.seek(cmd.PositionSec);
-                    FlastProgressPos := cmd.PositionSec;
-                    emitPlaybackProgressEvent(cmd.PositionSec, Fsynth.getCurrentLoop);
-                    emitCommandAck(gctSeek, True);
-                end;
-
-                gctSetVolume:
-                begin
-                    if Fsynth = nil then
-                        raise Exception.Create('No schedule loaded.');
-
-                    Fsynth.setMasterVolume(cmd.LeftVolume,
-                        cmd.RightVolume);
-                    emitCommandAck(gctSetVolume, True);
-                end;
-
-                gctMuteVoice:
-                begin
-                    if Fschedule = nil then
-                        raise Exception.Create('No schedule loaded.');
-
-                    if (cmd.VoiceId < 0) or (cmd.VoiceId >= Fschedule.VoiceCount) then
-                        raise Exception.CreateFmt('Voice index out of range: %d', [cmd.VoiceId]);
-
                     if Fsynth = nil then
                         rebuildSynth;
 
-                    Fschedule.getVoice(cmd.VoiceId).Mute := cmd.Muted;
-                    Fsynth.muteVoice(cmd.VoiceId, cmd.Muted);
-                    emitCommandAck(gctMuteVoice, True);
+                    Fsynth.resume;
+                    FlastProgressPos := -1;
+                    startAudioOutput;
+                    emitCommandAck(gctStart, True);
                 end;
-
-                gctStop:
-                begin
-                    stopPlayback(True);
-                    emitCommandAck(gctStop, True);
-                end;
-
-                gctEntry:
-                begin
-                    if Fschedule = nil then
-                        raise Exception.Create('No schedule loaded.');
-                    if (cmd.VoiceId < 0) or (cmd.VoiceId >= Fschedule.VoiceCount) then
-                        raise Exception.CreateFmt('Voice index out of range: %d', [cmd.VoiceId]);
-                    if not Fschedule.getVoice(cmd.VoiceId).IsExternalStdin then
-                        raise Exception.CreateFmt(
-                            'Voice %d is not an external stdin voice', [cmd.VoiceId]);
-                    if Fsynth = nil then
-                        raise Exception.Create('No synth active.');
-
-                    Fsynth.pushExternalEntry(
-                        cmd.VoiceId,
-                        cmd.BaseFreq,
-                        cmd.BeatFreq,
-                        cmd.VolL,
-                        cmd.VolR,
-                        cmd.TransitionTimeSec,
-                        cmd.DurationSec);
-                    emitCommandAck(gctEntry, True);
-                end;
-
-                gctQuit:
-                begin
-                    stopPlayback(False);
-                    emitCommandAck(gctQuit, True);
-                    Break;
-                end;
-            else
-                emitCommandAck(gctUnknown, False, 'Unknown command');
             end;
-        except
-            on E: Exception do
-                emitCommandAck(cmd.CmdType, False, E.Message);
+
+            gctPause:
+            begin
+                if (Fsynth = nil) or (FaudioOutput = nil) then
+                    raise Exception.Create('Playback is not running.');
+
+                Fsynth.pause;
+                emitCommandAck(gctPause, True);
+            end;
+
+            gctResume:
+            begin
+                if (Fsynth = nil) or (FaudioOutput = nil) then
+                    raise Exception.Create('Playback is not running.');
+
+                Fsynth.resume;
+                emitCommandAck(gctResume, True);
+            end;
+
+            gctSeek:
+            begin
+                if Fsynth = nil then
+                    raise Exception.Create('No schedule loaded.');
+
+                Fsynth.seek(cmd.PositionSec);
+                FlastProgressPos := cmd.PositionSec;
+                emitPlaybackProgressEvent(cmd.PositionSec, Fsynth.getCurrentLoop);
+                emitCommandAck(gctSeek, True);
+            end;
+
+            gctSetVolume:
+            begin
+                if Fsynth = nil then
+                    raise Exception.Create('No schedule loaded.');
+
+                Fsynth.setMasterVolume(cmd.LeftVolume,
+                    cmd.RightVolume);
+                emitCommandAck(gctSetVolume, True);
+            end;
+
+            gctMuteVoice:
+            begin
+                if Fschedule = nil then
+                    raise Exception.Create('No schedule loaded.');
+
+                if (cmd.VoiceId < 0) or (cmd.VoiceId >= Fschedule.VoiceCount) then
+                    raise Exception.CreateFmt('Voice index out of range: %d', [cmd.VoiceId]);
+
+                if Fsynth = nil then
+                    rebuildSynth;
+
+                Fschedule.getVoice(cmd.VoiceId).Mute := cmd.Muted;
+                Fsynth.muteVoice(cmd.VoiceId, cmd.Muted);
+                emitCommandAck(gctMuteVoice, True);
+            end;
+
+            gctStop:
+            begin
+                stopPlayback(True);
+                emitCommandAck(gctStop, True);
+            end;
+
+            gctEntry:
+            begin
+                if Fschedule = nil then
+                    raise Exception.Create('No schedule loaded.');
+                if (cmd.VoiceId < 0) or (cmd.VoiceId >= Fschedule.VoiceCount) then
+                    raise Exception.CreateFmt('Voice index out of range: %d', [cmd.VoiceId]);
+                if not Fschedule.getVoice(cmd.VoiceId).IsExternalStdin then
+                    raise Exception.CreateFmt(
+                        'Voice %d is not an external stdin voice', [cmd.VoiceId]);
+                if Fsynth = nil then
+                    raise Exception.Create('No synth active.');
+
+                Fsynth.pushExternalEntry(
+                    cmd.VoiceId,
+                    cmd.BaseFreq,
+                    cmd.BeatFreq,
+                    cmd.VolL,
+                    cmd.VolR,
+                    cmd.TransitionTimeSec,
+                    cmd.DurationSec);
+                emitCommandAck(gctEntry, True);
+            end;
+
+            gctQuit:
+            begin
+                stopPlayback(False);
+                emitCommandAck(gctQuit, True);
+                Result := True;
+            end;
+        else
+            emitCommandAck(gctUnknown, False, 'Unknown command');
         end;
+    except
+        on E: Exception do
+            emitCommandAck(cmd.CmdType, False, E.Message);
     end;
 end;
 

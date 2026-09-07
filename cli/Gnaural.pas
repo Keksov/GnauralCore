@@ -3,6 +3,14 @@ program Gnaural;
 {$mode objfpc}{$H+}
 
 uses
+    // ESR-D6 (план engine-stdin-reader): под Unix менеджер потоков RTL надо подключить ПЕРВЫМ
+    // юнитом программы, иначе TThread/TCriticalSection/TEvent там не работают. Под -Twin64 эта
+    // строка не компилируется никогда — сборка одна и она не меняется. Это дверь, а не обещание:
+    // движок читает stdin потоком-читателем на голом RTL (ESR-D1), и когда дойдёт дело до сборки
+    // под Unix, здесь не придётся вспоминать, чего не хватает.
+    {$IFDEF UNIX}
+    cthreads,
+    {$ENDIF}
     SysUtils,
     GnauralSchedule in 'core\GnauralSchedule.pas',
     GnauralVoiceSynth in 'core\GnauralVoiceSynth.pas',
