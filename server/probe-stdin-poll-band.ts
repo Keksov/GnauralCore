@@ -56,11 +56,21 @@
 // РАСШИРЕНИЕ ESR1.2 (шаг «START_CANCEL_GRACE_MS как опциональная надстройка», решение ESR-D4).
 // Полоса отмены на движке стала суммой ДВУХ слагаемых: явная пауза START_CANCEL_GRACE_MS плюс
 // бесплатное окно открытия устройства. Обе стороны размена обязаны меряться ОДНИМ инструментом,
-// поэтому ширина паузы задаётся здесь доводом `--grace=N`, а не пересборкой движка: довод
-// выставляет процессу переменную окружения GNAURAL_START_CANCEL_GRACE_MS ДО первого порождения
-// движка, и наследуют её ОБЕ половины пробы — `spawn` из node:child_process ниже и `Bun.spawn`
-// сессии (`gnaural-session.ts` ~682): поле `env` не задаётся ни там, ни там, значит окружение
-// берётся от родителя.
+// поэтому ширина паузы задаётся здесь доводом `--grace=N`, а не пересборкой движка: довод кладёт
+// движку переменную окружения GNAURAL_START_CANCEL_GRACE_MS.
+//
+// ДОСТАВЛЯЕТСЯ ОНА ДВУМЯ РАЗНЫМИ СПОСОБАМИ, И ЭТО НЕ ПЕРЕСТРАХОВКА (дефект найден на замерах
+// ESR2.2). Присваивание `process.env.X` ПОСЛЕ старта процесса видит не всякий способ породить
+// ребёнка. Измерено под Bun 1.3.11, `cmd /c echo [%MWTEST%]` после `process.env.MWTEST='1'`:
+//   node:child_process.spawn (асинхронный) — [1]        ← режимы idle/load/ack работают
+//   Bun.spawn без опции env                 — [%MWTEST%] ← режимы app/first НЕ работали
+//   Bun.spawn с env: {...process.env}       — [1]
+//   node:child_process.spawnSync            — [%MWTEST%] (здесь не используется, для полноты)
+// То есть `Bun.spawn` без `env` отдаёт ребёнку окружение, снятое при старте процесса пробы, а не
+// текущее содержимое `process.env`. Половина пробы над приложением идёт именно через `Bun.spawn`
+// (`gnaural-session.ts` ~682, `env` там не задаётся вовсе и задаваться не должен — продуктовый код
+// не меняется), поэтому переменную ей подкладывает ТРОЙНИК: `installSpawnTap` расширяет опции
+// настоящего `Bun.spawn`. Одного `process.env` хватает только половине над сырым движком.
 //
 // ЗНАЧЕНИЕ ПРОВЕРЯЕТСЯ, А НЕ ПРЕДПОЛАГАЕТСЯ. Движок печатает ПРИНЯТУЮ ширину полем
 // `server_ready.startCancelGraceMs`, и проба падает, если оно разошлось с заказанным. Без этой
@@ -140,10 +150,12 @@ if (graceArg !== undefined && !/^\d+$/.test(graceArg)) {
   throw new Error(`--grace должен быть целым неотрицательным числом мс, получено «${graceArg}». ${USAGE}`)
 }
 const graceMs = graceArg === undefined ? 0 : Number(graceArg)
-// ДО первого порождения движка — и это единственное требование к месту: ни `startEngine` (node),
-// ни `Bun.spawn` в `gnaural-session.ts` (~682) не задают `env`, поэтому оба наследуют окружение
-// пробы целиком. Ставится всегда, включая 0: явный ноль защищает от переменной, оставшейся в
-// окружении оболочки от предыдущего прогона.
+// ЭТОГО ХВАТАЕТ ТОЛЬКО ПОЛОВИНЕ ПРОБЫ — той, что поднимает сырой движок `startEngine` через
+// асинхронный `spawn` из node:child_process: он читает `process.env` в момент вызова (измерено —
+// см. шапку). Половине над приложением переменную кладёт тройник `installSpawnTap`, потому что
+// `Bun.spawn` без опции `env` пользуется снимком окружения на старте процесса. Ставится всегда,
+// включая 0: явный ноль защищает от переменной, оставшейся в окружении оболочки от прошлого
+// прогона.
 process.env.GNAURAL_START_CANCEL_GRACE_MS = String(graceMs)
 
 const FIXTURE = resolve(import.meta.dir, "../examples/circle/circle.gnaural")
@@ -480,8 +492,35 @@ const installSpawnTap = (): SpawnTap => {
     pid: number
   }
 
+  /**
+   * ESR1.2: подложить движку GNAURAL_START_CANCEL_GRACE_MS. `Bun.spawn` без опции `env` отдаёт
+   * ребёнку окружение, СНЯТОЕ ПРИ СТАРТЕ процесса пробы, а не текущий `process.env` (измерение — в
+   * шапке файла), поэтому одного присваивания в `process.env` этой половине пробы мало: движок
+   * молча брал своё умолчание 0, а таблица `app`/`first` выглядела как «полоса не сдвинулась».
+   * Правится ЗДЕСЬ, в тройнике, а не в `gnaural-session.ts`: продуктовый код не меняется ни на
+   * строку, и в бою движок по-прежнему наследует окружение приложения как есть.
+   *
+   * Существующий `env` РАСШИРЯЕТСЯ, а не затирается: сегодня сессия его не задаёт, но затирание
+   * стало бы молчаливой подменой окружения, если завтра задаст. Формы вызова у `Bun.spawn` две —
+   * `(cmd[], options?)` и `({cmd, …})`; сессия зовёт первую, но пропустить вторую значило бы
+   * оставить ровно тот же незаметный отказ, который здесь и чинится.
+   */
+  const withGraceEnv = (aArgs: readonly unknown[]): unknown[] => {
+    const index = Array.isArray(aArgs[0]) ? 1 : 0
+    const options = aArgs[index]
+    const base: Record<string, unknown> =
+      typeof options === "object" && options !== null ? { ...(options as Record<string, unknown>) } : {}
+    const env: Record<string, unknown> =
+      typeof base.env === "object" && base.env !== null
+        ? (base.env as Record<string, unknown>)
+        : (process.env as unknown as Record<string, unknown>)
+    const patched = [...aArgs]
+    patched[index] = { ...base, env: { ...env, GNAURAL_START_CANCEL_GRACE_MS: String(graceMs) } }
+    return patched
+  }
+
   const tapSpawn = (...aArgs: unknown[]): unknown => {
-    const real = (originalSpawn as unknown as (...a: unknown[]) => RealChild)(...aArgs)
+    const real = (originalSpawn as unknown as (...a: unknown[]) => RealChild)(...withGraceEnv(aArgs))
     children.push(real)
     // Половина stdout уходит сессии НЕТРОНУТОЙ, вторую читаем сами. Обе половины обязаны
     // вычитываться, иначе tee копит буфер.
