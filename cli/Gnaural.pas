@@ -33,6 +33,19 @@ begin
     // trip has to be exact. SetTextCodePage pins the same for stdout/stderr, whether the handle is a
     // console or (as under the server) a pipe.
     SetMultiByteConversionCodePage(CP_UTF8);
+    // F-0062 / QA-I65 (2026-09-08): вторая половина того же обещания — ПУТИ тоже UTF-8.
+    // SetMultiByteConversionCodePage меняет только DefaultSystemCodePage; результаты RTL,
+    // возвращающие имена файлов (ExpandFileName -> FExpand, GetDir, FindFirst/FindNext.Name,
+    // ExtractShortPathName), кодируются в DefaultRTLFileSystemCodePage, а его syswin.inc ставит
+    // равным GetACP — на этой машине 1251 (измерено пробой). Байты 1251 дальше попадают в строку,
+    // помеченную CP_UTF8 (jsonEscape склеивает посимвольно и метит результат CP_ACP=65001), и
+    // «C:\…\проверка\круг.gnaural» уезжал в stdout как EF BF BD… — тот самый «???????» в
+    // loaded.file. Кириллица в 1251 представима, поэтому терялась она не при конверсии, а при
+    // подмене метки; символ вне ACP пропал бы вовсе. Ставим RTL-кодовую страницу тем же UTF-8:
+    // DefaultFileSystemCodePage (обратное направление, Ansi->Wide для самих вызовов WinAPI) уже
+    // CP_UTF8, так что после этой строки обе границы согласованы, и ExpandFileName возвращает
+    // ровно те байты, которые пришли.
+    SetMultiByteRTLFileSystemCodePage(CP_UTF8);
     SetTextCodePage(Output, CP_UTF8);
     SetTextCodePage(ErrOutput, CP_UTF8);
 

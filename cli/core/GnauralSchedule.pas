@@ -347,6 +347,28 @@ end;
 
 {*******************************************************************************
 * runExternalCommand
+*
+* Граница с WinAPI здесь ОБЯЗАНА быть Unicode (F-0062, инвариант QA-I65).
+*
+* Весь движок работает в UTF-8 — это JF6.4, закреплённое в Gnaural.pas
+* (SetMultiByteConversionCodePage + SetMultiByteRTLFileSystemCodePage). ANSI-вариант WinAPI читает
+* переданные байты как кодовую страницу системы (GetACP, здесь 1251), поэтому CreateProcessA с
+* PChar(commandLineText) получал UTF-8 и складывал из него другой путь: расписание в каталоге с
+* кириллицей не запускало препарсер-генератор вовсе — «Failed to start preparse generator process:
+* … (error code 2)», ERROR_FILE_NOT_FOUND. Кодовая страница тут не спасает даже когда буквы в ней
+* представимы: ACP ≠ UTF-8 — уже расхождение.
+*
+* Поэтому команда собирается в UnicodeString и уходит в CreateProcessW. Приведение
+* string -> UnicodeString конвертирует ПО МЕТКЕ строки (её собственной кодовой странице), а не по
+* предположению вызывающего, — это честнее UTF8Decode: если байты вдруг придут не в UTF-8, метка
+* всё равно опишет их правильно. Приведение записано ЯВНО: неявное даёт под -vwnhi warning
+* «Implicit string type conversion from AnsiString to UnicodeString», а тут конверсия и есть
+* предмет разговора — её место видно в коде. UniqueString нужен и здесь: CreateProcessW правит
+* переданный буфер командной строки на месте, а строка после приведения может делить счётчик ссылок.
+*
+* CreateFileW для 'nul' — той же однородности ради: имя устройства чисто ASCII и ни в какой кодовой
+* странице не портится, но в этой функции больше не остаётся ни одного ANSI-вызова, о котором
+* пришлось бы отдельно помнить.
 *******************************************************************************}
 function TGnauralSchedule.runExternalCommand(
     const aExecutable: string;
@@ -357,7 +379,7 @@ const
     GENERATOR_TIMEOUT_MS: DWORD = 30000;
 var
     secAttrs: TSecurityAttributes;
-    startupInfo: TStartupInfo;
+    startupInfo: TStartupInfoW;
     processInfo: TProcessInformation;
     stdoutReadHandle: THandle;
     stdoutWriteHandle: THandle;
@@ -367,6 +389,7 @@ var
     stdoutStream: TStringStream;
     stderrStream: TStringStream;
     commandLineText: string;
+    commandLineWide: UnicodeString;
     commandWaitResult: DWORD;
     processExitCode: DWORD;
     startTick: DWORD;
@@ -468,7 +491,7 @@ begin
         if not SetHandleInformation(stderrReadHandle, HANDLE_FLAG_INHERIT, 0) then
             raise Exception.Create('Failed to configure stderr pipe handle inheritance.');
 
-        nullInputHandle := CreateFile('nul', GENERIC_READ,
+        nullInputHandle := CreateFileW('nul', GENERIC_READ,
             FILE_SHARE_READ or FILE_SHARE_WRITE, @secAttrs, OPEN_EXISTING, 0, 0);
         if nullInputHandle = INVALID_HANDLE_VALUE then
             raise Exception.Create('Failed to open NUL device for preparse generator stdin.');
@@ -487,10 +510,11 @@ begin
         startupInfo.hStdOutput := stdoutWriteHandle;
         startupInfo.hStdError := stderrWriteHandle;
 
-        UniqueString(commandLineText);
-        if not CreateProcess(
+        commandLineWide := UnicodeString(commandLineText);
+        UniqueString(commandLineWide);
+        if not CreateProcessW(
             nil,
-            PChar(commandLineText),
+            PWideChar(commandLineWide),
             nil,
             nil,
             True,
