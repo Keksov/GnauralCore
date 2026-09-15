@@ -18,6 +18,7 @@
 import type { GTrackPoint, GTrackSchedule, GTrackVoice } from './gtrack-model'
 import { pointBeatFreq } from './gtrack-model'
 import { audioRefMatchesResolved } from './audio-file-ref'
+import { PCM_TYPE_INDEX } from './voice-types'
 
 export class GTrackXmlError extends Error {}
 
@@ -119,6 +120,10 @@ function applyCyclicTag(xml: string, cyclic: boolean): string {
 
 // Match one voice block (voices do not nest in the .gnaural format, so a lazy body is safe).
 const VOICE_BLOCK = /<voice\b[^>]*>([\s\S]*?)<\/voice>/g
+// NP1.3: the same block WITH whatever whitespace precedes it on its line. Adding or removing a whole
+// voice is line work — a new neighbour needs that indent copied, and a removed block has to take it
+// (and its newline) with it or the file keeps a blank line where the voice was.
+const VOICE_BLOCK_LINE = /([ \t]*)<voice\b[^>]*>([\s\S]*?)<\/voice>/g
 const VOICE_ID = /<id>\s*(-?\d+)\s*<\/id>/
 // VNC3.2 (F-0027): the voice-level fields the EDITOR edits. Until 2026-08-20 the patcher wrote only
 // <entries>, so a rename (and a mono toggle) never reached the file — the post-save reload's dump
@@ -128,9 +133,9 @@ const VOICE_ID = /<id>\s*(-?\d+)\s*<\/id>/
 const VOICE_DESCRIPTION = /<description>([\s\S]*?)<\/description>/
 const VOICE_MONO = /<voice_mono>\s*(-?\d*)\s*<\/voice_mono>/
 // PVF2.1 (F-0036): the voice's own type tag. `vtPCM = 2` in GnauralSchedule.pas — the one type for
-// which <description> is a file path rather than a caption.
+// which <description> is a file path rather than a caption. NP1.3: the number itself now comes from
+// the VOICE_TYPES table (voice-types.ts), which a test holds against the Pascal enum.
 const VOICE_TYPE = /<type>\s*(-?\d+)\s*<\/type>/
-const PCM_TYPE_INDEX = 2
 // Match the <entries> block (open+close) or a self-closing empty <entries/>.
 const ENTRIES_BLOCK = /<entries\b[^>]*>([\s\S]*?)<\/entries>|<entries\b[^>]*\/>/
 /** TE5.5: the bookkeeping tag that must follow the entries it counts (M points -> M-1 entries). */
@@ -237,6 +242,208 @@ function detectEntriesTagIndent(voiceBody: string): string {
   return m !== null ? m[1]! : '    '
 }
 
+// --- new-project NP1.3 (NP-D6): a voice's LIFECYCLE in the file --------------------------------
+//
+// Until now the patcher only ever rewrote what the document already had. NP-D6 gave the model
+// addVoice/removeVoice, so the file has to learn the other two halves: write a `<voice>` block that
+// was never there, and drop one whose voice the model no longer holds.
+//
+// NP-D17 is why insertion cares about POSITION at all: «Mute адресуется индексом голоса в порядке
+// дампа», and the dump's order is the order the `<voice>` blocks appear in the file
+// (GnauralSchedule.pas:890-891 parses them in document order, scheduleToJson:940 writes them in
+// that same order). A new voice appended to the end of the file while the model put it first would
+// re-address every mute the owner had set.
+
+/**
+ * NP1.3: the address a NEW PCM block writes into `<description>`.
+ *
+ * For `vtPCM` this tag is not a caption but the ADDRESS of a wav (PVF2.1 / F-0036): the parser
+ * turns it into `voice.AudioFilePath` (GnauralSchedule.pas:813-832) and the file keeps that path
+ * nowhere else. The model's `description` IS that reference — `proposeAudioFileRef` writes it
+ * relative to the document whenever it can, which is what keeps a schedule portable — so it is the
+ * value to write whenever it can be shown to belong to the path the parser resolved
+ * (`pcmRefIsBacked`), and equally when there is no resolved path to contradict it.
+ *
+ * The one remaining case is a pair that does NOT agree: a caption sitting next to some other
+ * file's resolved path. applyVoiceMeta refuses to write that (the block it is patching already
+ * holds a good address, and keeping it costs only a gesture), but a block that does not exist yet
+ * holds nothing — refusing here would write a PCM voice that plays silence. So the resolved path,
+ * the one value known to point at a real wav, goes in instead.
+ */
+function newVoiceDescription(voice: GTrackVoice): string {
+  if (voice.typeIndex !== PCM_TYPE_INDEX) return voice.description
+  if (voice.audioFilePath === '' || pcmRefIsBacked(voice)) return voice.description
+  return voice.audioFilePath
+}
+
+/**
+ * NP1.3 (NP-D6): the `<voice>…</voice>` block for a voice the document does not have yet.
+ *
+ * Tag order and tag set are copied from the files themselves — STANDARD_XML and every
+ * examples/*.gnaural write `<id> <type> <description> <voice_mute> <voice_mono> <mindwave_color>
+ * <entries>` — so a file this editor grows a voice into still reads like a hand-written one.
+ * What is deliberately NOT written:
+ *  * `<entrycount>`: the patcher repairs that tag, it never adds one (TE5.5, and --validate-strict
+ *    treats an absent count as fine — GnauralValidate.pas:248-251);
+ *  * `<mindwave_hidden>`: hidden/mute live in the project sidecar (voice-state-model), which the
+ *    server mixes into the dump; the model carries neither, so `<voice_mute>` is written as the
+ *    file's own default `0` rather than invented from a value we do not have;
+ *  * `<mindwave_color>` when the voice has no colour — an empty tag would dump as a colour.
+ *
+ * `indent` is the indent of the `<voice>` tag itself (not included in the result, so the block
+ * reads like the one extractVoiceBlock returns). The children take two of it and the entries
+ * three: `<voice>` is a direct child of the document root, so its own indent IS one indentation
+ * step. Measured against all three shapes in play — STANDARD_XML (2/4/6), circle.gnaural (4/8/12)
+ * and the corpus files that indent nothing at all ('' everywhere).
+ */
+export function serializeVoiceBlock(voice: GTrackVoice, cyclic: boolean, indent: string): string {
+  const childIndent = `${indent}${indent}`
+  const entryIndent = `${childIndent}${indent}`
+  const lines: string[] = ['<voice>']
+  const tag = (name: string, value: string): void => {
+    lines.push(`${childIndent}<${name}>${value}</${name}>`)
+  }
+  tag('id', String(voice.id))
+  tag('type', String(voice.typeIndex))
+  tag('description', escapeXmlText(newVoiceDescription(voice)))
+  tag('voice_mute', '0')
+  tag('voice_mono', voice.mono ? '1' : '0')
+  if (voice.color !== null && voice.color !== '') tag('mindwave_color', voice.color)
+  // NP-D21: the entries themselves stay serializeVoiceEntries' business — including what a voice
+  // with 0 points writes (`<entries></entries>`, NP1.1) and the terminal entry the wrap-off form
+  // adds (JF-D16). A new block invents no rule of its own about points.
+  const entries = serializeVoiceEntries(voice, entryIndent, cyclic)
+  lines.push(entries === ''
+    ? `${childIndent}<entries></entries>`
+    : `${childIndent}<entries>\n${entries}\n${childIndent}</entries>`)
+  lines.push(`${indent}</voice>`)
+  return lines.join('\n')
+}
+
+/** NP1.3: one `<voice>` block of a document — the id it declares and where its LINE begins/ends. */
+interface VoiceBlockRef {
+  /** null when the block declares no readable `<id>` — see claimedVoiceId. */
+  readonly id: number | null
+  /** Offset of the block's own indent (its line start), which is where a neighbour is inserted. */
+  readonly lineStart: number
+  /** Offset just past `</voice>`. */
+  readonly end: number
+  /** The block's indentation, '' when it does not start its own line. */
+  readonly indent: string
+}
+
+function scanVoiceBlocks(xml: string): VoiceBlockRef[] {
+  const refs: VoiceBlockRef[] = []
+  for (const m of xml.matchAll(VOICE_BLOCK_LINE)) {
+    const leading = m[1] ?? ''
+    // The leading whitespace is an INDENT only if nothing else shares the line with it; otherwise
+    // it is just spacing inside a line and must not be copied onto a new block.
+    const ownLine = m.index === 0 || xml[m.index - 1] === '\n'
+    const idMatch = VOICE_ID.exec(m[2] ?? '')
+    refs.push({
+      id: idMatch === null ? null : Number(idMatch[1]),
+      lineStart: ownLine ? m.index : m.index + leading.length,
+      end: m.index + m[0].length,
+      indent: ownLine ? leading : '',
+    })
+  }
+  return refs
+}
+
+/**
+ * NP1.3: which voice a block COVERS, for the purpose of «does the model's voice already have one».
+ *
+ * The parser's own answer: `StrToIntDef(getChildText(aVoiceNode, 'id'), 0)` — a block with no
+ * readable `<id>` is voice 0 (GnauralSchedule.pas:763), and that is the voice the dump, and
+ * therefore the model, received. Asking the same question a second way here would make the editor
+ * add a SECOND block for voice 0 on every save of such a file.
+ *
+ * Deletion deliberately does not use this: the costs are not symmetric. An extra block is noise the
+ * owner can see and delete; a deleted block is content that is gone. So a block we cannot name is
+ * assumed to cover voice 0, and is never removed (patchGnauralXml keeps `id === null` blocks).
+ */
+function claimedVoiceId(ref: VoiceBlockRef): number {
+  return ref.id ?? 0
+}
+
+/** NP1.3: drop whole `<voice>` blocks — the block, its indent and the newline that ended it, so the
+ *  removal leaves no orphan blank line. Walks backwards so earlier offsets stay valid. */
+function removeVoiceBlocks(xml: string, keep: (id: number | null) => boolean): string {
+  const refs = scanVoiceBlocks(xml)
+  let result = xml
+  for (let i = refs.length - 1; i >= 0; i -= 1) {
+    const ref = refs[i]!
+    if (keep(ref.id)) continue
+    const tail = /^[ \t]*\r?\n/.exec(result.slice(ref.end))
+    result = result.slice(0, ref.lineStart) + result.slice(ref.end + (tail === null ? 0 : tail[0].length))
+  }
+  return result
+}
+
+/** Prolog, comments, doctype and CDATA blanked to same-length spaces: element structure can then be
+ *  searched without a commented-out `</gnaural>` answering for the real one, and every offset in the
+ *  masked copy still addresses the original. */
+function maskNonElements(xml: string): string {
+  return xml.replace(
+    /<\?[\s\S]*?\?>|<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<!DOCTYPE[^>]*>/g,
+    (m) => ' '.repeat(m.length),
+  )
+}
+
+/** NP1.3: the first voice of a document that has none — it goes just above the root's closing tag,
+ *  at the indent the root's other children use. */
+function insertFirstVoiceBlock(xml: string, schedule: GTrackSchedule, voice: GTrackVoice): string {
+  const masked = maskNonElements(xml)
+  const rootOpen = /<([A-Za-z_][\w.:-]*)\b[^>]*>/.exec(masked)
+  if (rootOpen === null) throw new GTrackXmlError('no document root element to add a voice to')
+  const rootEnd = rootOpen.index + rootOpen[0].length
+  const closeAt = masked.lastIndexOf(`</${rootOpen[1]!}>`)
+  if (closeAt < rootEnd) throw new GTrackXmlError(`document root <${rootOpen[1]!}> is not closed`)
+  // The root's other children say what one indentation step is here; a document whose root has no
+  // element children at all (an empty <gnaural></gnaural>) gets none, like the corpus files.
+  const firstChild = /\n([ \t]*)<[A-Za-z_]/.exec(masked.slice(rootEnd, closeAt))
+  const indent = firstChild?.[1] ?? ''
+  const block = serializeVoiceBlock(voice, schedule.cyclic, indent)
+  const lineStart = xml.lastIndexOf('\n', closeAt) + 1
+  if (lineStart > rootEnd && xml.slice(lineStart, closeAt).trim() === '') {
+    // `</gnaural>` has its own line: take the line above it.
+    return `${xml.slice(0, lineStart)}${indent}${block}\n${xml.slice(lineStart)}`
+  }
+  // Everything on one line: open a line for the voice rather than splicing it into the middle.
+  return `${xml.slice(0, closeAt)}\n${indent}${block}\n${xml.slice(closeAt)}`
+}
+
+/**
+ * NP1.3 (NP-D6/NP-D17): put `voice`'s new block where the MODEL says it belongs — immediately above
+ * the block of the first model voice that follows it and that the document already has; after the
+ * last block when there is none; into an empty document otherwise.
+ *
+ * What this deliberately does NOT do is reorder. A document whose blocks are in a different order
+ * than the model (a file edited by hand between our reads) keeps its order: moving blocks would
+ * re-address every mute (NP-D17) for a difference the owner never made. Only the new block is
+ * placed, and it is placed relative to its model NEIGHBOURS.
+ */
+function insertVoiceBlock(xml: string, schedule: GTrackSchedule, voice: GTrackVoice): string {
+  const refs = scanVoiceBlocks(xml)
+  const byId = new Map<number, VoiceBlockRef>()
+  for (const ref of refs) {
+    const id = claimedVoiceId(ref)
+    if (!byId.has(id)) byId.set(id, ref)
+  }
+  const order = schedule.voices
+  const at = order.indexOf(voice)
+  for (let i = at + 1; i < order.length; i += 1) {
+    const anchor = byId.get(order[i]!.id)
+    if (anchor === undefined) continue
+    const block = serializeVoiceBlock(voice, schedule.cyclic, anchor.indent)
+    return `${xml.slice(0, anchor.lineStart)}${anchor.indent}${block}\n${xml.slice(anchor.lineStart)}`
+  }
+  const last = refs[refs.length - 1]
+  if (last === undefined) return insertFirstVoiceBlock(xml, schedule, voice)
+  const block = serializeVoiceBlock(voice, schedule.cyclic, last.indent)
+  return `${xml.slice(0, last.end)}\n${last.indent}${block}${xml.slice(last.end)}`
+}
+
 export interface PatchGnauralXmlOptions {
   /**
    * Extra voice ids to leave untouched even if present (and not flagged preparse) in the schedule.
@@ -249,8 +456,14 @@ export interface PatchGnauralXmlOptions {
 
 /**
  * Patch `sourceXml` so each voice present in `schedule` has its <entries> block regenerated from
- * the point model. Voices in the XML but not in the schedule are left untouched. Throws if a
- * scheduled voice or its <entries> block cannot be located in the XML.
+ * the point model, and so the document's set of `<voice>` blocks matches the model's set of voices
+ * (NP-D6): a voice the model has and the file does not gets a block written for it, a block whose
+ * voice the model does not have at all is removed. Throws if a voice's <entries> block cannot be
+ * located inside a block that does exist.
+ *
+ * Byte discipline (JF8.1): when the model and the document already agree about WHICH voices exist,
+ * neither of the lifecycle passes touches a single byte — the patch is exactly what it was before
+ * NP1.3, which is what keeps the server's computeChangedRange on its localized path.
  */
 export function patchGnauralXml(
   sourceXml: string,
@@ -263,9 +476,8 @@ export function patchGnauralXml(
   const preserve = options.preserveVoiceIds ?? new Set<number>()
   const voicesById = new Map<number, GTrackVoice>()
   for (const v of schedule.voices) if (!v.preparse && !preserve.has(v.id)) voicesById.set(v.id, v)
-  const patchedIds = new Set<number>()
 
-  const result = sourceXml.replace(VOICE_BLOCK, (block, body: string) => {
+  const patched = sourceXml.replace(VOICE_BLOCK, (block, body: string) => {
     const idMatch = VOICE_ID.exec(body)
     if (idMatch === null) return block // no id -> leave untouched
     const id = Number(idMatch[1])
@@ -301,15 +513,34 @@ export function patchGnauralXml(
     // mono toggle that never reaches the file is resurrected as the OLD value by the post-save
     // reload (see applyVoiceMeta).
     newBody = applyVoiceMeta(newBody, voice)
-    patchedIds.add(id)
     return block.replace(body, newBody)
   })
 
-  for (const v of schedule.voices) {
-    if (!v.preparse && !preserve.has(v.id) && !patchedIds.has(v.id)) {
-      throw new GTrackXmlError(`voice ${v.id} from the schedule was not found in the source XML`)
-    }
+  // NP1.3 (NP-D6), pass 2 — REMOVE. A block whose id the model does not carry at all is a voice the
+  // owner deleted: until NP1.2 the model could not lose a voice, so «not in the model» could only
+  // mean «not edited» and the block was left alone. It now means both, and the two are told apart by
+  // the SET of voices rather than by the patch: `preserveVoiceIds` and the preparse flag say «do not
+  // rewrite this voice's entries» (GT3.4/GT-D9), never «this voice is not mine» — a generator voice
+  // the owner deleted must leave the file like any other. A block with no readable `<id>` is never
+  // removed (claimedVoiceId explains why the two directions are asymmetric).
+  const scheduledIds = new Set<number>(schedule.voices.map((v) => v.id))
+  let result = removeVoiceBlocks(patched, (id) => id === null || scheduledIds.has(id))
+
+  // Pass 3 — ADD. Until NP1.3 a scheduled voice with no block was a contradiction the patcher threw
+  // on («voice N from the schedule was not found in the source XML»); addVoice made it an ordinary
+  // state, and the file is where it has to land. Preparse voices are written here too: a voice that
+  // came back (an undone removal, NP1.4) has only its expanded points left to write — its generator
+  // node went with the block — and writing them beats dropping the voice from the file in silence.
+  // Done one at a time, each insertion re-reading the document, so a run of new voices lands in
+  // model order (each already-inserted block anchors the next one).
+  for (const voice of schedule.voices) {
+    const present = new Set<number>(scanVoiceBlocks(result).map(claimedVoiceId))
+    if (present.has(voice.id)) continue
+    result = insertVoiceBlock(result, schedule, voice)
   }
+
+  // JF-D16: the cyclic tag is placed relative to the FIRST voice, so it is applied after the
+  // lifecycle passes — the first voice of a brand-new document is one of the blocks just written.
   return applyCyclicTag(applyScheduleMeta(result, schedule), schedule.cyclic)
 }
 

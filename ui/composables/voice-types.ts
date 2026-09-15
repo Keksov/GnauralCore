@@ -1,0 +1,46 @@
+// new-project NP1.3 (NP-D8) — the seven voice types, as the ENGINE enumerates them.
+//
+// Two halves of one engine fact live here because the editor needs both: the NUMBER is what a
+// `<voice>` block writes into `<type>` (GnauralSchedule.pas:14-22, `TVoiceType`), and the NAME is
+// what the dump reports back as `GTrackVoice.type` (`voiceTypeToJsonName`, :178-198). A table
+// carrying only one of them would need a second table beside it, and the two would drift.
+//
+// This is a COPY of a fact that lives in Pascal, and a copy rots. gtrack-xml.test.ts reads
+// GnauralSchedule.pas as TEXT and compares both halves against this table, so a type added,
+// renumbered or renamed in the engine without an edit here turns that test red — instead of the
+// editor quietly writing a `<type>` the parser does not recognize and falls back to binaural on
+// (GnauralSchedule.pas:765-769: anything outside 0..6 becomes vtBinaural, silently).
+//
+// Pure data, no Vue: the patcher, the tests and the «новый голос» dialog (NP5.1) all read it.
+
+/** One voice type: the number the file carries and the name the dump reports. */
+export interface VoiceType {
+  /** `<type>` in the file, `typeIndex` in the dump. */
+  readonly index: number
+  /** `type` in the dump (`voiceTypeToJsonName`). */
+  readonly name: string
+}
+
+/** NP-D8: all seven, in engine order (position === index — the lock checks that too). */
+export const VOICE_TYPES: readonly VoiceType[] = [
+  { index: 0, name: 'binaural' },
+  { index: 1, name: 'pink_noise' },
+  { index: 2, name: 'pcm' },
+  { index: 3, name: 'iso_pulse' },
+  { index: 4, name: 'iso_pulse_alt' },
+  { index: 5, name: 'waterdrops' },
+  { index: 6, name: 'rain' },
+]
+
+/** The index a dump name stands for. Throws rather than returning a default: an unknown name here
+ *  means the table and its caller disagree, and guessing `0` would write a binaural voice. */
+export function voiceTypeIndexByName(name: string): number {
+  const found = VOICE_TYPES.find((t) => t.name === name)
+  if (found === undefined) throw new Error(`voice-types: unknown voice type name ${name}`)
+  return found.index
+}
+
+/** PVF2.1 (F-0036): the one type whose `<description>` is the ADDRESS of a wav rather than a
+ *  caption. DERIVED from the table on purpose — the literal `2` spelled a second time is exactly
+ *  how a table starts to lie about the engine it mirrors. */
+export const PCM_TYPE_INDEX = voiceTypeIndexByName('pcm')

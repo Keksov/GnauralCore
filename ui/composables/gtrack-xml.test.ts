@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 
@@ -13,9 +13,11 @@ import {
   formatXmlNumber,
   patchGnauralXml,
   replaceVoiceBlock,
+  serializeVoiceBlock,
   serializeVoiceEntries,
   voiceBlockId,
 } from './gtrack-xml'
+import { PCM_TYPE_INDEX, VOICE_TYPES } from './voice-types'
 
 const STANDARD_XML = `<?xml version="1.0" encoding="UTF-8"?>
 <!-- keep me: a comment that must survive the patch -->
@@ -249,7 +251,12 @@ describe('patchGnauralXml (GT1.2)', () => {
     expect(out.match(/<entries>/g)?.length).toBe(2) // voice 2 still patched normally
   })
 
-  test('throws when a scheduled voice is missing from the XML', () => {
+  // NP1.3 (NP-D6): ЭТОТ ЗАМОК ПЕРЕПИСАН. Он держал бросок «voice N from the schedule was not found
+  // in the source XML»: модель не умела заводить голоса (UC-D1), поэтому расхождение множеств могло
+  // быть только ошибкой вызывающего. addVoice/removeVoice (NP1.2) сделали его обычным состоянием, и
+  // расхождение теперь означает работу, а не отказ. Эта модель показывает обе стороны правила сразу:
+  // голоса 999 в документе нет — его блок создаётся; голосов 1 и 2 нет в модели — их блоки уходят.
+  test('NP-D6: голос модели, которого нет в XML, СОЗДАЁТСЯ (прежде был бросок)', () => {
     const model = new GTrackModel({
       title: '', author: '', description: '', totalTimeSec: 1, loopCount: 1,
       overallVolL: 1, overallVolR: 1, stereoSwap: false, voiceCount: 1,
@@ -259,7 +266,15 @@ describe('patchGnauralXml (GT1.2)', () => {
         entries: [{ startSec: 0, endSec: 1, durationSec: 1, baseFreqStart: 1, baseFreqEnd: 1, beatFreqHalfStart: 0, beatFreqHalfEnd: 0, volLStart: 0, volLEnd: 0, volRStart: 0, volREnd: 0 }],
       }],
     })
-    expect(() => patchGnauralXml(STANDARD_XML, model.schedule)).toThrow(GTrackXmlError)
+    const out = patchGnauralXml(STANDARD_XML, model.schedule)
+    expect(voiceBlockId(extractVoiceBlock(out, 999) ?? '')).toBe(999)
+    expect(extractVoiceBlock(out, 1)).toBeNull()
+    expect(extractVoiceBlock(out, 2)).toBeNull()
+    // Всё, что не голос, по-прежнему цело: патчер не переписывает документ, он его правит.
+    // (Теги расписания приходят из модели, а она здесь собрана вручную и пуста — это JF6.4,
+    // а не жизненный цикл голосов.)
+    expect(out).toContain('<!-- keep me: a comment that must survive the patch -->')
+    expect(out).toContain('<loops>1</loops>')
   })
 
   // --- VNC3.2 (F-0027): voice-level поля доезжают до файла --------------------------------------
@@ -825,5 +840,484 @@ describe('voice blocks (TE5.1)', () => {
     expect(next.length - STANDARD_XML.length).toBe(edited.length - before.length)
     expect(next).toContain('keep me: a comment that must survive the patch')
     expect(extractVoiceBlock(next, 2)).toBe(extractVoiceBlock(STANDARD_XML, 2))
+  })
+})
+
+// --- new-project NP1.3 (NP-D6/NP-D8/NP-D17): ЖИЗНЕННЫЙ ЦИКЛ ГОЛОСА В ФАЙЛЕ ---------------------
+//
+// NP1.2 научил модель заводить и удалять голоса; файл этого не умел — блок мог только измениться.
+// Здесь заперты обе новые операции и таблица типов, которой они пользуются.
+
+/** Путь к исходнику движка — тем же способом, что и EXE выше: от каталога этого файла. */
+const PASCAL_SCHEDULE = resolve(import.meta.dir, '..', '..', 'cli', 'core', 'GnauralSchedule.pas')
+
+/**
+ * NP-D8: те же семь типов, но прочитанные из ПАСКАЛЯ — из перечисления `TVoiceType` (номера) и из
+ * `voiceTypeToJsonName` (имена). Это и есть замок: TS-константа VOICE_TYPES — копия факта, который
+ * живёт в движке, и правка движка без правки копии обязана краснеть здесь, а не проявляться
+ * молчаливым откатом типа к binaural (GnauralSchedule.pas:765-769).
+ */
+function pascalVoiceTypeFacts(): {
+  table: { index: number; name: string }[]
+  acceptedRange: { min: number; max: number }
+} {
+  const src = readFileSync(PASCAL_SCHEDULE, 'utf8')
+  const enumBlock = /TVoiceType\s*=\s*\(([\s\S]*?)\)\s*;/.exec(src)
+  if (enumBlock === null) throw new Error('TVoiceType enum not found in GnauralSchedule.pas')
+  const indexBySymbol = new Map<string, number>()
+  for (const m of (enumBlock[1] ?? '').matchAll(/(vt\w+)\s*=\s*(\d+)/g)) {
+    indexBySymbol.set(m[1]!, Number(m[2]))
+  }
+  const fn = /function voiceTypeToJsonName[\s\S]*?\bend;/.exec(src)
+  if (fn === null) throw new Error('voiceTypeToJsonName not found in GnauralSchedule.pas')
+  const table: { index: number; name: string }[] = []
+  // Ветка `else Result := 'unknown'` сюда не попадает: у неё нет метки `vtX:` — и не должна,
+  // это не тип, а ответ на его отсутствие.
+  for (const m of fn[0].matchAll(/(vt\w+)\s*:\s*\r?\n?\s*Result\s*:=\s*'([^']*)'/g)) {
+    const index = indexBySymbol.get(m[1]!)
+    if (index === undefined) throw new Error(`voiceTypeToJsonName names ${m[1]}, the enum does not`)
+    table.push({ index, name: m[2]! })
+  }
+  // Читатель принимает ровно этот диапазон, всё вне него молча становится binaural (:765-769).
+  const range = /typeInt\s*>=\s*Ord\((vt\w+)\)\)\s*and\s*\(typeInt\s*<=\s*Ord\((vt\w+)\)/.exec(src)
+  if (range === null) throw new Error('the <type> range check was not found in parseVoiceNode')
+  const min = indexBySymbol.get(range[1]!)
+  const max = indexBySymbol.get(range[2]!)
+  if (min === undefined || max === undefined) throw new Error('the <type> range names an unknown symbol')
+  return { table, acceptedRange: { min, max } }
+}
+
+describe('VOICE_TYPES синхронна с GnauralSchedule.pas (NP-D8)', () => {
+  test('семь типов: номера и имена — те же, что у движка, и в том же порядке', () => {
+    const facts = pascalVoiceTypeFacts()
+    expect(facts.table.length).toBe(7) // если движок завёл восьмой — это не «поправить число»
+    expect(VOICE_TYPES.map((t) => ({ index: t.index, name: t.name }))).toEqual(facts.table)
+  })
+
+  test('позиция в таблице ЕСТЬ номер типа — на этом стоит адресация по индексу', () => {
+    VOICE_TYPES.forEach((t, i) => expect(t.index).toBe(i))
+  })
+
+  test('таблица покрывает ровно тот диапазон <type>, который принимает читатель', () => {
+    const { acceptedRange } = pascalVoiceTypeFacts()
+    expect(VOICE_TYPES[0]!.index).toBe(acceptedRange.min)
+    expect(VOICE_TYPES[VOICE_TYPES.length - 1]!.index).toBe(acceptedRange.max)
+  })
+
+  test('PCM_TYPE_INDEX выведен из таблицы, а не написан рядом', () => {
+    expect(VOICE_TYPES[PCM_TYPE_INDEX]!.name).toBe('pcm')
+  })
+})
+
+/** Голос «как из модели»: поля по умолчанию плюс то, что нужно тесту. */
+function madeVoice(over: Partial<GTrackVoice>): GTrackVoice {
+  return {
+    id: 7, type: 'binaural', typeIndex: 0, description: '', mono: false, color: null,
+    audioFilePath: '', preparse: false, points: [], ...over,
+  }
+}
+
+/** Точки с идентификаторами — модель их чеканит сама, а прямой вызов сериализатора нет. */
+function pts(list: readonly Omit<GTrackPoint, 'id'>[]): GTrackPoint[] {
+  return list.map((p, i) => ({ ...p, id: `np13-${i}` }))
+}
+
+/**
+ * NP1.3: три точки, ЗАМКНУТЫЕ в петлю — значения последней равны значениям первой.
+ *
+ * Не подгонка под допуск, а форма, которую формат умеет хранить под обёрткой: `calibrateVoice`
+ * (GnauralSchedule.pas:720-730) берёт конец последней записи из НАЧАЛА первой, поэтому у незамкнутого
+ * голоса дамп вернёт последнюю точку со значениями первой. Измерено этим же exe на STANDARD_XML:
+ * последняя запись (`basefreq="140"`) приходит из дампа с `baseFreqEnd: 144` — значением нулевой.
+ */
+function loopPoints(base: number, half: number, vol: number): Omit<GTrackPoint, 'id' | 'serial'>[] {
+  return [
+    { timeSec: 0, baseFreq: base, beatFreqHalf: half, volL: vol, volR: vol },
+    { timeSec: 10, baseFreq: base + 20, beatFreqHalf: half + 1, volL: vol / 2, volR: vol / 2 },
+    { timeSec: 20, baseFreq: base, beatFreqHalf: half, volL: vol, volR: vol },
+  ]
+}
+
+/** Порядок голосов в ФАЙЛЕ — он же порядок дампа, он же адресация mute (NP-D17). */
+function voiceIdsInFile(xml: string): number[] {
+  return [...xml.matchAll(/<voice\b[^>]*>([\s\S]*?)<\/voice>/g)]
+    .map((m) => /<id>\s*(-?\d+)\s*<\/id>/.exec(m[1] ?? ''))
+    .map((m) => (m === null ? Number.NaN : Number(m[1])))
+}
+
+/** Спецификация нового голоса для model.addVoice — всё поле за полем, умолчаний модель не имеет. */
+function addSpec(description: string, typeIndex = 0, mono = false, color: string | null = null) {
+  return {
+    type: VOICE_TYPES[typeIndex]!.name, typeIndex, description, mono, color, audioFilePath: '',
+    points: loopPoints(120, 5, 0.4),
+  }
+}
+
+const EMPTY_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<gnaural>
+  <title>Empty</title>
+  <author>test</author>
+  <loops>1</loops>
+</gnaural>
+`
+
+function emptyXmlAsDump(): GnauralScheduleData {
+  return {
+    title: 'Empty', author: 'test', description: '', totalTimeSec: 0, loopCount: 1,
+    overallVolL: 1, overallVolR: 1, stereoSwap: false, voiceCount: 0, voices: [],
+  }
+}
+
+describe('serializeVoiceBlock (NP1.3, NP-D6)', () => {
+  test('порядок тегов и отступы — как в файле, который писали руками', () => {
+    const voice = madeVoice({
+      id: 7, type: 'pink_noise', typeIndex: 1, description: 'шум & <x>', mono: true, color: '#4c566a',
+      points: pts([
+        { timeSec: 0, baseFreq: 100, beatFreqHalf: 4, volL: 0.3, volR: 0.3 },
+        { timeSec: 10, baseFreq: 100, beatFreqHalf: 4, volL: 0.3, volR: 0.3 },
+      ]),
+    })
+    // Отступ `<voice>` — это и есть один шаг: голос лежит прямым ребёнком корня. STANDARD_XML: 2/4/6.
+    expect(serializeVoiceBlock(voice, true, '  ')).toBe([
+      '<voice>',
+      '    <id>7</id>',
+      '    <type>1</type>',
+      '    <description>шум &amp; &lt;x&gt;</description>',
+      '    <voice_mute>0</voice_mute>',
+      '    <voice_mono>1</voice_mono>',
+      '    <mindwave_color>#4c566a</mindwave_color>',
+      '    <entries>',
+      '      <entry duration="10" basefreq="100" beatfreq="8" volume_left="0.3" volume_right="0.3"/>',
+      '    </entries>',
+      '  </voice>',
+    ].join('\n'))
+  })
+
+  test('без цвета тега нет (пустой тег дамп прочитал бы как цвет), без точек — <entries></entries>', () => {
+    const block = serializeVoiceBlock(madeVoice({ id: 0 }), true, '')
+    expect(block).not.toContain('mindwave_color')
+    expect(block).toContain('<entries></entries>')
+    // Отступа в документе нет — и в блоке его нет: шаг берётся из документа, а не выдумывается.
+    expect(block).toBe('<voice>\n<id>0</id>\n<type>0</type>\n<description></description>\n' +
+      '<voice_mute>0</voice_mute>\n<voice_mono>0</voice_mono>\n<entries></entries>\n</voice>')
+  })
+
+  test('TE5.5: <entrycount> новому блоку не пишется — патчер чинит тег, а не заводит его', () => {
+    expect(serializeVoiceBlock(madeVoice({ points: pts(loopPoints(100, 4, 0.5).map((p) => p)) }), true, '  '))
+      .not.toContain('entrycount')
+  })
+
+  test('JF-D16: без обёртки у последней точки своя терминальная запись', () => {
+    const voice = madeVoice({
+      points: pts([
+        { timeSec: 0, baseFreq: 100, beatFreqHalf: 4, volL: 0.3, volR: 0.3 },
+        { timeSec: 10, baseFreq: 200, beatFreqHalf: 5, volL: 0.6, volR: 0.6 },
+      ]),
+    })
+    expect(serializeVoiceBlock(voice, false, '  ').match(/<entry /gu)?.length).toBe(2)
+    expect(serializeVoiceBlock(voice, true, '  ').match(/<entry /gu)?.length).toBe(1)
+  })
+
+  test('PVF (F-0036): у PCM-голоса <description> — адрес wav, а не подпись', () => {
+    // Ссылка, подкреплённая разрешённым путём: пишется она (относительная — расписание переносимо).
+    const backed = madeVoice({
+      typeIndex: PCM_TYPE_INDEX, type: 'pcm', description: '00Nature.wav',
+      audioFilePath: 'C:\\corpus\\ForestMeditation\\00Nature.wav',
+    })
+    expect(serializeVoiceBlock(backed, true, '  ')).toContain('<description>00Nature.wav</description>')
+    // Разрешённого пути нет — писать нечего, кроме самой ссылки.
+    const bare = madeVoice({ typeIndex: PCM_TYPE_INDEX, type: 'pcm', description: 'sound\\bell.wav' })
+    expect(serializeVoiceBlock(bare, true, '  ')).toContain('<description>sound\\bell.wav</description>')
+    // Пара НЕ сходится (подпись рядом с чужим путём): в новом блоке нечего беречь, и молчащий
+    // голос хуже неудобного имени — пишется путь, который точно ведёт к звуку.
+    const mismatched = madeVoice({
+      typeIndex: PCM_TYPE_INDEX, type: 'pcm', description: 'Лес',
+      audioFilePath: 'C:\\corpus\\ForestMeditation\\00Nature.wav',
+    })
+    expect(serializeVoiceBlock(mismatched, true, '  '))
+      .toContain('<description>C:\\corpus\\ForestMeditation\\00Nature.wav</description>')
+  })
+})
+
+describe('patchGnauralXml: добавление и удаление блоков (NP1.3, NP-D6/NP-D17)', () => {
+  test('NP-D17: новый голос встаёт в файле на ту же позицию, что в модели', () => {
+    const front = new GTrackModel(standardXmlAsDump())
+    front.edit(() => front.addVoice(addSpec('первым', 0), 0), 'voice-add')
+    expect(voiceIdsInFile(patchGnauralXml(STANDARD_XML, front.schedule))).toEqual([3, 1, 2])
+
+    const middle = new GTrackModel(standardXmlAsDump())
+    middle.edit(() => middle.addVoice(addSpec('в середину', 0), 1), 'voice-add')
+    expect(voiceIdsInFile(patchGnauralXml(STANDARD_XML, middle.schedule))).toEqual([1, 3, 2])
+
+    const tail = new GTrackModel(standardXmlAsDump())
+    tail.edit(() => tail.addVoice(addSpec('в конец', 0)), 'voice-add')
+    expect(voiceIdsInFile(patchGnauralXml(STANDARD_XML, tail.schedule))).toEqual([1, 2, 3])
+  })
+
+  test('несколько новых голосов подряд ложатся в порядке модели', () => {
+    const model = new GTrackModel(standardXmlAsDump())
+    model.edit(() => model.addVoice(addSpec('A'), 0), 'voice-add') // id 3 -> [3,1,2]
+    model.edit(() => model.addVoice(addSpec('B'), 2), 'voice-add') // id 4 -> [3,1,4,2]
+    model.edit(() => model.addVoice(addSpec('C')), 'voice-add')    // id 5 -> [3,1,4,2,5]
+    expect(model.schedule.voices.map((v) => v.id)).toEqual([3, 1, 4, 2, 5])
+    expect(voiceIdsInFile(patchGnauralXml(STANDARD_XML, model.schedule))).toEqual([3, 1, 4, 2, 5])
+  })
+
+  test('новый блок вписан отступом соседа и читается люком XML (TE5.1)', () => {
+    const model = new GTrackModel(standardXmlAsDump())
+    model.edit(() => model.addVoice(addSpec('новый', 3, true, '#a3be8c'), 1), 'voice-add')
+    const out = patchGnauralXml(STANDARD_XML, model.schedule)
+    const block = extractVoiceBlock(out, 3)
+    expect(block).not.toBeNull()
+    expect(voiceBlockId(block!)).toBe(3)
+    expect(block).toContain('<type>3</type>')
+    expect(block).toContain('<description>новый</description>')
+    expect(block).toContain('<voice_mono>1</voice_mono>')
+    expect(block).toContain('<mindwave_color>#a3be8c</mindwave_color>')
+    // Отступ соседей: `<voice>` на двух пробелах, теги на четырёх, записи на шести.
+    expect(out).toContain('\n  <voice>\n    <id>3</id>\n')
+    expect(out).toContain('\n      <entry duration="10" basefreq="120"')
+    // Соседи не тронуты ни на байт — сравнение с ТЕМ ЖЕ патчем без добавления, чтобы мерить
+    // жизненный цикл, а не обычную перезапись <entries> (она переписывает 0.00 в 0 и всегда так
+    // делала: замок на это — «правка точки не трогает оболочку голоса», выше).
+    const baseline = patchGnauralXml(STANDARD_XML, new GTrackModel(standardXmlAsDump()).schedule)
+    expect(extractVoiceBlock(out, 1)).toBe(extractVoiceBlock(baseline, 1))
+    expect(extractVoiceBlock(out, 2)).toBe(extractVoiceBlock(baseline, 2))
+  })
+
+  test('NP-D6: удалённый голос уносит свой блок — и ни строкой больше', () => {
+    // Меряется РАЗНИЦА, которую вносит удаление: точка отсчёта — тот же патч без него.
+    const baseline = patchGnauralXml(STANDARD_XML, new GTrackModel(standardXmlAsDump()).schedule)
+    const model = new GTrackModel(standardXmlAsDump())
+    model.edit(() => model.removeVoice(1), 'voice-remove')
+    const out = patchGnauralXml(STANDARD_XML, model.schedule)
+
+    const block = extractVoiceBlock(baseline, 1)!
+    const at = baseline.indexOf(block)
+    const lineStart = baseline.lastIndexOf('\n', at) + 1
+    // Ожидаемое считается из документа: строки блока целиком, вместе с отступом и переводом строки.
+    // Пустой строки-сироты на их месте не остаётся — это и проверяет сравнение файла целиком.
+    expect(out).toBe(baseline.slice(0, lineStart) + baseline.slice(at + block.length + 1))
+    expect(extractVoiceBlock(out, 1)).toBeNull()
+    expect(extractVoiceBlock(out, 2)).toBe(extractVoiceBlock(baseline, 2))
+  })
+
+  test('preserveVoiceIds означает «не переписывать записи», а не «не удалять»', () => {
+    const model = new GTrackModel(standardXmlAsDump())
+    model.edit(() => model.removeVoice(1), 'voice-remove')
+    const out = patchGnauralXml(STANDARD_XML, model.schedule, { preserveVoiceIds: new Set([1]) })
+    expect(extractVoiceBlock(out, 1)).toBeNull()
+  })
+
+  test('GT-D9: удалённый ГЕНЕРАТОРНЫЙ голос тоже уходит из файла вместе со своим узлом', () => {
+    // Модель строится руками: дамп PREPARSE_XML запустил бы circle.exe, которого рядом нет.
+    const model = new GTrackModel({
+      title: 'Preparse', author: '', description: '', totalTimeSec: 60, loopCount: 1,
+      overallVolL: 1, overallVolR: 1, stereoSwap: false, voiceCount: 1,
+      voices: [{
+        id: 0, type: 'binaural', typeIndex: 0, description: 'gen', hidden: false, muted: false,
+        mono: false, color: null, audioFilePath: '', totalDurationSec: 60, entryCount: 1,
+        entries: [{ startSec: 0, endSec: 60, durationSec: 60, baseFreqStart: 100, baseFreqEnd: 100, beatFreqHalfStart: 2, beatFreqHalfEnd: 2, volLStart: 0.5, volLEnd: 0.5, volRStart: 0.5, volREnd: 0.5 }],
+      }],
+    }, [0]) // голос помечен preparse
+    model.edit(() => model.removeVoice(0), 'voice-remove')
+    const out = patchGnauralXml(PREPARSE_XML, model.schedule, { preserveVoiceIds: findPreparseVoiceIds(PREPARSE_XML) })
+    expect(out).not.toContain('type="preparse"')
+    expect(out).not.toContain('<voice>')
+    expect(out).toContain('<title>Preparse</title>') // остальной документ цел
+  })
+
+  test('первый голос ПУСТОГО документа встаёт перед закрывающим тегом корня', () => {
+    const model = new GTrackModel(emptyXmlAsDump())
+    model.edit(() => model.addVoice(addSpec('единственный')), 'voice-add')
+    expect(model.schedule.voices[0]!.id).toBe(0) // NP-D6: пустое расписание начинает с нуля
+    const out = patchGnauralXml(EMPTY_XML, model.schedule)
+    expect(voiceIdsInFile(out)).toEqual([0])
+    // Отступ взят у соседей по корню (<title> на двух пробелах), блок стоит последним ребёнком.
+    expect(out).toContain('  <loops>1</loops>\n  <voice>\n    <id>0</id>\n')
+    expect(out.endsWith('  </voice>\n</gnaural>\n')).toBe(true)
+  })
+
+  test('JF-D16: в пустом документе без обёртки тег <mindwave_cyclic> встаёт над новым голосом', () => {
+    // Порядок проходов — содержание, а не стиль: applyCyclicTag ищет ПЕРВЫЙ <voice>, а в новом
+    // документе он появляется только что, на шаге вставки.
+    const model = new GTrackModel(emptyXmlAsDump())
+    model.edit(() => model.setCyclic(false))
+    model.edit(() => model.addVoice(addSpec('единственный')), 'voice-add')
+    const out = patchGnauralXml(EMPTY_XML, model.schedule)
+    expect(out).toContain('  <mindwave_cyclic>0</mindwave_cyclic>\n  <voice>\n')
+  })
+
+  test('JF8.1: когда множества голосов совпадают, жизненный цикл не трогает ни байта', () => {
+    // Оба новых прохода обязаны быть невидимы на обычной правке: серверный computeChangedRange
+    // сравнивает документ текстом, и лишний байт стоил бы полной перерисовки с обнулением кешей.
+    const model = new GTrackModel(standardXmlAsDump())
+    const untouched = patchGnauralXml(STANDARD_XML, model.schedule)
+    model.edit(() => model.setPointField(1, 1, 'baseFreq', 150))
+    const edited = patchGnauralXml(STANDARD_XML, model.schedule)
+    expect(untouched.match(/<voice\b/gu)?.length).toBe(2)
+    expect(edited.match(/<voice\b/gu)?.length).toBe(2)
+    expect(edited).toBe(untouched.replace('basefreq="144" beatfreq="22"', 'basefreq="150" beatfreq="22"'))
+  })
+
+  test('блок без читаемого <id> — это голос 0 парсера: ни удаления, ни второго блока', () => {
+    // GnauralSchedule.pas:763 — StrToIntDef(..., 0). Такой блок попадает в дамп голосом 0, значит
+    // он ЕСТЬ в модели; спросить иначе — значит дописывать ему двойника на каждом сохранении.
+    const idless = STANDARD_XML.replace('    <id>1</id>\n', '')
+    const dump = standardXmlAsDump()
+    const model = new GTrackModel({
+      ...dump,
+      voices: [{ ...dump.voices[0]!, id: 0 }, dump.voices[1]!],
+    })
+    const out = patchGnauralXml(idless, model.schedule)
+    expect(out.match(/<voice\b/gu)?.length).toBe(2) // двойника нет
+    expect(out).not.toContain('<id>0</id>') // и id ему никто не дописал
+  })
+})
+
+describe.if(HAS_EXE)('жизненный цикл голоса через настоящий Gnaural.exe (NP1.3)', () => {
+  test('NP-D8: голос КАЖДОГО из семи типов доезжает до файла и возвращается из дампа', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gtrack-np13-types-'))
+    try {
+      const srcPath = join(dir, 'src.gnaural')
+      writeFileSync(srcPath, STANDARD_XML)
+      const model = new GTrackModel(dumpFile(srcPath))
+
+      const addedIds = new Map<number, number>()
+      for (const t of VOICE_TYPES) {
+        let id = -1
+        model.edit(() => {
+          id = model.addVoice({
+            type: t.name,
+            typeIndex: t.index,
+            // У PCM это АДРЕС (PVF/F-0036), а не подпись: рядом с временным файлом такого wav нет,
+            // поэтому парсер вернёт пустой audioFilePath — но сам адрес обязан дожить до дампа.
+            description: t.index === PCM_TYPE_INDEX ? '00Nature.wav' : `голос ${t.name}`,
+            mono: t.index % 2 === 1,
+            color: null,
+            audioFilePath: '',
+            points: loopPoints(100 + t.index * 10, 2 + t.index, 0.4),
+          })
+        }, 'voice-add')
+        addedIds.set(t.index, id)
+      }
+
+      const outPath = join(dir, 'out.gnaural')
+      writeFileSync(outPath, patchGnauralXml(STANDARD_XML, model.schedule))
+      expect(validateFile(outPath)).toEqual({ ok: true, issues: [] })
+
+      const re = new GTrackModel(dumpFile(outPath))
+      // NP-D17: порядок дампа = порядок модели, иначе mute адресует чужой голос.
+      expect(re.schedule.voices.map((v) => v.id)).toEqual(model.schedule.voices.map((v) => v.id))
+
+      for (const t of VOICE_TYPES) {
+        const want = model.schedule.voices.find((v) => v.id === addedIds.get(t.index))!
+        const got = re.schedule.voices.find((v) => v.id === want.id)!
+        expect(got.type).toBe(t.name)
+        expect(got.typeIndex).toBe(t.index)
+        expect(got.description).toBe(want.description)
+        expect(got.mono).toBe(want.mono)
+        expect(got.points.length).toBe(want.points.length)
+        for (let i = 0; i < want.points.length; i += 1) {
+          expect(got.points[i]!.timeSec).toBeCloseTo(want.points[i]!.timeSec, 3)
+          expect(got.points[i]!.baseFreq).toBeCloseTo(want.points[i]!.baseFreq, 3)
+          expect(got.points[i]!.beatFreqHalf).toBeCloseTo(want.points[i]!.beatFreqHalf, 3)
+          expect(got.points[i]!.volL).toBeCloseTo(want.points[i]!.volL, 3)
+          expect(got.points[i]!.volR).toBeCloseTo(want.points[i]!.volR, 3)
+        }
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('NP-D17: добавленные в начало и в середину голоса дампятся в порядке модели', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gtrack-np13-order-'))
+    try {
+      const srcPath = join(dir, 'src.gnaural')
+      writeFileSync(srcPath, STANDARD_XML)
+      const model = new GTrackModel(dumpFile(srcPath))
+      model.edit(() => model.addVoice(addSpec('первым'), 0), 'voice-add') // id 3
+      model.edit(() => model.addVoice(addSpec('в середину'), 2), 'voice-add') // id 4
+      expect(model.schedule.voices.map((v) => v.id)).toEqual([3, 1, 4, 2])
+
+      const outPath = join(dir, 'out.gnaural')
+      writeFileSync(outPath, patchGnauralXml(STANDARD_XML, model.schedule))
+      expect(validateFile(outPath).ok).toBe(true)
+      expect(dumpFile(outPath).voices.map((v) => v.id)).toEqual([3, 1, 4, 2])
+      expect(dumpFile(outPath).voiceCount).toBe(4)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('NP-D6: удалённого голоса в дампе нет, а сосед приходит точка в точку', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gtrack-np13-remove-'))
+    try {
+      const srcPath = join(dir, 'src.gnaural')
+      writeFileSync(srcPath, STANDARD_XML)
+      const model = new GTrackModel(dumpFile(srcPath))
+      const neighbour = model.schedule.voices.find((v) => v.id === 2)!.points.map((p) => p.timeSec)
+      model.edit(() => model.removeVoice(1), 'voice-remove')
+
+      const outPath = join(dir, 'out.gnaural')
+      writeFileSync(outPath, patchGnauralXml(STANDARD_XML, model.schedule))
+      expect(validateFile(outPath)).toEqual({ ok: true, issues: [] })
+
+      const re = dumpFile(outPath)
+      expect(re.voiceCount).toBe(1)
+      expect(re.voices.map((v) => v.id)).toEqual([2])
+      expect(new GTrackModel(re).schedule.voices[0]!.points.map((p) => p.timeSec)).toEqual(neighbour)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('голос, добавленный в документ БЕЗ голосов, читается движком', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gtrack-np13-empty-doc-'))
+    try {
+      const model = new GTrackModel(emptyXmlAsDump())
+      model.edit(() => model.addVoice({
+        type: 'iso_pulse', typeIndex: 3, description: 'первый голос проекта', mono: true,
+        color: '#88c0d0', audioFilePath: '', points: loopPoints(180, 6, 0.5),
+      }), 'voice-add')
+
+      const outPath = join(dir, 'out.gnaural')
+      writeFileSync(outPath, patchGnauralXml(EMPTY_XML, model.schedule))
+      expect(validateFile(outPath)).toEqual({ ok: true, issues: [] })
+
+      const re = dumpFile(outPath)
+      expect(re.voiceCount).toBe(1)
+      const voice = re.voices[0]!
+      expect(voice.id).toBe(0)
+      expect(voice.type).toBe('iso_pulse')
+      expect(voice.typeIndex).toBe(3)
+      expect(voice.description).toBe('первый голос проекта')
+      expect(voice.mono).toBe(true)
+      expect(voice.color).toBe('#88c0d0')
+      expect(new GTrackModel(re).schedule.voices[0]!.points.map((p) => p.timeSec)).toEqual([0, 10, 20])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('файл с блоком без <id>: сохранение не заводит ему двойника', () => {
+    // Здесь модель берётся из НАСТОЯЩЕГО дампа — именно он говорит, каким голосом движок считает
+    // безымянный блок (GnauralSchedule.pas:763 даёт ему 0).
+    const dir = mkdtempSync(join(tmpdir(), 'gtrack-np13-idless-'))
+    try {
+      const srcPath = join(dir, 'src.gnaural')
+      writeFileSync(srcPath, STANDARD_XML.replace('    <id>1</id>\n', ''))
+      const dumped = dumpFile(srcPath)
+      expect(dumped.voices.map((v) => v.id)).toEqual([0, 2])
+
+      const model = new GTrackModel(dumped)
+      model.edit(() => model.setPointField(0, 1, 'baseFreq', 150))
+      const outPath = join(dir, 'out.gnaural')
+      writeFileSync(outPath, patchGnauralXml(STANDARD_XML.replace('    <id>1</id>\n', ''), model.schedule))
+      expect(dumpFile(outPath).voices.map((v) => v.id)).toEqual([0, 2])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
