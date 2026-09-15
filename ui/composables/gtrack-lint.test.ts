@@ -119,6 +119,57 @@ describe('lintSchedule (GT9.1 / GT-D21)', () => {
     const diags = lintSchedule(s)
     expect(diags[0]!.severity).toBe('error')
   })
+
+  // new-project NP-D7 (owner п. 7): a voice of 0 or 1 points became a legal state of the model, and
+  // until NP1.1 every rule in this file skipped it in silence — the panel said «Проблем не
+  // обнаружено» about exactly the voice that is not in the audio.
+  test('NP-D7: no-points — an empty voice is reported, at info level', () => {
+    const diags = lintSchedule(sched([voice(0, [])]))
+    expect(diags.map((d) => d.rule)).toEqual(['no-points'])
+    expect(diags[0]!.severity).toBe('info')
+    expect(diags[0]!.voiceId).toBe(0)
+    expect(diags[0]!.pointIndex).toBeNull() // voice-level: there is no point to navigate to
+    expect(diags[0]!.timeSec).toBeNull()
+    expect(diags[0]!.messageKey).toBe('audio.lint_no_points')
+    expect(diags[0]!.messageParams).toEqual({ name: 'v0' })
+  })
+
+  test('NP-D7: single-point — one point is zero segments, and segments are what sounds', () => {
+    const diags = lintSchedule(sched([voice(3, [pt(12, 0.5, 0.5)])]))
+    expect(diags.map((d) => d.rule)).toEqual(['single-point'])
+    expect(diags[0]!.severity).toBe('info')
+    expect(diags[0]!.pointIndex).toBe(0) // navigable — the one point IS the place to look
+    expect(diags[0]!.timeSec).toBe(12)
+    expect(diags[0]!.messageKey).toBe('audio.lint_single_point')
+  })
+
+  test('NP-D7: a short voice is still scanned for bad VALUES — the new rule replaces no other', () => {
+    const diags = lintSchedule(sched([voice(0, [pt(0, 1.5, 0.5)])])) // volL out of [0,1]
+    expect(diags.map((d) => d.rule).sort()).toEqual(['extreme-value', 'single-point'])
+    // ...and an empty voice that is also a pcm without a file reports both of ITS problems.
+    const pcm = lintSchedule(sched([voice(1, [], { typeIndex: 2, type: 'pcm', audioFilePath: '' })]))
+    expect(pcm.map((d) => d.rule).sort()).toEqual(['missing-audiofile', 'no-points'])
+  })
+
+  test('NP-D7: two-point voices are untouched — the new rules add no noise to a healthy file', () => {
+    const clean = sched([
+      voice(0, [pt(0, 0.5, 0.5), pt(30, 0.6, 0.6), pt(30.1, 0, 0)]),
+      voice(1, [pt(0, 0.2, 0.2), pt(60, 0.2, 0.2), pt(60.1, 0, 0)]),
+    ], 1)
+    expect(lintSchedule(clean)).toEqual([])
+  })
+
+  // The severity comparator had to become rank-based: the old binary one ("error or not") answered
+  // "after" for BOTH sides of a warning/info pair, which is an inconsistent comparator.
+  test('NP-D7: info sorts after error and after warning', () => {
+    const s = sched([
+      voice(0, []), // info
+      voice(1, [pt(0, 0.5, 0.5), pt(10, 0.73, 0.73)]), // warning: end-click
+      voice(2, [pt(0, 0.5, 0.5), pt(10, Number.NaN, 0.5)]), // error: extreme-value
+    ])
+    const sev = lintSchedule(s).map((d) => d.severity)
+    expect(sev).toEqual(['error', 'warning', 'info'])
+  })
 })
 
 // One loud tonal voice (ends at 0.7), as a dump the model can load.

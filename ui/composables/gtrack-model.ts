@@ -80,6 +80,12 @@ export interface GTrackSchedule {
 
 const POINT_FIELDS: readonly GTrackPointField[] = ['timeSec', 'baseFreq', 'beatFreqHalf', 'volL', 'volR']
 
+/** new-project NP-D7/NP-D14: the four VALUE fields — everything a point carries except its time.
+ *  appendPoint is handed all four (there is nothing to interpolate past the end) and insertPoint may
+ *  be handed any subset; both validate through this list instead of repeating the field names. */
+export type GTrackPointValues = Pick<GTrackPoint, 'baseFreq' | 'beatFreqHalf' | 'volL' | 'volR'>
+const POINT_VALUE_FIELDS: readonly (keyof GTrackPointValues)[] = ['baseFreq', 'beatFreqHalf', 'volL', 'volR']
+
 // ---------------------------------------------------------------------------
 // Conversions: dumped segments <-> editable points.
 // ---------------------------------------------------------------------------
@@ -1358,11 +1364,16 @@ export class GTrackModel {
 
   /** VL5.1 (undo-versioned-log): swap a voice's whole point set — the checkout primitive. The
    *  panel reconstructs a historical state from a log snapshot + deltas and applies it through a
-   *  normal transaction (kind 'checkout'), so the rollback itself is one undoable step. */
+   *  normal transaction (kind 'checkout'), so the rollback itself is one undoable step.
+   *
+   *  new-project NP-D7 (owner п. 7): ANY length is accepted — 0, 1 or N. The old `>= 2` floor was
+   *  the last place that still disagreed with removePoint (GT10.33 dropped its floor in 2026-07),
+   *  and it made a legitimate history state — a voice the user had emptied — unrestorable by the
+   *  very primitive whose job is restoring states. Only the values are still judged (non-finite
+   *  input is a bug, not a state). */
   public replaceVoicePoints(voiceId: number, points: readonly GTrackPoint[]): void {
     this.ensureOpen()
     this.assertEditable(voiceId)
-    if (points.length < 2) throw new Error('gtrack: a voice needs at least 2 points')
     for (const p of points) {
       if (
         !Number.isFinite(p.timeSec) || !Number.isFinite(p.baseFreq) || !Number.isFinite(p.beatFreqHalf) ||
@@ -1522,13 +1533,30 @@ export class GTrackModel {
    * Insert a new point at `timeSec`, which must fall strictly inside an existing segment. Its
    * values are linearly interpolated from that segment (so the curve is unchanged until the point
    * is moved). Returns the index of the inserted point. (GT-D8 / owner req. 9)
+   *
+   * new-project NP-D14: the optional `values` override single fields — a field that is given lands
+   * VERBATIM, the rest still interpolate. That is what "рисование от руки" needs: the gesture knows
+   * the value of the curve it is drawing on and nothing about the other three. Omitting the
+   * argument entirely is the pre-NP behaviour, unchanged to the byte.
+   *
+   * The `>= 2 points` requirement stays (NP-D7: «insertPoint не меняется»): with fewer points there
+   * is no segment to be strictly inside. A point BEYOND the last one — or the first point of an
+   * empty voice — is appendPoint's job, not this one's.
    */
-  public insertPoint(voiceId: number, timeSec: number): number {
+  public insertPoint(
+    voiceId: number,
+    timeSec: number,
+    values: Partial<GTrackPointValues> = {},
+  ): number {
     this.ensureOpen()
     this.assertEditable(voiceId)
     if (!Number.isFinite(timeSec)) throw new Error('gtrack: non-finite insert time')
+    for (const field of POINT_VALUE_FIELDS) {
+      const v = values[field]
+      if (v !== undefined && !Number.isFinite(v)) throw new Error(`gtrack: non-finite value for ${field}`)
+    }
     const pts = this.findVoice(voiceId).points
-    if (pts.length < 2) throw new Error('gtrack: cannot insert into a voice with fewer than 2 points')
+    if (pts.length < 2) throw new Error('gtrack: cannot insert into a voice with fewer than 2 points; use appendPoint')
     let seg = -1
     for (let i = 0; i < pts.length - 1; i += 1) {
       if (timeSec > pts[i]!.timeSec && timeSec < pts[i + 1]!.timeSec) {
@@ -1545,10 +1573,10 @@ export class GTrackModel {
       id: newPointId(), // BM-D2/P1: a fresh identity; delete+undo restores the ORIGINAL id instead
       serial: this.mintSerial(voiceId), // PS-D2: fresh serial too — delete+insert never reuses one
       timeSec,
-      baseFreq: lerp(a.baseFreq, b.baseFreq),
-      beatFreqHalf: lerp(a.beatFreqHalf, b.beatFreqHalf),
-      volL: lerp(a.volL, b.volL),
-      volR: lerp(a.volR, b.volR),
+      baseFreq: values.baseFreq ?? lerp(a.baseFreq, b.baseFreq),
+      beatFreqHalf: values.beatFreqHalf ?? lerp(a.beatFreqHalf, b.beatFreqHalf),
+      volL: values.volL ?? lerp(a.volL, b.volL),
+      volR: values.volR ?? lerp(a.volR, b.volR),
     }
     const index = seg + 1
     this.replaceVoice(voiceId, (v) => {
@@ -1560,10 +1588,64 @@ export class GTrackModel {
   }
 
   /**
+   * new-project NP-D7 (owner п. 4/п. 7) — put a point where there is no segment to be inside of:
+   * AFTER the last point, or into an empty voice. The only op that can grow a voice at its end, and
+   * the counterpart of insertPoint (strictly inside). Returns the index of the new point.
+   *
+   * Values come from the CALLER, all four of them: past the last point there is nothing to
+   * interpolate between, and inventing a default here would be a constant the model has no business
+   * choosing (the owner's defaults arrive with NP3.1 and travel through the caller).
+   *
+   * Two refusals, both about representability rather than taste. A .gnaural voice stores DURATIONS,
+   * so the first point is at 0 by construction and nothing can precede it — there is no place in the
+   * format for a point left of the first one. And a time at or before the last point is not an
+   * append at all: strictly inside a segment that is insertPoint's business, and exactly on an
+   * existing point it is nothing.
+   */
+  public appendPoint(voiceId: number, timeSec: number, values: GTrackPointValues): number {
+    this.ensureOpen()
+    this.assertEditable(voiceId)
+    if (!Number.isFinite(timeSec)) throw new Error('gtrack: non-finite append time')
+    for (const field of POINT_VALUE_FIELDS) {
+      if (!Number.isFinite(values[field])) throw new Error(`gtrack: non-finite value for ${field}`)
+    }
+    const pts = this.findVoice(voiceId).points
+    const last = pts[pts.length - 1]
+    if (last === undefined) {
+      if (timeSec !== 0) {
+        throw new Error(
+          `gtrack: the first point of an empty voice must be at 0, not ${timeSec} — entries are counted from it`,
+        )
+      }
+    } else if (timeSec <= last.timeSec) {
+      if (timeSec < pts[0]!.timeSec) {
+        throw new Error(
+          `gtrack: append time ${timeSec} is before the first point (${pts[0]!.timeSec}) — a point there is not representable`,
+        )
+      }
+      throw new Error(
+        `gtrack: append time ${timeSec} is not after the last point (${last.timeSec}); use insertPoint inside a segment`,
+      )
+    }
+    const appended: GTrackPoint = {
+      id: newPointId(), // BM-D2/P1: a fresh identity, exactly as insertPoint mints one
+      serial: this.mintSerial(voiceId), // PS-D2: a fresh serial too — never a reused number
+      timeSec,
+      baseFreq: values.baseFreq,
+      beatFreqHalf: values.beatFreqHalf,
+      volL: values.volL,
+      volR: values.volR,
+    }
+    const index = pts.length
+    this.replaceVoice(voiceId, (v) => ({ ...v, points: [...v.points, appended] }))
+    return index
+  }
+
+  /**
    * Remove a point. GT10.33 (owner 2026-07-12): a voice may be emptied entirely — the editor no
    * longer floors at 2 points; the user's safety net is Undo (the inspector stays open on the last
-   * delete). Note insertPoint still needs >= 2 points to interpolate, so an emptied voice can only
-   * be restored via Undo.
+   * delete). NP-D7: an emptied voice is no longer a dead end — insertPoint still needs a segment to
+   * interpolate inside, but appendPoint puts the first point back without one.
    */
   public removePoint(voiceId: number, index: number): void {
     this.ensureOpen()

@@ -24,6 +24,8 @@ import {
   type GTrackUndoJournal,
   type GTrackVoice,
 } from './gtrack-model'
+// NP1.1: the table ops are the other half of `delete-rows` / `append-point`; see the describe below.
+import { appendPoint as appendPointOp, deletePoints } from './point-table-ops'
 
 function entry(startSec: number, endSec: number, over: Partial<GnauralScheduleEntry> = {}): GnauralScheduleEntry {
   return {
@@ -42,7 +44,11 @@ function entry(startSec: number, endSec: number, over: Partial<GnauralScheduleEn
   }
 }
 
-function fixture(entries: GnauralScheduleEntry[]): GnauralScheduleData {
+// NP1.1: `over` lets a test build the same voice NON-cyclically (`{ cyclic: false }`) — the only way
+// to watch a point's own values survive at the tail, because under the wrap the model mirrors the
+// last point onto the first at every commit (JF7.6/mirrorCyclicTail). Existing callers pass nothing
+// and get exactly the schedule they always got.
+function fixture(entries: GnauralScheduleEntry[], over: Partial<GnauralScheduleData> = {}): GnauralScheduleData {
   return {
     title: 'T',
     author: 'A',
@@ -69,6 +75,7 @@ function fixture(entries: GnauralScheduleEntry[]): GnauralScheduleData {
         entries,
       },
     ],
+    ...over,
   }
 }
 
@@ -302,6 +309,249 @@ describe('gtrack model insert/remove points (GT1.3 / GT-D8)', () => {
     expect(model.schedule.voices[0]!.points.length).toBe(3)
     model.undo()
     expect(model.schedule.voices[0]!.points.length).toBe(2)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// new-project NP1.1 (NP-D7 / NP-D14, owner п. 4 и п. 7): a voice may hold 0, 1 or N points, and
+// appendPoint is the ONE way to put a point where there is no segment to be inside of — past the
+// last one, or into an empty voice. insertPoint keeps its rule (strictly inside) and gains an
+// optional override of single value fields.
+// ---------------------------------------------------------------------------
+
+const VALS = { baseFreq: 321, beatFreqHalf: 7, volL: 0.25, volR: 0.75 }
+
+/**
+ * The value fields of voice 7's points — what an undo of a point operation must put back.
+ *
+ * Deliberately NOT currentSignature. Measured while writing these tests (2026-09-15, reproduced on
+ * HEAD with movePoint alone, so it predates NP1.1 entirely): undo restores the POINTS but leaves
+ * `totalTimeSec` at the value the undone edit produced, because the duration is recomputed only in
+ * commitEdit and is not part of any delta — while signature() DOES include it. So after undoing an
+ * edit that changed a voice's end, the signature never matches its pre-edit self and isDirty is
+ * stuck true. Comparing signatures here would have locked that defect in as expected behaviour.
+ */
+function pointFields(m: GTrackModel): number[][] {
+  return m.schedule.voices[0]!.points.map((p) => [p.timeSec, p.baseFreq, p.beatFreqHalf, p.volL, p.volR])
+}
+
+describe('appendPoint — a point past the end (NP-D7)', () => {
+  test('into an EMPTY voice: the first point, at 0, with the caller\'s values', () => {
+    const model = new GTrackModel(fixture([]), [], createGTrackHistory())
+    expect(model.schedule.voices[0]!.points).toEqual([])
+    let idx = -1
+    model.edit(() => { idx = model.appendPoint(7, 0, VALS) })
+    expect(idx).toBe(0)
+    const pts = model.schedule.voices[0]!.points
+    expect(pts.length).toBe(1)
+    expect(pts[0]!.timeSec).toBe(0)
+    expect(pts[0]!.baseFreq).toBe(321)
+    expect(pts[0]!.beatFreqHalf).toBe(7)
+    expect(pts[0]!.volL).toBe(0.25)
+    expect(pts[0]!.volR).toBe(0.75)
+    // BM-D2/PS-D2: a fresh identity and a fresh serial, exactly as insertPoint mints them.
+    expect(typeof pts[0]!.id).toBe('string')
+    expect(pts[0]!.serial).toBe(1)
+  })
+
+  test('GT10.33 + NP-D7: an emptied voice is no longer a dead end — Undo is no longer the ONLY way back', () => {
+    const model = new GTrackModel(fixture([entry(0, 10)]), [], createGTrackHistory())
+    model.edit(() => { model.removePoint(7, 1); model.removePoint(7, 0) })
+    expect(model.schedule.voices[0]!.points).toEqual([])
+    // Before NP1.1 this threw: insertPoint needs a segment and nothing else could add a point.
+    model.edit(() => model.appendPoint(7, 0, VALS))
+    expect(model.schedule.voices[0]!.points.length).toBe(1)
+    expect(model.schedule.voices[0]!.points[0]!.baseFreq).toBe(321)
+  })
+
+  test('into a SINGLE-POINT voice: the second point creates the voice\'s first segment', () => {
+    // Non-cyclic on purpose: under the wrap the tail cannot hold its own values (JF7.6), and this
+    // test is about the values the caller passed arriving intact.
+    const model = new GTrackModel(fixture([entry(0, 0)], { cyclic: false }), [], createGTrackHistory())
+    expect(model.schedule.voices[0]!.points.length).toBe(1)
+    let idx = -1
+    model.edit(() => { idx = model.appendPoint(7, 10, VALS) })
+    expect(idx).toBe(1)
+    const pts = model.schedule.voices[0]!.points
+    expect(pts.map((p) => p.timeSec)).toEqual([0, 10])
+    expect(pts[1]!.baseFreq).toBe(321)
+    expect(pts[1]!.volR).toBe(0.75)
+    expect(pts[0]!.baseFreq).toBe(200) // the point that was already there is untouched
+  })
+
+  test('after the LAST point of an N-point voice, values verbatim (non-cyclic)', () => {
+    const model = new GTrackModel(fixture([entry(0, 10), entry(10, 20)], { cyclic: false }), [], createGTrackHistory())
+    expect(model.schedule.voices[0]!.points.map((p) => p.timeSec)).toEqual([0, 10])
+    let idx = -1
+    model.edit(() => { idx = model.appendPoint(7, 30, VALS) })
+    expect(idx).toBe(2)
+    const pts = model.schedule.voices[0]!.points
+    expect(pts.map((p) => p.timeSec)).toEqual([0, 10, 30])
+    expect(pts[2]!.baseFreq).toBe(321)
+    expect(pts[2]!.beatFreqHalf).toBe(7)
+    expect(model.schedule.totalTimeSec).toBe(30) // the duration follows the new end
+  })
+
+  test('JF7.6 trap: under the WRAP the appended tail loses its own values to point[0]', () => {
+    // Not a defect of appendPoint — the cyclic format has no slot for the last point's values, and
+    // the model holds that invariant at commit. Anything that appends under the wrap must expect it.
+    const model = new GTrackModel(fixture([entry(0, 10), entry(10, 20)]), [], createGTrackHistory())
+    model.edit(() => model.appendPoint(7, 30, VALS))
+    const pts = model.schedule.voices[0]!.points
+    expect(pts.length).toBe(4)
+    expect(pts[3]!.timeSec).toBe(30) // time is the tail's OWN value
+    expect(pts[3]!.baseFreq).toBe(pts[0]!.baseFreq)
+    expect(pts[3]!.volR).toBe(pts[0]!.volR)
+  })
+
+  test('refuses everything that is not an append', () => {
+    const model = new GTrackModel(fixture([entry(0, 10), entry(10, 20)]), [], createGTrackHistory())
+    const steps = model.historySteps.length
+    // exactly on the last point, and strictly inside a segment — insertPoint's business
+    expect(() => model.edit(() => model.appendPoint(7, 20, VALS))).toThrow(/not after the last point/)
+    expect(() => model.edit(() => model.appendPoint(7, 5, VALS))).toThrow(/not after the last point/)
+    expect(() => model.edit(() => model.appendPoint(7, 5, VALS))).toThrow(/use insertPoint/)
+    // before the first point: the format counts durations from it, so there is nowhere to put one
+    expect(() => model.edit(() => model.appendPoint(7, -1, VALS))).toThrow(/not representable/)
+    // an empty voice admits ONE time only — 0
+    const empty = new GTrackModel(fixture([]), [], createGTrackHistory())
+    expect(() => empty.edit(() => empty.appendPoint(7, 5, VALS))).toThrow(/must be at 0/)
+    expect(empty.schedule.voices[0]!.points).toEqual([])
+    // non-finite input, time and values alike
+    expect(() => model.edit(() => model.appendPoint(7, Number.NaN, VALS))).toThrow(/non-finite append time/)
+    expect(() => model.edit(() => model.appendPoint(7, 30, { ...VALS, volL: Number.NaN }))).toThrow(/non-finite value for volL/)
+    // nothing was committed by any of them
+    expect(model.historySteps.length).toBe(steps)
+    expect(model.schedule.voices[0]!.points.length).toBe(3)
+  })
+
+  test('outside a transaction, and on a preparse-locked voice', () => {
+    const model = new GTrackModel(fixture([entry(0, 10)]), [7], createGTrackHistory())
+    expect(() => model.appendPoint(7, 30, VALS)).toThrow(/transaction/)
+    expect(() => model.edit(() => model.appendPoint(7, 30, VALS))).toThrow(/preparse-locked/)
+  })
+
+  test('one undoable step; undo removes the point and redo puts it back', () => {
+    const model = new GTrackModel(fixture([entry(0, 10)]), [], createGTrackHistory())
+    const before = pointFields(model)
+    model.edit(() => model.appendPoint(7, 30, VALS), 'point-insert')
+    expect(model.schedule.voices[0]!.points.length).toBe(3)
+    expect(model.historySteps.length).toBe(1)
+    expect(model.historySteps[0]!.kind).toBe('point-insert')
+
+    expect(model.undo()).toBe(true)
+    expect(model.schedule.voices[0]!.points.length).toBe(2)
+    expect(pointFields(model)).toEqual(before)
+
+    expect(model.redo()).toBe(true)
+    const pts = model.schedule.voices[0]!.points
+    expect(pts.length).toBe(3)
+    expect(pts[2]!.timeSec).toBe(30)
+  })
+
+  test('PS-D2: the appended serial is fresh and never a reused number', () => {
+    const model = new GTrackModel(fixture([entry(0, 10), entry(10, 20)]), [], createGTrackHistory())
+    const before = model.schedule.voices[0]!.points.map((p) => p.serial!)
+    model.edit(() => model.appendPoint(7, 30, VALS))
+    model.edit(() => model.removePoint(7, 3))
+    model.edit(() => model.appendPoint(7, 40, VALS))
+    const after = model.schedule.voices[0]!.points
+    expect(new Set(after.map((p) => p.id)).size).toBe(after.length)
+    expect(new Set(after.map((p) => p.serial)).size).toBe(after.length)
+    // the second append does NOT reuse the serial the deleted one had
+    expect(after[3]!.serial).toBeGreaterThan(Math.max(...before) + 1)
+  })
+})
+
+// NP1.1: the two halves the track editor's `delete-rows` / `append-point` actually compose — the
+// pure transform and the model primitive. Each is pinned in its own file; what neither could show
+// alone is that the pair now survives being taken down to 0 and 1 points (before NP-D7 the floor
+// lived in BOTH of them, so the table silently refused to commit).
+describe('table transforms through replaceVoicePoints (NP-D7)', () => {
+  test('delete-rows may take a voice to one point and then to none', () => {
+    const model = new GTrackModel(fixture([entry(0, 10), entry(10, 20)]), [], createGTrackHistory())
+    const voice = (): GTrackVoice => model.schedule.voices[0]!
+    expect(voice().points.length).toBe(3)
+
+    model.edit(() => model.replaceVoicePoints(7, deletePoints(voice().points, [1, 2], 'in-place')!), 'point-remove')
+    expect(voice().points.map((p) => p.timeSec)).toEqual([0])
+
+    model.edit(() => model.replaceVoicePoints(7, deletePoints(voice().points, [0], 'in-place')!), 'point-remove')
+    expect(voice().points).toEqual([])
+    expect(model.historySteps.length).toBe(2)
+  })
+
+  test('append-point works on a single-point voice; on an EMPTY one only the model op can (NP6.1)', () => {
+    const model = new GTrackModel(fixture([entry(0, 0)], { cyclic: false }), [], createGTrackHistory())
+    const voice = (): GTrackVoice => model.schedule.voices[0]!
+    expect(voice().points.length).toBe(1)
+
+    model.edit(() => model.replaceVoicePoints(7, appendPointOp(voice().points, 1)!), 'point-insert')
+    expect(voice().points.map((p) => p.timeSec)).toEqual([0, 1])
+
+    // Emptied: the pure op has no values to copy, so the table stays a no-op until the owner's
+    // defaults land (NP3.1/NP6.1). appendPoint is the way back, and it takes the values from here.
+    model.edit(() => model.replaceVoicePoints(7, []), 'point-remove')
+    expect(appendPointOp(model.schedule.voices[0]!.points, 1)).toBeNull()
+    model.edit(() => model.appendPoint(7, 0, VALS), 'point-insert')
+    expect(voice().points.length).toBe(1)
+    expect(voice().points[0]!.baseFreq).toBe(321)
+  })
+})
+
+describe('insertPoint with explicit values (NP-D14)', () => {
+  const ramp = () => fixture([
+    entry(0, 10, { baseFreqStart: 100, baseFreqEnd: 200, volLStart: 0, volLEnd: 1, volRStart: 0, volREnd: 1 }),
+  ])
+
+  test('no third argument: every field interpolates, exactly as before NP1.1', () => {
+    const model = new GTrackModel(ramp(), [], createGTrackHistory())
+    let idx = -1
+    model.edit(() => { idx = model.insertPoint(7, 5) })
+    const p = model.schedule.voices[0]!.points[idx]!
+    expect(p.timeSec).toBe(5)
+    expect(p.baseFreq).toBe(150)
+    expect(p.beatFreqHalf).toBe(5)
+    expect(p.volL).toBe(0.5)
+    expect(p.volR).toBe(0.5)
+  })
+
+  test('an empty override object is the same thing — the default argument IS {}', () => {
+    const plain = new GTrackModel(ramp(), [], createGTrackHistory())
+    plain.edit(() => plain.insertPoint(7, 5))
+    const spelled = new GTrackModel(ramp(), [], createGTrackHistory())
+    spelled.edit(() => spelled.insertPoint(7, 5, {}))
+    const fields = (m: GTrackModel): number[][] =>
+      m.schedule.voices[0]!.points.map((p) => [p.timeSec, p.baseFreq, p.beatFreqHalf, p.volL, p.volR])
+    expect(fields(spelled)).toEqual(fields(plain))
+  })
+
+  test('a given field lands verbatim; the others still interpolate', () => {
+    const model = new GTrackModel(ramp(), [], createGTrackHistory())
+    let idx = -1
+    model.edit(() => { idx = model.insertPoint(7, 5, { baseFreq: 777 }) })
+    const p = model.schedule.voices[0]!.points[idx]!
+    expect(p.baseFreq).toBe(777)
+    expect(p.volL).toBe(0.5)
+    expect(p.volR).toBe(0.5)
+    expect(p.beatFreqHalf).toBe(5)
+  })
+
+  test('all four may be given at once, and 0 is a value like any other (not "absent")', () => {
+    const model = new GTrackModel(ramp(), [], createGTrackHistory())
+    let idx = -1
+    model.edit(() => { idx = model.insertPoint(7, 5, { baseFreq: 0, beatFreqHalf: 0, volL: 0, volR: 0 }) })
+    const p = model.schedule.voices[0]!.points[idx]!
+    expect([p.baseFreq, p.beatFreqHalf, p.volL, p.volR]).toEqual([0, 0, 0, 0])
+  })
+
+  test('a non-finite override is refused, and the segment rule still governs', () => {
+    const model = new GTrackModel(ramp(), [], createGTrackHistory())
+    expect(() => model.edit(() => model.insertPoint(7, 5, { volR: Number.POSITIVE_INFINITY })))
+      .toThrow(/non-finite value for volR/)
+    // NP-D7: insertPoint did NOT take over appendPoint's job — outside a segment it still refuses.
+    expect(() => model.edit(() => model.insertPoint(7, 30, { baseFreq: 1 }))).toThrow(/strictly inside/)
+    expect(model.historySteps.length).toBe(0)
   })
 })
 
@@ -885,15 +1135,42 @@ describe('replaceVoicePoints — the checkout primitive (VL5.1, undo-versioned-l
     expect(model.historySteps.length).toBe(0)
   })
 
-  test('rejects degenerate input: outside a transaction, <2 points, non-finite values', () => {
+  // NP-D7 rewrote this lock: the LENGTH of the incoming set is no longer judged at all (it used to
+  // throw /2 points/ below two). Only the two genuine defects are still refused — a call outside a
+  // transaction, and a value that is not a number.
+  test('rejects degenerate input: outside a transaction, non-finite values — but NOT a short set', () => {
     const model = new GTrackModel(fixture([entry(0, 10)]), [], createGTrackHistory())
     const points = model.schedule.voices[0]!.points
     expect(() => model.replaceVoicePoints(7, points)).toThrow(/transaction/)
-    expect(() => model.edit(() => model.replaceVoicePoints(7, points.slice(0, 1)))).toThrow(/2 points/)
     expect(() =>
       model.edit(() => model.replaceVoicePoints(7, [{ ...points[0]!, baseFreq: Number.NaN }, points[1]!])),
     ).toThrow(/non-finite/)
     expect(model.historySteps.length).toBe(0)
+  })
+
+  test('NP-D7: a set of ONE point is accepted verbatim and undoes cleanly', () => {
+    const model = new GTrackModel(fixture([entry(0, 10)]), [], createGTrackHistory())
+    const before = pointFields(model)
+    const first = model.schedule.voices[0]!.points[0]!
+    model.edit(() => model.replaceVoicePoints(7, [{ ...first, baseFreq: 321 }]), 'checkout')
+    const pts = model.schedule.voices[0]!.points
+    expect(pts.length).toBe(1)
+    // JF7.6's tail mirror needs two points to have a tail; a lone point keeps its OWN values.
+    expect(pts[0]!.baseFreq).toBe(321)
+    expect(model.historySteps.length).toBe(1)
+    expect(model.undo()).toBe(true)
+    expect(pointFields(model)).toEqual(before)
+  })
+
+  test('NP-D7: a set of ZERO points empties the voice — the state a checkout must be able to restore', () => {
+    const model = new GTrackModel(fixture([entry(0, 10)]), [], createGTrackHistory())
+    const before = pointFields(model)
+    model.edit(() => model.replaceVoicePoints(7, []), 'checkout')
+    expect(model.schedule.voices[0]!.points).toEqual([])
+    expect(model.schedule.totalTimeSec).toBe(0) // duration is derived from the points (JF7.6)
+    expect(model.historySteps.length).toBe(1)
+    expect(model.undo()).toBe(true)
+    expect(pointFields(model)).toEqual(before)
   })
 })
 

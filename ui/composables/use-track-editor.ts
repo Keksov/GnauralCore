@@ -242,8 +242,10 @@ function buildTrackEditor(): TrackEditor {
         })
         break
       // TE3.4: the Excel operations run through the SAME pure transforms as the live surface; only the
-      // model they are applied to differs. replaceVoicePoints refuses fewer than two points, and the
-      // transforms return null in that case, so a refusal is a silent no-op rather than a throw.
+      // model they are applied to differs. NP-D7: neither side floors at two points any more — the
+      // table may empty a voice, and replaceVoicePoints takes whatever is left. A transform still
+      // returns null when it has nothing to do at all (an empty selection, a missing anchor, an
+      // append with no last point to copy), and that stays a silent no-op rather than a throw.
       case 'delete-rows': {
         const byVoice = new Map<number, number[]>()
         for (const ref of action.refs) {
@@ -558,8 +560,12 @@ function buildTrackEditor(): TrackEditor {
     ) {
       return { ok: false, message: 'audio-ref-unresolved' }
     }
+    // NP-D7: a parsed voice of 0 or 1 points is a legitimate voice now, so the old `< 2` refusal is
+    // gone. Note what still guards the empty end of the range, and where: <entries></entries> is
+    // rejected UPSTREAM by Gnaural's own --validate-strict (code `no-entry`, GnauralValidate.pas),
+    // so the hatch never gets that far — measured 2026-09-15. That is the engine's rule, not the
+    // editor's, and this is not the place to duplicate or to contradict it.
     const points = segmentsToPoints(parsed.entries)
-    if (points.length < 2) return { ok: false, message: 'too-few-points' }
     // The editor's own invariant, not Gnaural's: every operation assumes the point list is sorted
     // (movePoint clamps between neighbours, the table addresses points by index). Gnaural is lenient
     // with what it accepts — a negative <entry duration> comes back as an absurd START time (a
@@ -570,7 +576,9 @@ function buildTrackEditor(): TrackEditor {
     for (let i = 1; i < points.length; i += 1) {
       if (points[i]!.timeSec < points[i - 1]!.timeSec) return { ok: false, message: 'time-not-sorted' }
     }
-    if (points[0]!.timeSec < 0) return { ok: false, message: 'time-not-sorted' }
+    // NP-D7: `points` may now legitimately be empty, and `points[0]!` is a non-null ASSERTION — TS
+    // would have let this become a TypeError the moment the `< 2` guard above went away.
+    if (points.length > 0 && points[0]!.timeSec < 0) return { ok: false, message: 'time-not-sorted' }
 
     // Through the one mutation funnel: the draft journal gets this voice's delta and nothing else, and
     // a paste that changes nothing is dropped like any other no-op edit.

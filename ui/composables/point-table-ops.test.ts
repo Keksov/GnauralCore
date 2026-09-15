@@ -70,10 +70,19 @@ describe('deletePoints tail modes (TE-D8)', () => {
     expect(times(deletePoints(pts([0, 10, 20]), [0], 'ripple'))).toEqual([10, 20])
   })
 
-  test('refuses to leave fewer than two points, in both modes', () => {
-    expect(deletePoints(pts([0, 10, 20]), [0, 1], 'in-place')).toBeNull()
-    expect(deletePoints(pts([0, 10, 20]), [0, 1], 'ripple')).toBeNull()
+  // new-project NP-D7 (owner п. 7): the MIN_POINTS floor is gone — this used to read "refuses to
+  // leave fewer than two points". The table may now empty a voice exactly as the model's removePoint
+  // has since GT10.33; Undo is the safety net on both surfaces.
+  test('NP-D7: no floor — the selection may be taken down to one point or to none', () => {
+    expect(times(deletePoints(pts([0, 10, 20]), [0, 1], 'in-place'))).toEqual([20])
+    expect(times(deletePoints(pts([0, 10, 20]), [0, 1], 'ripple'))).toEqual([20])
+    expect(deletePoints(pts([0, 10]), [0, 1], 'in-place')).toEqual([])
+    expect(deletePoints(pts([0, 10]), [0, 1], 'ripple')).toEqual([])
+  })
+
+  test('the only null left is "nothing was selected" — a no-op, not a refusal', () => {
     expect(deletePoints(pts([0, 10]), [], 'in-place')).toBeNull()
+    expect(deletePoints(pts([0, 10]), [7, -3], 'ripple')).toBeNull() // out-of-range indices drop out
   })
 
   test('never leaves the list out of order or negative', () => {
@@ -113,6 +122,23 @@ describe('insertAfter / appendPoint (always in-place, TE-D8)', () => {
   test('append falls back to a 1s gap for a non-positive one', () => {
     expect(times(appendPoint(pts([0, 10]), 0))).toEqual([0, 10, 11])
     expect(times(appendPoint(pts([0, 10]), Number.NaN))).toEqual([0, 10, 11])
+  })
+
+  // NP-D7/NP-D16: the ONE case this pure op still refuses, and it is refused for a reason rather
+  // than a threshold — the first point of an empty voice has no predecessor to copy its values from,
+  // and this module invents no numbers. That case is served by the MODEL's appendPoint, where the
+  // caller supplies the values (see gtrack-model.test.ts, "appendPoint into an empty voice").
+  test('NP-D7: append on an EMPTY list is still null — values cannot be copied from nowhere', () => {
+    expect(appendPoint([], 5)).toBeNull()
+    expect(appendPoint([], 1)).toBeNull()
+  })
+
+  // A single-point list, on the other hand, has everything it needs: a last point to copy.
+  test('NP-D7: append onto a single-point list works — the first segment is born', () => {
+    const out = appendPoint(pts([0]), 5)!
+    expect(times(out)).toEqual([0, 5])
+    expect(out[1]!.baseFreq).toBe(out[0]!.baseFreq)
+    expect(out[1]!.id).not.toBe(out[0]!.id)
   })
 })
 

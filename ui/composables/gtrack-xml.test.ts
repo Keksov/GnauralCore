@@ -5,7 +5,7 @@ import { dirname, join, resolve } from 'node:path'
 
 import type { GnauralScheduleData, GnauralScheduleEntry } from '@protocol'
 
-import { GTrackModel } from './gtrack-model'
+import { GTrackModel, type GTrackPoint, type GTrackVoice } from './gtrack-model'
 import {
   GTrackXmlError,
   extractVoiceBlock,
@@ -83,6 +83,30 @@ describe('formatXmlNumber (GT1.2)', () => {
   })
 })
 
+/** NP1.1 helpers: drive a model down to the two point counts NP-D7 made legal. Both are written as
+ *  loops from the END so the indices of the points still to go do not shift under them. */
+function emptyVoice(model: GTrackModel, voiceId: number): void {
+  const voice = model.schedule.voices.find((v) => v.id === voiceId)!
+  for (let i = voice.points.length - 1; i >= 0; i -= 1) model.removePoint(voiceId, i)
+}
+function keepFirstPointOnly(model: GTrackModel, voiceId: number): void {
+  const voice = model.schedule.voices.find((v) => v.id === voiceId)!
+  for (let i = voice.points.length - 1; i >= 1; i -= 1) model.removePoint(voiceId, i)
+}
+/** The first `<voice>` block of a patched document, for asserting about one voice at a time. */
+function firstVoiceBlock(xml: string): string {
+  return xml.slice(xml.indexOf('<voice>'), xml.indexOf('</voice>'))
+}
+
+/** NP1.1: a bare GTrackVoice with the given points — the model refuses no length any more (NP-D7),
+ *  so the serializer has to be asked about 0 and 1 directly. */
+function shortVoice(points: readonly Omit<GTrackPoint, 'id'>[]): GTrackVoice {
+  return {
+    id: 1, type: 'tone', typeIndex: 0, description: '', mono: false, color: null, audioFilePath: '',
+    preparse: false, points: points.map((p, i) => ({ ...p, id: `sp${i}` })),
+  }
+}
+
 describe('serializeVoiceEntries (GT1.2)', () => {
   test('M+1 points -> M entries; beatfreq = 2*half', () => {
     const model = new GTrackModel({
@@ -104,6 +128,27 @@ describe('serializeVoiceEntries (GT1.2)', () => {
     expect(lines.length).toBe(2) // 3 points -> 2 entries
     expect(lines[0]).toBe('  <entry duration="8" basefreq="144" beatfreq="24" volume_left="0" volume_right="0"/>')
     expect(lines[1]).toBe('  <entry duration="12" basefreq="144" beatfreq="22" volume_left="0.45" volume_right="0.45"/>')
+  })
+
+  // new-project NP-D7 (owner п. 7): 0 and 1 points are legal states of the model now, so what the
+  // FILE does with them stops being a theoretical question. These pin the format's own limits —
+  // the numbers below are read off the engine, not chosen (see the round-trip block at the bottom).
+  test('NP-D7: a voice with NO points serializes to nothing, under the wrap and without it', () => {
+    const voice = shortVoice([])
+    expect(serializeVoiceEntries(voice, '  ', true)).toBe('')
+    expect(serializeVoiceEntries(voice, '  ', false)).toBe('')
+  })
+
+  test('NP-D7 + JF-D16: ONE point is representable only with the wrap OFF — as a terminal entry', () => {
+    const voice = shortVoice([{ timeSec: 0, baseFreq: 333, beatFreqHalf: 7, volL: 0.25, volR: 0.75 }])
+    // Wrap off: the point gets an entry of its own, zero-duration, carrying its values.
+    expect(serializeVoiceEntries(voice, '  ', false))
+      .toBe('  <entry duration="0" basefreq="333" beatfreq="14" volume_left="0.25" volume_right="0.75"/>')
+    // Wrap ON: M+1 points make M entries, so a single point makes NONE and its values are lost.
+    // Not a defect of this function — the cyclic format has no slot for them (the same reason
+    // mirrorCyclicTail exists). NP1.1 measures rather than invents: see the dump in the round-trip
+    // block, which is why the test below writes only the representable halves to a file.
+    expect(serializeVoiceEntries(voice, '  ', true)).toBe('')
   })
 })
 
@@ -426,6 +471,18 @@ function dumpFile(filePath: string): GnauralScheduleData {
   return JSON.parse(proc.stdout.toString()) as GnauralScheduleData
 }
 
+/** NP1.1: `--validate-strict` on a document — the SAME check the XML hatch runs through the server
+ *  (use-track-editor.askGnaural). The editor stopped judging a voice by its point count (NP-D7) and
+ *  defers to this, so what it reports is now part of the contract and belongs in a test. */
+interface StrictIssue { readonly voiceId: number; readonly entryIndex: number; readonly code: string }
+function validateFile(filePath: string): { ok: boolean; issues: StrictIssue[] } {
+  const proc = Bun.spawnSync([EXE, '--validate-strict', filePath], { cwd: dirname(EXE) })
+  if (proc.exitCode !== 0 && proc.stdout.toString().trim() === '') {
+    throw new Error(`validate failed (${proc.exitCode}): ${proc.stderr.toString()}`)
+  }
+  return JSON.parse(proc.stdout.toString()) as { ok: boolean; issues: StrictIssue[] }
+}
+
 // Hand-built dump equal to what Gnaural.exe --dump-schedule yields for STANDARD_XML, so the pure
 // (exe-free) tests can build a model without spawning the binary. The integration block below uses
 // the REAL dump instead.
@@ -535,6 +592,151 @@ describe.if(HAS_EXE)('patchGnauralXml round-trip via Gnaural.exe (GT1.2 gate)', 
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  // -- new-project NP1.1 (NP-D7): what "round-trip" MEANS for 0 and 1 points ---------------------
+  //
+  // A voice may now hold 0, 1 or N points, so the file has to be asked — not assumed — what it can
+  // carry. Measured with this same exe on 2026-09-15; every number below is read off a dump:
+  //   0 points, either wrap  -> <entries></entries> -> entryCount 0, entries [] -> 0 points back.
+  //   1 point,  wrap OFF     -> one entry duration="0" carrying the values -> 1 point back, at t=0.
+  //   1 point,  wrap ON      -> NOTHING is written (M+1 points make M entries) -> 0 points back.
+  // The last line is a LOSS, and it is pinned here rather than papered over: the serializer was not
+  // "fixed" to invent an entry, because the cyclic format genuinely has no slot for a lone point's
+  // values (the same fact mirrorCyclicTail encodes). The way to keep such a voice is JF-D16's wrap
+  // flag, which is the representable half.
+
+  test('NP-D7: a voice emptied to ZERO points survives the round-trip as an empty voice', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gtrack-np11-empty-'))
+    try {
+      const srcPath = join(dir, 'src.gnaural')
+      writeFileSync(srcPath, STANDARD_XML)
+      const model = new GTrackModel(dumpFile(srcPath))
+      model.edit(() => emptyVoice(model, 1))
+      expect(model.schedule.voices.find((v) => v.id === 1)!.points).toEqual([])
+
+      const patched = patchGnauralXml(STANDARD_XML, model.schedule)
+      expect(patched).toContain('<entries></entries>')
+      const outPath = join(dir, 'out.gnaural')
+      writeFileSync(outPath, patched)
+
+      const re = new GTrackModel(dumpFile(outPath))
+      expect(re.schedule.voices.find((v) => v.id === 1)!.points).toEqual([])
+      // The neighbouring voice is untouched by its neighbour's emptiness.
+      const v2 = re.schedule.voices.find((v) => v.id === 2)!
+      expect(v2.points.map((p) => p.timeSec)).toEqual(
+        model.schedule.voices.find((v) => v.id === 2)!.points.map((p) => p.timeSec),
+      )
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('NP-D7: an empty voice is what Gnaural itself calls `no-entry` — the hatch\'s gate, measured', () => {
+    // use-track-editor dropped its own `< 2 points` refusal (NP-D7) and leans on this instead. If
+    // the engine ever stops reporting it, the XML hatch silently starts accepting empty voices and
+    // this test is the place that says so.
+    const dir = mkdtempSync(join(tmpdir(), 'gtrack-np11-val-'))
+    try {
+      const srcPath = join(dir, 'src.gnaural')
+      writeFileSync(srcPath, STANDARD_XML)
+      const model = new GTrackModel(dumpFile(srcPath))
+      model.edit(() => emptyVoice(model, 1))
+      const outPath = join(dir, 'out.gnaural')
+      writeFileSync(outPath, patchGnauralXml(STANDARD_XML, model.schedule))
+
+      const report = validateFile(outPath)
+      expect(report.ok).toBe(false)
+      expect(report.issues.some((i) => i.voiceId === 1 && i.code === 'no-entry')).toBe(true)
+      expect(report.issues.some((i) => i.voiceId === 2)).toBe(false)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('NP-D7 + JF-D16: ONE point round-trips with the wrap OFF — its own values, at t=0', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gtrack-np11-one-'))
+    try {
+      const srcPath = join(dir, 'src.gnaural')
+      writeFileSync(srcPath, STANDARD_XML)
+      const model = new GTrackModel(dumpFile(srcPath))
+      model.edit(() => model.setCyclic(false))
+      model.edit(() => model.setPointFields(1, 0, { baseFreq: 333, beatFreqHalf: 7, volL: 0.25, volR: 0.75 }))
+      model.edit(() => keepFirstPointOnly(model, 1))
+      expect(model.schedule.voices.find((v) => v.id === 1)!.points.length).toBe(1)
+
+      const outPath = join(dir, 'out.gnaural')
+      writeFileSync(outPath, patchGnauralXml(STANDARD_XML, model.schedule))
+      // The engine accepts it — a zero-duration terminal entry is not a finding (JF-D16).
+      expect(validateFile(outPath).issues.some((i) => i.voiceId === 1)).toBe(false)
+
+      const re = new GTrackModel(dumpFile(outPath))
+      expect(re.schedule.cyclic).toBe(false)
+      const pts = re.schedule.voices.find((v) => v.id === 1)!.points
+      expect(pts.length).toBe(1)
+      // Times are DURATIONS in the file, so the lone point is at 0 whatever it was — the same
+      // reason appendPoint refuses a point before the first one (NP-D7).
+      expect(pts[0]!.timeSec).toBe(0)
+      expect(pts[0]!.baseFreq).toBeCloseTo(333, 3)
+      expect(pts[0]!.beatFreqHalf).toBeCloseTo(7, 3)
+      expect(pts[0]!.volL).toBeCloseTo(0.25, 3)
+      expect(pts[0]!.volR).toBeCloseTo(0.75, 3)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('NP-D7 measurement: ONE point UNDER the wrap is not representable — it reads back as none', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gtrack-np11-onecyc-'))
+    try {
+      const srcPath = join(dir, 'src.gnaural')
+      writeFileSync(srcPath, STANDARD_XML)
+      const model = new GTrackModel(dumpFile(srcPath))
+      model.edit(() => keepFirstPointOnly(model, 1)) // wrap left ON
+      expect(model.schedule.voices.find((v) => v.id === 1)!.points.length).toBe(1)
+
+      const patched = patchGnauralXml(STANDARD_XML, model.schedule)
+      expect(patched).toContain('<entries></entries>')
+      const outPath = join(dir, 'out.gnaural')
+      writeFileSync(outPath, patched)
+
+      expect(new GTrackModel(dumpFile(outPath)).schedule.voices.find((v) => v.id === 1)!.points).toEqual([])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('NP-D7 end to end: empty a voice, appendPoint it back, and the file agrees', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gtrack-np11-append-'))
+    try {
+      const srcPath = join(dir, 'src.gnaural')
+      writeFileSync(srcPath, STANDARD_XML)
+      const model = new GTrackModel(dumpFile(srcPath))
+      // Wrap off first: the second point is the tail, and under the wrap a tail cannot keep its own
+      // values (JF7.6) — that would be measuring the mirror, not the append.
+      model.edit(() => model.setCyclic(false))
+      model.edit(() => emptyVoice(model, 1))
+      // The first point of an empty voice may only be at 0; the second may only be after it.
+      model.edit(() => model.appendPoint(1, 0, { baseFreq: 210, beatFreqHalf: 6, volL: 0.4, volR: 0.6 }))
+      model.edit(() => model.appendPoint(1, 30, { baseFreq: 190, beatFreqHalf: 4, volL: 0.1, volR: 0.2 }))
+
+      const outPath = join(dir, 'out.gnaural')
+      writeFileSync(outPath, patchGnauralXml(STANDARD_XML, model.schedule))
+      expect(validateFile(outPath).issues.some((i) => i.voiceId === 1)).toBe(false)
+
+      const pts = new GTrackModel(dumpFile(outPath)).schedule.voices.find((v) => v.id === 1)!.points
+      expect(pts.map((p) => p.timeSec)).toEqual([0, 30])
+      expect(pts[0]!.baseFreq).toBeCloseTo(210, 3)
+      expect(pts[0]!.beatFreqHalf).toBeCloseTo(6, 3)
+      expect(pts[0]!.volL).toBeCloseTo(0.4, 3)
+      expect(pts[0]!.volR).toBeCloseTo(0.6, 3)
+      expect(pts[1]!.baseFreq).toBeCloseTo(190, 3)
+      expect(pts[1]!.beatFreqHalf).toBeCloseTo(4, 3)
+      expect(pts[1]!.volL).toBeCloseTo(0.1, 3)
+      expect(pts[1]!.volR).toBeCloseTo(0.2, 3)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })
 
 // track-editor TE5.1 (TE-D12): the per-voice XML escape hatch. The rule the owner stated is that only
@@ -562,6 +764,29 @@ describe('entrycount follows the entries it counts (TE5.5)', () => {
     const model = new GTrackModel(standardXmlAsDump())
     model.edit(() => model.setPointField(1, 1, 'baseFreq', 150))
     expect(patchGnauralXml(STANDARD_XML, model.schedule)).not.toContain('<entrycount>')
+  })
+
+  // NP-D7: the count is derived (points minus the wrap), so the two new point counts need no new
+  // rule — but they are exactly where an off-by-one would hide, so they are pinned.
+  test('NP-D7: an emptied voice writes <entries></entries> and a count of 0', () => {
+    const model = new GTrackModel(standardXmlAsDump())
+    model.edit(() => emptyVoice(model, 1))
+    expect(model.schedule.voices[0]!.points).toEqual([])
+    const voiceOne = firstVoiceBlock(patchGnauralXml(withStaleCount, model.schedule))
+    expect(voiceOne).toContain('<entries></entries>')
+    expect(voiceOne.match(/<entry /gu)).toBeNull()
+    expect(voiceOne).toContain('<entrycount>0</entrycount>')
+  })
+
+  test('NP-D7 + JF-D16: one point with the wrap OFF is one terminal entry, count 1', () => {
+    const model = new GTrackModel(standardXmlAsDump())
+    model.edit(() => model.setCyclic(false))
+    model.edit(() => model.setPointFields(1, 0, { baseFreq: 333, beatFreqHalf: 7, volL: 0.25, volR: 0.75 }))
+    model.edit(() => keepFirstPointOnly(model, 1))
+    const voiceOne = firstVoiceBlock(patchGnauralXml(withStaleCount, model.schedule))
+    expect(voiceOne.match(/<entry /gu)?.length).toBe(1)
+    expect(voiceOne).toContain('duration="0"')
+    expect(voiceOne).toContain('<entrycount>1</entrycount>')
   })
 })
 

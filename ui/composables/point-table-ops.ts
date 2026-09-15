@@ -22,9 +22,6 @@ export interface ClipboardPoint {
   readonly volR: number
 }
 
-/** A voice needs at least two points — the model refuses fewer (replaceVoicePoints). */
-export const MIN_POINTS = 2
-
 const sortedUnique = (indices: readonly number[]): number[] => [...new Set(indices)].sort((a, b) => a - b)
 
 /** Contiguous runs of the selection, ascending — ripple closes/opens the gap of each run. */
@@ -67,7 +64,10 @@ export function copyPoints(points: readonly GTrackPoint[], indices: readonly num
  * Shifts are accumulated against the ORIGINAL times and applied once, so the result does not depend
  * on the order the runs are processed in.
  *
- * Returns null when the result would drop below MIN_POINTS (the caller must not commit).
+ * new-project NP-D7 (owner п. 7): there is no floor on what may survive — the table may empty a voice
+ * completely, exactly as the model's own removePoint has since GT10.33 and as replaceVoicePoints now
+ * accepts. Undo is the safety net here as it is there. The only null left is "nothing was selected",
+ * which is a no-op rather than a refusal (the caller must not commit it).
  */
 export function deletePoints(
   points: readonly GTrackPoint[],
@@ -76,7 +76,6 @@ export function deletePoints(
 ): GTrackPoint[] | null {
   const drop = new Set(sortedUnique(indices).filter((i) => i >= 0 && i < points.length))
   if (drop.size === 0) return null
-  if (points.length - drop.size < MIN_POINTS) return null
 
   const keptIndices = points.map((_, i) => i).filter((i) => !drop.has(i))
   if (mode === 'in-place') return keptIndices.map((i) => ({ ...points[i]! }))
@@ -125,6 +124,12 @@ export function insertAfter(points: readonly GTrackPoint[], index: number): GTra
 /**
  * Append a point after the last one, `gapSec` later, repeating the last point's values (nothing to
  * interpolate past the end). Always in-place — it only extends the tail.
+ *
+ * An EMPTY list still returns null, and deliberately so: the values of a first point cannot be
+ * copied from a predecessor that does not exist, and this module invents no numbers of its own
+ * (NP-D16 — the owner's defaults land in NP3.1, and NP-D15 replaces `gapSec` with the step rule in
+ * NP6.1; both arrive through the caller). The empty-voice case is served by the MODEL's
+ * appendPoint(voiceId, 0, values), where the caller supplies them — see NP-D7.
  */
 export function appendPoint(points: readonly GTrackPoint[], gapSec: number): GTrackPoint[] | null {
   const last = points[points.length - 1]

@@ -9,6 +9,8 @@
 //   zero-run         a run of >=2 consecutive zero-duration segments (machine-generated artifact).
 //   extreme-value    non-finite / out-of-range (<0 or >1 vol, negative freq) / denormal values.
 //   missing-audiofile  a pcm (audiofile) voice with an empty audioFilePath.
+//   no-points        the voice has no points at all -> nothing to play (new-project NP-D7).
+//   single-point     the voice has exactly one point -> no segment, so still nothing to play.
 // (XML-level checks — entrycount vs actual, on-disk file existence — need the raw XML / filesystem
 //  and are handled outside this pure module.)
 
@@ -22,6 +24,13 @@ export const GTRACK_LINT_RULES = [
   'zero-run',
   'extreme-value',
   'missing-audiofile',
+  // new-project NP-D7 (owner п. 7): голос с 0 или 1 точкой стал законным состоянием модели, и оба
+  // правила ниже существуют затем, чтобы он не был МОЛЧАЛИВЫМ. До NP1.1 каждое правило этого файла
+  // просто пропускало такой голос (`if (pts.length === 0) return`, `pts.length >= 2`), и панель
+  // «Проблемы расписания» показывала «Проблем не обнаружено» ровно для того голоса, которого в
+  // звуке нет.
+  'no-points',
+  'single-point',
 ] as const
 
 export type GTrackLintRule = (typeof GTRACK_LINT_RULES)[number]
@@ -30,7 +39,10 @@ export function isGTrackLintRule(value: unknown): value is GTrackLintRule {
   return typeof value === 'string' && (GTRACK_LINT_RULES as readonly string[]).includes(value)
 }
 
-export type GTrackLintSeverity = 'error' | 'warning'
+/** new-project NP-D7: 'info' joins the two — a voice too short to sound is a REPORT about the
+ *  schedule, not a defect in it. The owner may legitimately keep an empty voice while building one
+ *  (owner п. 7: «возможность вставки пустого голоса»), so it must not be dressed as an error. */
+export type GTrackLintSeverity = 'error' | 'warning' | 'info'
 
 export interface GTrackDiagnostic {
   readonly rule: GTrackLintRule
@@ -86,7 +98,27 @@ function lintVoice(voice: GTrackVoice, schedule: GTrackSchedule, opts: Required<
       messageKey: 'audio.lint_missing_audiofile', messageParams: { name } })
   }
 
-  if (pts.length === 0) return
+  // NP-D7: точки-то и нет. Дальше идти незачем — все остальные правила говорят о сегментах, — но и
+  // промолчать нельзя: именно молчание делало пустой голос невидимым.
+  if (pts.length === 0) {
+    out.push({ rule: 'no-points', severity: 'info', voiceId: voice.id, pointIndex: null, timeSec: null,
+      message: `Voice "${name}" has no points — it does not sound.`,
+      messageKey: 'audio.lint_no_points', messageParams: { name } })
+    return
+  }
+
+  // NP-D7: одна точка — это ноль сегментов, а звучат именно сегменты. Отдельное правило, а не одно
+  // на оба случая: последствия у них разные (см. замер в NP1.1), и скрыть их пользователь тоже
+  // может по отдельности — скрытие адресуется правилом (LP-D10).
+  // Проверка стоит ДО extreme-value сознательно: у одноточечного голоса значения всё равно
+  // проверяются ниже, а порядок в списке ставит объяснение «почему тихо» первым.
+  if (pts.length === 1) {
+    const only = pts[0]!
+    out.push({ rule: 'single-point', severity: 'info', voiceId: voice.id, pointIndex: 0,
+      timeSec: Number.isFinite(only.timeSec) ? only.timeSec : null,
+      message: `Voice "${name}" has a single point — there is no segment to play.`,
+      messageKey: 'audio.lint_single_point', messageParams: { name } })
+  }
 
   // extreme-value: scan every point for non-finite / out-of-range / denormal values.
   for (let i = 0; i < pts.length; i += 1) {
@@ -362,11 +394,17 @@ export function filterIgnored(
   return diags.filter((d) => !isDiagnosticIgnored(d, ignores))
 }
 
+/** NP-D7: порядок серьёзности как ЧИСЛО. Прежний компаратор был двоичным («error или нет») и с
+ *  появлением третьего уровня начал врать: пара warning/info давала 1 в обе стороны, то есть
+ *  «warning после info» и «info после warning» одновременно — несогласованный компаратор, от
+ *  которого результат зависит уже от порядка сравнений внутри sort. */
+const SEVERITY_ORDER: Readonly<Record<GTrackLintSeverity, number>> = { error: 0, warning: 1, info: 2 }
+
 /** Run all lint rules over a schedule, returning diagnostics (errors first, then by voice). */
 export function lintSchedule(schedule: GTrackSchedule, options: GTrackLintOptions = {}): GTrackDiagnostic[] {
   const opts = { ...DEFAULTS, ...options }
   const out: GTrackDiagnostic[] = []
   for (const voice of schedule.voices) lintVoice(voice, schedule, opts, out)
-  // errors before warnings; stable otherwise (voice order preserved).
-  return out.sort((a, b) => (a.severity === b.severity ? 0 : a.severity === 'error' ? -1 : 1))
+  // errors before warnings before info; stable otherwise (voice order preserved).
+  return out.sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity])
 }

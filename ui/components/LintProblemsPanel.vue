@@ -19,8 +19,8 @@
       >
         <q-item-section avatar style="min-width: 28px">
           <q-icon
-            :name="d.severity === 'error' ? 'error' : 'warning'"
-            :color="d.severity === 'error' ? 'negative' : 'warning'"
+            :name="d.severity === 'error' ? 'error' : d.severity === 'warning' ? 'warning' : 'info'"
+            :color="d.severity === 'error' ? 'negative' : d.severity === 'warning' ? 'warning' : 'info'"
             size="20px"
           />
         </q-item-section>
