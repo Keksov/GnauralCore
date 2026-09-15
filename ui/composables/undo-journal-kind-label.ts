@@ -15,6 +15,11 @@ export const KIND_ICONS: Record<string, string> = {
   'point-move': 'open_with',
   'point-insert': 'add_circle_outline',
   'point-remove': 'delete_outline',
+  // new-project NP-D6: жизненный цикл ГОЛОСА — намеренно другая пара значков, чем у точек: строка
+  // журнала должна различаться с одного взгляда («добавлена точка» и «добавлен голос» — разные по
+  // цене события). Оба значка есть в базовом наборе material-icons, которым собран хост.
+  'voice-add': 'person_add',
+  'voice-remove': 'person_remove',
   'fix-preparse': 'build',
   'lint-fix': 'healing',
   'checkout': 'history',
@@ -56,6 +61,11 @@ export const KIND_TIP_SOURCE: Record<string, 'delta' | 'static'> = {
   'voice-name': 'delta',
   'voice-mono': 'delta',
   'voice-xml': 'delta',
+  // NP-D6: дельта у них СВОЯ — GTrackVoiceLifecycleDelta несёт весь голос, его позицию и членство
+  // в дорожках, а describeStepVoiceLifecycle превращает это в строку тултипа. Статичного описания
+  // им поэтому не положено (два объяснения одного шага — шум), и T-56 это проверяет жестом.
+  'voice-add': 'delta',
+  'voice-remove': 'delta',
   'schedule-props': 'delta',
   'cyclic': 'delta',
   'lint-fix': 'delta',

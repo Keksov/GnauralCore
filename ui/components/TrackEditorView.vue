@@ -490,7 +490,6 @@ function voiceXmlErrorText(code: string): string {
     case 'wrong-voice': return t('audio.trackEditorVoiceXmlWrongVoice')
     case 'voice-missing':
     case 'voice-missing-after-parse': return t('audio.trackEditorVoiceXmlMissing')
-    case 'too-few-points': return t('audio.trackEditorVoiceXmlTooFewPoints')
     case 'time-not-sorted': return t('audio.trackEditorVoiceXmlTimeOrder')
     // PVF4.3: вставленный блок переуказал PCM-голос на файл, которого нет (или увёл путь за
     // каталог расписания) — отказ виден там же, где остальные отказы люка.

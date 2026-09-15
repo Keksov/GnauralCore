@@ -125,3 +125,66 @@ describe('reconstructVoiceStates (JF-D12: the compensating restore source)', () 
     expect(states.has(8)).toBe(false)
   })
 })
+
+// new-project NP-D6: у голоса появился жизненный цикл, и производный вид журнала обязан его
+// пережить. Два вопроса, и оба про ГРАНИЦУ существования голоса, а не про его значения:
+//  * вниз, к позиции, где голоса ещё не было, — состояние обязано СКАЗАТЬ об этом (`null`), а не
+//    промолчать: молчание здесь уже занято смыслом «строки голос не трогали».
+//  * вверх, из позиции, где голоса не было, — строку нельзя пропускать за отсутствием предыдущего
+//    состояния: дельта жизненного цикла несёт голос целиком, ей предыдущее и не нужно.
+describe('жизненный цикл голоса в производном виде (NP-D6)', () => {
+  const addedSpec = {
+    type: 'tone', typeIndex: 0, description: 'добавленный', mono: false,
+    color: null as string | null, audioFilePath: '',
+    points: [
+      { timeSec: 0, baseFreq: 300, beatFreqHalf: 3, volL: 0.5, volR: 0.5 },
+      { timeSec: 5, baseFreq: 300, beatFreqHalf: 3, volL: 0.5, volR: 0.5 },
+      { timeSec: 10, baseFreq: 300, beatFreqHalf: 3, volL: 0.5, volR: 0.5 },
+    ],
+  }
+
+  /** Модель с двумя шагами: добавление голоса 9 и правка точки в нём. */
+  function modelWithAddedVoice(): { m: GTrackModel; addedId: number } {
+    const m = new GTrackModel(twoVoiceData())
+    let addedId = -1
+    m.edit(() => { addedId = m.addVoice(addedSpec) }, 'voice-add')
+    m.edit(() => m.setPointField(addedId, 1, 'baseFreq', 250), 'point-edit')
+    return { m, addedId }
+  }
+
+  test('вниз до позиции 0: у голоса, которого там не было, состояние — null', () => {
+    const { m, addedId } = modelWithAddedVoice()
+    const rows = filterStepsForVoices(m.historySteps, new Set([7, 8, addedId]))
+    expect(rows.length).toBe(2)
+
+    const states = reconstructVoiceStates(new Map([[addedId, stateOf(m, addedId)]]), rows, rows.length, 0)
+    expect(states.has(addedId)).toBe(true) // голос НАЗВАН…
+    expect(states.get(addedId)).toBeNull() // …и сказано, что его там не было
+  })
+
+  test('вверх из позиции 0: голос собирается из дельты, хотя предыдущего состояния нет', () => {
+    const { m, addedId } = modelWithAddedVoice()
+    const rows = filterStepsForVoices(m.historySteps, new Set([7, 8, addedId]))
+
+    // В исходном состоянии голоса НЕТ — ровно то, что видит панель, стоя на позиции 0.
+    const states = reconstructVoiceStates(new Map<number, TrackVoiceState>(), rows, 0, rows.length)
+    const restored = states.get(addedId)
+    expect(restored).not.toBeNull()
+    expect(restored!.description).toBe('добавленный')
+    expect(samePoints(restored!, stateOf(m, addedId))).toBe(true) // включая правку точки поверх
+  })
+
+  test('ярлык отфильтрованной строки берёт имя из самого голоса', () => {
+    const m = new GTrackModel(twoVoiceData())
+    let addedId = -1
+    m.edit(() => {
+      m.setPointField(7, 1, 'baseFreq', 250) // чужой для трека голос — он отфильтруется
+      addedId = m.addVoice(addedSpec)
+    }, 'voice-add')
+
+    const rows = filterStepsForVoices(m.historySteps, new Set([addedId]))
+    expect(rows.length).toBe(1)
+    expect(rows[0]!.step.voices.length).toBe(1)
+    expect(rows[0]!.step.label).toBe('добавленный') // перестроен, чужого голоса не называет
+  })
+})

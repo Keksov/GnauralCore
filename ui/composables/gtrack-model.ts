@@ -63,6 +63,21 @@ export interface GTrackVoice {
   preparse: boolean
 }
 
+/** new-project NP-D6: what `addVoice` is handed — everything a voice holds EXCEPT the two things
+ *  the MODEL owns and the caller may not choose: the voice id (nextVoiceId) and point identity
+ *  (`id`/`serial`, minted per BM-D2/PS-D2). `preparse` is not here either: a voice the editor makes
+ *  is concrete by construction. Every remaining field is the caller's — NP-D16 keeps the owner's
+ *  defaults in Настройки, so the model has no business inventing one. */
+export interface GTrackVoiceSpec {
+  readonly type: string
+  readonly typeIndex: number
+  readonly description: string
+  readonly mono: boolean
+  readonly color: string | null
+  readonly audioFilePath: string
+  readonly points: readonly Omit<GTrackPoint, 'id' | 'serial'>[]
+}
+
 export interface GTrackSchedule {
   title: string
   author: string
@@ -426,13 +441,54 @@ export interface GTrackVoicePointsDelta {
   readonly points: readonly GTrackPointDelta[]
 }
 
-/** A step's per-voice delta: the compact point form (new commits) or the legacy whole-voice
- *  before/after (steps read back from old log payloads — readable forever, BM-D4). Steps whose
- *  change is NOT point-level (e.g. the fix-preparse flag) also use the legacy form. */
-export type GTrackStepVoiceDelta = GTrackVoiceDelta | GTrackVoicePointsDelta
+/** new-project NP-D6: the voice LIFECYCLE delta — a voice APPEARING in or DISAPPEARING from the
+ *  schedule. The other two forms both describe a voice that exists on both sides; this is the pair
+ *  the diff never had, and its absence is exactly why adding or removing a voice produced no delta
+ *  at all (commitEdit walks `before.voices` against an after-twin and skipped anything unpaired —
+ *  «работает, но не отменяется», the F-0034 shape).
+ *
+ *  `index` is the position in `schedule.voices` on the side where the voice EXISTS (the after side
+ *  for 'add', the before side for 'remove'), so applyDelta SPLICES there instead of mapping: undo
+ *  puts a voice back where it was, not at the end.
+ *
+ *  `lanes` is the voice's membership in the lanes that showed it. Lanes are a project SECTION, not
+ *  part of the schedule, so nothing else would carry it and undo would bring the voice back with no
+ *  lane to live in. NP1.2 only RECORDS it (this model knows nothing about lanes) — applying it,
+ *  i.e. cleaning a removed voice out and recreating an emptied lane, is NP1.4's business. */
+export interface GTrackVoiceLaneRef {
+  readonly laneId: number
+  /** The voice's position inside that lane's voice list. */
+  readonly position: number
+}
+
+export interface GTrackVoiceLifecycleDelta {
+  readonly voiceId: number
+  readonly op: 'add' | 'remove'
+  readonly index: number
+  readonly voice: GTrackVoice
+  readonly lanes: readonly GTrackVoiceLaneRef[]
+}
+
+/** A step's per-voice delta: the compact point form (new commits), the legacy whole-voice
+ *  before/after (steps read back from old log payloads — readable forever, BM-D4; also every
+ *  non-point voice change, e.g. the fix-preparse flag), or the NP-D6 lifecycle form. */
+export type GTrackStepVoiceDelta = GTrackVoiceDelta | GTrackVoicePointsDelta | GTrackVoiceLifecycleDelta
 
 export const isPointsDelta = (delta: GTrackStepVoiceDelta): delta is GTrackVoicePointsDelta => {
   return 'points' in delta
+}
+
+/** NP-D6: `op` is the lifecycle form's own key — neither other form has a field by that name. ASK
+ *  THIS BEFORE falling through to the whole-voice branch anywhere: that branch reads `before` /
+ *  `after`, which a lifecycle delta simply does not have. */
+export const isLifecycleDelta = (delta: GTrackStepVoiceDelta): delta is GTrackVoiceLifecycleDelta => {
+  return 'op' in delta
+}
+
+/** The legacy whole-voice form — the delta that is neither compact-point nor lifecycle. Exists so
+ *  the readers that only understand that form say so in one place instead of listing the other two. */
+export const isWholeVoiceDelta = (delta: GTrackStepVoiceDelta): delta is GTrackVoiceDelta => {
+  return !isPointsDelta(delta) && !isLifecycleDelta(delta)
 }
 /** UG2.2 (undo-global-journal, UG-D2): a step is a COMMIT — voice deltas plus metadata for the
  *  operations panel (kind + label) and a stable id + timestamp as the groundwork for a future
@@ -697,6 +753,10 @@ export function describeStepChanges(step: GTrackUndoStep, maxChanges = 8): GTrac
   const out: GTrackStepPointChange[] = []
   for (const d of step.voices) {
     if (out.length >= maxChanges) break
+    // NP-D6: a lifecycle delta is not a point-level edit — a whole voice arrived or left, and
+    // describeStepVoiceLifecycle is what explains that. Skipping here keeps every point counter
+    // (and the journal title's «N точек») about points the user actually moved.
+    if (isLifecycleDelta(d)) continue
     // BM-D4: the point form IS the diff — exact by id, no positional guessing.
     if (isPointsDelta(d)) {
       for (const pd of d.points) {
@@ -772,7 +832,9 @@ export interface GTrackStepVoiceNameChange {
 export function describeStepVoiceNameChanges(step: GTrackUndoStep): GTrackStepVoiceNameChange[] {
   const out: GTrackStepVoiceNameChange[] = []
   for (const d of step.voices) {
-    if (isPointsDelta(d)) continue
+    // NP-D6: only the whole-voice form holds two names to compare (a lifecycle delta holds ONE
+    // voice — «было→стало» about a voice that did not exist would be an invention).
+    if (!isWholeVoiceDelta(d)) continue
     if (d.before.description !== d.after.description) {
       out.push({ voiceId: d.voiceId, before: d.before.description, after: d.after.description })
     }
@@ -791,7 +853,7 @@ export interface GTrackStepVoiceMonoChange {
 export function describeStepVoiceMonoChanges(step: GTrackUndoStep): GTrackStepVoiceMonoChange[] {
   const out: GTrackStepVoiceMonoChange[] = []
   for (const d of step.voices) {
-    if (isPointsDelta(d)) continue
+    if (!isWholeVoiceDelta(d)) continue // NP-D6: см. describeStepVoiceNameChanges
     if (d.before.mono !== d.after.mono) {
       out.push({ voiceId: d.voiceId, before: d.before.mono, after: d.after.mono })
     }
@@ -819,6 +881,39 @@ export function describeStepScheduleChanges(step: GTrackUndoStep): GTrackStepSch
   return out
 }
 
+/** new-project NP-D6: жизненный цикл голоса для тултипа журнала — «Голос «имя» добавлен, N точек».
+ *  Живёт ЗДЕСЬ, а не в панели, по той же причине, что и остальные describe*-хелперы: панель в bun
+ *  не монтируется (Quasar нет в devDeps GnauralCore), а замок T-56 обязан гонять настоящий код.
+ *  Чистая структура без слов: модуль не знает ни языка, ни vue-i18n — строку собирает панель. */
+export interface GTrackStepVoiceLifecycleChange {
+  readonly voiceId: number
+  readonly op: 'add' | 'remove'
+  /** Имя голоса на момент шага; пустое — панель покажет `#id`, как и в ярлыке шага. */
+  readonly description: string
+  /** Сколько точек было в голосе — то, что теряется/возвращается вместе с ним. */
+  readonly points: number
+  /** Позиция в списке голосов, куда голос встал (или откуда ушёл). */
+  readonly index: number
+  /** Сколько дорожек показывали голос (членство едет в дельте, применяет его NP1.4). */
+  readonly lanes: number
+}
+
+export function describeStepVoiceLifecycle(step: GTrackUndoStep): GTrackStepVoiceLifecycleChange[] {
+  const out: GTrackStepVoiceLifecycleChange[] = []
+  for (const d of step.voices) {
+    if (!isLifecycleDelta(d)) continue
+    out.push({
+      voiceId: d.voiceId,
+      op: d.op,
+      description: d.voice.description,
+      points: d.voice.points.length,
+      index: d.index,
+      lanes: d.lanes.length,
+    })
+  }
+  return out
+}
+
 /** VNC7.1 (владелец req 5): объясняет ли шаг себя СВОИМИ данными — те же четыре источника, которые
  *  панель складывает в строку журнала (`rowHasTip` в UndoJournalPanel.vue). Замок T-56 проверяет им,
  *  что вид, помеченный в KIND_TIP_SOURCE как 'delta', и правда несёт дельту, а не обещает её. */
@@ -827,6 +922,9 @@ export function stepHasDeltaTip(step: GTrackUndoStep): boolean {
     || describeStepVoiceNameChanges(step).length > 0
     || describeStepVoiceMonoChanges(step).length > 0
     || describeStepScheduleChanges(step).length > 0
+    // NP-D6: пятый источник — появление/исчезновение голоса. Без него шаги voice-add/voice-remove
+    // были бы видами, помеченными 'delta' и не несущими ни одной, — ровно то, что ловит T-56.
+    || describeStepVoiceLifecycle(step).length > 0
 }
 
 /** MSR-D7 (owner 2026-07-24, req 4): the TOTAL number of points a step changed/added/removed, using
@@ -836,6 +934,7 @@ export function stepHasDeltaTip(step: GTrackUndoStep): boolean {
 export function describeStepChangeCount(step: GTrackUndoStep): number {
   let n = 0
   for (const d of step.voices) {
+    if (isLifecycleDelta(d)) continue // NP-D6: не правка точек — см. describeStepChanges
     if (isPointsDelta(d)) {
       for (const pd of d.points) {
         if (pd.before !== null && pd.after !== null) {
@@ -883,6 +982,7 @@ export function describeUniformFieldChanges(step: GTrackUndoStep): GTrackStepUni
     if (cur.after !== after) cur.afterUniform = false
   }
   for (const d of step.voices) {
+    if (isLifecycleDelta(d)) continue // NP-D6: не правка точек — см. describeStepChanges
     if (isPointsDelta(d)) {
       for (const pd of d.points) {
         if (pd.before === null || pd.after === null) continue
@@ -956,17 +1056,23 @@ function ensureVoicePointIds(voice: GTrackVoice): GTrackVoice {
 }
 
 function normalizeStepPointIds(step: GTrackUndoStep): GTrackUndoStep {
+  // NP-D6: the lifecycle form carries a whole voice too, so its points obey the same invariant —
+  // an id-less payload there would be spliced into the live schedule as points without identity.
+  const hasIds = (v: GTrackVoice): boolean => v.points.every((p) => typeof p.id === 'string' && p.id !== '')
   const clean = step.voices.every((d) => isPointsDelta(d)
-    || (d.before.points.every((p) => typeof p.id === 'string' && p.id !== '')
-      && d.after.points.every((p) => typeof p.id === 'string' && p.id !== '')))
+    || (isLifecycleDelta(d) ? hasIds(d.voice) : hasIds(d.before) && hasIds(d.after)))
   if (clean) return step
   return {
     ...step,
-    voices: step.voices.map((d) => (isPointsDelta(d) ? d : {
-      voiceId: d.voiceId,
-      before: ensureVoicePointIds(d.before),
-      after: ensureVoicePointIds(d.after),
-    })),
+    voices: step.voices.map((d) => {
+      if (isPointsDelta(d)) return d
+      if (isLifecycleDelta(d)) return { ...d, voice: ensureVoicePointIds(d.voice) }
+      return {
+        voiceId: d.voiceId,
+        before: ensureVoicePointIds(d.before),
+        after: ensureVoicePointIds(d.after),
+      }
+    }),
   }
 }
 
@@ -987,6 +1093,18 @@ export function isGTrackUndoJournal(value: unknown): value is GTrackUndoJournal 
     && Array.isArray((s as GTrackUndoStep).voices)
     && (s as GTrackUndoStep).voices.every((d) => {
       if (d === null || typeof d !== 'object' || typeof (d as GTrackVoiceDelta).voiceId !== 'number') return false
+      // NP-D6: the lifecycle form is journal-legal too — and it is checked FIRST, because a journal
+      // carrying a `voice-add` step must be adoptable at all (a validator that refuses it would
+      // throw away the whole log the moment a voice was added). `lanes` is REQUIRED: the form was
+      // born with it, every writer of it is ours, and a payload without it would reach NP1.4's lane
+      // restore as `undefined` — a shape the type says cannot happen.
+      if ('op' in d) {
+        const ld = d as GTrackVoiceLifecycleDelta
+        return (ld.op === 'add' || ld.op === 'remove') && typeof ld.index === 'number'
+          && isVoiceLike(ld.voice) && Array.isArray(ld.lanes)
+          && ld.lanes.every((l) => l !== null && typeof l === 'object'
+            && typeof l.laneId === 'number' && typeof l.position === 'number')
+      }
       // BM-D4: the compact point form is journal-legal alongside the legacy whole-voice form.
       if ('points' in d) {
         const pd = d as GTrackVoicePointsDelta
@@ -1047,6 +1165,10 @@ export class GTrackModel {
   // (правка частоты с пересортировкой переставляет индекс прямо в мутаторе), и при коммите вопрос
   // «что было активно, когда пользователь начал» уже не имеет ответа. undefined = спросить некого.
   private txnSelection: GTrackStepSelection | null | undefined = undefined
+  // NP-D6: lane membership handed to addVoice/removeVoice inside the OPEN transaction, keyed by
+  // voice id. The model has no idea what a lane is; it only carries the caller's record from the
+  // mutator to the lifecycle delta commitEdit builds. Cleared with the transaction, like txnSelection.
+  private txnLanes = new Map<number, readonly GTrackVoiceLaneRef[]>()
 
   /** PS7.2: кто расскажет модели про активную точку в момент жеста. Ставит слой дорожек; у моделей
    *  реплея и усыновления его нет — их шаги пометки не получают, и это честно: восстановленный
@@ -1200,6 +1322,7 @@ export class GTrackModel {
     this.txnBefore = this.current
     this.txnKind = kind
     this.txnSelection = this.selectionProbe === null ? undefined : this.selectionProbe()
+    this.txnLanes.clear() // NP-D6: чужой транзакции её записи не достаются
   }
 
   /** Commit the open transaction. If nothing actually changed, it is dropped (no undo entry). The step
@@ -1215,6 +1338,10 @@ export class GTrackModel {
     // через сброшенный no-op, ни через следующий жест, у которого своего зонда не окажется.
     const txnSelection = this.txnSelection
     this.txnSelection = undefined
+    // NP-D6: то же правило для членства в дорожках — снимаем сейчас, чтобы ни один выход из
+    // commitEdit (в том числе сброшенный no-op) не оставил записи следующему жесту.
+    const txnLanes = this.txnLanes
+    this.txnLanes = new Map()
     // JF1.1: normalize the mutated voices to the file's precision BEFORE the no-op check, so a
     // sub-quantum tweak (e.g. a 1e-4 drag) is dropped instead of committing a step the file cannot
     // express. Only voices whose reference changed are touched — structural sharing stays intact.
@@ -1251,10 +1378,25 @@ export class GTrackModel {
       return
     }
     const afterById = new Map(this.current.voices.map((v) => [v.id, v]))
+    const beforeIds = new Set(before.voices.map((v) => v.id))
     const deltas: GTrackStepVoiceDelta[] = []
     for (const bv of before.voices) {
       const av = afterById.get(bv.id)
-      if (av === undefined || av === bv) continue
+      // NP-D6: a voice with NO after-twin was REMOVED. Until now this `continue` swallowed it — the
+      // transaction changed the schedule, the signature moved, and the step described none of it, so
+      // the removal could not be undone. Its index is the position it held in the BEFORE array,
+      // which is where undo must splice it back.
+      if (av === undefined) {
+        deltas.push({
+          voiceId: bv.id,
+          op: 'remove',
+          index: before.voices.indexOf(bv),
+          voice: bv,
+          lanes: txnLanes.get(bv.id) ?? [],
+        })
+        continue
+      }
+      if (av === bv) continue
       // BM-D4: point-only changes commit as compact point deltas; a non-point change (the
       // fix-preparse flag — the one voice-level mutation) keeps the legacy whole-voice form.
       const nonPointChange =
@@ -1274,6 +1416,13 @@ export class GTrackModel {
         if (points.length > 0) deltas.push({ voiceId: bv.id, description: av.description, points })
       }
     }
+    // NP-D6: the other half of the same blind spot — a voice present only AFTER was ADDED. Walked
+    // over the CURRENT array so `index` is the position the voice actually occupies, which is where
+    // redo splices it back (and what tells undo which voice to pull out).
+    this.current.voices.forEach((av, index) => {
+      if (beforeIds.has(av.id)) return
+      deltas.push({ voiceId: av.id, op: 'add', index, voice: av, lanes: txnLanes.get(av.id) ?? [] })
+    })
     // JF6.2/JF6.4 (JF-D16): the document-level part of the transaction — the reason a step may
     // legitimately carry no voice delta at all. Only the keys that actually moved are recorded.
     const metaBefore: Partial<GTrackScheduleMeta> = {}
@@ -1301,7 +1450,8 @@ export class GTrackModel {
       kind: this.txnKind,
       label: deltas
         .map((d) => {
-          const name = isPointsDelta(d) ? d.description : d.after.description
+          // NP-D6: у lifecycle-дельты сторона одна — имя берём у самого голоса.
+          const name = isPointsDelta(d) ? d.description : isLifecycleDelta(d) ? d.voice.description : d.after.description
           return name.trim() !== '' ? name : `#${d.voiceId}`
         })
         .join(', '),
@@ -1321,6 +1471,7 @@ export class GTrackModel {
     this.current = this.txnBefore
     this.txnBefore = null
     this.txnSelection = undefined // PS7.2: отменённый жест не оставляет пометки следующему
+    this.txnLanes.clear() // NP-D6: и записи про дорожки тоже
   }
 
   /** Convenience: run a single atomic edit (begin -> mutate -> commit). */
@@ -1673,6 +1824,123 @@ export class GTrackModel {
     }, 'fix-preparse')
   }
 
+  // --- Voice lifecycle (new-project NP-D6) ----------------------------------
+  // The editor could never add or remove a voice: UC-D1 said so outright («the editor never
+  // adds/removes voices»), and commitEdit's diff was built on that promise. These three mutators
+  // break it, and the lifecycle delta is what keeps undo honest afterwards.
+
+  /**
+   * NP-D6: a new voice's content, all of it from the CALLER. No field defaults here on purpose —
+   * NP-D16 puts the owner's defaults in Настройки, and a constant invented in the model would be
+   * the one nobody can change. `type`/`typeIndex` are readonly on GTrackVoice, so this is the only
+   * place they are ever chosen (the VOICE_TYPES table that names them arrives with NP1.3).
+   *
+   * Point ids and serials are NOT taken from here: identity is the model's to mint (BM-D2/PS-D2),
+   * so only the five value fields of each point are read.
+   */
+  public addVoice(
+    spec: GTrackVoiceSpec,
+    index: number = this.current.voices.length,
+    lanes: readonly GTrackVoiceLaneRef[] = [],
+  ): number {
+    this.ensureOpen()
+    for (const p of spec.points) {
+      if (
+        !Number.isFinite(p.timeSec) || !Number.isFinite(p.baseFreq) || !Number.isFinite(p.beatFreqHalf) ||
+        !Number.isFinite(p.volL) || !Number.isFinite(p.volR)
+      ) {
+        throw new Error('gtrack: non-finite point value in addVoice')
+      }
+    }
+    const id = this.nextVoiceId()
+    const voice: GTrackVoice = {
+      id,
+      type: spec.type,
+      typeIndex: spec.typeIndex,
+      description: spec.description,
+      mono: spec.mono,
+      color: spec.color,
+      audioFilePath: spec.audioFilePath,
+      // BM-D2/P1: fresh identities — a voice built from a COPY of another one must not share point
+      // ids with it, or one voice's delta would address the other's points. Serials are left to
+      // normalizeVoiceSerials below: the new voice has its own counter and gets 1..N.
+      points: spec.points.map((p) => ({
+        id: newPointId(),
+        timeSec: p.timeSec,
+        baseFreq: p.baseFreq,
+        beatFreqHalf: p.beatFreqHalf,
+        volL: p.volL,
+        volR: p.volR,
+      })),
+      preparse: false, // a voice the editor made is concrete by construction — no generator behind it
+    }
+    const at = Math.max(0, Math.min(Math.floor(index), this.current.voices.length))
+    const voices = [...this.current.voices]
+    voices.splice(at, 0, voice)
+    this.current = { ...this.current, voices }
+    this.txnLanes.set(id, lanes.map((l) => ({ ...l })))
+    this.normalizeVoiceSerials() // PS-D2
+    return id
+  }
+
+  /**
+   * NP-D6: remove a voice whole. `lanes` is the membership the caller is about to drop — recorded
+   * in the delta so undo can put the voice back where it was SEEN, not just where it was stored
+   * (applying that record is NP1.4's half of the decision).
+   *
+   * Not preparse-locked, unlike every point mutator: the lock protects a generator voice's POINTS
+   * from being edited into a state its generator never produced, and a removal edits nothing — the
+   * delta carries the voice entire, `preparse` flag included, so undo brings the generator back as
+   * it was. (Whether the FILE loses its generator node is the save path's question — NP1.6.)
+   */
+  public removeVoice(voiceId: number, lanes: readonly GTrackVoiceLaneRef[] = []): void {
+    this.ensureOpen()
+    const at = this.current.voices.findIndex((v) => v.id === voiceId)
+    if (at < 0) throw new Error(`gtrack: unknown voice id ${voiceId}`)
+    const voices = [...this.current.voices]
+    voices.splice(at, 1)
+    this.current = { ...this.current, voices }
+    this.txnLanes.set(voiceId, lanes.map((l) => ({ ...l })))
+  }
+
+  /**
+   * NP-D6: «дублировать голос» IS addVoice with a copy — same content, fresh identity, placed right
+   * after the original (where the user is looking). `description` defaults to the source's: a
+   * suffix like «(копия)» would be a word the model invented, and words belong to the UI layer.
+   *
+   * A duplicate of a generator voice is an ordinary voice: its points are already concrete (GT-D9
+   * expanded them at load), and nothing links the copy to the generator node in the file.
+   */
+  public duplicateVoice(voiceId: number, description?: string, lanes: readonly GTrackVoiceLaneRef[] = []): number {
+    this.ensureOpen()
+    const src = this.findVoice(voiceId)
+    const at = this.current.voices.findIndex((v) => v.id === voiceId)
+    return this.addVoice({
+      type: src.type,
+      typeIndex: src.typeIndex,
+      description: description ?? src.description,
+      mono: src.mono,
+      color: src.color,
+      audioFilePath: src.audioFilePath,
+      points: src.points,
+    }, at + 1, lanes)
+  }
+
+  /**
+   * NP-D6: the id of the next voice — max(existing) + 1, and 0 for an empty schedule.
+   *
+   * Measured, not assumed: `<id>` is read verbatim from the file (GnauralSchedule.pas:763,
+   * `StrToIntDef(getChildText(aVoiceNode, 'id'), 0)`) and is never treated as an array index, so it
+   * is a free number that only has to be UNIQUE. Files write it 0-based and consecutive (every
+   * example in examples/*.gnaural: 0, 1, 2, 3), which is why the empty case starts at 0 rather
+   * than 1 — a schedule built voice by voice then reads exactly like a hand-written one.
+   */
+  private nextVoiceId(): number {
+    let max = -1
+    for (const v of this.current.voices) if (v.id > max) max = v.id
+    return max + 1
+  }
+
   // --- Undo / redo ----------------------------------------------------------
 
   public undo(): boolean {
@@ -1706,6 +1974,24 @@ export class GTrackModel {
   private canApplyStep(step: GTrackUndoStep, side: 'before' | 'after'): boolean {
     const byId = new Map(this.current.voices.map((v) => [v.id, v]))
     for (const delta of step.voices) {
+      // NP-D6: the lifecycle form has its own applicability question, and it is about the VOICE
+      // SET, not point identity: applying an 'add' forward needs the id to be absent, undoing it
+      // needs the id present, and 'remove' is the mirror. Without this guard a redo on a state that
+      // already has the voice would splice a SECOND voice with the same id — the voice-level twin
+      // of the F-0003 «replace became concatenate».
+      if (isLifecycleDelta(delta)) {
+        const mustExist = (delta.op === 'add') === (side === 'before')
+        if (byId.has(delta.voiceId) === mustExist) continue
+        // Not routed through deltaMismatchReporter: its numbers describe POINTS («the step
+        // addresses N point(s) this state does not have»), and reporting a voice through them
+        // would put a false measurement in the trail. The trail gets the truth instead.
+        console.warn(
+          `[undo-diag] replay refused: step ${step.id} (${step.kind}) would ${side === 'before' ? 'undo' : 'redo'}`
+          + ` a voice-${delta.op} of voice ${delta.voiceId}, but that voice is`
+          + ` ${byId.has(delta.voiceId) ? 'already present' : 'not here'} (NP-D6)`,
+        )
+        return false
+      }
       if (!isPointsDelta(delta)) continue
       const voice = byId.get(delta.voiceId)
       if (voice === undefined) continue // a voice the state no longer has — applyDelta skips it too
@@ -1732,17 +2018,34 @@ export class GTrackModel {
       this.current = next
     }
     if (step.voices.length === 0) return
-    const byVoice = new Map(step.voices.map((d) => [d.voiceId, d]))
-    this.current = {
-      ...this.current,
-      voices: this.current.voices.map((v) => {
-        const delta = byVoice.get(v.id)
-        if (delta === undefined) return v
-        // Legacy whole-voice form: swap the recorded side in. Point form: rebuild the point list.
-        if (!isPointsDelta(delta)) return side === 'before' ? delta.before : delta.after
-        return { ...v, points: applyPointsDeltaSide(v.points, delta.points, side) }
-      }),
+    const lifecycle = step.voices.filter(isLifecycleDelta)
+    const byVoice = new Map(step.voices
+      .filter((d): d is GTrackVoiceDelta | GTrackVoicePointsDelta => !isLifecycleDelta(d))
+      .map((d) => [d.voiceId, d]))
+    let voices = this.current.voices.map((v) => {
+      const delta = byVoice.get(v.id)
+      if (delta === undefined) return v
+      // Legacy whole-voice form: swap the recorded side in. Point form: rebuild the point list.
+      if (!isPointsDelta(delta)) return side === 'before' ? delta.before : delta.after
+      return { ...v, points: applyPointsDeltaSide(v.points, delta.points, side) }
+    })
+    if (lifecycle.length > 0) {
+      // NP-D6: lifecycle deltas change the voice ARRAY, so they are applied by SPLICE — a map over
+      // the current voices cannot express «this one is gone» or «this one is back at position 2».
+      // Removals first, insertions after in ascending recorded index: that is the same
+      // reconstruction rule applyPointsDeltaSide uses for points, and it is what makes a step that
+      // both adds and removes land its indexes exactly instead of off by the other's shift.
+      const gone = new Set(lifecycle.filter((d) => (d.op === 'add') === (side === 'before')).map((d) => d.voiceId))
+      if (gone.size > 0) voices = voices.filter((v) => !gone.has(v.id))
+      const back = lifecycle.filter((d) => !gone.has(d.voiceId)).sort((a, b) => a.index - b.index)
+      for (const d of back) {
+        // Cloned, not aliased: the delta must keep describing the state it recorded even after the
+        // live voice is edited again (the same care applyPointsDeltaSide takes with its points).
+        const voice: GTrackVoice = { ...d.voice, points: d.voice.points.map((p) => ({ ...p })) }
+        voices.splice(Math.max(0, Math.min(d.index, voices.length)), 0, voice)
+      }
     }
+    this.current = { ...this.current, voices }
   }
 
   /** UG3.2 (req 7/8): forget history WITHOUT touching the current state. 'all' clears everything;

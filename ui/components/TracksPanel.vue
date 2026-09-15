@@ -1437,10 +1437,14 @@ const pointInspectorPanel = usePointInspectorPanelState()
 // захостенное в AudioPage. usePanelWindowState — модульный синглтон, поэтому тулбар здесь и
 // хост там видят один объект без пропов (как кнопка `tune` у панели спектра, SS-D1).
 const lintProblemsPanel = useLintProblemsPanelState()
-const diagnosticsSeverity = computed<'error' | 'warning' | null>(() => {
+// new-project NP-D7: уровней у диагностики теперь три, и бейдж обязан различать все три.
+// Файл, где есть только `info` (голос без точек, голос из одной точки), светил жёлтым
+// «warning» — предупреждением о том, чего нет.
+const diagnosticsSeverity = computed<'error' | 'warning' | 'info' | null>(() => {
   const ds = gtracks.diagnostics.value
   if (ds.some((d) => d.severity === 'error')) return 'error'
-  return ds.length > 0 ? 'warning' : null
+  if (ds.some((d) => d.severity === 'warning')) return 'warning'
+  return ds.length > 0 ? 'info' : null
 })
 // LP3.4 (LP-D12): бейдж живёт, пока есть ХОТЬ ЧТО-ТО — видимое или скрытое. Иначе, спрятав
 // последнюю проблему, пользователь теряет единственную дорогу назад: панель открывается только
@@ -1449,7 +1453,9 @@ const diagnosticsBadgeCount = computed<number>(() =>
   gtracks.diagnostics.value.length > 0 ? gtracks.diagnostics.value.length : gtracks.ignoredDiagnostics.value.length,
 )
 const diagnosticsBadgeColor = computed<string>(() =>
-  diagnosticsSeverity.value === 'error' ? 'negative' : diagnosticsSeverity.value === 'warning' ? 'warning' : 'grey',
+  diagnosticsSeverity.value === 'error' ? 'negative'
+    : diagnosticsSeverity.value === 'warning' ? 'warning'
+      : diagnosticsSeverity.value === 'info' ? 'info' : 'grey',
 )
 
 // JPI2.1 (JPI-D2): the journal refused to apply a step whose points this state does not have — the

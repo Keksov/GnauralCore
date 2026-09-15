@@ -17,12 +17,19 @@ import {
   pointVolume,
   pointsToSegments,
   scheduleContentSignature,
+  describeStepVoiceLifecycle,
+  isGTrackUndoJournal,
+  isLifecycleDelta,
   isPointsDelta,
+  isWholeVoiceDelta,
   segmentsToPoints,
+  stepHasDeltaTip,
   trimUndoJournal,
   type GTrackPoint,
   type GTrackUndoJournal,
+  type GTrackUndoStep,
   type GTrackVoice,
+  type GTrackVoiceSpec,
 } from './gtrack-model'
 // NP1.1: the table ops are the other half of `delete-rows` / `append-point`; see the describe below.
 import { appendPoint as appendPointOp, deletePoints } from './point-table-ops'
@@ -1257,7 +1264,9 @@ describe('point identity (undo-branch-merge P1/P2/P5)', () => {
     expect(target.adoptUndoJournal(JSON.parse(JSON.stringify(journal)) as GTrackUndoJournal)).toBe(true)
     for (const step of target.historySteps) {
       for (const d of step.voices) {
-        if (isPointsDelta(d)) continue
+        // NP-D6 widened the delta union with the lifecycle form, so «not the point form» is no
+        // longer the same statement as «the whole-voice form» — ask for the one being checked.
+        if (!isWholeVoiceDelta(d)) continue
         expect(d.before.points.every((p) => typeof p.id === 'string' && p.id !== '')).toBe(true)
         expect(d.after.points.every((p) => typeof p.id === 'string' && p.id !== '')).toBe(true)
       }
@@ -1378,5 +1387,378 @@ describe('JF1.1 file-precision quantization at commit', () => {
     expect(p.volL).toBe(0.778)
     expect(p.beatFreqHalf).toBe(2.718)
     expect(m.schedule.voices.find((v) => v.id === 8)).toBe(untouched)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// new-project NP-D6: жизненный цикл голоса — добавление, удаление, дублирование.
+//
+// Риск, ради которого этот блок существует (план new-project, NP1.2): голос без пары в commitEdit
+// был самым хрупким местом — пропущенная ветка давала «работает, но не отменяется». Поэтому первый
+// же замок проверяет не «дельта есть», а то, ЧЕМ она обязана быть: после отмены добавления и число
+// голосов, и подпись расписания обязаны стать исходными.
+// ---------------------------------------------------------------------------
+
+/** Голос той же формы, что у fixture(), но с чужим id — чтобы собрать расписание из нескольких. */
+function voiceData(id: number, description: string, endSec = 20): GnauralScheduleData['voices'][number] {
+  return {
+    id, type: 'tone', typeIndex: 0, description, hidden: false, muted: false, mono: false,
+    color: null, audioFilePath: '', totalDurationSec: endSec, entryCount: 2,
+    entries: [entry(0, endSec / 2), entry(endSec / 2, endSec)],
+  }
+}
+
+function multiVoiceData(...voices: GnauralScheduleData['voices']): GnauralScheduleData {
+  const total = voices.reduce((n, v) => Math.max(n, v.totalDurationSec), 0)
+  return {
+    title: 'T', author: 'A', description: 'D', totalTimeSec: total, loopCount: 1,
+    overallVolL: 1, overallVolR: 1, stereoSwap: false, voiceCount: voices.length, voices,
+  }
+}
+
+/** Спецификация нового голоса — ВСЕ значения от вызывающего (NP-D16: умолчаний в модели нет). */
+function voiceSpec(description: string, times: number[], over: Partial<GTrackVoiceSpec> = {}): GTrackVoiceSpec {
+  return {
+    type: 'tone',
+    typeIndex: 0,
+    description,
+    mono: false,
+    color: null,
+    audioFilePath: '',
+    points: times.map((timeSec) => ({ timeSec, baseFreq: 300, beatFreqHalf: 3, volL: 0.5, volR: 0.5 })),
+    ...over,
+  }
+}
+
+const voiceIds = (m: GTrackModel): number[] => m.schedule.voices.map((v) => v.id)
+
+describe('addVoice / removeVoice / duplicateVoice (NP-D6)', () => {
+  test('РИСК ПЛАНА: отмена voice-add возвращает и число голосов, и подпись расписания', () => {
+    // Добавляемый голос НЕ длиннее существующего (10 < 20) намеренно: totalTimeSec выводится из
+    // точек (JF7.6), а applyDelta его не трогает — см. отдельный тест про это ниже.
+    const m = new GTrackModel(fixture([entry(0, 10), entry(10, 20)]), [], createGTrackHistory())
+    const sig0 = m.currentSignature
+    const voices0 = m.schedule.voices.length
+
+    let newId = -1
+    m.edit(() => { newId = m.addVoice(voiceSpec('добавленный', [0, 5, 10])) }, 'voice-add')
+
+    expect(m.schedule.voices.length).toBe(voices0 + 1)
+    expect(m.historySteps.length).toBe(1)
+    expect(m.historySteps[0]!.kind).toBe('voice-add')
+    expect(m.historySteps[0]!.label).toBe('добавленный')
+
+    expect(m.undo()).toBe(true)
+    expect(m.schedule.voices.length).toBe(voices0)
+    expect(m.currentSignature).toBe(sig0)
+    expect(voiceIds(m)).toEqual([7])
+    expect(newId).toBe(8) // max(id)+1 — правило минтинга
+  })
+
+  test('до NP-D6 дельты не было вовсе: шаг несёт ОДНУ lifecycle-дельту с индексом и голосом', () => {
+    const m = new GTrackModel(fixture([entry(0, 10), entry(10, 20)]), [], createGTrackHistory())
+    m.edit(() => m.addVoice(voiceSpec('добавленный', [0, 10]), 0), 'voice-add')
+
+    const step = m.historySteps[0]!
+    expect(step.voices.length).toBe(1)
+    const d = step.voices[0]!
+    expect(isLifecycleDelta(d)).toBe(true)
+    if (!isLifecycleDelta(d)) throw new Error('не lifecycle')
+    expect(d.op).toBe('add')
+    expect(d.index).toBe(0) // вставлен ПЕРЕД существующим — именно туда redo его и вернёт
+    expect(d.voice.description).toBe('добавленный')
+    expect(d.voice.points.length).toBe(2)
+    expect(d.lanes).toEqual([])
+    expect(voiceIds(m)).toEqual([8, 7])
+  })
+
+  test('redo восстанавливает тот же голос: id, точки, серийники, позиция', () => {
+    const m = new GTrackModel(fixture([entry(0, 10), entry(10, 20)]), [], createGTrackHistory())
+    m.edit(() => m.addVoice(voiceSpec('добавленный', [0, 5, 10]), 0), 'voice-add')
+    const added = m.schedule.voices[0]!
+    const snapshot = {
+      id: added.id,
+      order: voiceIds(m),
+      points: added.points.map((p) => [p.timeSec, p.baseFreq, p.beatFreqHalf, p.volL, p.volR]),
+      ids: added.points.map((p) => p.id),
+      serials: added.points.map((p) => p.serial),
+      preparse: added.preparse,
+    }
+    const sigAdded = m.currentSignature
+
+    expect(m.undo()).toBe(true)
+    expect(voiceIds(m)).toEqual([7])
+    expect(m.redo()).toBe(true)
+
+    const back = m.schedule.voices[0]!
+    expect(back.id).toBe(snapshot.id)
+    expect(voiceIds(m)).toEqual(snapshot.order)
+    expect(back.points.map((p) => [p.timeSec, p.baseFreq, p.beatFreqHalf, p.volL, p.volR])).toEqual(snapshot.points)
+    expect(back.points.map((p) => p.id)).toEqual(snapshot.ids)
+    expect(back.points.map((p) => p.serial)).toEqual(snapshot.serials)
+    expect(back.preparse).toBe(snapshot.preparse)
+    expect(m.currentSignature).toBe(sigAdded)
+  })
+
+  test('серийники нового голоса — свои 1..N, а не чужие (PS-D2)', () => {
+    const m = new GTrackModel(fixture([entry(0, 10), entry(10, 20)]), [], createGTrackHistory())
+    // Сначала потратим серийники ПЕРВОГО голоса, чтобы счётчики точно разошлись.
+    m.edit(() => m.insertPoint(7, 5))
+    expect(m.schedule.voices[0]!.points.map((p) => p.serial)).toEqual([1, 4, 2, 3])
+
+    m.edit(() => m.addVoice(voiceSpec('новый', [0, 7, 14])), 'voice-add')
+    const added = m.schedule.voices[1]!
+    expect(added.points.map((p) => p.serial)).toEqual([1, 2, 3])
+    // Идентичность точек СВОЯ: ни один id не совпадает с исходным голосом.
+    const old = new Set(m.schedule.voices[0]!.points.map((p) => p.id))
+    expect(added.points.some((p) => old.has(p.id))).toBe(false)
+  })
+
+  test('voice-remove из СЕРЕДИНЫ: отмена возвращает голос на тот же индекс и в том же порядке', () => {
+    const m = new GTrackModel(
+      multiVoiceData(voiceData(0, 'первый'), voiceData(1, 'средний'), voiceData(2, 'третий')),
+      [], createGTrackHistory(),
+    )
+    const sig0 = m.currentSignature
+    const middlePoints = m.schedule.voices[1]!.points.map((p) => p.id)
+
+    m.edit(() => m.removeVoice(1), 'voice-remove')
+    expect(voiceIds(m)).toEqual([0, 2])
+    const d = m.historySteps[0]!.voices[0]!
+    expect(isLifecycleDelta(d) && d.op === 'remove' && d.index === 1).toBe(true)
+    expect(m.historySteps[0]!.label).toBe('средний')
+
+    expect(m.undo()).toBe(true)
+    expect(voiceIds(m)).toEqual([0, 1, 2])
+    expect(m.schedule.voices[1]!.description).toBe('средний')
+    expect(m.schedule.voices[1]!.points.map((p) => p.id)).toEqual(middlePoints)
+    expect(m.currentSignature).toBe(sig0) // все голоса одной длины -> totalTimeSec не двигался
+  })
+
+  test('членство в дорожках едет в дельте как есть; умолчание — пустой список', () => {
+    const m = new GTrackModel(
+      multiVoiceData(voiceData(0, 'первый'), voiceData(1, 'второй')),
+      [], createGTrackHistory(),
+    )
+    m.edit(() => m.removeVoice(1, [{ laneId: 3, position: 0 }, { laneId: 5, position: 2 }]), 'voice-remove')
+    const d = m.historySteps[0]!.voices[0]!
+    if (!isLifecycleDelta(d)) throw new Error('не lifecycle')
+    expect(d.lanes).toEqual([{ laneId: 3, position: 0 }, { laneId: 5, position: 2 }])
+    // NP1.2 их только ЗАПИСЫВАЕТ: модель дорожек не знает, применение — NP1.4.
+  })
+
+  test('duplicateVoice кладёт копию сразу за оригиналом, с новой идентичностью', () => {
+    const m = new GTrackModel(
+      multiVoiceData(voiceData(0, 'первый'), voiceData(1, 'второй')),
+      [], createGTrackHistory(),
+    )
+    let copyId = -1
+    m.edit(() => { copyId = m.duplicateVoice(0, 'первый (копия)') }, 'voice-add')
+
+    expect(voiceIds(m)).toEqual([0, 2, 1]) // сразу ЗА оригиналом, а не в конце
+    const src = m.schedule.voices[0]!
+    const copy = m.schedule.voices[1]!
+    expect(copy.id).toBe(copyId)
+    expect(copy.description).toBe('первый (копия)')
+    expect(copy.type).toBe(src.type)
+    expect(copy.typeIndex).toBe(src.typeIndex)
+    expect(copy.mono).toBe(src.mono)
+    expect(copy.preparse).toBe(false)
+    expect(copy.points.map((p) => [p.timeSec, p.baseFreq, p.volL, p.volR]))
+      .toEqual(src.points.map((p) => [p.timeSec, p.baseFreq, p.volL, p.volR]))
+    expect(copy.points.some((p) => src.points.some((q) => q.id === p.id))).toBe(false)
+    expect(m.undo()).toBe(true)
+    expect(voiceIds(m)).toEqual([0, 1])
+  })
+
+  test('без имени duplicateVoice берёт имя оригинала — слов модель не придумывает', () => {
+    const m = new GTrackModel(multiVoiceData(voiceData(0, 'первый')), [], createGTrackHistory())
+    m.edit(() => m.duplicateVoice(0), 'voice-add')
+    expect(m.schedule.voices[1]!.description).toBe('первый')
+  })
+
+  test('отказы: вне транзакции, неизвестный голос, нечисловое значение точки', () => {
+    const m = new GTrackModel(multiVoiceData(voiceData(0, 'первый')), [], createGTrackHistory())
+    expect(() => m.addVoice(voiceSpec('x', [0]))).toThrow(/transaction/)
+    expect(() => m.removeVoice(0)).toThrow(/transaction/)
+    expect(() => m.edit(() => m.removeVoice(42))).toThrow(/unknown voice id 42/)
+    expect(() => m.edit(() => m.duplicateVoice(42))).toThrow(/unknown voice id 42/)
+    expect(() => m.edit(() => m.addVoice(voiceSpec('x', [Number.NaN])))).toThrow(/non-finite/)
+    expect(m.historySteps.length).toBe(0)
+    expect(voiceIds(m)).toEqual([0])
+  })
+
+  test('новый id = max(id)+1 и не занимает место удалённого', () => {
+    const m = new GTrackModel(multiVoiceData(voiceData(0, 'a'), voiceData(5, 'b')), [], createGTrackHistory())
+    let first = -1
+    let second = -1
+    m.edit(() => { first = m.addVoice(voiceSpec('c', [0, 10])) }, 'voice-add')
+    expect(first).toBe(6)
+    m.edit(() => m.removeVoice(6), 'voice-remove')
+    m.edit(() => { second = m.addVoice(voiceSpec('d', [0, 10])) }, 'voice-add')
+    expect(second).toBe(6) // после удаления максимум снова 5 — номер СВОБОДЕН, это не серийник точки
+  })
+
+  test('в ПУСТОМ расписании первый голос получает id 0 — как в файлах Gnaural', () => {
+    const m = new GTrackModel(multiVoiceData(), [], createGTrackHistory())
+    let id = -1
+    m.edit(() => { id = m.addVoice(voiceSpec('единственный', [0, 10])) }, 'voice-add')
+    expect(id).toBe(0)
+  })
+
+  // ПРЕДСУЩЕСТВУЮЩИЙ ДЕФЕКТ, а не норма (замечен при подготовке NP1.2, не чинится в нём):
+  // totalTimeSec входит в подпись, выводится из точек при коммите — и НЕ восстанавливается отменой
+  // (applyDelta его не трогает, SCHEDULE_META_FIELDS его не содержит). Тест не объявляет это
+  // правильным: он называет точное место расхождения, чтобы чинящий шаг получил готовый замок.
+  test('ДЕФЕКТ: более ДЛИННЫЙ добавленный голос оставляет totalTimeSec после отмены', () => {
+    const m = new GTrackModel(fixture([entry(0, 10), entry(10, 20)]), [], createGTrackHistory())
+    const sig0 = m.currentSignature
+    expect(m.schedule.totalTimeSec).toBe(20)
+
+    m.edit(() => m.addVoice(voiceSpec('длинный', [0, 20, 40])), 'voice-add')
+    expect(m.schedule.totalTimeSec).toBe(40)
+    expect(m.undo()).toBe(true)
+
+    // Голоса вернулись полностью…
+    expect(voiceIds(m)).toEqual([7])
+    // …а длительность — нет, и подпись расходится ИМЕННО на ней и ни на чём другом.
+    expect(m.schedule.totalTimeSec).toBe(40)
+    expect(m.currentSignature).not.toBe(sig0)
+    expect(m.currentSignature.replace('"totalTimeSec":40', '"totalTimeSec":20')).toBe(sig0)
+  })
+})
+
+describe('canApplyStep для lifecycle-дельты (NP-D6)', () => {
+  /** Шаг voice-add, снятый с настоящей модели, — и подпись состояния ДО него. */
+  function addStep(): { step: GTrackUndoStep; sigBefore: string } {
+    const m = new GTrackModel(fixture([entry(0, 10), entry(10, 20)]), [], createGTrackHistory())
+    const sigBefore = m.currentSignature
+    m.edit(() => m.addVoice(voiceSpec('добавленный', [0, 10])), 'voice-add')
+    return { step: m.historySteps[0]!, sigBefore }
+  }
+
+  test('redo отказывается, когда голос УЖЕ есть; состояние не трогается', () => {
+    const { step } = addStep()
+    const target = new GTrackModel(fixture([entry(0, 10), entry(10, 20)]), [], createGTrackHistory())
+    expect(target.adoptUndoJournal({ version: 3, currentSig: target.currentSignature, cursor: 0, steps: [step] })).toBe(true)
+    expect(target.redo()).toBe(true) // первый раз — законно
+    const sigOnce = target.currentSignature
+    const voicesOnce = target.schedule.voices.length
+
+    // Тот же шаг во второй раз: голос с этим id уже на месте — повтор дал бы ДВА голоса с одним id.
+    expect(target.adoptUndoJournal({ version: 3, currentSig: sigOnce, cursor: 0, steps: [step] })).toBe(true)
+    expect(target.redo()).toBe(false)
+    expect(target.schedule.voices.length).toBe(voicesOnce)
+    expect(target.currentSignature).toBe(sigOnce)
+  })
+
+  test('undo отказывается, когда голоса НЕТ; состояние не трогается', () => {
+    const { step, sigBefore } = addStep()
+    const target = new GTrackModel(fixture([entry(0, 10), entry(10, 20)]), [], createGTrackHistory())
+    // Курсор стоит ЗА шагом, но голос в состоянии так и не появился.
+    expect(target.adoptUndoJournal({ version: 3, currentSig: target.currentSignature, cursor: 1, steps: [step] })).toBe(true)
+    expect(target.currentSignature).toBe(sigBefore)
+    expect(target.undo()).toBe(false)
+    expect(target.schedule.voices.length).toBe(1)
+    expect(target.currentSignature).toBe(sigBefore)
+  })
+})
+
+describe('журнал с lifecycle-шагом: форма, усыновление, тултип (NP-D6)', () => {
+  function modelWithAdd(): GTrackModel {
+    const m = new GTrackModel(fixture([entry(0, 10), entry(10, 20)]), [], createGTrackHistory())
+    m.edit(() => m.addVoice(voiceSpec('добавленный', [0, 5, 10])), 'voice-add')
+    return m
+  }
+
+  test('экспорт проходит валидатор формы и усыновляется обратно', () => {
+    const m = modelWithAdd()
+    const journal = JSON.parse(JSON.stringify(m.exportUndoJournal())) as GTrackUndoJournal
+    expect(isGTrackUndoJournal(journal)).toBe(true)
+
+    // Усыновление на модель ТОГО ЖЕ состояния: шаг становится отменяемым и отменяется.
+    const twin = modelWithAdd()
+    expect(twin.adoptUndoJournal(journal)).toBe(true)
+    expect(twin.historySteps.length).toBe(1)
+    expect(twin.undo()).toBe(true)
+    expect(voiceIds(twin)).toEqual([7])
+  })
+
+  test('валидатор отвергает искалеченную lifecycle-дельту (op/lanes/voice/index)', () => {
+    const m = modelWithAdd()
+    const base = JSON.parse(JSON.stringify(m.exportUndoJournal())) as GTrackUndoJournal
+    const mutate = (patch: Record<string, unknown>): unknown => {
+      const copy = JSON.parse(JSON.stringify(base)) as { steps: { voices: Record<string, unknown>[] }[] }
+      const delta = copy.steps[0]!.voices[0]!
+      for (const [key, value] of Object.entries(patch)) {
+        if (value === undefined) delete delta[key]
+        else delta[key] = value
+      }
+      return copy
+    }
+    expect(isGTrackUndoJournal(mutate({ op: 'move' }))).toBe(false)
+    expect(isGTrackUndoJournal(mutate({ lanes: undefined }))).toBe(false)
+    expect(isGTrackUndoJournal(mutate({ lanes: [{ laneId: 'три', position: 0 }] }))).toBe(false)
+    expect(isGTrackUndoJournal(mutate({ voice: null }))).toBe(false)
+    expect(isGTrackUndoJournal(mutate({ index: '0' }))).toBe(false)
+    expect(isGTrackUndoJournal(base)).toBe(true) // самопроверка: невредимый экземпляр принимается
+  })
+
+  test('describeStepVoiceLifecycle и stepHasDeltaTip объясняют шаг', () => {
+    const m = modelWithAdd()
+    const step = m.historySteps[0]!
+    expect(stepHasDeltaTip(step)).toBe(true)
+    expect(describeStepVoiceLifecycle(step)).toEqual([{
+      voiceId: 8, op: 'add', description: 'добавленный', points: 3, index: 1, lanes: 0,
+    }])
+    // Точечные счётчики про lifecycle молчат: появление голоса — не «правка точек».
+    expect(describeStepChanges(step)).toEqual([])
+    expect(describeStepVoiceNameChanges(step)).toEqual([])
+    expect(describeStepVoiceMonoChanges(step)).toEqual([])
+    expect(describeUniformFieldChanges(step)).toEqual([])
+  })
+
+  test('шаг с ДВУМЯ lifecycle-дельтами (замена голоса) применяется по индексам точно', () => {
+    const m = new GTrackModel(
+      multiVoiceData(voiceData(0, 'первый'), voiceData(1, 'второй'), voiceData(2, 'третий')),
+      [], createGTrackHistory(),
+    )
+    const sig0 = m.currentSignature
+    m.edit(() => {
+      m.removeVoice(1)
+      m.addVoice(voiceSpec('вместо второго', [0, 10, 20]), 1)
+    }, 'voice-add')
+
+    expect(voiceIds(m)).toEqual([0, 3, 2])
+    expect(m.historySteps[0]!.voices.filter(isLifecycleDelta).length).toBe(2)
+    const sigAfter = m.currentSignature
+
+    expect(m.undo()).toBe(true)
+    expect(voiceIds(m)).toEqual([0, 1, 2])
+    expect(m.currentSignature).toBe(sig0)
+    expect(m.redo()).toBe(true)
+    expect(voiceIds(m)).toEqual([0, 3, 2])
+    expect(m.currentSignature).toBe(sigAfter)
+  })
+
+  test('обычные дельты в ТОМ ЖЕ шаге не мешают lifecycle-дельте', () => {
+    const m = new GTrackModel(
+      multiVoiceData(voiceData(0, 'первый'), voiceData(1, 'второй')),
+      [], createGTrackHistory(),
+    )
+    const sig0 = m.currentSignature
+    m.edit(() => {
+      m.setPointField(0, 1, 'baseFreq', 321)
+      m.addVoice(voiceSpec('третий', [0, 10, 20]))
+    }, 'voice-add')
+
+    const step = m.historySteps[0]!
+    expect(step.voices.length).toBe(2)
+    expect(step.voices.filter(isPointsDelta).length).toBe(1)
+    expect(step.voices.filter(isLifecycleDelta).length).toBe(1)
+
+    expect(m.undo()).toBe(true)
+    expect(m.currentSignature).toBe(sig0)
+    expect(m.schedule.voices[0]!.points[1]!.baseFreq).toBe(200)
   })
 })

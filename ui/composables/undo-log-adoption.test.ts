@@ -407,3 +407,52 @@ describe('undoLogHasEarlierHistory (JF7.8)', () => {
     expect(undoLogHasEarlierHistory([], false)).toBe(false)
   })
 })
+
+// new-project NP-D6: шаг жизненного цикла голоса едет по журналу как любой другой. Сервер дельту не
+// разбирает (stepToCommitInput кладёт `voices` как есть), поэтому единственное, что здесь нужно
+// доказать, — реплей: снимок + voice-add + правка точки ВНУТРИ добавленного голоса обязаны собрать
+// состояние, чья подпись равна подписи файла. Реплей идёт через настоящий applyDelta, то есть
+// проверяется именно splice по индексу, а не переписанная в тесте копия.
+describe('planUndoLogAdoption — реплей шага voice-add (NP-D6)', () => {
+  /** Точки нового голоса задаёт ВЫЗЫВАЮЩИЙ (NP-D16); последняя — не дальше 20 с, см. ниже. */
+  const addedSpec = {
+    type: 'tone', typeIndex: 0, description: 'добавленный', mono: false,
+    color: null as string | null, audioFilePath: '',
+    points: [
+      { timeSec: 0, baseFreq: 300, beatFreqHalf: 3, volL: 0.5, volR: 0.5 },
+      { timeSec: 10, baseFreq: 300, beatFreqHalf: 3, volL: 0.5, volR: 0.5 },
+    ],
+  }
+
+  test('журнал [снимок, voice-add, point-move] реплеится до подписи файла с добавленным голосом', () => {
+    const m = new GTrackModel(fileData())
+    const base: ProjectUndoLogCommit = {
+      cid: 's-base', parent: null, type: 'snapshot', atMs: 1,
+      payload: { sig: m.currentSignature, schedule: m.toScheduleWithIds() }, seq: 1,
+    }
+    let addedId = -1
+    m.edit(() => { addedId = m.addVoice(addedSpec) }, 'voice-add')
+    const d1 = { ...stepToCommitInput(m.historySteps[0]!, 's-base'), seq: 2 } as ProjectUndoLogCommit
+    m.edit(() => m.movePoint(addedId, 1, 7), 'point-move')
+    const d2 = { ...stepToCommitInput(m.historySteps[1]!, d1.cid), seq: 3 } as ProjectUndoLogCommit
+    const sigTip = m.currentSignature
+
+    const plan = planUndoLogAdoption([base, d1, d2].reverse(), sigTip)
+    expect(plan).not.toBeNull()
+    expect(plan!.anchorCid).toBe('s-base')
+    expect(plan!.journal.cursor).toBe(2) // обе дельты применены — реплей дошёл до файла
+    expect(plan!.journal.steps.map((s) => s.kind)).toEqual(['voice-add', 'point-move'])
+    // Реплей и правда СОБРАЛ голос, а не просто совпал подписью на пустом месте.
+    expect(plan!.stateWithIds!.voices.map((v) => v.id)).toEqual([7, addedId])
+  })
+
+  test('дельта жизненного цикла переживает round-trip коммита без разбора сервером', () => {
+    const m = new GTrackModel(fileData())
+    m.edit(() => m.addVoice(addedSpec), 'voice-add')
+    const original = m.historySteps[0]!
+    const commit = { ...stepToCommitInput(original, null), seq: 1 } as ProjectUndoLogCommit
+    // Через JSON — так дельта и лежит на сервере.
+    const back = commitToStep(JSON.parse(JSON.stringify(commit)) as ProjectUndoLogCommit)
+    expect(back).toEqual(JSON.parse(JSON.stringify(original)) as GTrackUndoStep)
+  })
+})

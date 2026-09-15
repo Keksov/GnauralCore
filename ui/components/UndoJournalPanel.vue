@@ -243,6 +243,12 @@
             :key="`s-${sc.field}`"
             class="undo-journal-panel__tip-head"
           >{{ schedLine(sc) }}</div>
+          <!-- NP-D6 (new-project): голос добавлен/удалён — дельта шага несёт и имя, и число точек. -->
+          <div
+            v-for="lc in item.row.lifecycleChanges"
+            :key="`l-${lc.voiceId}`"
+            class="undo-journal-panel__tip-head"
+          >{{ lifecycleLine(lc) }}</div>
           <!-- MSR-D7 (req 4): a step touching >1 point shows just the count, not per-point tables. -->
           <div v-if="item.row.pointCount > 1" class="undo-journal-panel__tip-head">
             {{ t('audio.undoTipGroupPoints', { n: item.row.pointCount }) }}
@@ -396,6 +402,12 @@
                   :key="`s-${sc.field}`"
                   class="undo-journal-panel__tip-head"
                 >{{ schedLine(sc) }}</div>
+                <!-- NP-D6: та же строка жизненного цикла, что и в основном списке. -->
+                <div
+                  v-for="lc in row.lifecycleChanges"
+                  :key="`l-${lc.voiceId}`"
+                  class="undo-journal-panel__tip-head"
+                >{{ lifecycleLine(lc) }}</div>
                 <!-- MSR-D7 (req 4): >1 point -> count only. -->
                 <div v-if="row.pointCount > 1" class="undo-journal-panel__tip-head">
                   {{ t('audio.undoTipGroupPoints', { n: row.pointCount }) }}
@@ -665,7 +677,7 @@ import AppTooltip from '@tooltip/AppTooltip.vue'
 import type { ProjectUndoLogBranch } from '@protocol'
 import { useMainUndoJournalSource, type UndoJournalSource } from '../composables/undo-journal-source'
 import { describeStepOrderBreach } from '../composables/undo-journal-order'
-import { describeStepChanges, describeStepChangeCount, describeStepScheduleChanges, describeStepVoiceMonoChanges, describeStepVoiceNameChanges, describeUniformFieldChanges, type GTrackPoint, type GTrackStepPointChange, type GTrackStepScheduleFieldChange, type GTrackStepUniformFieldChange, type GTrackStepVoiceMonoChange, type GTrackStepVoiceNameChange, type GTrackUndoStep } from '../composables/gtrack-model'
+import { describeStepChanges, describeStepChangeCount, describeStepScheduleChanges, describeStepVoiceLifecycle, describeStepVoiceMonoChanges, describeStepVoiceNameChanges, describeUniformFieldChanges, type GTrackPoint, type GTrackStepPointChange, type GTrackStepScheduleFieldChange, type GTrackStepUniformFieldChange, type GTrackStepVoiceLifecycleChange, type GTrackStepVoiceMonoChange, type GTrackStepVoiceNameChange, type GTrackUndoStep } from '../composables/gtrack-model'
 import { mergeConflictKey, type MergeChoice, type MergeConflict, type PlannedBranchMerge } from '../composables/undo-branch-merge'
 import { perfLog, perfNow } from '../composables/perf-log'
 import { journalDiag } from '../composables/journal-diag'
@@ -722,6 +734,7 @@ interface JournalRow {
   nameChanges: GTrackStepVoiceNameChange[] // VNC5.1 (F-0027, req 4): rename diff — «Название: "старое" → "новое"»
   monoChanges: GTrackStepVoiceMonoChange[] // VNC6.1 (req 5): «Моно: выкл → вкл» (voice-mono, voice-xml)
   schedChanges: GTrackStepScheduleFieldChange[] // VNC6.1 (req 5): дельта свойств расписания (schedule-props, cyclic)
+  lifecycleChanges: GTrackStepVoiceLifecycleChange[] // NP-D6: голос добавлен/удалён (voice-add, voice-remove)
   kindNote: string // VNC6.1 (req 5): статичное описание вида для операций без собственной дельты ('' = нет)
   pointCount: number // MSR-D7 (req 4): TOTAL points the step touched (uncapped); >1 => show a count summary
   uniformFields: GTrackStepUniformFieldChange[] // PGS-D10 (problem 3): fields set to a uniform value (Было→Стало)
@@ -759,6 +772,14 @@ function monoLine(change: GTrackStepVoiceMonoChange): string {
   return `${t('audio.trackEditorMono')}: ${onOff(change.before)} → ${onOff(change.after)}`
 }
 
+// NP-D6 (new-project): пятая строка тултипа — «Голос «имя» добавлен, точек: N». Числа считает
+// describeStepVoiceLifecycle в модели (её гоняет замок T-56), слова живут здесь, как и у соседей.
+// Безымянный голос называется `#id` — тем же правилом, что и ярлык шага.
+function lifecycleLine(change: GTrackStepVoiceLifecycleChange): string {
+  const name = change.description.trim() !== '' ? change.description : `#${change.voiceId}`
+  return t(change.op === 'add' ? 'audio.undoTipVoiceAdded' : 'audio.undoTipVoiceRemoved', { name, n: change.points })
+}
+
 // Ярлыки — те же, что в диалоге «Свойства расписания»: тултип и форма называют поле одинаково.
 const SCHED_FIELD_LABEL_KEYS: Record<string, string> = {
   title: 'audio.schedulePropsName',
@@ -784,13 +805,13 @@ function schedLine(change: GTrackStepScheduleFieldChange): string {
   return `${label}: ${schedValue(change.before)} → ${schedValue(change.after)}`
 }
 
-/** Есть ли у строки хоть что-то для тултипа — общее условие обеих точек рендера. Те же четыре
- *  источника дельты перечисляет `stepHasDeltaTip` в gtrack-model.ts (по нему замок T-56 проверяет,
- *  что вид, помеченный 'delta', действительно объясняет себя) — пятый источник придётся добавить в
- *  оба места. */
+/** Есть ли у строки хоть что-то для тултипа — общее условие обеих точек рендера. Те же пять
+ *  источников дельты перечисляет `stepHasDeltaTip` в gtrack-model.ts (по нему замок T-56 проверяет,
+ *  что вид, помеченный 'delta', действительно объясняет себя) — шестой источник придётся добавить в
+ *  оба места. (NP-D6 добавил пятый — жизненный цикл голоса — ровно так.) */
 function rowHasTip(row: JournalRow): boolean {
   return row.changes.length > 0 || row.nameChanges.length > 0 || row.monoChanges.length > 0
-    || row.schedChanges.length > 0 || row.kindNote !== ''
+    || row.schedChanges.length > 0 || row.lifecycleChanges.length > 0 || row.kindNote !== ''
 }
 
 function fmtField(field: string, value: number): number {
@@ -883,6 +904,7 @@ const rows = computed<JournalRow[]>(() => {
     nameChanges: [],
     monoChanges: [],
     schedChanges: [],
+    lifecycleChanges: [],
     kindNote: '',
     pointCount: 0,
     uniformFields: [],
@@ -918,6 +940,7 @@ const rows = computed<JournalRow[]>(() => {
       nameChanges: describeStepVoiceNameChanges(step),
       monoChanges: describeStepVoiceMonoChanges(step),
       schedChanges: describeStepScheduleChanges(step),
+      lifecycleChanges: describeStepVoiceLifecycle(step),
       kindNote: kindNoteOf(step.kind),
       pointCount: pc,
       uniformFields: pc > 1 ? describeUniformFieldChanges(step) : [],
@@ -956,6 +979,7 @@ const deepRows = computed<JournalRow[]>(() => {
       nameChanges: row.step === null ? [] : describeStepVoiceNameChanges(row.step),
       monoChanges: row.step === null ? [] : describeStepVoiceMonoChanges(row.step),
       schedChanges: row.step === null ? [] : describeStepScheduleChanges(row.step),
+      lifecycleChanges: row.step === null ? [] : describeStepVoiceLifecycle(row.step),
       kindNote: kindNoteOf(row.kind),
       pointCount: pc,
       uniformFields: row.step !== null && pc > 1 ? describeUniformFieldChanges(row.step) : [],
@@ -1310,6 +1334,7 @@ const branchGroups = computed<BranchGroup[]>(() => {
           nameChanges: row.step === null ? [] : describeStepVoiceNameChanges(row.step),
           monoChanges: row.step === null ? [] : describeStepVoiceMonoChanges(row.step),
           schedChanges: row.step === null ? [] : describeStepScheduleChanges(row.step),
+          lifecycleChanges: row.step === null ? [] : describeStepVoiceLifecycle(row.step),
           kindNote: kindNoteOf(row.kind),
           pointCount: pc,
           uniformFields: row.step !== null && pc > 1 ? describeUniformFieldChanges(row.step) : [],

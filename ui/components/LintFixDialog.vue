@@ -9,9 +9,12 @@
   <q-dialog :model-value="diagnostic !== null" @update:model-value="(v: boolean) => { if (!v) emit('close') }">
     <q-card class="lint-fix-dialog">
       <q-card-section class="row items-center no-wrap q-gutter-sm">
+        <!-- new-project NP-D7: у диагностики появился уровень `info` (голос без точек, голос из
+             одной точки) — без этой ветки такой файл открывал диалог с жёлтым «предупреждением»
+             о том, что предупреждением не является. Те же имя/цвет, что в LintProblemsPanel. -->
         <q-icon
-          :name="diagnostic?.severity === 'error' ? 'error' : 'warning'"
-          :color="diagnostic?.severity === 'error' ? 'negative' : 'warning'"
+          :name="diagnostic?.severity === 'error' ? 'error' : diagnostic?.severity === 'warning' ? 'warning' : 'info'"
+          :color="diagnostic?.severity === 'error' ? 'negative' : diagnostic?.severity === 'warning' ? 'warning' : 'info'"
           size="24px"
         />
         <div class="text-subtitle1">{{ t('audio.gtrackDiagDialogTitle') }}</div>

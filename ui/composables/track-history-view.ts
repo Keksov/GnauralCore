@@ -8,10 +8,12 @@
 // the answers.
 import {
   applyPointsDeltaSide,
+  isLifecycleDelta,
   isPointsDelta,
   type GTrackPoint,
   type GTrackStepVoiceDelta,
   type GTrackUndoStep,
+  type GTrackVoice,
 } from './gtrack-model'
 
 /** One reconstructed voice state — the currency of the compensating restore. */
@@ -30,7 +32,10 @@ export interface TrackHistoryRow {
 }
 
 const deltaLabel = (delta: GTrackStepVoiceDelta): string => {
-  const name = isPointsDelta(delta) ? delta.description : delta.after.description
+  // NP-D6: у дельты жизненного цикла сторона одна — имя у самого голоса (как в ярлыке шага модели).
+  const name = isPointsDelta(delta)
+    ? delta.description
+    : isLifecycleDelta(delta) ? delta.voice.description : delta.after.description
   return name.trim() !== '' ? name : `#${delta.voiceId}`
 }
 
@@ -67,42 +72,63 @@ export function filteredCursor(rows: readonly TrackHistoryRow[], globalCursor: n
   return cursor
 }
 
+const stateOfVoice = (voice: GTrackVoice): TrackVoiceState => {
+  return { description: voice.description, mono: voice.mono, points: voice.points.map((p) => ({ ...p })) }
+}
+
 const stateFromDelta = (state: TrackVoiceState, delta: GTrackStepVoiceDelta, side: 'before' | 'after'): TrackVoiceState => {
   if (isPointsDelta(delta)) {
     // Compact deltas change POINTS only (non-point changes commit in the whole-voice form).
     return { ...state, points: applyPointsDeltaSide(state.points, delta.points, side) }
   }
-  const voice = side === 'before' ? delta.before : delta.after
-  return { description: voice.description, mono: voice.mono, points: voice.points.map((p) => ({ ...p })) }
+  // NP-D6: у lifecycle-дельты сторона одна — голос, который она несёт. СУЩЕСТВОВАЛ он на этой
+  // стороне или нет, решает не здесь, а reconstructVoiceStates: здесь только «вот он какой».
+  if (isLifecycleDelta(delta)) return stateOfVoice(delta.voice)
+  return stateOfVoice(side === 'before' ? delta.before : delta.after)
 }
 
 /**
  * Reconstruct the track's voice states at filtered position `target`, starting from the CURRENT
  * states at filtered position `cursor`. Walking down reverse-applies the rows above the target
  * ('before' side, newest first); walking up into the redo tail forward-applies ('after' side).
- * Voices the walked rows never touch keep their current state and are absent from the result.
+ * Voices the walked rows never touch keep their current state and are ABSENT from the result.
+ *
+ * new-project NP-D6: a voice can now also NOT EXIST at the target position (it was added later, or
+ * removed earlier) — and that is a different answer from «untouched», which is what absence already
+ * means here. It is carried as an entry whose value is `null`: the caller sees the voice named, and
+ * sees that the row's state has no voice to restore. Acting on that — removing the voice, putting
+ * it back into its lanes — is NP1.4's half; NP1.2 only stops short of pretending the voice is there.
  */
 export function reconstructVoiceStates(
   current: ReadonlyMap<number, TrackVoiceState>,
   rows: readonly TrackHistoryRow[],
   cursor: number,
   target: number,
-): Map<number, TrackVoiceState> {
-  const states = new Map<number, TrackVoiceState>()
-  const stateOf = (voiceId: number): TrackVoiceState | null => states.get(voiceId) ?? current.get(voiceId) ?? null
+): Map<number, TrackVoiceState | null> {
+  const states = new Map<number, TrackVoiceState | null>()
+  // NP-D6: `has` and not `??` — a recorded `null` IS the answer «голоса здесь не было», and falling
+  // through to the current state would quietly turn it back into «ничего не менялось».
+  const stateOf = (voiceId: number): TrackVoiceState | null =>
+    states.has(voiceId) ? states.get(voiceId)! : current.get(voiceId) ?? null
+  const step = (delta: GTrackStepVoiceDelta, side: 'before' | 'after'): void => {
+    if (isLifecycleDelta(delta)) {
+      // The voice EXISTS on the side where the op put it: 'add' after, 'remove' before. A lifecycle
+      // delta needs no prior state — it carries the whole voice — which is also why it must be
+      // asked before the `state !== null` guard below: at a position where the voice was not yet
+      // added there is no prior state to find, and the walk up would otherwise skip the row.
+      states.set(delta.voiceId, (delta.op === 'add') === (side === 'after') ? stateOfVoice(delta.voice) : null)
+      return
+    }
+    const state = stateOf(delta.voiceId)
+    if (state !== null) states.set(delta.voiceId, stateFromDelta(state, delta, side))
+  }
   if (target < cursor) {
     for (let i = cursor - 1; i >= target; i -= 1) {
-      for (const delta of rows[i]!.step.voices) {
-        const state = stateOf(delta.voiceId)
-        if (state !== null) states.set(delta.voiceId, stateFromDelta(state, delta, 'before'))
-      }
+      for (const delta of rows[i]!.step.voices) step(delta, 'before')
     }
   } else {
     for (let i = cursor; i < target; i += 1) {
-      for (const delta of rows[i]!.step.voices) {
-        const state = stateOf(delta.voiceId)
-        if (state !== null) states.set(delta.voiceId, stateFromDelta(state, delta, 'after'))
-      }
+      for (const delta of rows[i]!.step.voices) step(delta, 'after')
     }
   }
   return states

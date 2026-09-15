@@ -78,6 +78,19 @@ const DELTA_GESTURES: Record<string, (m: GTrackModel) => void> = {
   'voice-xml': (m) => { m.setVoiceDescription(7, 'из XML'); m.setVoiceMono(7, true) },
   'schedule-props': (m) => m.setScheduleMeta({ title: 'T2' }),
   'cyclic': (m) => m.setScheduleMeta({ cyclic: false }),
+  // new-project NP-D6: жизненный цикл голоса. Дельта у них своя (GTrackVoiceLifecycleDelta), и
+  // объясняет шаг describeStepVoiceLifecycle — пятый источник тултипа в stepHasDeltaTip.
+  // Значения точек задаёт ВЫЗЫВАЮЩИЙ: модель умолчаний не изобретает (NP-D16).
+  'voice-add': (m) => {
+    m.addVoice({
+      type: 'tone', typeIndex: 0, description: 'добавленный', mono: false, color: null, audioFilePath: '',
+      points: [
+        { timeSec: 0, baseFreq: 300, beatFreqHalf: 3, volL: 0.5, volR: 0.5 },
+        { timeSec: 10, baseFreq: 300, beatFreqHalf: 3, volL: 0.5, volR: 0.5 },
+      ],
+    })
+  },
+  'voice-remove': (m) => m.removeVoice(7),
 }
 
 describe('QA-I42: каждая операция журнала объясняет себя тултипом', () => {

@@ -8,8 +8,8 @@
 // Capabilities (declared, not emulated — TE-D16): rows + point-level hover diffs + row restore — yes;
 // branches, deep server history, tags, clearing — no: those belong to the whole document and live in
 // the main journal panel.
-import { computed, effectScope, type ComputedRef } from 'vue'
-import { useSharedGtrackLanes } from './use-gtrack-lanes'
+import { computed, effectScope, type ComputedRef, type Ref } from 'vue'
+import { useGtrackLanes, useSharedGtrackLanes } from './use-gtrack-lanes'
 import { useTrackEditor } from './use-track-editor'
 import {
   filteredCursor,
@@ -33,12 +33,23 @@ export function useTrackHistorySource(): UndoJournalSource & { readonly reload: 
   return singleton
 }
 
-function buildTrackHistorySource(): UndoJournalSource & { readonly reload: () => Promise<void> } {
-  const gtracks = useSharedGtrackLanes()
-  const staging = useTrackEditor()
-
+/**
+ * The source itself. The two singletons it lives on are PARAMETERS with their usual defaults, so
+ * the production call (`useTrackHistorySource`) is byte-for-byte what it was — and a test can hand
+ * it its OWN lanes instance instead of the process-wide one.
+ *
+ * That seam is not decoration: the shared lanes composable is one object per `bun test` run, and a
+ * full-suite run reaches this file carrying a NEIGHBOUR file's model and journal (measured for the
+ * QA-I08 lock, reset-initial-clear-history.test.ts — four foreign steps). A lock on the singleton
+ * would be green alone and red in the suite, i.e. useless exactly where it is needed. Only
+ * `laneId` is taken from the editor, so that is all the second parameter is.
+ */
+export function buildTrackHistorySource(
+  gtracks: ReturnType<typeof useGtrackLanes> = useSharedGtrackLanes(),
+  laneId: Ref<number | null> = useTrackEditor().laneId,
+): UndoJournalSource & { readonly reload: () => Promise<void> } {
   const laneVoiceIdSet = computed<ReadonlySet<number>>(() => {
-    const id = staging.laneId.value
+    const id = laneId.value
     if (id === null) return new Set<number>()
     return new Set(gtracks.lanes.value.find((l) => l.id === id)?.voiceIds ?? [])
   })
@@ -73,8 +84,18 @@ function buildTrackHistorySource(): UndoJournalSource & { readonly reload: () =>
 
     /**
      * «Применить» on a row (JF-D12): reconstruct the track voices at that position and write the
-     * difference as ONE new live entry. replaceVoicePoints refuses fewer than two points, so a
-     * degenerate reconstructed state keeps the current points instead of corrupting the voice.
+     * difference as ONE new live entry.
+     *
+     * new-project NP-D22 (владелец 2026-09-16): the reconstructed point set is applied WHATEVER its
+     * length. The old `>= 2` guard was written when replaceVoicePoints itself refused a shorter
+     * set; NP-D7 removed that floor (a voice may legitimately hold 0, 1 or N points), and what was
+     * left here was the worse half of the bargain — on a row where the user had emptied the voice,
+     * «Применить» silently kept the CURRENT points and reported success. A restore that restores
+     * something else is the one outcome this button must not have.
+     *
+     * A `null` state means the voice did not EXIST at that row (NP-D6). Restoring that means
+     * adding or removing a voice and repairing its lanes, which is NP1.4's step — until then the
+     * voice is left alone rather than half-restored.
      */
     rollbackToCursor: (target: number): boolean => {
       const view = rows.value
@@ -85,9 +106,10 @@ function buildTrackHistorySource(): UndoJournalSource & { readonly reload: () =>
       if (states.size === 0) return false
       return gtracks.applyEditTransaction((m) => {
         for (const [voiceId, s] of states) {
+          if (s === null) continue // NP-D6/NP1.4: жизненный цикл голоса откатывает не этот шаг
           m.setVoiceDescription(voiceId, s.description)
           m.setVoiceMono(voiceId, s.mono)
-          if (s.points.length >= 2) m.replaceVoicePoints(voiceId, s.points.map((p) => ({ ...p })))
+          m.replaceVoicePoints(voiceId, s.points.map((p) => ({ ...p })))
         }
       }, 'checkout')
     },
