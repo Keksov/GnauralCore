@@ -150,7 +150,10 @@ const poisonedCommits = (): unknown[] => {
   ]
 }
 
-interface AppendedBatch { readonly commits: { type: string; payload: unknown; cid: string; parent: string | null }[] }
+interface AppendedBatch {
+  readonly id?: string
+  readonly commits: { type: string; payload: unknown; cid: string; parent: string | null }[]
+}
 const appended: AppendedBatch[] = []
 
 const originalFetch = globalThis.fetch
@@ -193,8 +196,22 @@ beforeAll(() => {
       })
     }
     if (url.includes('/api/projects/undo-log/append')) {
-      appended.push(JSON.parse(String(aInit?.body ?? '{}')) as AppendedBatch)
-      return json({ id: PROJECT_ID, appended: 0, skipped: 0, rejectedFrom: null, refs: { main: null, head: null, tags: {} } })
+      const batch = JSON.parse(String(aInit?.body ?? '{}')) as AppendedBatch
+      // СОБИРАЕМ ТОЛЬКО СВОЙ ПРОЕКТ: через тот же глобальный fetch в наборе идут очереди чужих
+      // файлов, и оракул ниже (`find(type === 'snapshot')`) обязан смотреть на свой трафик.
+      if (batch.id === PROJECT_ID) appended.push(batch)
+      // ПОДТВЕРЖДАЕМ РОВНО СТОЛЬКО, СКОЛЬКО ПРИНЯЛИ. `appended: 0` не снимает пачку с очереди
+      // (dropAcknowledgedUndoLogCommits режет по appended+skipped), и очередь — `pendingUndoLog` в
+      // use-project — модуль на весь прогон bun: неподтверждённая пачка пересылалась по таймеру до
+      // конца прогона и приезжала в стабы СЛЕДУЮЩИХ файлов. Так корневой снимок этого замка
+      // (basefreq 210…240) оказывался в `appended` замка QA-I08 и красил его.
+      return json({
+        id: PROJECT_ID,
+        appended: (batch.commits ?? []).length,
+        skipped: 0,
+        rejectedFrom: null,
+        refs: { main: null, head: null, tags: {} },
+      })
     }
     if (url.includes('/api/projects/undo-log')) {
       // ПУСТОЙ лог — условие, при котором базовый снимок становится корнем; отравленный — условие,

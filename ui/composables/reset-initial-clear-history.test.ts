@@ -215,9 +215,23 @@ beforeAll(() => {
       return json(null)
     }
     if (url.includes('/api/projects/undo-log/append')) {
-      const body = JSON.parse(aInit?.body ?? '{}') as { commits?: AppendedCommit[] }
-      appended.push(...(body.commits ?? []))
-      return json({ id: PROJECT_ID, appended: 0, skipped: 0, rejectedFrom: null, refs: { main: null, head: null, tags: {} } })
+      const body = JSON.parse(aInit?.body ?? '{}') as { id?: string, commits?: AppendedCommit[] }
+      // СОБИРАЕМ ТОЛЬКО СВОЙ ПРОЕКТ. Очередь журнала (`pendingUndoLog` в use-project) — модуль на
+      // весь прогон bun, и в неё пишут ВСЕ файлы набора: пока чужая пачка не подтверждена, она
+      // пересылается по таймеру и попадает в тот стаб, который стоит в это мгновение. Без фильтра
+      // в `appended` приезжал корневой снимок соседнего замка (измерено: f0019-project, basefreq
+      // 210…240), и проверка ниже брала ЕГО — замок краснел на программе, которая ни при чём.
+      if (body.id === PROJECT_ID) appended.push(...(body.commits ?? []))
+      // ПОДТВЕРЖДАЕМ РОВНО СТОЛЬКО, СКОЛЬКО ПРИНЯЛИ: ответ `appended: 0` не снимает пачку с очереди
+      // (dropAcknowledgedUndoLogCommits режет по appended+skipped), и клиент честно шлёт её снова —
+      // бесконечно, до конца прогона, отравляя стабы следующих файлов.
+      return json({
+        id: String(body.id ?? PROJECT_ID),
+        appended: (body.commits ?? []).length,
+        skipped: 0,
+        rejectedFrom: null,
+        refs: { main: null, head: null, tags: {} },
+      })
     }
     if (url.includes('/api/projects/undo-log')) {
       return json({ id: PROJECT_ID, commits: [], refs: { main: null, head: null, tags: {} }, hasMore: false })
