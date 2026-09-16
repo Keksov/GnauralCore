@@ -649,6 +649,9 @@ const editorCommands = useEditorCommands({
   // диалога с общими свойствами расписания… нужно создать этот диалог, там и будет этот флажок».
   // The toolbar button right of «Список треков» is the primary way in; this menu entry is the same
   // panel, reachable from the document's own menu.
+  // NP3.5: the command it feeds is now «Свойства проекта» in the «Проект» section. The dep keeps
+  // its name — it names the PANEL (schedule-props-panel / ScheduleSettingsDialog), whose identity
+  // NP-D10 deliberately left alone; only the menu wording changed.
   openScheduleProps: () => { schedulePropsPanel.open = true },
   openVoiceProps: openVoiceProperties,
   addLane: addLaneFromMenu,
@@ -660,9 +663,10 @@ const menuModel = computed<MenuNode[]>(() => buildMenuModel(
   editorCommands.value,
   {
     file: { labelKey: 'audio.menuFile', icon: 'insert_drive_file' },
-    // NP-D10: раздел «Проект» наполняют NP3.3/NP3.4/NP3.5 (Новый / Сохранить как… /
-    // Переименовать… / Свойства проекта) и NP5.2 («Добавить голос…»). Пока в нём нет ни одной
-    // команды, buildMenuModel его не рендерит — заголовок остаётся здесь готовым к ним.
+    // NP-D10: раздел «Проект». NP3.5 привёл в него первую команду — «Свойства проекта», и с этого
+    // момента раздел рендерится (buildMenuModel смотрит на детей). Остальные — «Новый»,
+    // «Сохранить как…», «Переименовать…» (NP3.3/NP3.4) и «Добавить голос…» (NP5.2) — приедут в
+    // реестр, а не сюда: заголовок раздела уже на месте.
     project: { labelKey: 'audio.menuProject', icon: 'folder_special' },
     // NP-D12: без текущего голоса/выбранной точки раздел серый целиком.
     voice: {

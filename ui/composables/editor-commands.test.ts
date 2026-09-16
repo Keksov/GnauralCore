@@ -8,7 +8,14 @@
 //   2. дерево строится из реестра: разделы в порядке NP-D10, пустой раздел не рендерится,
 //      disabled узла выводится из enabled() команды, id листа = id команды;
 //   3. MRU резолвится по id команд, а устаревший id выпадает молча.
+//
+// NP3.5 добавил сюда четвёртое правило: подпись «Свойств проекта» у всех её потребителей — ОДИН
+// ключ i18n, живой в обеих локалях (описание замка — у его describe в конце файла).
+import { readFileSync, readdirSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { describe, expect, test } from 'bun:test'
+import en from '../i18n/en.json'
+import ru from '../i18n/ru.json'
 import {
   EDITOR_COMMAND_GROUPS,
   buildEditorCommands,
@@ -99,10 +106,10 @@ describe('buildEditorCommands — предикаты enabled() (NP-D10/NP-D12)',
     expect(h.command('point.remove').enabled()).toBe(false)
   })
 
-  test('без файла: экспорт и свойства расписания выключены, «Открыть…» — нет', () => {
+  test('без файла: экспорт и свойства проекта выключены, «Открыть…» — нет', () => {
     const h = makeHarness(emptyState())
     expect(h.command('file.export').enabled()).toBe(false)
-    expect(h.command('file.props').enabled()).toBe(false)
+    expect(h.command('project.props').enabled()).toBe(false)
     // Обозреватель файлов и есть способ получить документ — гасить его нечем.
     expect(h.command('file.open').enabled()).toBe(true)
   })
@@ -112,12 +119,15 @@ describe('buildEditorCommands — предикаты enabled() (NP-D10/NP-D12)',
     for (const command of h.commands) expect([command.id, command.enabled()]).toEqual([command.id, true])
   })
 
-  test('экспорт выключается сам по себе, не таща за собой остальной раздел', () => {
+  test('экспорт выключается сам по себе, не таща за собой соседей', () => {
     const state = liveState()
     state.canExport = false
     const h = makeHarness(state)
     expect(h.command('file.export').enabled()).toBe(false)
-    expect(h.command('file.props').enabled()).toBe(true)
+    // Сосед по разделу «Файл» и уехавшие в «Проект» свойства (NP3.5) держатся каждый на СВОЁМ
+    // предикате: у «Свойств проекта» это hasSchedule, а не canExport.
+    expect(h.command('file.open').enabled()).toBe(true)
+    expect(h.command('project.props').enabled()).toBe(true)
   })
 
   test('GT3.7: у сгенерированного (preparse) голоса обе команды точки выключены', () => {
@@ -162,30 +172,39 @@ describe('buildMenuModel — дерево из реестра (NP-D10)', () => {
       { id: 'exit', labelKey: 'audio.menuExit', run: () => undefined, noMru: true },
     ]
     const model = buildMenuModel(h.commands, GROUP_SPECS, trailing)
-    expect(model.map((aNode) => aNode.id)).toEqual(['file', 'voice', 'point', 'settings', 'exit'])
+    // NP3.5: «Проект» перестал быть пустым (в нём поселились «Свойства проекта»), и потому он
+    // теперь ВИДЕН — на своём месте между «Файлом» и «Голосом».
+    expect(model.map((aNode) => aNode.id)).toEqual(['file', 'project', 'voice', 'point', 'settings', 'exit'])
     // Порядок разделов принадлежит модулю, а не вызывающему.
     expect(EDITOR_COMMAND_GROUPS).toEqual(['file', 'project', 'voice', 'point'])
   })
 
-  test('пустой раздел («Проект» до NP3.3/NP3.5) не рендерится вовсе', () => {
+  test('пустой раздел не рендерится вовсе — и появляется с первой же своей командой', () => {
     const h = makeHarness(liveState())
-    const model = buildMenuModel(h.commands, GROUP_SPECS)
-    expect(model.some((aNode) => aNode.id === 'project')).toBe(false)
-    // …и появляется, как только в реестре есть хоть одна его команда — будущим шагам достаточно
-    // добавить команду, дерево трогать не нужно.
-    const withProject: EditorCommand[] = [
-      ...h.commands,
-      { id: 'project.new', labelKey: 'x', group: 'project', enabled: () => true, run: () => undefined },
-    ]
-    const grown = buildMenuModel(withProject, GROUP_SPECS)
+    // Живой реестр сегодня наполняет ВСЕ четыре раздела, поэтому пустоту приходится изобразить:
+    // правило принадлежит buildMenuModel, а не сегодняшнему составу команд.
+    const withoutProject = h.commands.filter((aCommand) => aCommand.group !== 'project')
+    const bare = buildMenuModel(withoutProject, GROUP_SPECS)
+    expect(bare.some((aNode) => aNode.id === 'project')).toBe(false)
+    expect(bare.map((aNode) => aNode.id)).toEqual(['file', 'voice', 'point'])
+    // …и появляется, как только в реестре есть хоть одна его команда — будущим шагам (NP3.3/NP3.4/
+    // NP5.2) достаточно добавить команду, дерево трогать не нужно.
+    const grown = buildMenuModel(h.commands, GROUP_SPECS)
     expect(grown.map((aNode) => aNode.id)).toEqual(['file', 'project', 'voice', 'point'])
-    expect(childIds(grown.find((aNode) => aNode.id === 'project'))).toEqual(['project.new'])
+    expect(childIds(grown.find((aNode) => aNode.id === 'project'))).toEqual(['project.props'])
+    const withMore: EditorCommand[] = [
+      { id: 'project.new', labelKey: 'x', group: 'project', enabled: () => true, run: () => undefined },
+      ...h.commands,
+    ]
+    expect(childIds(buildMenuModel(withMore, GROUP_SPECS).find((aNode) => aNode.id === 'project')))
+      .toEqual(['project.new', 'project.props'])
   })
 
   test('id листьев совпадают с id команд — иначе MRU не сойдётся', () => {
     const h = makeHarness(liveState())
     const model = buildMenuModel(h.commands, GROUP_SPECS)
-    expect(childIds(model.find((aNode) => aNode.id === 'file'))).toEqual(['file.open', 'file.export', 'file.props'])
+    expect(childIds(model.find((aNode) => aNode.id === 'file'))).toEqual(['file.open', 'file.export'])
+    expect(childIds(model.find((aNode) => aNode.id === 'project'))).toEqual(['project.props'])
     expect(childIds(model.find((aNode) => aNode.id === 'voice'))).toEqual(['voice.props', 'voice.addLane'])
     expect(childIds(model.find((aNode) => aNode.id === 'point'))).toEqual(['point.props', 'point.remove'])
   })
@@ -196,11 +215,15 @@ describe('buildMenuModel — дерево из реестра (NP-D10)', () => {
     expect(emptyFile.map((aNode) => [aNode.id, aNode.disabled?.()])).toEqual([
       ['file.open', false],
       ['file.export', true],
-      ['file.props', true],
     ])
+    // NP3.5: переезд в «Проект» не отменил предиката — без документа свойства по-прежнему серые.
+    const emptyProject = empty.find((aNode) => aNode.id === 'project')?.children ?? []
+    expect(emptyProject.map((aNode) => [aNode.id, aNode.disabled?.()])).toEqual([['project.props', true]])
     const live = buildMenuModel(makeHarness(liveState()).commands, GROUP_SPECS)
     const liveFile = live.find((aNode) => aNode.id === 'file')?.children ?? []
-    expect(liveFile.map((aNode) => aNode.disabled?.())).toEqual([false, false, false])
+    expect(liveFile.map((aNode) => aNode.disabled?.())).toEqual([false, false])
+    const liveProject = live.find((aNode) => aNode.id === 'project')?.children ?? []
+    expect(liveProject.map((aNode) => aNode.disabled?.())).toEqual([false])
   })
 
   test('NP-D12: раздел серый целиком, когда его enabled() отказывает', () => {
@@ -241,8 +264,8 @@ describe('MRU по id команд (MR3.1 + NP4.1)', () => {
   test('указатель собирает ЛИСТЬЯ всех разделов и не берёт сами разделы', () => {
     const byId = collectMenuLeaves(model())
     expect([...byId.keys()].sort()).toEqual([
-      'exit', 'file.export', 'file.open', 'file.props',
-      'point.props', 'point.remove', 'settings', 'voice.addLane', 'voice.props',
+      'exit', 'file.export', 'file.open',
+      'point.props', 'point.remove', 'project.props', 'settings', 'voice.addLane', 'voice.props',
     ])
     expect(byId.has('file')).toBe(false)
     expect(byId.has('voice')).toBe(false)
@@ -256,14 +279,76 @@ describe('MRU по id команд (MR3.1 + NP4.1)', () => {
 
   test('устаревший id выпадает МОЛЧА, остальные остаются', () => {
     const byId = collectMenuLeaves(model())
-    // 'file.props' переименуется в 'project.props' (NP3.5), а 'edit.undo' — имя из прежнего меню:
-    // ни то ни другое не должно ни падать, ни занимать строку.
-    expect(resolveMruNodes(['project.props', 'file.open', 'edit.undo'], byId).map((aNode) => aNode.id))
-      .toEqual(['file.open'])
+    // NP3.5 СОСТОЯЛСЯ: 'file.props' — имя, снятое с производства (команда уехала в «Проект» под
+    // именем 'project.props'), 'edit.undo' — имя из прежнего меню. В localStorage владельца лежит
+    // ровно такой список, и он не должен ни падать, ни занимать строку выдуманным пунктом: новое
+    // имя резолвится, старые молча выпадают, порядок уцелевших сохраняется.
+    expect(resolveMruNodes(['file.props', 'project.props', 'file.open', 'edit.undo'], byId).map((aNode) => aNode.id))
+      .toEqual(['project.props', 'file.open'])
+    // Ни одного undefined в выдаче — именно на этом держится «молча»: AudioPage отдаёт mruNodes
+    // прямо в AppMenuList, а тот зовёт t(node.labelKey); дырка в списке была бы промахом i18n.
+    expect(resolveMruNodes(['file.props'], byId)).toEqual([])
   })
 
   test('лист с noMru («Выход») в списке недавних не показывается', () => {
     const byId = collectMenuLeaves(model())
     expect(resolveMruNodes(['exit', 'settings'], byId).map((aNode) => aNode.id)).toEqual(['settings'])
+  })
+})
+
+// ЗАМОК NP3.5 (NP-D10 «Свойства расписания → Свойства проекта… та же панель ScheduleSettingsDialog,
+// i18n»; NP-D11 — словарь). У подписи ЧЕТЫРЕ потребителя: пункт меню (реестр), заголовок панели и
+// две надписи кнопки тулбара (aria-label + подсказка). Компонентных тестов здесь нет, поэтому
+// «говорят одно и то же» проверяется по исходникам — тем же способом, каким gtrack-xml.test.ts
+// сверяет VOICE_TYPES с паскалевским движком: копия факта обязана краснеть, а не расходиться молча.
+describe('подпись «Свойства проекта» — один ключ на всех потребителей (NP3.5)', () => {
+  const UI_DIR = resolve(import.meta.dir, '..')
+  const readUi = (...aParts: string[]): string => readFileSync(resolve(UI_DIR, ...aParts), 'utf8')
+  const OLD_KEY = 'audio.schedulePropsTitle'
+  const NEW_KEY = 'audio.projectPropsTitle'
+
+  /**
+   * Продакшен-исходники модуля: все .ts/.vue, кроме node_modules и самих тестов — чтобы «сирота»
+   * проверялась по ФАКТУ, а не по памяти. Тесты исключены не для удобства: сюда попал бы этот же
+   * файл со своей константой OLD_KEY, и замок обвинял бы сам себя.
+   */
+  function uiSources(aDir: string = UI_DIR, aAcc: string[] = []): string[] {
+    for (const entry of readdirSync(aDir, { withFileTypes: true })) {
+      if (entry.name === 'node_modules') continue
+      const full = join(aDir, entry.name)
+      if (entry.isDirectory()) uiSources(full, aAcc)
+      else if (entry.name.endsWith('.test.ts')) continue
+      else if (entry.name.endsWith('.ts') || entry.name.endsWith('.vue')) aAcc.push(full)
+    }
+    return aAcc
+  }
+
+  const propsCommand = (): EditorCommand => makeHarness(liveState()).command('project.props')
+
+  test('команда меню берёт подпись из нового ключа', () => {
+    expect(propsCommand().labelKey).toBe(NEW_KEY)
+  })
+
+  test('панель и кнопка тулбара берут ТОТ ЖЕ ключ', () => {
+    // Ключ берётся У КОМАНДЫ, а не повторяется здесь литералом: замок обязан говорить «все четверо
+    // произносят одно и то же», а не «все четверо произносят строку, записанную в тесте».
+    const uses = new RegExp(`t\\('${propsCommand().labelKey.replaceAll('.', '\\.')}'\\)`, 'g')
+    // Заголовок панели — один; у кнопки надписи две (aria-label и подсказка), и обе обязаны быть ею.
+    expect(readUi('components', 'ScheduleSettingsDialog.vue').match(uses)).toHaveLength(1)
+    expect(readUi('components', 'TracksPanel.vue').match(uses)).toHaveLength(2)
+  })
+
+  test('обе локали знают ключ, и слово «расписание» в подписи больше не звучит', () => {
+    expect(ru.audio.projectPropsTitle).toBe('Свойства проекта')
+    expect(en.audio.projectPropsTitle).toBe('Project properties')
+    expect(ru.audio.projectPropsTitle.toLowerCase()).not.toContain('расписан')
+    expect(en.audio.projectPropsTitle.toLowerCase()).not.toContain('schedule')
+  })
+
+  test('старый ключ снят с производства и не остался сиротой', () => {
+    const locales: Record<string, unknown> = { ...ru.audio, ...en.audio }
+    expect('schedulePropsTitle' in locales).toBe(false)
+    const leftovers = uiSources().filter((aPath) => readFileSync(aPath, 'utf8').includes(OLD_KEY))
+    expect(leftovers).toEqual([])
   })
 })

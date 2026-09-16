@@ -142,18 +142,29 @@
           >
             <app-tooltip>{{ t('audio.tracksListPanel') }}</app-tooltip>
           </q-btn>
-          <!-- JF6.4 (owner 2026-08-03): «Свойства расписания» — RIGHT of «Список треков», by the
-               owner's placement. Only meaningful for a gnaural schedule, like the journal toggle. -->
+          <!-- JF6.4 (owner 2026-08-03): the document's properties — RIGHT of «Список треков», by the
+               owner's placement. Only meaningful for a gnaural schedule, like the journal toggle.
+               NP3.5 (NP-D10 «кнопка тулбара — та же команда»): the LABEL now comes from the same
+               key as the menu item («Свойства проекта»), but the click stays a TOGGLE rather than
+               becoming a call into the command registry. Two reasons, both load-bearing: the
+               command OPENS (`open = true`), while this button opens AND closes — routing it
+               through the registry would silently take away the second click, which `:color` and
+               `aria-expanded` here promise. And the registry is assembled in AudioPage out of
+               page-level deps (openFile/canExport/selectedPoint/…) that this component does not
+               have and cannot be handed through the panel teleport without a declared prop
+               contract (F-0039/F-0051). «Та же команда» still holds where it matters: both entry
+               points address the ONE module singleton useSchedulePropsPanelState() — one panel,
+               one state, one label. -->
           <q-btn
             v-if="audio.displayMode === 'gnaural'"
             dense flat round size="sm"
             icon="tune"
             :color="schedulePropsPanel.open ? 'primary' : undefined"
-            :aria-label="t('audio.schedulePropsTitle')"
+            :aria-label="t('audio.projectPropsTitle')"
             :aria-expanded="schedulePropsPanel.open"
             @click="schedulePropsPanel.open = !schedulePropsPanel.open"
           >
-            <app-tooltip>{{ t('audio.schedulePropsTitle') }}</app-tooltip>
+            <app-tooltip>{{ t('audio.projectPropsTitle') }}</app-tooltip>
           </q-btn>
           <!-- AH7.1 (audacity-hotkeys, AH-D12, owner 2026-07-29): keyboard-shortcut help — RIGHTMOST
                in the toolbar. The list is GENERATED from the command table, so a binding can never be

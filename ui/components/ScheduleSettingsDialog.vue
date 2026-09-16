@@ -1,11 +1,15 @@
 <template>
-  <!-- JF6.4 (owner 2026-08-03): «Свойства расписания» — the document's own properties, which the
-       editor had no home for until now. The same PanelWindow chrome as every other panel here.
-       Detach is off: the panel writes to the shared gtracks singleton, which a detached window
-       would not have (the *Remote adapter pattern is only worth it for panels that earn it). -->
+  <!-- JF6.4 (owner 2026-08-03): the document's own properties, which the editor had no home for
+       until now. The same PanelWindow chrome as every other panel here. Detach is off: the panel
+       writes to the shared gtracks singleton, which a detached window would not have (the *Remote
+       adapter pattern is only worth it for panels that earn it).
+       NP3.5 (NP-D10/NP-D11): the panel is unchanged, its TITLE is not — «Свойства расписания» →
+       «Свойства проекта», from the one key the menu item and the toolbar button also read. The
+       field keys keep their `scheduleProps*` prefix: they name this panel's form, not the word the
+       owner sees. -->
   <PanelWindow
     :state="panel"
-    :title="t('audio.schedulePropsTitle')"
+    :title="t('audio.projectPropsTitle')"
     icon="tune"
     :allow-detach="false"
   >
