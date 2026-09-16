@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
 
 import { gnauralAudibleFingerprint } from "./gnaural-audible-scope"
+import { fallbackDurationArgs, fallbackDurationDiscriminator } from "./gnaural-fallback-duration"
 import { writeScheduleWorkCopy, type ScheduleTempDirFn } from "./gnaural-schedule-refs"
 import { resolveGnauralExecutablePath } from "./gnaural-path"
 import { applyVoiceMuteMap, muteNonSoloVoices } from "./gnaural-solo-render"
@@ -25,13 +26,25 @@ import type { AudioFileKind } from "./protocol"
  * the source WAV (e.g. mdct-edit-preview), so callers release on close-analysis.
  */
 
-export type GnauralRenderFn = (aInputPath: string, aOutputWavPath: string) => Promise<void>
+/**
+ * new-project NP2.5 (NP-D20): `aExtraArgs` — дополнительные аргументы КОМАНДНОЙ СТРОКИ движка,
+ * дописываемые после `-o <out>` (сегодня это ровно `--fallback-duration <сек>`). Они идут ЧЕРЕЗ
+ * сигнатуру, а не прячутся внутри реализации по умолчанию, потому что подставляет их хост:
+ * длительность — из клиентских Настроек (NP-D16), которых этот репозиторий не знает, а тестам
+ * нужно видеть, с каким именно argv рендер был вызван.
+ */
+export type GnauralRenderFn = (
+  aInputPath: string,
+  aOutputWavPath: string,
+  aExtraArgs: readonly string[],
+) => Promise<void>
 /** IR8.2: null = this schedule does not support ranged rendering; otherwise the ACTUAL window used. */
 export type GnauralRangeRenderFn = (
   aInputPath: string,
   aOutputWavPath: string,
   aStartSec: number,
   aEndSec: number,
+  aExtraArgs: readonly string[],
 ) => Promise<{ readonly firstFrame: number; readonly frameCount: number } | null>
 export type StatFileFn = (aPath: string) => Promise<{ readonly mtimeMs: number }>
 
@@ -85,6 +98,18 @@ export interface SpectrogramAudioSourceOptions {
    * client side, where the file is a path and nothing more.
    */
   readonly diag?: (aLine: string) => void
+  /**
+   * new-project NP2.5 (NP-D20/NP-D16): длительность, которой рендерится расписание БЕЗ собственного
+   * конца, — значение флага `--fallback-duration`. Инъекция хостом по той же причине, что
+   * projectMuteMap и projectTempDir: число живёт в клиентских Настройках и хранится сервером
+   * MindWaveCore, а этот репозиторий ни про Настройки, ни про проекты не знает.
+   *
+   * ФУНКЦИЯ, а не число: Настройки меняются без перезапуска, а источник спрашивается на каждый
+   * рендер — второй копии значения в этом объекте быть не должно. `null` (и поведение по
+   * умолчанию) = умолчания не присланы: флаг не подставляется вовсе, и движок на расписании без
+   * длительности откажет с явной ошибкой (NP-D19), а не запишет пустой wav.
+   */
+  readonly fallbackDurationSec?: () => number | null
 }
 
 export interface SpectrogramWavHandle {
@@ -139,22 +164,33 @@ const GNAURAL_LOOPS_TAG = /<loops>\s*\d+\s*<\/loops>/i
 export const gnauralTileContentHashOfFingerprint = (
   aAudibleFingerprint: string,
   aSoloVoiceIds: readonly number[],
+  // NP2.5 (NP-D20): кусок ключа от `--fallback-duration` (fallbackDurationDiscriminator) — непустой
+  // ТОЛЬКО у расписания без собственного конца, где длительность из Настроек и решает, что именно
+  // синтезировано. Пустая строка ничего не добавляет в sha1, поэтому у всех остальных расписаний
+  // адрес тайлов остаётся прежним и дисковый кэш переживает эту правку.
+  aFallbackDiscriminator = "",
 ): string =>
   createHash("sha1")
     .update(aAudibleFingerprint)
     .update("|solo:")
     .update([...new Set(aSoloVoiceIds)].sort((a, b) => a - b).join(","))
+    .update(aFallbackDiscriminator === "" ? "" : `|${aFallbackDiscriminator}`)
     .digest("hex")
 
 export const gnauralTileContentHash = (
   aRenderInputXml: string,
   aSoloVoiceIds: readonly number[],
+  aFallbackDurationSec: number | null = null,
 ): string =>
-  gnauralTileContentHashOfFingerprint(gnauralAudibleFingerprint(aRenderInputXml), aSoloVoiceIds)
+  gnauralTileContentHashOfFingerprint(
+    gnauralAudibleFingerprint(aRenderInputXml),
+    aSoloVoiceIds,
+    fallbackDurationDiscriminator(aRenderInputXml, aFallbackDurationSec),
+  )
 
 const defaultRenderGnaural =
   (aExePath: string, aCwd: string, aTempDirFor: ScheduleTempDirFn): GnauralRenderFn =>
-  async (aInputPath, aOutputWavPath) => {
+  async (aInputPath, aOutputWavPath, aExtraArgs) => {
     const original = await readFile(aInputPath, "utf8")
     const singleLoop = original.replace(GNAURAL_LOOPS_TAG, "<loops>1</loops>")
     let renderInputPath = aInputPath
@@ -165,7 +201,10 @@ const defaultRenderGnaural =
     }
 
     try {
-      const child = Bun.spawn([aExePath, renderInputPath, "-o", aOutputWavPath], {
+      // NP2.5: флаги идут ПОСЛЕ `-o <out>` — разбор командной строки движка их там и ждёт
+      // (GnauralApp.pas:1663; форму запирает gnaural-no-duration.test.ts, который зовёт движок
+      // ровно так же).
+      const child = Bun.spawn([aExePath, renderInputPath, "-o", aOutputWavPath, ...aExtraArgs], {
         cwd: aCwd,
         stdout: "ignore",
         stderr: "pipe",
@@ -198,7 +237,7 @@ const defaultRenderGnaural =
  */
 const defaultRenderGnauralRange =
   (aExePath: string, aCwd: string, aTempDirFor: ScheduleTempDirFn): GnauralRangeRenderFn =>
-  async (aInputPath, aOutputWavPath, aStartSec, aEndSec) => {
+  async (aInputPath, aOutputWavPath, aStartSec, aEndSec, aExtraArgs) => {
     const original = await readFile(aInputPath, "utf8")
     const singleLoop = original.replace(GNAURAL_LOOPS_TAG, "<loops>1</loops>")
     let renderInputPath = aInputPath
@@ -212,8 +251,13 @@ const defaultRenderGnauralRange =
       renderInputPath = tempInputPath
     }
     try {
+      // NP2.5 (NP-D19/NP-D20): флаг передаётся и сюда. На расписании БЕЗ длительности движок
+      // ответит `--range is not supported for this schedule` кодом 2 — то есть той же дорогой, что
+      // и всякое другое неподходящее для диапазона расписание, и вызывающий уйдёт на полный рендер
+      // (ниже), где флаг уже сработает. Убирать его здесь было бы хуже: без флага тот же случай
+      // вернул бы код 1, который вызывающий считает НАСТОЯЩИМ отказом.
       const child = Bun.spawn(
-        [aExePath, renderInputPath, "-o", aOutputWavPath, "--range", String(aStartSec), String(aEndSec)],
+        [aExePath, renderInputPath, "-o", aOutputWavPath, "--range", String(aStartSec), String(aEndSec), ...aExtraArgs],
         { cwd: aCwd, stdout: "pipe", stderr: "pipe" },
       )
       const [stdoutText, stderrText, exitCode] = await Promise.all([
@@ -260,6 +304,9 @@ export class SpectrogramAudioSource {
   private readonly projectMuteMap: (aFilePath: string) => Promise<ReadonlyMap<number, boolean>>
   private readonly projectTempDir: ScheduleTempDirFn
   private readonly diag: (aLine: string) => void
+  /** NP2.5 (NP-D20): источник длительности для расписания без собственного конца; null — умолчания
+   *  клиентом не присланы (NP-D16), флаг не подставляется. */
+  private readonly fallbackDurationSec: () => number | null
   private readonly cache = new Map<string, CacheEntry>()
   // SA2.2 (F-0032, SA-D1): рецепты сборки полного WAV, ключ — тот же contentHash, что у тайлов.
   // Insertion-order LRU: наборов «соло» на экране 2-3, рецепт живёт от заплатки до фонового
@@ -281,6 +328,20 @@ export class SpectrogramAudioSource {
     this.wavCache = aOptions.wavCache
     this.projectMuteMap = aOptions.projectMuteMap ?? (async () => new Map())
     this.diag = aOptions.diag ?? ((): void => undefined)
+    this.fallbackDurationSec = aOptions.fallbackDurationSec ?? ((): number | null => null)
+  }
+
+  /**
+   * NP2.5 (NP-D19): аргументы `--fallback-duration` для ОЧЕРЕДНОГО вызова движка. Спрашиваются
+   * заново на каждый рендер — Настройки меняются без перезапуска сервера.
+   *
+   * Подставляются во ВСЕ вызовы `-o`, а не только в те, где расписание кончиться не может: по
+   * NP-D19 движок игнорирует флаг на расписании С длительностью (предупреждение в stderr, рендер
+   * байт в байт тот же) именно затем, чтобы вызывающему не приходилось знать ответ ДО запуска
+   * движка — то самое знание, ради которого движок и запускают.
+   */
+  private renderExtraArgs(): readonly string[] {
+    return fallbackDurationArgs(this.fallbackDurationSec())
   }
 
   /**
@@ -327,9 +388,17 @@ export class SpectrogramAudioSource {
       aFileKind === "gnaural" ? await this.readRenderInput(resolvedPath, solo) : undefined
     const audibleFingerprint =
       renderInputXml === undefined ? null : gnauralAudibleFingerprint(renderInputXml)
+    // new-project NP2.5 (NP-D20): у расписания БЕЗ собственного конца звук определяет не только
+    // текст файла, но и длительность из Настроек, — значит она обязана быть в адресе и WAV, и
+    // тайлов. У всех остальных расписаний движок флаг игнорирует байт в байт (NP-D19), и кусок
+    // ключа пуст: иначе первая же правка Настроек обнулила бы весь дисковый кэш зря.
+    const fallbackDiscriminator =
+      renderInputXml === undefined
+        ? ""
+        : fallbackDurationDiscriminator(renderInputXml, this.fallbackDurationSec())
     const contentHash =
-      renderInputXml !== undefined
-        ? gnauralTileContentHash(renderInputXml, solo)
+      renderInputXml !== undefined && audibleFingerprint !== null
+        ? gnauralTileContentHashOfFingerprint(audibleFingerprint, solo, fallbackDiscriminator)
         : createHash("sha1").update(`${aFileKind}|${resolvedPath}|${mtimeMs}`).digest("hex")
 
     // VM1.3 (owner 2026-07-29): the LIVE-render key must carry the content hash, not just the mtime.
@@ -366,7 +435,7 @@ export class SpectrogramAudioSource {
         ` fp=${(audibleFingerprint ?? contentHash).slice(0, 10)} live=${live ? 1 : 0}`,
     )
     if (entry === undefined) {
-      entry = await this.createEntry(resolvedPath, aFileKind, solo, audibleFingerprint)
+      entry = await this.createEntry(resolvedPath, aFileKind, solo, audibleFingerprint, fallbackDiscriminator)
       this.cache.set(key, entry)
     }
     entry.refs += 1
@@ -463,6 +532,9 @@ export class SpectrogramAudioSource {
     aFileKind: AudioFileKind,
     aSoloVoiceIds: readonly number[],
     aAudibleFingerprint: string | null = null,
+    // NP2.5 (NP-D20): кусок ключа от `--fallback-duration`, посчитанный вызывающим по ТОМУ ЖЕ
+    // тексту рендера, — второй раз читать файл ради него незачем.
+    aFallbackDiscriminator = "",
   ): Promise<CacheEntry> {
     // wav + flac (and any other worker-decodable audio) pass straight to the worker.
     if (aFileKind === "wav" || aFileKind === "flac") {
@@ -482,8 +554,13 @@ export class SpectrogramAudioSource {
         const fingerprint =
           aAudibleFingerprint ??
           gnauralAudibleFingerprint(await this.readRenderInput(aResolvedPath, aSoloVoiceIds))
-        const discriminator =
-          aSoloVoiceIds.length > 0 ? `single-loop|solo:${aSoloVoiceIds.join(",")}` : "single-loop"
+        // NP2.5: кусок про длительность приклеивается ПОСЛЕДНИМ и только когда он непуст — форма
+        // «single-loop» и «single-loop|solo:…» обязана остаться прежней байт в байт, иначе весь
+        // уже лежащий на диске кэш перестал бы находиться.
+        const discriminator = [
+          aSoloVoiceIds.length > 0 ? `single-loop|solo:${aSoloVoiceIds.join(",")}` : "single-loop",
+          aFallbackDiscriminator,
+        ].filter((aPart) => aPart !== "").join("|")
         // F-0029/TW5.1 (владелец 2026-08-18: «добавь в лог сообщение, которое однозначно покажет
         // состояние перерендера звука»). Раньше о судьбе готового WAV приходилось ДОГАДЫВАТЬСЯ по
         // времени: acquireMs около нуля — значит кэш ответил, секунды — значит Gnaural.exe работал.
@@ -567,8 +644,9 @@ export class SpectrogramAudioSource {
     aSoloVoiceIds: readonly number[],
     aOutWavPath: string,
   ): Promise<void> {
+    const extraArgs = this.renderExtraArgs() // NP2.5 (NP-D20): см. renderExtraArgs
     await this.withRenderInputFile(aResolvedPath, aSoloVoiceIds, "solo", (aInputPath) =>
-      this.renderGnaural(aInputPath, aOutWavPath),
+      this.renderGnaural(aInputPath, aOutWavPath, extraArgs),
     )
   }
 
@@ -603,8 +681,9 @@ export class SpectrogramAudioSource {
     const solo = [...new Set(aSoloVoiceIds)].sort((a, b) => a - b)
     // VM1.1: the same effective input as the full render — a ranged chunk spliced from a schedule
     // with different mutes would put foreign audio into the middle of the analysis.
+    const extraArgs = this.renderExtraArgs() // NP2.5 (NP-D20): см. renderExtraArgs
     return this.withRenderInputFile(resolvedPath, solo, "solor", (aInputPath) =>
-      this.renderGnauralRange(aInputPath, aOutWavPath, aStartSec, aEndSec),
+      this.renderGnauralRange(aInputPath, aOutWavPath, aStartSec, aEndSec, extraArgs),
     )
   }
 

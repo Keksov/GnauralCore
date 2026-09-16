@@ -451,3 +451,173 @@ describe("F-0020: удаление кэша снаружи не оставляе
     await rm(cacheDir, { recursive: true, force: true })
   })
 })
+
+// --- new-project NP2.5 (NP-D20): --fallback-duration ---------------------------------------------
+//
+// Что здесь заперто: флаг ДОЕЗЖАЕТ до вызова движка (аргументы видны в стабе рендера, как их увидел
+// бы сам Gnaural.exe), и правило кэша — длительность входит в ключ ТОЛЬКО у расписания без
+// собственного конца. Сам ответ движка на флаг заперт отдельно и живым exe
+// (gnaural-fallback-duration.test.ts и ui/composables/gnaural-no-duration.test.ts).
+
+describe("new-project NP2.5 (NP-D20): --fallback-duration доезжает до движка и в ключ кэша", () => {
+  const voice = (aDuration: string): string =>
+    `<voice><id>1</id><type>0</type><description>v</description><voice_mute>0</voice_mute>` +
+    `<voice_mono>0</voice_mono><entries>` +
+    `<entry duration="${aDuration}" basefreq="200" beatfreq="10" volume_left="0.5" volume_right="0.5"/>` +
+    `</entries></voice>`
+
+  /** NP-D19: одноточечный голос — у расписания нет конца, длину задаёт только флаг. */
+  const NO_DURATION_XML = `<gnaural><loops>1</loops>${voice("0")}</gnaural>`
+  /** Обычное расписание: флаг движок проигнорирует байт в байт. */
+  const WITH_DURATION_XML = `<gnaural><loops>1</loops>${voice("30")}</gnaural>`
+
+  const withFixture = async (aXml: string, aRun: (aPath: string) => Promise<void>): Promise<void> => {
+    const dir = await mkdtemp(join(tmpdir(), "np25-src-"))
+    try {
+      const path = join(dir, "schedule.gnaural")
+      await writeFile(path, aXml)
+      await aRun(path)
+    } finally {
+      await rm(dir, { recursive: true, force: true }).catch(() => undefined)
+    }
+  }
+
+  /** Стаб рендера, запоминающий argv-хвост КАЖДОГО вызова — ровно то, что получил бы движок. */
+  const makeRecordingRender = (): { fn: GnauralRenderFn; calls: Array<readonly string[]> } => {
+    const calls: Array<readonly string[]> = []
+    const fn: GnauralRenderFn = async (_aInputPath, aOutputWavPath, aExtraArgs) => {
+      calls.push(aExtraArgs)
+      await Bun.write(aOutputWavPath, Bun.file(FIXTURE_WAV))
+    }
+    return { fn, calls }
+  }
+
+  /** Перехватчик ключа: настоящий дисковый кэш живёт в MindWaveCore, здесь нужен только ключ. */
+  const makeKeyProbe = (): { fn: SpectrogramWavCacheFn; keys: string[]; cleanup: () => Promise<void> } => {
+    const dirs: string[] = []
+    const keys: string[] = []
+    const fn: SpectrogramWavCacheFn = async ({ fingerprint, discriminator, render }) => {
+      keys.push(`${fingerprint}|${discriminator}`)
+      const dir = await mkdtemp(join(tmpdir(), "np25-cache-"))
+      dirs.push(dir)
+      const out = join(dir, "cached.wav")
+      await render(out)
+      return out
+    }
+    const cleanup = async (): Promise<void> => {
+      await Promise.all(dirs.map((d) => rm(d, { recursive: true, force: true }).catch(() => undefined)))
+    }
+    return { fn, keys, cleanup }
+  }
+
+  test.skipIf(!fixtureExists)("умолчания присланы — флаг уходит в рендер ОБОИХ расписаний (NP-D19)", async () => {
+    for (const xml of [NO_DURATION_XML, WITH_DURATION_XML]) {
+      const render = makeRecordingRender()
+      const source = new SpectrogramAudioSource({
+        renderGnaural: render.fn,
+        fallbackDurationSec: () => 60,
+      })
+      await withFixture(xml, async (aPath) => {
+        const handle = await source.acquire(aPath, "gnaural")
+        await handle.release()
+      })
+      // Расписание С длительностью флаг тоже получает: движок его проигнорирует сам, и серверу не
+      // приходится знать ответ ДО запуска движка.
+      expect(render.calls).toEqual([["--fallback-duration", "60"]])
+    }
+  })
+
+  test.skipIf(!fixtureExists)("умолчаний нет (NP-D16) — argv не меняется ни на один аргумент", async () => {
+    const render = makeRecordingRender()
+    const source = new SpectrogramAudioSource({ renderGnaural: render.fn })
+    await withFixture(NO_DURATION_XML, async (aPath) => {
+      const handle = await source.acquire(aPath, "gnaural")
+      await handle.release()
+    })
+    expect(render.calls).toEqual([[]])
+  })
+
+  test.skipIf(!fixtureExists)("длительность из Настроек спрашивается на КАЖДЫЙ рендер, а не запоминается", async () => {
+    const render = makeRecordingRender()
+    let seconds: number | null = null
+    const source = new SpectrogramAudioSource({
+      renderGnaural: render.fn,
+      fallbackDurationSec: () => seconds,
+    })
+    await withFixture(NO_DURATION_XML, async (aPath) => {
+      const first = await source.acquire(aPath, "gnaural")
+      await first.release()
+      seconds = 90 // владелец поменял Настройки, сервер не перезапускался
+      const second = await source.acquire(aPath, "gnaural")
+      await second.release()
+    })
+    expect(render.calls).toEqual([[], ["--fallback-duration", "90"]])
+  })
+
+  test("диапазонный рендер получает тот же флаг", async () => {
+    const seen: Array<readonly string[]> = []
+    const source = new SpectrogramAudioSource({
+      fallbackDurationSec: () => 45,
+      renderGnauralRange: async (_aIn, _aOut, _aStart, _aEnd, aExtraArgs) => {
+        seen.push(aExtraArgs)
+        // Код 2 движка на таком расписании = «диапазон не поддержан», вызывающий уйдёт на полный
+        // рендер — там флаг и сработает.
+        return null
+      },
+    })
+    await withFixture(NO_DURATION_XML, async (aPath) => {
+      expect(await source.renderRangeToWav(aPath, [], 0, 1, join(tmpdir(), "np25-range.wav"))).toBeNull()
+    })
+    expect(seen).toEqual([["--fallback-duration", "45"]])
+  })
+
+  test.skipIf(!fixtureExists)("расписание БЕЗ длительности: смена Настроек меняет и ключ кэша, и contentHash", async () => {
+    const probe = makeKeyProbe()
+    let seconds = 60
+    const source = new SpectrogramAudioSource({
+      renderGnaural: makeRecordingRender().fn,
+      wavCache: probe.fn,
+      fallbackDurationSec: () => seconds,
+    })
+    try {
+      await withFixture(NO_DURATION_XML, async (aPath) => {
+        const first = await source.acquire(aPath, "gnaural")
+        await first.release()
+        seconds = 120
+        const second = await source.acquire(aPath, "gnaural")
+        await second.release()
+        expect(second.contentHash).not.toBe(first.contentHash)
+      })
+      expect(probe.keys[0]).toEndWith("|single-loop|fb:60")
+      expect(probe.keys[1]).toEndWith("|single-loop|fb:120")
+    } finally {
+      await probe.cleanup()
+    }
+  })
+
+  test.skipIf(!fixtureExists)("расписание С длительностью: ключ и contentHash от Настроек НЕ зависят", async () => {
+    const probe = makeKeyProbe()
+    let seconds = 60
+    const source = new SpectrogramAudioSource({
+      renderGnaural: makeRecordingRender().fn,
+      wavCache: probe.fn,
+      fallbackDurationSec: () => seconds,
+    })
+    try {
+      await withFixture(WITH_DURATION_XML, async (aPath) => {
+        const first = await source.acquire(aPath, "gnaural")
+        await first.release()
+        seconds = 120
+        const second = await source.acquire(aPath, "gnaural")
+        await second.release()
+        expect(second.contentHash).toBe(first.contentHash)
+      })
+      // И форма дискриминатора осталась ПРЕЖНЕЙ байт в байт — иначе дисковый кэш владельца
+      // перестал бы находиться после этой правки.
+      expect(probe.keys[0]).toEndWith("|single-loop")
+      expect(probe.keys[1]).toEndWith("|single-loop")
+    } finally {
+      await probe.cleanup()
+    }
+  })
+})
