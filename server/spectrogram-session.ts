@@ -6,7 +6,6 @@ import { dirname, join } from "node:path"
 
 import { computeChangedRange, frameToSec } from "./gnaural-changed-range"
 import {
-  gnauralTileContentHash,
   SpectrogramAudioSource,
   type SpectrogramWavHandle,
 } from "./spectrogram-audio-source"
@@ -536,6 +535,11 @@ export class SpectrogramSession {
    *
    * A .gnaural is identified by the content of its EFFECTIVE render input (file + project mutes +
    * solo); anything else by mtime, which is the only edit signal a raw wav/flac has.
+   *
+   * new-project NP2.6 (NP-D20): «содержимое» спрашивается у ИСТОЧНИКА, а не считается здесь. У
+   * расписания БЕЗ собственного конца звук определяет ещё и длительность из Настроек (NP2.5, она же
+   * уже стоит в адресе дискового WAV и тайлов), а её значение живёт только в источнике. Сессия,
+   * считавшая ключ сама, после смены Настроек отдавала прежний тёплый анализ.
    */
   private async sourceRevision(
     aSource: SpectrogramResolvedSource,
@@ -545,7 +549,7 @@ export class SpectrogramSession {
       const { mtimeMs } = await stat(aSource.filePath)
       return `mtime:${mtimeMs}`
     }
-    return gnauralTileContentHash(
+    return this.audioSource.gnauralContentHashFor(
       await this.audioSource.peekRenderInput(aSource.filePath, aSolo),
       aSolo,
     )
@@ -674,7 +678,10 @@ export class SpectrogramSession {
       this.beginSoundPrep(revKey, solote)
       patchAnnounced = true
 
-      const contentHash = gnauralTileContentHash(currentXml, aSolo)
+      // NP2.6 (NP-D20): адрес содержимого — у источника (см. sourceRevision). Этим же хешем
+      // адресуются куски заплатки и рецепт сборки полного WAV, поэтому он обязан быть ТЕМ ЖЕ, что у
+      // хэндла: иначе фоновый рендер промахнулся бы мимо собственного рецепта.
+      const contentHash = this.audioSource.gnauralContentHashFor(currentXml, aSolo)
       const patchedRanges: string[] = []
       const patchedChunks: WavSpliceChunk[] = []
       for (const [index, interval] of changed.audioIntervals.entries()) {
@@ -722,12 +729,14 @@ export class SpectrogramSession {
 
       // The analysis now holds the NEW revision, so it must answer to the new cache key — otherwise
       // the next open of this file would miss the warm cache and re-render after all.
+      // NP2.6: тот же текст и тот же набор соло, что и выше, — значит тот же адрес. Второй вызов
+      // формулы был бы просто ещё одним местом, где она может разойтись.
       live.key = this.cacheKey(
         aSource.filePath,
         aSource.fileKind,
         aParams,
         aSolo,
-        gnauralTileContentHash(currentXml, aSolo),
+        contentHash,
       )
       live.lastUse = ++this.useSeq
       const windows = changed.graphIntervals.map((interval) => ({
@@ -1140,7 +1149,10 @@ export class SpectrogramSession {
     if (currentXml === superseded.renderInputXml) return
     const changed = computeChangedRange(superseded.renderInputXml, currentXml)
     if (changed.kind !== "range") return
-    const contentHash = gnauralTileContentHash(currentXml, solo)
+    // NP2.6 (NP-D20): ключ кусков — тот же адрес содержимого, что и у заплатки, которая их потом
+    // спросит (см. sourceRevision). Разойдись он на одну длительность — прогрев готовил бы куски,
+    // которых заплатка не найдёт, и синтез шёл бы дважды.
+    const contentHash = this.audioSource.gnauralContentHashFor(currentXml, solo)
     for (const [index, interval] of changed.audioIntervals.entries()) {
       void this.renderChunkOnce(source.filePath, solo, contentHash, interval, index).catch(
         () => undefined,
@@ -1204,14 +1216,19 @@ export class SpectrogramSession {
     const acquireStart = Date.now()
     const wavHandle = await this.audioSource.acquire(source.filePath, source.fileKind, solo)
     const acquireMs = Date.now() - acquireStart
+    // NP2.6 (NP-D20): у расписания берётся АДРЕС САМОГО ХЭНДЛА — та же строка, под которой лежат его
+    // WAV и тайлы (NP2.5 уже учёл в ней длительность из Настроек). Пересчёт по renderInputXml давал
+    // бы то же значение только пока обе формулы совпадают, а разойтись им ничто не мешало: значения
+    // длительности сессия не знает.
+    // Ветка `mtime:` остаётся ДОСЛОВНО: у wav/flac contentHash хэндла — это sha1(kind|path|mtime),
+    // другая строка, и sourceRevision (единственный, кто ищет по этому ключу без acquire) отвечает
+    // для них именно `mtime:<мс>`.
     const key = this.cacheKey(
       source.filePath,
       source.fileKind,
       params,
       solo,
-      wavHandle.renderInputXml === undefined
-        ? `mtime:${wavHandle.mtimeMs}`
-        : gnauralTileContentHash(wavHandle.renderInputXml, solo),
+      wavHandle.renderInputXml === undefined ? `mtime:${wavHandle.mtimeMs}` : wavHandle.contentHash,
     )
 
     // SF7.3: reuse a warm analysis for the same file+params(+mtime) -> skip the worker re-open. Release
@@ -1372,6 +1389,8 @@ export class SpectrogramSession {
       const info = toAnalysisInfo(analysisId, response)
       this.analyses.set(analysisId, {
         analysisId,
+        // NP2.6: тот же хэндл, что и у прежнего анализа (реконфигурация — это переоткрытие на том же
+        // звуке), поэтому и ревизия берётся из него — см. onOpen, включая дословную ветку `mtime:`.
         key: this.cacheKey(
           existing.filePath,
           existing.fileKind,
@@ -1379,7 +1398,7 @@ export class SpectrogramSession {
           existing.soloVoiceIds,
           existing.wavHandle.renderInputXml === undefined
             ? `mtime:${existing.wavHandle.mtimeMs}`
-            : gnauralTileContentHash(existing.wavHandle.renderInputXml, existing.soloVoiceIds),
+            : existing.wavHandle.contentHash,
         ),
         filePath: existing.filePath,
         fileKind: existing.fileKind,

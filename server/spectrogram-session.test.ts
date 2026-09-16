@@ -1,9 +1,12 @@
 import { existsSync } from "node:fs"
-import { resolve } from "node:path"
-import { describe, expect, test } from "bun:test"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join, resolve } from "node:path"
+import { afterAll, describe, expect, test } from "bun:test"
 
+import { scheduleHasDuration } from "./gnaural-fallback-duration"
 import { resolveSpectrogramWorkerExe, type SpectrogramWorkerManager } from "./spectrogram-bridge"
-import { SpectrogramAudioSource } from "./spectrogram-audio-source"
+import { gnauralTileContentHash, SpectrogramAudioSource } from "./spectrogram-audio-source"
 import { SpectrogramSession, type SpectrogramResolvedSource } from "./spectrogram-session"
 import type { SpectrogramServerMessage, SpectrogramTile } from "./protocol"
 
@@ -439,7 +442,11 @@ describe("localized re-open after an edit (incremental-resynth IR4.1)", () => {
           fileKind: "gnaural",
           rendered: true,
           mtimeMs: revision, // a re-render always looks like a new revision to the warm cache
-          contentHash: `hash-${revision}`,
+          // NP2.6: contentHash настоящего хэндла — ФУНКЦИЯ текста рендера (и набора соло), а не
+          // счётчик вызовов: сессия адресует им тёплый анализ так же, как дисковые WAV и тайлы
+          // адресуются им на диске. Заглушка, менявшая его на каждый acquire при НЕИЗМЕННОМ тексте,
+          // обещала невозможное — и ровно на это опирался тест ниже про неизменный файл.
+          contentHash: gnauralTileContentHash(xml, []),
           renderInputXml: xml,
           release: async () => undefined,
         }
@@ -649,6 +656,191 @@ describe("localized re-open with the graph set the app actually opens (IR5.1)", 
       }
     } finally {
       await session.dispose()
+    }
+  })
+})
+
+// new-project NP2.6 (NP-D20, правило ключа из NP2.5): ключ ТЁПЛОГО (в памяти) анализа живёт по тому
+// же правилу, что и дисковые кэши.
+//
+// По NP-D20 (владелец п.17) расписание БЕЗ собственного конца рендерится на длительность из
+// клиентских Настроек — флаг `--fallback-duration`. NP2.5 положил её в адрес дискового WAV и тайлов;
+// ключ тёплого анализа сессия считала СВОЕЙ формулой и про длительность не знала, поэтому смена
+// Настроек в живой сессии могла отдать прежнюю картинку до переоткрытия сокета.
+//
+// Заперты оба конца правила, и второй важнее первого: у обычного расписания (с длительностью) ключ
+// обязан остаться БАЙТ В БАЙТ прежним — сдвинься он, и первая же сборка молча потеряла бы у владельца
+// весь прогретый анализ и все уже лежащие на диске тайлы.
+//
+// Ни Gnaural.exe, ни воркер не нужны: рендер подменён (его байты никто не читает — воркер замокан), а
+// спрашивается здесь АДРЕС, а не звук.
+describe("the warm-analysis key follows the --fallback-duration rule (NP2.6)", () => {
+  const dirs: string[] = []
+  afterAll(async () => {
+    await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true }).catch(() => undefined)))
+  })
+
+  const schedule = (aEntries: string): string =>
+    "<gnaural><title>np26</title><loops>1</loops>" +
+    "<overallvolume_left>1.0</overallvolume_left><overallvolume_right>1.0</overallvolume_right>" +
+    "<stereoswap>0</stereoswap>" +
+    "<voice><id>0</id><type>0</type><description>v0</description><voice_mute>0</voice_mute>" +
+    `<voice_mono>0</voice_mono><entries>${aEntries}</entries></voice></gnaural>`
+
+  const WITH_DURATION = schedule(
+    [0, 1, 2]
+      .map(
+        (k) =>
+          `<entry duration="4" basefreq="${200 + k * 10}" beatfreq="5"` +
+          ' volume_left="0.5" volume_right="0.5"/>',
+      )
+      .join(""),
+  )
+  /** Ни одного entry с длительностью > 0 — «играть до остановки»: конец задают только Настройки. */
+  const NO_DURATION = schedule(
+    '<entry duration="0" basefreq="200" beatfreq="5" volume_left="0.5" volume_right="0.5"/>',
+  )
+
+  const ANALYSIS_RESPONSE = {
+    ok: true, sampleRate: 44100, windowSize: 2048, hopSize: 512, fftLength: 2048,
+    zeroPaddingFactor: 1, binCount: 4, frameCount: 8, durationS: 1,
+    data: "magnitude", fscale: "log", scale: "log", startHz: 0, stopHz: 22050, mode: "combined",
+  }
+
+  const makeHarness = async (aFileName: string, aContent: string, aFallbackSec: number | null) => {
+    const dir = await mkdtemp(join(tmpdir(), "np26-warm-"))
+    dirs.push(dir)
+    const filePath = join(dir, aFileName)
+    await writeFile(filePath, aContent, "utf8")
+
+    const opens: Record<string, unknown>[] = []
+    const mockManager = {
+      send: async (aCmd: Record<string, unknown>) => {
+        if (aCmd.cmd === "open-analysis") {
+          opens.push(aCmd)
+          return ANALYSIS_RESPONSE
+        }
+        return { ok: true }
+      },
+      shutdown: async () => undefined,
+    }
+    // Настройки меняются без перезапуска сервера, и источник спрашивает их ФУНКЦИЕЙ (NP-D16) —
+    // поэтому тест двигает ровно то, что двигает владелец: значение между двумя открытиями.
+    const settings = { fallbackSec: aFallbackSec }
+    const renderArgs: string[] = []
+    const audioSource = new SpectrogramAudioSource({
+      renderGnaural: async (_aInputPath, aOutWavPath, aExtraArgs) => {
+        renderArgs.push(aExtraArgs.join(" "))
+        await writeFile(aOutWavPath, "") // воркер замокан: байты этого файла никто не читает
+      },
+      fallbackDurationSec: () => settings.fallbackSec,
+    })
+    const diag: string[] = []
+    const fileKind = aFileName.endsWith(".gnaural") ? ("gnaural" as const) : ("wav" as const)
+    const session = new SpectrogramSession({
+      resolveSource: async () => ({ filePath, fileKind }),
+      workerManager: mockManager as unknown as SpectrogramWorkerManager,
+      audioSource,
+      diag: (aLine) => diag.push(aLine),
+    })
+    const open = async (aRequestId: string): Promise<void> => {
+      const message = await session.handle({
+        type: "spectrogram:open",
+        requestId: aRequestId,
+        window: 2048,
+        hop: 512,
+      })
+      if (message.type !== "spectrogram:opened") throw new Error(`expected opened, got ${message.type}`)
+    }
+    const dispose = async (): Promise<void> => {
+      await session.dispose()
+      await audioSource.dispose()
+    }
+    return { audioSource, opens, settings, diag, renderArgs, open, dispose }
+  }
+
+  /** Адрес, под которым воркер ведёт тайлы этого открытия, — он же contentHash хэндла и ревизия в
+   *  ключе тёплого анализа (NP2.6). Единственное, что видно снаружи сессии. */
+  const tileHashOf = (aOpen: Record<string, unknown>): string => String(aOpen.tileContentHash)
+  /** IR8.9: ответ из тёплого анализа, найденного ДО acquire, — то есть ключ открытия и ключ поиска
+   *  по ревизии оказались одной и той же строкой. */
+  const warmWithoutAcquire = (aDiag: readonly string[]): number =>
+    aDiag.filter((aLine) => aLine.includes("(no acquire)")).length
+
+  test("без собственного конца: смена значения меняет ключ — тёплый анализ не переиспользуется", async () => {
+    expect(scheduleHasDuration(NO_DURATION)).toBe(false) // премиса теста, а не предположение
+    const harness = await makeHarness("plan.gnaural", NO_DURATION, 30)
+    try {
+      await harness.open("o1")
+      harness.settings.fallbackSec = 60 // владелец поменял Настройки, не закрывая программу
+      await harness.open("o2")
+
+      expect(harness.opens.length).toBe(2) // тёплый анализ НЕ ответил: воркер открыл заново
+      expect(tileHashOf(harness.opens[1]!)).not.toBe(tileHashOf(harness.opens[0]!))
+      expect(warmWithoutAcquire(harness.diag)).toBe(0) // и поиск по ревизии промахнулся тоже
+      // Оба адреса — ровно то, что даёт общее правило ключа (NP2.5), без второй формулы в сессии.
+      expect(tileHashOf(harness.opens[0]!)).toBe(gnauralTileContentHash(NO_DURATION, [], 30))
+      expect(tileHashOf(harness.opens[1]!)).toBe(gnauralTileContentHash(NO_DURATION, [], 60))
+      // И звук действительно синтезировался дважды — разной длительности (NP-D19).
+      expect(harness.renderArgs).toEqual(["--fallback-duration 30", "--fallback-duration 60"])
+    } finally {
+      await harness.dispose()
+    }
+  })
+
+  test("с длительностью: смена значения ключ не трогает — тёплый анализ отвечает без acquire", async () => {
+    expect(scheduleHasDuration(WITH_DURATION)).toBe(true) // премиса теста, а не предположение
+    const harness = await makeHarness("plan.gnaural", WITH_DURATION, 30)
+    try {
+      await harness.open("o1")
+      harness.settings.fallbackSec = 60
+      await harness.open("o2")
+
+      expect(harness.opens.length).toBe(1) // второе открытие обслужено тёплым анализом
+      expect(warmWithoutAcquire(harness.diag)).toBe(1) // и найден он БЕЗ acquire, по ревизии
+      expect(harness.renderArgs).toEqual(["--fallback-duration 30"]) // второго синтеза не было
+      // Главный замок шага: у обычного расписания адрес БАЙТ В БАЙТ тот, что считался до NP2.6, —
+      // формулой без третьего аргумента. Сдвинься он, владелец потерял бы весь прогретый кэш.
+      expect(tileHashOf(harness.opens[0]!)).toBe(gnauralTileContentHash(WITH_DURATION, []))
+      expect(tileHashOf(harness.opens[0]!)).toBe(harness.audioSource.gnauralContentHashFor(WITH_DURATION, []))
+    } finally {
+      await harness.dispose()
+    }
+  })
+
+  test("умолчания не присланы (null): ключ такой же, как до NP2.6, у ЛЮБОГО расписания", async () => {
+    // NP-D16: клиент может не прислать Настройки вовсе. Тогда флага нет (NP-D19), и кусок ключа пуст
+    // даже у расписания без собственного конца — то есть ключ обязан совпасть со старой формулой.
+    for (const [label, xml] of [
+      ["с длительностью", WITH_DURATION],
+      ["без длительности", NO_DURATION],
+    ] as const) {
+      const harness = await makeHarness("plan.gnaural", xml, null)
+      try {
+        await harness.open("o1")
+        expect(`${label}: ${tileHashOf(harness.opens[0]!)}`).toBe(`${label}: ${gnauralTileContentHash(xml, [])}`)
+        expect(harness.renderArgs).toEqual([""]) // движок позван БЕЗ флага
+      } finally {
+        await harness.dispose()
+      }
+    }
+  })
+
+  test("не-gnaural: ревизия остаётся `mtime:` и длительность её не трогает", async () => {
+    // У wav/flac contentHash хэндла — это sha1(kind|path|mtime), ДРУГАЯ строка, чем `mtime:<мс>`,
+    // которой отвечает sourceRevision. Подставь её NP2.6 в ключ открытия — поиск тёплого по ревизии
+    // перестал бы находить что-либо вообще, и каждое открытие платило бы за acquire.
+    const harness = await makeHarness("raw.wav", "RIFF-not-really-a-wav", 30)
+    try {
+      await harness.open("o1")
+      harness.settings.fallbackSec = 60
+      await harness.open("o2")
+
+      expect(harness.opens.length).toBe(1)
+      expect(warmWithoutAcquire(harness.diag)).toBe(1) // обе строки ревизии — одна и та же
+      expect(harness.renderArgs).toEqual([]) // wav идёт насквозь: движок не зовут вовсе
+    } finally {
+      await harness.dispose()
     }
   })
 })

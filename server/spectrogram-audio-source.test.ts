@@ -1,11 +1,12 @@
 import { existsSync } from "node:fs"
-import { mkdtemp, rm, utimes, writeFile } from "node:fs/promises"
+import { mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises"
 import { createHash } from "node:crypto"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { describe, expect, test } from "bun:test"
 
 import { gnauralAudibleFingerprint } from "./gnaural-audible-scope"
+import { fallbackDurationDiscriminator } from "./gnaural-fallback-duration"
 import { resolveSpectrogramWorkerExe, spawnSpectrogramWorker } from "./spectrogram-bridge"
 import { SpectrogramAudioSource, type GnauralRenderFn, type SpectrogramWavCacheFn } from "./spectrogram-audio-source"
 
@@ -618,6 +619,131 @@ describe("new-project NP2.5 (NP-D20): --fallback-duration доезжает до 
       expect(probe.keys[1]).toEndWith("|single-loop")
     } finally {
       await probe.cleanup()
+    }
+  })
+})
+
+// new-project NP2.6 (NP-D20): ОДИН адрес содержимого во всех местах — включая рецепт сборки WAV.
+//
+// Рецепт «собрать новый полный WAV из прошлого + кусков заплатки» (SA2.2, SA-D1) КЛАДЁТ сессия, под
+// `contentHash` ревизии; ИЩЕТ его промах кэша здесь. Пока адрес для поиска считался без куска про
+// `--fallback-duration`, у расписания без собственного конца эти два адреса расходились — вторая
+// формула того самого правила, ради единственности которого делается шаг.
+//
+// Живого дефекта это сегодня не давало: заплатка такому расписанию недоступна — движок отвечает на
+// `--range` кодом 2 (cli/core/GnauralApp.pas:1944-1961), и рецепт для него не рождается. Поэтому
+// тест кладёт рецепт САМ — ровно тем вызовом, каким адрес считает сессия, — и спрашивает
+// единственное, что здесь и важно: нашёлся ли он.
+describe("new-project NP2.6 (NP-D20): рецепт сборки WAV адресуется как contentHash хэндла", () => {
+  const voice = (aDuration: string): string =>
+    `<voice><id>1</id><type>0</type><description>v</description><voice_mute>0</voice_mute>` +
+    `<voice_mono>0</voice_mono><entries>` +
+    `<entry duration="${aDuration}" basefreq="200" beatfreq="10" volume_left="0.5" volume_right="0.5"/>` +
+    `</entries></voice>`
+  const NO_DURATION_XML = `<gnaural><loops>1</loops>${voice("0")}</gnaural>`
+  const WITH_DURATION_XML = `<gnaural><loops>1</loops>${voice("30")}</gnaural>`
+
+  const BYTES_PER_FRAME = 4 // s16le stereo — формат, который умеет склеивать wav-splice (SA-D3)
+  const FRAMES = 16
+  /** WAV с классическим 44-байтовым заголовком: форма файлов кэша. */
+  const wavFile = (aFill: number): Buffer => {
+    const pcm = Buffer.alloc(FRAMES * BYTES_PER_FRAME)
+    for (let frame = 0; frame < FRAMES; frame += 1) {
+      pcm.writeInt16LE(aFill, frame * BYTES_PER_FRAME)
+      pcm.writeInt16LE(-aFill, frame * BYTES_PER_FRAME + 2)
+    }
+    const header = Buffer.alloc(44)
+    header.write("RIFF", 0, "ascii")
+    header.writeUInt32LE(36 + pcm.length, 4)
+    header.write("WAVE", 8, "ascii")
+    header.write("fmt ", 12, "ascii")
+    header.writeUInt32LE(16, 16)
+    header.writeUInt16LE(1, 20) // PCM
+    header.writeUInt16LE(2, 22) // stereo
+    header.writeUInt32LE(44100, 24)
+    header.writeUInt32LE(44100 * BYTES_PER_FRAME, 28)
+    header.writeUInt16LE(BYTES_PER_FRAME, 32)
+    header.writeUInt16LE(16, 34)
+    header.write("data", 36, "ascii")
+    header.writeUInt32LE(pcm.length, 40)
+    return Buffer.concat([header, pcm])
+  }
+
+  /**
+   * Промах кэша на расписании, для которого рецепт УЖЕ положен по «сессионному» адресу. Движка не
+   * нужно: рендер подменён, а кусок закрывает файл целиком, поэтому собранное обязано совпасть с
+   * ним байт в байт.
+   */
+  const runAssembly = async (
+    aXml: string,
+    aFallbackSec: number | null,
+  ): Promise<{ readonly how: string; readonly renderCalls: number; readonly assembledMatches: boolean }> => {
+    const dir = await mkdtemp(join(tmpdir(), "np26-asm-"))
+    const cacheDirs: string[] = []
+    try {
+      const schedulePath = join(dir, "schedule.gnaural")
+      await writeFile(schedulePath, aXml)
+      const expected = wavFile(777)
+      await writeFile(join(dir, "prev.wav"), wavFile(111))
+      await writeFile(join(dir, "chunk.wav"), expected)
+
+      let renderCalls = 0
+      const diag: string[] = []
+      const source = new SpectrogramAudioSource({
+        renderGnaural: async (_aInputPath, aOutputWavPath) => {
+          renderCalls += 1
+          await writeFile(aOutputWavPath, wavFile(0))
+        },
+        wavCache: async ({ render }) => {
+          // Дисковый кэш всегда пуст: промах — это и есть путь, на котором ищется рецепт.
+          const cacheDir = await mkdtemp(join(tmpdir(), "np26-cache-"))
+          cacheDirs.push(cacheDir)
+          const out = join(cacheDir, "cached.wav")
+          await render(out)
+          return out
+        },
+        fallbackDurationSec: () => aFallbackSec,
+        diag: (aLine) => diag.push(aLine),
+      })
+      // Адрес считается ТЕМ ЖЕ вызовом, каким его считает сессия перед registerWavAssembly (NP2.6):
+      // текст рендера из peekRenderInput -> gnauralContentHashFor.
+      const address = source.gnauralContentHashFor(await source.peekRenderInput(schedulePath, []), [])
+      source.registerWavAssembly(address, {
+        previousWavPath: join(dir, "prev.wav"),
+        chunks: [{ path: join(dir, "chunk.wav"), firstFrame: 0, frameCount: FRAMES }],
+      })
+
+      const handle = await source.acquire(schedulePath, "gnaural")
+      const assembledMatches = Buffer.from(await readFile(handle.wavPath)).equals(expected)
+      await handle.release()
+      return { how: diag.find((aLine) => aLine.startsWith("wav ")) ?? "", renderCalls, assembledMatches }
+    } finally {
+      await Promise.all(
+        [dir, ...cacheDirs].map((d) => rm(d, { recursive: true, force: true }).catch(() => undefined)),
+      )
+    }
+  }
+
+  test("непустой кусок ключа: рецепт, положенный сессией, НАХОДИТСЯ — синтеза не было", async () => {
+    // Премиса теста, а не предположение: именно здесь кусок непуст, и именно здесь два адреса
+    // расходились до NP2.6.
+    expect(fallbackDurationDiscriminator(NO_DURATION_XML, 60)).toBe("fb:60")
+
+    const result = await runAssembly(NO_DURATION_XML, 60)
+    expect(result.how).toStartWith("wav СОБРАН из прошлого WAV + куска")
+    expect(result.renderCalls).toBe(0)
+    expect(result.assembledMatches).toBe(true)
+  })
+
+  test("пустой кусок: адрес остаётся байт в байт прежним — рецепт по-прежнему находится", async () => {
+    for (const [label, xml, seconds] of [
+      ["расписание С длительностью, Настройки присланы", WITH_DURATION_XML, 60],
+      ["расписание БЕЗ длительности, умолчаний нет (NP-D16)", NO_DURATION_XML, null],
+    ] as const) {
+      expect(`${label}: [${fallbackDurationDiscriminator(xml, seconds)}]`).toBe(`${label}: []`)
+      const result = await runAssembly(xml, seconds)
+      expect(`${label}: ${result.how.startsWith("wav СОБРАН из прошлого WAV + куска")}`).toBe(`${label}: true`)
+      expect(`${label}: renderCalls=${result.renderCalls}`).toBe(`${label}: renderCalls=0`)
     }
   })
 })

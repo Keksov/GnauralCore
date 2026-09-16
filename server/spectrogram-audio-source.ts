@@ -345,6 +345,22 @@ export class SpectrogramAudioSource {
   }
 
   /**
+   * new-project NP2.6 (NP-D20, правило ключа из NP2.5): адрес содержимого для ЭТОГО текста рендера —
+   * ровно тот `contentHash`, который получит хэндл `acquire` на том же тексте и наборе соло.
+   *
+   * Зачем метод, если формула экспортирована функцией. Формула требует третьим аргументом
+   * длительность из Настроек, а её знает ТОЛЬКО источник: значение приходит инъекцией хоста
+   * (`fallbackDurationSec`, NP-D16) и меняется без перезапуска. Сессия, считавшая ключ тёплого
+   * (в памяти) анализа сама, про длительность знать не могла — и у расписания БЕЗ собственного конца
+   * отдавала прежний анализ после смены Настроек. Спрашивать здесь, а не передавать значение
+   * наружу, — чтобы правило «что попадает в ключ» осталось в одном месте на все кэши: дисковый WAV,
+   * тайлы и тёплый анализ.
+   */
+  gnauralContentHashFor(aRenderInputXml: string, aSoloVoiceIds: readonly number[]): string {
+    return gnauralTileContentHash(aRenderInputXml, aSoloVoiceIds, this.fallbackDurationSec())
+  }
+
+  /**
    * SA2.2 (SA-D1): после успешной заплатки сессия оставляет здесь рецепт «как собрать полный WAV
    * ревизии aContentHash из байтов»: прошлый полный WAV этого набора + куски заплаток по их
    * фактическим окнам. Промах кэша по этому же хешу тогда СОБИРАЕТ файл вместо второго запуска
@@ -580,9 +596,19 @@ export class SpectrogramAudioSource {
             // этого же замыкания, то есть под единым пропуском renderOnceInto: второй желающий ждёт
             // её, как ждал бы синтез, и T-47 стережёт и её. Рецепт одноразовый: берётся с
             // удалением — не удалась сборка, значит рецепт был битый, второй раз пробовать нечего.
-            const recipe = this.wavAssemblies.get(gnauralTileContentHashOfFingerprint(fingerprint, aSoloVoiceIds))
+            //
+            // NP2.6 (NP-D20): адрес считается ТЕМ ЖЕ способом, что и `contentHash` хэндла, — с
+            // куском про `--fallback-duration`. Кладёт рецепт сессия (registerWavAssembly) именно
+            // под этим адресом, и без куска поиск разошёлся бы с укладкой у расписания без
+            // собственного конца. У всех остальных кусок пуст, и адрес байт в байт прежний.
+            const assemblyKey = gnauralTileContentHashOfFingerprint(
+              fingerprint,
+              aSoloVoiceIds,
+              aFallbackDiscriminator,
+            )
+            const recipe = this.wavAssemblies.get(assemblyKey)
             if (recipe !== undefined) {
-              this.wavAssemblies.delete(gnauralTileContentHashOfFingerprint(fingerprint, aSoloVoiceIds))
+              this.wavAssemblies.delete(assemblyKey)
               try {
                 await spliceWavFromRecipe(recipe, aOutWavPath)
                 assembled = true
