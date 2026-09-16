@@ -197,6 +197,12 @@ export interface GnauralEditorStore {
   saveDocument(aRequest: AudioEditorSaveRequest, aAllowedRoots: readonly string[]): Promise<AudioEditorSaveResponse>
   patchVoiceState(aRequest: AudioScheduleVoicePatchRequest, aAllowedRoots: readonly string[]): Promise<PatchVoiceStateResult>
   patchVoiceStates(aRequests: readonly AudioScheduleVoicePatchRequest[], aAllowedRoots: readonly string[]): Promise<PatchVoiceStatesResult>
+  /** new-project NP2.3 (NP-D5, шаг 2): дождаться, пока очередь записей ЭТОГО файла опустеет.
+   *  Нужно тому, кто собирается переименовать документ: сохранение здесь не атомарно одним
+   *  вызовом — оно пишет временный файл рядом, отдаёт его движку на проверку и только потом
+   *  делает `rename` поверх исходного. Переименовать файл посреди этой тройки значит потерять
+   *  правку (rename ляжет на старое имя, которого уже нет) или оставить рядом `.tmp-…`. */
+  waitForWrites(aFilePath: string): Promise<void>
 }
 
 class GnauralEditorStoreImpl implements GnauralEditorStore {
@@ -446,6 +452,16 @@ class GnauralEditorStoreImpl implements GnauralEditorStore {
       const message = stderrText.trim() || `Gnaural validation failed with exit code ${exitCode}`
       throw new GnauralEditorStoreError(400, message)
     }
+  }
+
+  public async waitForWrites(aFilePath: string): Promise<void> {
+    // Ключ — тот же, что у withFileLock, иначе ждали бы чужую очередь. В карте лежит ХВОСТ всей
+    // цепочки (каждая новая задача пристраивается к предыдущей и заменяет запись), поэтому одного
+    // ожидания хватает на все уже поставленные записи. Своей задачи НЕ ставим: ждать надо то, что
+    // уже в полёте, а не занимать замок — держатель тут же пойдёт делать rename этого файла.
+    const queueKey = resolve(aFilePath).toLowerCase()
+    // Хвост не отвергается никогда (withFileLock гасит и успех, и отказ), так что await безопасен.
+    await (this.writeQueues.get(queueKey) ?? Promise.resolve())
   }
 
   private async withFileLock<T>(aFilePath: string, aAction: () => Promise<T>): Promise<T> {
