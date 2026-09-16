@@ -275,7 +275,7 @@
     "lint_extreme_value": "Голос «{name}», точка {index}: {details}.",
     "lint_missing_audiofile": "Голос «{name}» — аудиофайл, но исходный файл не задан.",
     "lint_no_points": "Голос «{name}» без точек — он не звучит.",
-    "lint_single_point": "У голоса «{name}» одна точка — сегментов нет, звучать нечему.",
+    "lint_single_point": "У голоса «{name}» одна точка — ровный тон на всё расписание.",
     "gtrackProblems": "Проблемы расписания",
     "gtrackNoProblems": "Проблем не обнаружено.",
     "gtrackProblemVoiceHidden": "Этот голос не показан в дорожке — включите его в панели «Голоса».",

@@ -135,22 +135,42 @@ describe('serializeVoiceEntries (GT1.2)', () => {
   // new-project NP-D7 (owner п. 7): 0 and 1 points are legal states of the model now, so what the
   // FILE does with them stops being a theoretical question. These pin the format's own limits —
   // the numbers below are read off the engine, not chosen (see the round-trip block at the bottom).
+  test('NP-D21: 2 and 3 points are written exactly as before — the rule reaches only a LONE point', () => {
+    // The text below is the pre-NP1.6 output, spelled out rather than recomputed: the point of this
+    // lock is that the new branch (`pts.length === 1`) cannot leak into any voice that has a segment.
+    // The corpus and every golden hash downstream (gnaural-no-duration's CONTROL_SHA256, NP1.3's
+    // «ни байта») rest on this staying true.
+    const a = { timeSec: 0, baseFreq: 100, beatFreqHalf: 4, volL: 0.3, volR: 0.3 }
+    const b = { timeSec: 10, baseFreq: 200, beatFreqHalf: 5, volL: 0.6, volR: 0.6 }
+    const c = { timeSec: 25, baseFreq: 100, beatFreqHalf: 4, volL: 0.3, volR: 0.3 }
+    const eA10 = '  <entry duration="10" basefreq="100" beatfreq="8" volume_left="0.3" volume_right="0.3"/>'
+    const eB15 = '  <entry duration="15" basefreq="200" beatfreq="10" volume_left="0.6" volume_right="0.6"/>'
+    const termA = '  <entry duration="0" basefreq="100" beatfreq="8" volume_left="0.3" volume_right="0.3"/>'
+    const termB = '  <entry duration="0" basefreq="200" beatfreq="10" volume_left="0.6" volume_right="0.6"/>'
+
+    expect(serializeVoiceEntries(shortVoice([a, b]), '  ', true)).toBe(eA10)
+    expect(serializeVoiceEntries(shortVoice([a, b]), '  ', false)).toBe([eA10, termB].join('\n'))
+    expect(serializeVoiceEntries(shortVoice([a, b, c]), '  ', true)).toBe([eA10, eB15].join('\n'))
+    expect(serializeVoiceEntries(shortVoice([a, b, c]), '  ', false)).toBe([eA10, eB15, termA].join('\n'))
+  })
+
   test('NP-D7: a voice with NO points serializes to nothing, under the wrap and without it', () => {
     const voice = shortVoice([])
     expect(serializeVoiceEntries(voice, '  ', true)).toBe('')
     expect(serializeVoiceEntries(voice, '  ', false)).toBe('')
   })
 
-  test('NP-D7 + JF-D16: ONE point is representable only with the wrap OFF — as a terminal entry', () => {
+  test('NP-D21: ONE point is ONE terminal entry duration="0" — the same in both wrap modes', () => {
     const voice = shortVoice([{ timeSec: 0, baseFreq: 333, beatFreqHalf: 7, volL: 0.25, volR: 0.75 }])
-    // Wrap off: the point gets an entry of its own, zero-duration, carrying its values.
-    expect(serializeVoiceEntries(voice, '  ', false))
-      .toBe('  <entry duration="0" basefreq="333" beatfreq="14" volume_left="0.25" volume_right="0.75"/>')
-    // Wrap ON: M+1 points make M entries, so a single point makes NONE and its values are lost.
-    // Not a defect of this function — the cyclic format has no slot for them (the same reason
-    // mirrorCyclicTail exists). NP1.1 measures rather than invents: see the dump in the round-trip
-    // block, which is why the test below writes only the representable halves to a file.
-    expect(serializeVoiceEntries(voice, '  ', true)).toBe('')
+    const expected = '  <entry duration="0" basefreq="333" beatfreq="14" volume_left="0.25" volume_right="0.75"/>'
+    // NP1.1 pinned the other answer here: under the wrap M+1 points make M entries, so a lone point
+    // made NONE and its values were lost on save. That was a measurement of the ENGINE's limits, and
+    // the engine moved: NP-D19 (NP1.5) taught it to hold a lone zero-duration entry's values for the
+    // whole schedule instead of ending the schedule at zero. NP-D21 (owner п. 17: «одна точка при
+    // cyclic=true может означать, что это ровный тон по всей длине записи») is the reading that
+    // follows — so the wrap no longer decides whether a point survives being saved.
+    expect(serializeVoiceEntries(voice, '  ', false)).toBe(expected)
+    expect(serializeVoiceEntries(voice, '  ', true)).toBe(expected)
   })
 })
 
@@ -608,17 +628,20 @@ describe.if(HAS_EXE)('patchGnauralXml round-trip via Gnaural.exe (GT1.2 gate)', 
     }
   })
 
-  // -- new-project NP1.1 (NP-D7): what "round-trip" MEANS for 0 and 1 points ---------------------
+  // -- new-project NP1.1/NP1.6 (NP-D7, NP-D21): what "round-trip" MEANS for 0 and 1 points --------
   //
   // A voice may now hold 0, 1 or N points, so the file has to be asked — not assumed — what it can
-  // carry. Measured with this same exe on 2026-09-15; every number below is read off a dump:
+  // carry. Re-measured with the NP1.5 exe on 2026-09-16; every number below is read off a dump:
   //   0 points, either wrap  -> <entries></entries> -> entryCount 0, entries [] -> 0 points back.
-  //   1 point,  wrap OFF     -> one entry duration="0" carrying the values -> 1 point back, at t=0.
-  //   1 point,  wrap ON      -> NOTHING is written (M+1 points make M entries) -> 0 points back.
-  // The last line is a LOSS, and it is pinned here rather than papered over: the serializer was not
-  // "fixed" to invent an entry, because the cyclic format genuinely has no slot for a lone point's
-  // values (the same fact mirrorCyclicTail encodes). The way to keep such a voice is JF-D16's wrap
-  // flag, which is the representable half.
+  //   1 point,  either wrap  -> one entry duration="0" carrying the values -> 1 point back, at t=0.
+  // The second line USED to have two halves: under the wrap nothing was written and the values were
+  // lost. That was not a preference, it was the engine's limit — a voice whose absoluteEnd is zero
+  // declared the schedule over — and NP1.5 removed it (NP-D19): such an entry is now held as a flat
+  // tone for the whole schedule. NP-D21 is the owner's reading of the state that limit had made
+  // unrepresentable (п. 17: «одна точка при cyclic=true может означать, что это ровный тон по всей
+  // длине записи»), so the two wrap modes now write and read a lone point identically. What the
+  // dump itself says about such an entry is the same in both modes too (endSec = 0, *End = *Start),
+  // which is exactly why the reader may not synthesize the wrap's tail point for it.
 
   test('NP-D7: a voice emptied to ZERO points survives the round-trip as an empty voice', () => {
     const dir = mkdtempSync(join(tmpdir(), 'gtrack-np11-empty-'))
@@ -702,21 +725,75 @@ describe.if(HAS_EXE)('patchGnauralXml round-trip via Gnaural.exe (GT1.2 gate)', 
     }
   })
 
-  test('NP-D7 measurement: ONE point UNDER the wrap is not representable — it reads back as none', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'gtrack-np11-onecyc-'))
+  test('NP-D21: ONE point UNDER the wrap round-trips too — the same entry, the same values, t=0', () => {
+    // The lock NP1.1 wrote here said the opposite: the patch produced `<entries></entries>` and the
+    // point read back as none. Both halves moved, and in this order — NP1.5 taught the ENGINE to
+    // hold such a voice (NP-D19), and only then did NP-D21 let the editor write one. The assertions
+    // are deliberately the twin of the wrap-OFF test above: if the two modes ever diverge again for
+    // a lone point, one of this pair goes red.
+    const dir = mkdtempSync(join(tmpdir(), 'gtrack-np16-onecyc-'))
     try {
       const srcPath = join(dir, 'src.gnaural')
       writeFileSync(srcPath, STANDARD_XML)
       const model = new GTrackModel(dumpFile(srcPath))
+      model.edit(() => model.setPointFields(1, 0, { baseFreq: 333, beatFreqHalf: 7, volL: 0.25, volR: 0.75 }))
       model.edit(() => keepFirstPointOnly(model, 1)) // wrap left ON
-      expect(model.schedule.voices.find((v) => v.id === 1)!.points.length).toBe(1)
+      const kept = model.schedule.voices.find((v) => v.id === 1)!.points
+      expect(kept.length).toBe(1)
+      // JF7.6's mirror needs a tail to mirror; a lone point keeps its own values through commit.
+      expect(kept[0]!.baseFreq).toBe(333)
 
       const patched = patchGnauralXml(STANDARD_XML, model.schedule)
-      expect(patched).toContain('<entries></entries>')
+      expect(patched).not.toContain('<entries></entries>')
       const outPath = join(dir, 'out.gnaural')
       writeFileSync(outPath, patched)
+      // The engine accepts it, exactly as it accepts the wrap-off form (NP1.5).
+      expect(validateFile(outPath).issues.some((i) => i.voiceId === 1)).toBe(false)
 
-      expect(new GTrackModel(dumpFile(outPath)).schedule.voices.find((v) => v.id === 1)!.points).toEqual([])
+      const re = new GTrackModel(dumpFile(outPath))
+      expect(re.schedule.cyclic).toBe(true) // still an ordinary cyclic file — no flag tag was added
+      const pts = re.schedule.voices.find((v) => v.id === 1)!.points
+      // ONE point, not two: the dump reports endSec = 0 with *End = *Start for a lone zero-duration
+      // entry, so synthesizing the wrap's tail point would put a twin on top of it.
+      expect(pts.length).toBe(1)
+      expect(pts[0]!.timeSec).toBe(0)
+      expect(pts[0]!.baseFreq).toBeCloseTo(333, 3)
+      expect(pts[0]!.beatFreqHalf).toBeCloseTo(7, 3)
+      expect(pts[0]!.volL).toBeCloseTo(0.25, 3)
+      expect(pts[0]!.volR).toBeCloseTo(0.75, 3)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('NP-D21 end to end: appendPoint into an EMPTY voice under the wrap keeps its values', () => {
+    // The gesture a new project starts from (NP-D7: `appendPoint(voiceId, 0, values)`), run in the
+    // mode a new project is in — the wrap ON. Two places could eat the values and neither shows up
+    // in a serializer unit test: commitEdit's mirrorCyclicTail (it must leave a lone point alone),
+    // and the save, which until NP-D21 wrote no entry at all.
+    const dir = mkdtempSync(join(tmpdir(), 'gtrack-np16-append-'))
+    try {
+      const srcPath = join(dir, 'src.gnaural')
+      writeFileSync(srcPath, STANDARD_XML)
+      const model = new GTrackModel(dumpFile(srcPath))
+      model.edit(() => emptyVoice(model, 1))
+      model.edit(() => model.appendPoint(1, 0, { baseFreq: 210, beatFreqHalf: 6, volL: 0.4, volR: 0.6 }))
+      const made = model.schedule.voices.find((v) => v.id === 1)!.points
+      expect(made.length).toBe(1)
+      expect(made[0]!.baseFreq).toBe(210)
+      expect(made[0]!.volL).toBe(0.4)
+      expect(made[0]!.volR).toBe(0.6)
+
+      const outPath = join(dir, 'out.gnaural')
+      writeFileSync(outPath, patchGnauralXml(STANDARD_XML, model.schedule))
+      expect(validateFile(outPath).issues.some((i) => i.voiceId === 1)).toBe(false)
+
+      const pts = new GTrackModel(dumpFile(outPath)).schedule.voices.find((v) => v.id === 1)!.points
+      expect(pts.map((p) => p.timeSec)).toEqual([0])
+      expect(pts[0]!.baseFreq).toBeCloseTo(210, 3)
+      expect(pts[0]!.beatFreqHalf).toBeCloseTo(6, 3)
+      expect(pts[0]!.volL).toBeCloseTo(0.4, 3)
+      expect(pts[0]!.volR).toBeCloseTo(0.6, 3)
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
@@ -803,6 +880,22 @@ describe('entrycount follows the entries it counts (TE5.5)', () => {
     const voiceOne = firstVoiceBlock(patchGnauralXml(withStaleCount, model.schedule))
     expect(voiceOne.match(/<entry /gu)?.length).toBe(1)
     expect(voiceOne).toContain('duration="0"')
+    expect(voiceOne).toContain('<entrycount>1</entrycount>')
+  })
+
+  test('NP-D21: one point UNDER the wrap is that same entry and that same count 1', () => {
+    // The stale tag in this fixture says 1, and 1 is the right answer here — so the count is read
+    // off the entries the patch actually wrote, not off the tag that happened to agree: the entry
+    // itself is asserted alongside it. (Under the old formula — points minus the wrap — this voice
+    // counted 0 while writing 1, which is the off-by-one the derivation removes.)
+    const model = new GTrackModel(standardXmlAsDump())
+    model.edit(() => model.setPointFields(1, 0, { baseFreq: 333, beatFreqHalf: 7, volL: 0.25, volR: 0.75 }))
+    model.edit(() => keepFirstPointOnly(model, 1))
+    const voiceOne = firstVoiceBlock(patchGnauralXml(withStaleCount, model.schedule))
+    expect(voiceOne.match(/<entry /gu)?.length).toBe(1)
+    expect(voiceOne).toContain(
+      '<entry duration="0" basefreq="333" beatfreq="14" volume_left="0.25" volume_right="0.75"/>',
+    )
     expect(voiceOne).toContain('<entrycount>1</entrycount>')
   })
 })
@@ -1018,6 +1111,24 @@ describe('serializeVoiceBlock (NP1.3, NP-D6)', () => {
     })
     expect(serializeVoiceBlock(voice, false, '  ').match(/<entry /gu)?.length).toBe(2)
     expect(serializeVoiceBlock(voice, true, '  ').match(/<entry /gu)?.length).toBe(1)
+  })
+
+  test('NP-D21: у ОДНОТОЧЕЧНОГО голоса запись есть в обеих обёртках — блок правила не заводит', () => {
+    // Блок не решает про точки ничего сам (см. комментарий в serializeVoiceBlock), и этот замок
+    // существует, чтобы так и осталось: голос, который владелец только что завёл и поставил ему
+    // одну точку, обязан приехать в НОВЫЙ блок со своими значениями, а не пустым <entries>.
+    const voice = madeVoice({
+      id: 9, points: pts([{ timeSec: 0, baseFreq: 333, beatFreqHalf: 7, volL: 0.25, volR: 0.75 }]),
+    })
+    const entry = '      <entry duration="0" basefreq="333" beatfreq="14" volume_left="0.25" volume_right="0.75"/>'
+    for (const cyclic of [true, false]) {
+      const block = serializeVoiceBlock(voice, cyclic, '  ')
+      expect(block.match(/<entry /gu)?.length).toBe(1)
+      expect(block).toContain(entry)
+      expect(block).not.toContain('<entries></entries>')
+    }
+    // А голос БЕЗ точек по-прежнему пишет пустой тег — правило NP-D21 про одну точку, не про ноль.
+    expect(serializeVoiceBlock(madeVoice({ id: 9 }), true, '  ')).toContain('<entries></entries>')
   })
 
   test('PVF (F-0036): у PCM-голоса <description> — адрес wav, а не подпись', () => {

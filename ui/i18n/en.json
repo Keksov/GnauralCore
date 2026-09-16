@@ -275,7 +275,7 @@
     "lint_extreme_value": "Voice \"{name}\", point {index}: {details}.",
     "lint_missing_audiofile": "Voice \"{name}\" is an audio file but has no source file.",
     "lint_no_points": "Voice \"{name}\" has no points — it does not sound.",
-    "lint_single_point": "Voice \"{name}\" has a single point — there is no segment to play.",
+    "lint_single_point": "Voice \"{name}\" has a single point — a flat tone for the whole schedule.",
     "gtrackProblems": "Schedule problems",
     "gtrackNoProblems": "No problems detected.",
     "gtrackProblemVoiceHidden": "That voice isn't shown in a lane — enable it in the Voices panel.",

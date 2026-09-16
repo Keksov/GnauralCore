@@ -105,6 +105,21 @@ const POINT_VALUE_FIELDS: readonly (keyof GTrackPointValues)[] = ['baseFreq', 'b
 // Conversions: dumped segments <-> editable points.
 // ---------------------------------------------------------------------------
 
+/**
+ * new-project NP-D21 (owner п. 17, 2026-09-16: «одна точка при cyclic=true может означать, что это
+ * ровный тон по всей длине записи»): the file's shape for a voice of exactly ONE point — a single
+ * zero-duration entry, written identically in BOTH wrap modes. NP-D19 is what makes it sound: the
+ * engine holds such an entry's values for the whole schedule instead of declaring the schedule over
+ * (pinned on the live exe in gnaural-no-duration.test.ts).
+ *
+ * Three places have to recognize that shape — the reader, and the two halves of the identity
+ * lattice (pointsToSegmentsWithIds writes it, rebasePointIdsDetailed reads it) — so the question is
+ * asked in one place. A second spelling of a layout rule is exactly how F-0031 was born.
+ */
+function isLoneFlatEntry(entries: readonly GnauralScheduleEntry[]): boolean {
+  return entries.length === 1 && entries[0]!.durationSec === 0
+}
+
 /** Convert a voice's segment list (from the dump) into the point list used by the editor.
  *  BM-D2: point ids come from the optional entry fields when present (a log snapshot written by
  *  toScheduleWithIds) and are generated fresh otherwise (a plain file parse). */
@@ -122,7 +137,12 @@ export function segmentsToPoints(entries: readonly GnauralScheduleEntry[], cycli
   // JF-D16: with the wrap OFF the file's last entry is TERMINAL — its start already IS the last
   // point, so there is nothing to synthesize. Under the wrap the last point exists only as the last
   // entry's END (the file stores no values for it), and that is the point this appends.
-  if (!cyclic) return points
+  // NP-D21: a lone zero-duration entry is the exception in BOTH modes — it IS the whole voice, one
+  // point at t=0, and there is no tail to mirror. Appending its END would double it: the dump
+  // reports endSec = 0 and *End = *Start for such an entry (GnauralSchedule.pas calibrateVoice sets
+  // the end index to 0 past the last entry — measured on the exe, both wrap modes, 2026-09-16), so
+  // the second point would sit on the first with the first's own values.
+  if (!cyclic || isLoneFlatEntry(entries)) return points
   const last = entries[entries.length - 1]!
   points.push({
     id: last.endPointId ?? newPointId(),
@@ -160,8 +180,13 @@ export function pointsToSegments(points: readonly GTrackPoint[], cyclic = true):
   // entry whose start IS that point. Vanilla Gnaural plays it identically (the approach to the
   // final values lives in the previous entry, and a zero-length wrap is inaudible), so only the
   // flag tag is ours; the entries stay a plain .gnaural file.
+  // NP-D21: a voice of ONE point gets that same terminal entry whatever the wrap says. Under the
+  // wrap the loop above produces nothing, so until now such a voice was written as no entries at
+  // all and its values were lost on save — and there was no reason for that any more: NP-D19 made
+  // the engine hold a lone zero-duration entry as a flat tone for the whole schedule, which is the
+  // owner's own reading of what one point under the wrap means (п. 17).
   const last = points[points.length - 1]
-  if (!cyclic && last !== undefined) {
+  if (last !== undefined && (!cyclic || points.length === 1)) {
     segments.push({
       startSec: last.timeSec,
       endSec: last.timeSec,
@@ -189,7 +214,11 @@ export function pointsToSegmentsWithIds(points: readonly GTrackPoint[], cyclic =
   }
   // Under the wrap the last point has no entry of its own, so its id rides on the last entry's END.
   // With the wrap off it owns the terminal entry, and the loop above already stamped it.
-  if (cyclic && segments.length > 0) {
+  // NP-D21: so does a LONE point under the wrap — it now owns the one terminal entry (see
+  // pointsToSegments), and the loop stamped its `pointId` there. Adding `endPointId` too would put
+  // the same id in both slots of a single entry and invite the reader to count two points where the
+  // file has one; the reader's lattice (rebasePointIdsDetailed) branches on the same rule.
+  if (cyclic && points.length > 1) {
     const lastPoint = points[points.length - 1]!
     segments[segments.length - 1] = {
       ...segments[segments.length - 1]!,
@@ -2292,8 +2321,9 @@ export class GTrackModel {
     const voices = this.current.voices.map((v) => {
       const ref = refById.get(v.id)
       // Nothing to carry: the signature gate already proved the two describe the same content, so
-      // an entry-less reference voice means the voice itself holds no segment (a lone point under
-      // the wrap owns no entry at all). Neither aligned nor skipped — there is no identity there.
+      // an entry-less reference voice means the voice itself holds no points at all (NP-D21: a lone
+      // point is no longer entry-less — it owns one zero-duration entry, and its identity is in it).
+      // Neither aligned nor skipped — there is no identity there.
       if (ref === undefined || ref.entries.length === 0) return v
       const refIds: (string | undefined)[] = ref.entries.map((e) => e.pointId)
       // PS-D2: serials ride the same positional lattice as the ids.
@@ -2302,7 +2332,11 @@ export class GTrackModel {
       // lattice is entries+1. With the wrap OFF it owns the terminal entry and the map above already
       // covers it; appending the tail there makes the lattice one LONGER than the point list, the
       // length guard below throws out the WHOLE voice, and not a single id gets rebased (F-0031).
-      if (cyclic) {
+      // NP-D21 adds the third case to the SAME condition, for the same reason: a lone point under
+      // the wrap owns its entry outright (pointsToSegmentsWithIds stamps `pointId`, not
+      // `endPointId`), so appending a tail here would re-open F-0031 on every one-point voice —
+      // lattice 2 against 1 point, the voice skipped, the whole rebase answering false.
+      if (cyclic && !isLoneFlatEntry(ref.entries)) {
         const last = ref.entries[ref.entries.length - 1]!
         refIds.push(last.endPointId)
         refSerials.push(last.endPointSerial)

@@ -12,6 +12,9 @@
 // takes its VALUES from point P_k and its DURATION from P_{k+1}.time - P_k.time; the final point
 // P_M only supplies the last entry's duration (its values mirror P_{M-1} in a well-formed schedule).
 // XML `beatfreq` is the full beat = 2 * beatFreqHalf; `basefreq`, `volume_left/right` map directly.
+// The two short voices NP-D7 made legal are outside that formula and are stated as rules of their
+// own: no points at all -> `<entries></entries>`, and exactly ONE point -> one zero-duration entry
+// carrying its values, in BOTH wrap modes (NP-D21, held as a flat tone by the engine per NP-D19).
 //
 // Pure string transformation (no DOM), so it runs in the browser (Save) and under bun (tests).
 
@@ -37,10 +40,13 @@ function escapeXmlAttr(value: string): string {
 }
 
 /**
- * Generate the `<entry .../>` nodes for one voice from its points (M+1 points -> M entries).
- * Each entry line is prefixed with `indent`. Returns an empty string when the voice has < 2 points.
+ * The `<entry .../>` LINES for one voice, one per element — the single source of «how many entries
+ * does this voice write», which `<entrycount>` needs as a number and `<entries>` as text. TE5.5 had
+ * the count computed from the point count by a formula of its own; NP-D21 gave the mapping a third
+ * case (a lone point), and a second spelling of the rule would have been an off-by-one waiting for
+ * the exact voice the owner had just created. So the count is now READ OFF the entries themselves.
  */
-export function serializeVoiceEntries(voice: GTrackVoice, indent: string, cyclic = true): string {
+function voiceEntryLines(voice: GTrackVoice, indent: string, cyclic: boolean): string[] {
   const pts = voice.points
   const lines: string[] = []
   const entry = (p: GTrackPoint, duration: number): string =>
@@ -54,11 +60,25 @@ export function serializeVoiceEntries(voice: GTrackVoice, indent: string, cyclic
     lines.push(entry(pts[k]!, pts[k + 1]!.timeSec - pts[k]!.timeSec))
   }
   // JF-D16: with the wrap OFF the last point gets an entry of its own — zero-duration, so it costs
-  // no time, and its values are what the previous entry now interpolates INTO. That is the whole
-  // mechanism: under the wrap those values have nowhere to live and are lost on save.
+  // no time, and its values are what the previous entry now interpolates INTO.
+  // NP-D21 (owner п. 17, 2026-09-16): a voice of ONE point gets that same terminal entry under the
+  // wrap as well. Until now the loop above produced nothing for it and the values were lost on save
+  // — the cyclic format was read as having no slot for them. NP-D19 removed the reason to accept
+  // that loss: the engine holds a lone zero-duration entry's values for the whole schedule (a flat
+  // tone) instead of ending the schedule at zero, which is what the owner means by one point under
+  // the wrap. The reader is the mirror of this (gtrack-model.ts segmentsToPoints).
   const last = pts[pts.length - 1]
-  if (!cyclic && last !== undefined) lines.push(entry(last, 0))
-  return lines.join('\n')
+  if (last !== undefined && (!cyclic || pts.length === 1)) lines.push(entry(last, 0))
+  return lines
+}
+
+/**
+ * Generate the `<entry .../>` nodes for one voice from its points (M+1 points -> M entries; one
+ * point -> one terminal entry, NP-D21). Each entry line is prefixed with `indent`. Returns an empty
+ * string only when the voice has NO points at all.
+ */
+export function serializeVoiceEntries(voice: GTrackVoice, indent: string, cyclic = true): string {
+  return voiceEntryLines(voice, indent, cyclic).join('\n')
 }
 
 /** JF6.4: escape a text value for an XML element body. The schedule's title/author/description are
@@ -310,8 +330,9 @@ export function serializeVoiceBlock(voice: GTrackVoice, cyclic: boolean, indent:
   tag('voice_mono', voice.mono ? '1' : '0')
   if (voice.color !== null && voice.color !== '') tag('mindwave_color', voice.color)
   // NP-D21: the entries themselves stay serializeVoiceEntries' business — including what a voice
-  // with 0 points writes (`<entries></entries>`, NP1.1) and the terminal entry the wrap-off form
-  // adds (JF-D16). A new block invents no rule of its own about points.
+  // with 0 points writes (`<entries></entries>`, NP1.1), the terminal entry a lone point gets in
+  // either wrap mode (NP-D21) and the one the wrap-off form adds (JF-D16). A new block invents no
+  // rule of its own about points, so the rule moving underneath it needs no edit here.
   const entries = serializeVoiceEntries(voice, entryIndent, cyclic)
   lines.push(entries === ''
     ? `${childIndent}<entries></entries>`
@@ -486,7 +507,8 @@ export function patchGnauralXml(
 
     const entryIndent = detectEntryIndent(body)
     const tagIndent = detectEntriesTagIndent(body)
-    const generated = serializeVoiceEntries(voice, entryIndent, schedule.cyclic)
+    const entryLines = voiceEntryLines(voice, entryIndent, schedule.cyclic)
+    const generated = entryLines.join('\n')
     const replacement =
       generated === ''
         ? `<entries></entries>`
@@ -506,8 +528,10 @@ export function patchGnauralXml(
     // reading, which is why nothing broke visibly; --validate-strict does not, and rightly so.
     // A voice with no such tag stays without one — this repairs, it does not add.
     // JF-D16: off writes one entry MORE than the cyclic form (the terminal one), and the tag counts
-    // entries, not points.
-    const entryCount = Math.max(0, voice.points.length - (schedule.cyclic ? 1 : 0))
+    // entries, not points. NP-D21 added a third case (a lone point writes one entry under the wrap
+    // too), and re-deriving the number from the point count would have meant maintaining the same
+    // rule twice. The tag counts the entries that were just written, so it counts THEM.
+    const entryCount = entryLines.length
     newBody = newBody.replace(ENTRY_COUNT, () => `<entrycount>${entryCount}</entrycount>`)
     // VNC3.2 (F-0027): the voice's own fields ride the same patch as its entries — a rename or a
     // mono toggle that never reaches the file is resurrected as the OLD value by the post-save

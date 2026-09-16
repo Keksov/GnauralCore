@@ -16,6 +16,8 @@ import {
   pointBeatFreq,
   pointVolume,
   pointsToSegments,
+  pointsToSegmentsWithIds,
+  normalizeScheduleData,
   scheduleContentSignature,
   describeStepVoiceLifecycle,
   isGTrackUndoJournal,
@@ -107,6 +109,149 @@ describe('gtrack segments<->points (GT1.1)', () => {
       entry(10, 25, { baseFreqStart: 200, baseFreqEnd: 150, volLStart: 0.8, volLEnd: 0.2 }),
     ]
     expect(pointsToSegments(segmentsToPoints(segs))).toEqual(segs)
+  })
+
+  // --- new-project NP-D21 (owner п. 17, 2026-09-16): ONE point -------------------------------------
+  //
+  // «одна точка при cyclic=true может означать, что это ровный тон по всей длине записи». The wrap
+  // used to decide whether a lone point existed in the file at all: the writer produced no entry for
+  // it (M+1 points -> M entries) and the reader answered the loss with a second point on top of the
+  // first (the dump reports endSec = 0, *End = *Start for a zero-duration entry). NP-D19 made the
+  // engine hold such an entry as a flat tone, and both halves now follow the one rule below.
+  const lonePoint = (over: Partial<GTrackPoint> = {}): GTrackPoint =>
+    ({ id: 'lone-0', timeSec: 0, baseFreq: 333, beatFreqHalf: 7, volL: 0.25, volR: 0.75, ...over })
+
+  test('NP-D21: ONE point -> ONE terminal entry duration=0, in BOTH wrap modes', () => {
+    for (const cyclic of [true, false]) {
+      const segs = pointsToSegments([lonePoint()], cyclic)
+      expect(segs.length).toBe(1)
+      expect(segs[0]).toEqual({
+        startSec: 0, endSec: 0, durationSec: 0,
+        baseFreqStart: 333, baseFreqEnd: 333,
+        beatFreqHalfStart: 7, beatFreqHalfEnd: 7,
+        volLStart: 0.25, volLEnd: 0.25, volRStart: 0.75, volREnd: 0.75,
+      })
+    }
+  })
+
+  test('NP-D21: a lone zero-duration entry reads back as ONE point at 0, in BOTH wrap modes', () => {
+    for (const cyclic of [true, false]) {
+      const points = segmentsToPoints(pointsToSegments([lonePoint()], cyclic), cyclic)
+      expect(points.length).toBe(1)
+      expect(points[0]!.timeSec).toBe(0)
+      expect(points[0]!.baseFreq).toBe(333)
+      expect(points[0]!.beatFreqHalf).toBe(7)
+      expect(points[0]!.volL).toBe(0.25)
+      expect(points[0]!.volR).toBe(0.75)
+    }
+  })
+
+  test('NP-D21 applies to a LONE entry only — a trailing zero-duration entry still ends a voice', () => {
+    // The shape every wrap-off file has (JF-D16) and the shape half the corpus has under the wrap:
+    // the rule keys on «one entry», not on «duration 0», so neither of them moves.
+    const withTerminal = [entry(0, 10), entry(10, 10)] // 10 s, then a terminal zero-duration entry
+    expect(segmentsToPoints(withTerminal, false).map((p) => p.timeSec)).toEqual([0, 10])
+    expect(segmentsToPoints(withTerminal, true).map((p) => p.timeSec)).toEqual([0, 10, 10])
+    // And a lone entry with a real duration is still a segment: two points under the wrap.
+    expect(segmentsToPoints([entry(0, 10)], true).map((p) => p.timeSec)).toEqual([0, 10])
+    expect(segmentsToPoints([entry(0, 10)], false).map((p) => p.timeSec)).toEqual([0])
+  })
+
+  test('NP-D21 changes nothing for 2 points and more — the same entries as before', () => {
+    const two: GTrackPoint[] = [
+      { id: 'a', timeSec: 0, baseFreq: 100, beatFreqHalf: 4, volL: 0.3, volR: 0.3 },
+      { id: 'b', timeSec: 10, baseFreq: 200, beatFreqHalf: 5, volL: 0.6, volR: 0.6 },
+    ]
+    const three: GTrackPoint[] = [...two, { id: 'c', timeSec: 25, baseFreq: 100, beatFreqHalf: 4, volL: 0.3, volR: 0.3 }]
+    expect(pointsToSegments(two, true).length).toBe(1) // M+1 -> M
+    expect(pointsToSegments(two, false).length).toBe(2) // ...plus JF-D16's terminal entry
+    expect(pointsToSegments(three, true).length).toBe(2)
+    expect(pointsToSegments(three, false).length).toBe(3)
+    for (const cyclic of [true, false]) {
+      for (const points of [two, three]) {
+        // The boundaries survive the round trip unchanged: that is what «byte for byte» means here.
+        expect(segmentsToPoints(pointsToSegments(points, cyclic), cyclic).map((p) => p.timeSec))
+          .toEqual(points.map((p) => p.timeSec))
+      }
+    }
+  })
+
+  test('NP-D21: a lone point carries its identity in `pointId`, never in `endPointId`', () => {
+    // Which slot the id rides in IS the layout, and the reader's lattice (rebasePointIdsDetailed)
+    // branches on the same rule. F-0031 was exactly a writer and a reader disagreeing about it.
+    for (const cyclic of [true, false]) {
+      const segs = pointsToSegmentsWithIds([lonePoint({ serial: 4 })], cyclic)
+      expect(segs.length).toBe(1)
+      expect(segs[0]!.pointId).toBe('lone-0')
+      expect(segs[0]!.pointSerial).toBe(4)
+      expect(segs[0]!.endPointId).toBeUndefined()
+      expect(segs[0]!.endPointSerial).toBeUndefined()
+      const back = segmentsToPoints(segs, cyclic)
+      expect(back.length).toBe(1)
+      expect(back[0]!.id).toBe('lone-0')
+      expect(back[0]!.serial).toBe(4)
+    }
+  })
+})
+
+// NP-D21 в журнале: снимок и пересадка идентификаторов. Обе эти дороги ходят по РАСКЛАДКЕ записей,
+// а не по точкам, поэтому правило «одна точка = одна запись» обязано быть в них тем же самым — иначе
+// повторяется F-0031: подписи сходятся, решётка не сходится, голос молча выбрасывается целиком и
+// журнал отвязывается. Замок берёт наблюдаемое следствие (тот же id, тот же серийник, «пересадка
+// состоялась»), а не отчёт функции о себе (SRW-D4).
+describe('NP-D21: одноточечный голос в снимке журнала и в пересадке id', () => {
+  const VALUES = { baseFreq: 333, beatFreqHalf: 7, volL: 0.25, volR: 0.75 }
+
+  /** Пустой голос под ОБЁРТКОЙ (умолчание — состояние нового проекта), в нём одна точка. */
+  function loneUnderWrap(): GTrackModel {
+    const model = new GTrackModel(fixture([]), [], createGTrackHistory())
+    model.edit(() => model.appendPoint(7, 0, VALUES), 'point-insert')
+    return model
+  }
+
+  test('снимок: одна запись с pointId точки — и обратно ровно та же одна точка', () => {
+    const model = loneUnderWrap()
+    const point = model.schedule.voices[0]!.points[0]!
+    expect(model.schedule.cyclic).toBe(true)
+
+    const snap = model.toScheduleWithIds()
+    const entries = snap.voices[0]!.entries
+    expect(entries.length).toBe(1)
+    expect(snap.voices[0]!.entryCount).toBe(1)
+    expect(entries[0]!.durationSec).toBe(0)
+    expect(entries[0]!.pointId).toBe(point.id)
+    expect(entries[0]!.pointSerial).toBe(point.serial)
+    expect(entries[0]!.endPointId).toBeUndefined()
+
+    // Реплей журнала ходит именно этой дорогой: normalizeScheduleData -> конструктор модели.
+    const replayed = new GTrackModel(normalizeScheduleData(snap)!, [], createGTrackHistory())
+    const back = replayed.schedule.voices[0]!.points
+    expect(back.length).toBe(1)
+    expect(back[0]!.id).toBe(point.id)
+    expect(back[0]!.serial).toBe(point.serial)
+    expect(back[0]!.baseFreq).toBe(333)
+    expect(back[0]!.volR).toBe(0.75)
+    // Подпись — то, по чему журнал узнаёт своё состояние: снимок описывает ТО ЖЕ состояние.
+    expect(replayed.currentSignature).toBe(model.currentSignature)
+  })
+
+  test('пересадка id: файл без идентификаторов входит в пространство журнала, голос не пропущен', () => {
+    const model = loneUnderWrap()
+    const point = model.schedule.voices[0]!.points[0]!
+    const snap = model.toScheduleWithIds()
+
+    // Файл, каким его видит открытие: та же форма, но id в .gnaural не хранятся (их чеканит читатель).
+    const fresh = new GTrackModel(editableToSchedule(model.schedule), [], createGTrackHistory())
+    expect(fresh.schedule.voices[0]!.points.length).toBe(1)
+    expect(fresh.schedule.voices[0]!.points[0]!.id).not.toBe(point.id)
+
+    const report = fresh.rebasePointIdsDetailed(snap)
+    expect(report.signatureMatched).toBe(true)
+    expect(report.skippedVoices).toBe(0) // решётка сошлась: 1 запись = 1 точка, хвоста нет
+    expect(report.alignedVoices).toBe(1)
+    expect(report.rebasedPoints).toBe(1)
+    expect(fresh.schedule.voices[0]!.points[0]!.id).toBe(point.id)
+    expect(fresh.schedule.voices[0]!.points[0]!.serial).toBe(point.serial)
   })
 })
 

@@ -10,7 +10,7 @@
 //   extreme-value    non-finite / out-of-range (<0 or >1 vol, negative freq) / denormal values.
 //   missing-audiofile  a pcm (audiofile) voice with an empty audioFilePath.
 //   no-points        the voice has no points at all -> nothing to play (new-project NP-D7).
-//   single-point     the voice has exactly one point -> no segment, so still nothing to play.
+//   single-point     the voice has exactly one point -> a flat tone for the whole schedule (NP-D21).
 // (XML-level checks — entrycount vs actual, on-disk file existence — need the raw XML / filesystem
 //  and are handled outside this pure module.)
 
@@ -107,16 +107,16 @@ function lintVoice(voice: GTrackVoice, schedule: GTrackSchedule, opts: Required<
     return
   }
 
-  // NP-D7: одна точка — это ноль сегментов, а звучат именно сегменты. Отдельное правило, а не одно
-  // на оба случая: последствия у них разные (см. замер в NP1.1), и скрыть их пользователь тоже
-  // может по отдельности — скрытие адресуется правилом (LP-D10).
+  // NP-D21: одна точка — это ровный тон на всё расписание: движок держит значения единственного
+  // entry duration="0" до конца записи (NP-D19, замерено на движке). Отдельное правило, а не одно
+  // на оба случая: последствия разные (пустой голос молчит), и скрываются они порознь (LP-D10).
   // Проверка стоит ДО extreme-value сознательно: у одноточечного голоса значения всё равно
-  // проверяются ниже, а порядок в списке ставит объяснение «почему тихо» первым.
+  // проверяются ниже, а первым в списке должно стоять объяснение того, ЧТО слышно.
   if (pts.length === 1) {
     const only = pts[0]!
     out.push({ rule: 'single-point', severity: 'info', voiceId: voice.id, pointIndex: 0,
       timeSec: Number.isFinite(only.timeSec) ? only.timeSec : null,
-      message: `Voice "${name}" has a single point — there is no segment to play.`,
+      message: `Voice "${name}" has a single point — a flat tone for the whole schedule.`,
       messageKey: 'audio.lint_single_point', messageParams: { name } })
   }
 
