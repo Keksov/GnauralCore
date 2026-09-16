@@ -1351,6 +1351,17 @@ export class GTrackModel {
     this.dirtyFlag = signature(this.current, 'recomputeDirty') !== this.savedSig
   }
 
+  /** NP-D25 (владелец 2026-09-16): длительность расписания ПРОИЗВОДНА от точек (JF7.6 — её
+   *  пересчитывает и дамп Gnaural: GnauralSchedule.pas:795 берёт максимум по голосам), а signature()
+   *  её включает. Значит, КАЖДЫЙ путь, меняющий состав точек, обязан её подтянуть, иначе состояние
+   *  расходится со своими же точками и подпись врёт. Одна реализация на оба таких пути (commitEdit и
+   *  applyDelta) — именно разошедшиеся копии этого правила и были дефектом: коммит считал, отмена
+   *  нет. SCHEDULE_META_FIELDS при этом остаётся без totalTimeSec: её никто не вводит руками. */
+  private syncDerivedDuration(): void {
+    const duration = scheduleDuration(this.current.voices)
+    if (duration !== this.current.totalTimeSec) this.current = { ...this.current, totalTimeSec: duration }
+  }
+
   private findVoice(voiceId: number): GTrackVoice {
     const voice = this.current.voices.find((v) => v.id === voiceId)
     if (voice === undefined) throw new Error(`gtrack: unknown voice id ${voiceId}`)
@@ -1427,8 +1438,7 @@ export class GTrackModel {
       }
       if (voices !== null) this.current = { ...this.current, voices }
       // JF7.6: duration follows the points (the dump recomputes it), so keep it derived.
-      const duration = scheduleDuration(this.current.voices)
-      if (duration !== this.current.totalTimeSec) this.current = { ...this.current, totalTimeSec: duration }
+      this.syncDerivedDuration()
     }
     if (signature(before, 'commitEdit:before') === signature(this.current, 'commitEdit:after')) {
       perfLogVerbose(`commitEdit[${this.txnKind}] (no-op)`, perfStart, scheduleSize(this.current))
@@ -2103,6 +2113,16 @@ export class GTrackModel {
       }
     }
     this.current = { ...this.current, voices }
+    // NP-D25: состав точек поменялся — за ним обязана пойти и длительность (JF7.6). Считаем ПОСЛЕ
+    // всего: и мета-части шага (выше), и голосов, включая splice жизненного цикла, — только здесь
+    // набор точек окончателен. Без этого отмена правки конца голоса возвращала точки, но оставляла
+    // чужой totalTimeSec: подпись не сходилась со своей же предыдущей, файл навсегда оставался
+    // «несохранённым», а журнал с удлиняющим voice-add не принимался при усыновлении после
+    // перезапуска (planUndoLogAdoption отказывал, история терялась).
+    // Формат журнала НЕ меняется: длительности в шаге нет и не появляется — она выводится из точек
+    // на месте. Шаг из одной меты уходит по раннему выходу выше и длительности не касается: он не
+    // трогает ни одной точки, а значит и выводить нечего.
+    this.syncDerivedDuration()
   }
 
   /** UG3.2 (req 7/8): forget history WITHOUT touching the current state. 'all' clears everything;

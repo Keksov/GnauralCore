@@ -190,6 +190,73 @@ describe('planUndoLogAdoption — replay when no snapshot matches (JF7.3)', () =
   })
 })
 
+// NP1.7 (NP-D25, владелец 2026-09-16): длительность расписания производна от точек (JF7.6), и до
+// этого шага её выводил ТОЛЬКО commitEdit. Реплей журнала идёт другим путём — redo поверх снимка,
+// то есть через applyDelta, — поэтому шаг, двигающий конец расписания, уводил реплей в состояние,
+// отличавшееся от файла ровно на totalTimeSec. Ни один снимок не сходился, planUndoLogAdoption
+// отвечал null, и после перезапуска терялась ВСЯ история. Замок берёт самый явный такой шаг —
+// добавление голоса ДЛИННЕЕ существующего.
+describe('planUndoLogAdoption — реплей через удлиняющий voice-add (NP-D25)', () => {
+  /** Спецификация голоса ДЛИННЕЕ того, что в fileData() (конец 40 против 20). */
+  const longerVoice = {
+    type: 'tone', typeIndex: 0, description: 'длинный', mono: false, color: null, audioFilePath: '',
+    points: [0, 20, 40].map((timeSec) => ({ timeSec, baseFreq: 300, beatFreqHalf: 3, volL: 0.5, volR: 0.5 })),
+  }
+
+  /** Снимок + один РЕАЛЬНЫЙ шаг voice-add поверх него, как их написала бы живая сессия. */
+  function chainWithLongerVoice(): {
+    commits: ProjectUndoLogCommit[]
+    sigAtBase: string
+    sigAtTip: string
+    tipFile: GnauralScheduleData
+  } {
+    const m = new GTrackModel(fileData())
+    const sigAtBase = m.currentSignature
+    const base: ProjectUndoLogCommit = {
+      cid: 's-base', parent: null, type: 'snapshot', atMs: 1,
+      payload: { sig: sigAtBase, schedule: m.toScheduleWithIds() }, seq: 1,
+    }
+    m.edit(() => m.addVoice(longerVoice), 'voice-add')
+    const d1 = { ...stepToCommitInput(m.historySteps[0]!, 's-base'), seq: 2 } as ProjectUndoLogCommit
+    return { commits: [base, d1], sigAtBase, sigAtTip: m.currentSignature, tipFile: m.toSchedule() }
+  }
+
+  test('предпосылка: шаг ДЕЙСТВИТЕЛЬНО удлиняет расписание — иначе замок ничего не ловит', () => {
+    const { sigAtBase, sigAtTip, tipFile } = chainWithLongerVoice()
+    expect((JSON.parse(sigAtBase) as { totalTimeSec: number }).totalTimeSec).toBe(20)
+    expect((JSON.parse(sigAtTip) as { totalTimeSec: number }).totalTimeSec).toBe(40)
+    expect(tipFile.totalTimeSec).toBe(40) // и в файл уезжает та же, выведенная, длительность
+  })
+
+  test('реплей из снимка сходится на вершине: журнал принимается целиком', () => {
+    const { commits, sigAtTip } = chainWithLongerVoice()
+    const plan = planUndoLogAdoption([...commits].reverse(), sigAtTip)
+    expect(plan).not.toBeNull()
+    expect(plan!.anchorCid).toBe('s-base')
+    expect(plan!.journal.cursor).toBe(1) // шаг УЖЕ применён в файле — курсор на вершине
+    expect(plan!.journal.steps.length).toBe(1)
+    expect(plan!.journal.steps[0]!.kind).toBe('voice-add')
+  })
+
+  test('перезапуск целиком: файл без идентичности точек усыновляет журнал и отменяет шаг', () => {
+    const { commits, sigAtBase, tipFile } = chainWithLongerVoice()
+    // предпосылка: настоящий .gnaural не несёт ни одного id — перезагрузка не может их унаследовать
+    expect(tipFile.voices.every((v) => v.entries.every((e) => e.pointId === undefined))).toBe(true)
+
+    const reloaded = new GTrackModel(tipFile, [], createGTrackHistory())
+    const plan = planUndoLogAdoption([...commits].reverse(), reloaded.currentSignature)
+    expect(plan).not.toBeNull()
+    expect(reloaded.rebasePointIds(plan!.stateWithIds!)).toBe(true)
+    expect(reloaded.adoptUndoJournal(plan!.journal)).toBe(true)
+
+    expect(reloaded.schedule.voices.length).toBe(2)
+    expect(reloaded.undo()).toBe(true)
+    expect(reloaded.schedule.voices.length).toBe(1)
+    expect(reloaded.schedule.totalTimeSec).toBe(20)
+    expect(reloaded.currentSignature).toBe(sigAtBase) // ровно то состояние, с которого начали
+  })
+})
+
 // JF7.8 (owner, 2026-08-02: «Журнал появляется после перезапуска, но теперь в нём полная каша —
 // точки перепутаны местами»). A .gnaural file stores NO point ids, so a reload mints fresh ones
 // while the log's deltas address points BY id. Adoption therefore has to rebase the model onto the

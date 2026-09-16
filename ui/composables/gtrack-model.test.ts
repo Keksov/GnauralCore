@@ -476,12 +476,15 @@ const VALS = { baseFreq: 321, beatFreqHalf: 7, volL: 0.25, volR: 0.75 }
 /**
  * The value fields of voice 7's points — what an undo of a point operation must put back.
  *
- * Deliberately NOT currentSignature. Measured while writing these tests (2026-09-15, reproduced on
- * HEAD with movePoint alone, so it predates NP1.1 entirely): undo restores the POINTS but leaves
- * `totalTimeSec` at the value the undone edit produced, because the duration is recomputed only in
- * commitEdit and is not part of any delta — while signature() DOES include it. So after undoing an
- * edit that changed a voice's end, the signature never matches its pre-edit self and isDirty is
- * stuck true. Comparing signatures here would have locked that defect in as expected behaviour.
+ * NP1.7 (NP-D25, owner 2026-09-16): the reason this used to be «deliberately NOT currentSignature»
+ * is GONE. It was the defect this helper was written around — undo restored the POINTS but left
+ * `totalTimeSec` at the value the undone edit produced, because only commitEdit derived it, while
+ * signature() includes it; comparing signatures here would have locked that in as expected. Now
+ * applyDelta derives it too, so every call site below asserts the SIGNATURE as well (the dedicated
+ * locks live in «the schedule duration is derived from the points» and in the NP-D6 block).
+ *
+ * The helper itself stays: it names WHICH fields came back, so a failure prints a point table
+ * instead of two 500-character JSON strings.
  */
 function pointFields(m: GTrackModel): number[][] {
   return m.schedule.voices[0]!.points.map((p) => [p.timeSec, p.baseFreq, p.beatFreqHalf, p.volL, p.volR])
@@ -586,14 +589,17 @@ describe('appendPoint — a point past the end (NP-D7)', () => {
   test('one undoable step; undo removes the point and redo puts it back', () => {
     const model = new GTrackModel(fixture([entry(0, 10)]), [], createGTrackHistory())
     const before = pointFields(model)
+    const sig0 = model.currentSignature
     model.edit(() => model.appendPoint(7, 30, VALS), 'point-insert')
     expect(model.schedule.voices[0]!.points.length).toBe(3)
+    expect(model.schedule.totalTimeSec).toBe(30) // the append moved the END — NP-D25's own case
     expect(model.historySteps.length).toBe(1)
     expect(model.historySteps[0]!.kind).toBe('point-insert')
 
     expect(model.undo()).toBe(true)
     expect(model.schedule.voices[0]!.points.length).toBe(2)
     expect(pointFields(model)).toEqual(before)
+    expect(model.currentSignature).toBe(sig0) // NP-D25: the duration came back with the points
 
     expect(model.redo()).toBe(true)
     const pts = model.schedule.voices[0]!.points
@@ -1303,26 +1309,32 @@ describe('replaceVoicePoints — the checkout primitive (VL5.1, undo-versioned-l
   test('NP-D7: a set of ONE point is accepted verbatim and undoes cleanly', () => {
     const model = new GTrackModel(fixture([entry(0, 10)]), [], createGTrackHistory())
     const before = pointFields(model)
+    const sig0 = model.currentSignature
     const first = model.schedule.voices[0]!.points[0]!
     model.edit(() => model.replaceVoicePoints(7, [{ ...first, baseFreq: 321 }]), 'checkout')
     const pts = model.schedule.voices[0]!.points
     expect(pts.length).toBe(1)
     // JF7.6's tail mirror needs two points to have a tail; a lone point keeps its OWN values.
     expect(pts[0]!.baseFreq).toBe(321)
+    expect(model.schedule.totalTimeSec).toBe(0) // the voice lost its end with its second point
     expect(model.historySteps.length).toBe(1)
     expect(model.undo()).toBe(true)
     expect(pointFields(model)).toEqual(before)
+    expect(model.currentSignature).toBe(sig0) // NP-D25: duration included
   })
 
   test('NP-D7: a set of ZERO points empties the voice — the state a checkout must be able to restore', () => {
     const model = new GTrackModel(fixture([entry(0, 10)]), [], createGTrackHistory())
     const before = pointFields(model)
+    const sig0 = model.currentSignature
     model.edit(() => model.replaceVoicePoints(7, []), 'checkout')
     expect(model.schedule.voices[0]!.points).toEqual([])
     expect(model.schedule.totalTimeSec).toBe(0) // duration is derived from the points (JF7.6)
     expect(model.historySteps.length).toBe(1)
     expect(model.undo()).toBe(true)
     expect(pointFields(model)).toEqual(before)
+    expect(model.schedule.totalTimeSec).toBe(10) // NP-D25: …and derived again on the way back
+    expect(model.currentSignature).toBe(sig0)
   })
 })
 
@@ -1519,6 +1531,34 @@ describe('JF1.1 file-precision quantization at commit', () => {
     expect(m.schedule.totalTimeSec).toBe(30)
   })
 
+  // NP1.7 (NP-D25, owner 2026-09-16): the OTHER half of the same rule — the duration follows the
+  // points when a step is REPLAYED too, not only when it is committed. Until this step applyDelta
+  // left it alone: undo brought the points back and kept the undone edit's duration, so the
+  // signature never matched its own previous self and a file already equal to the one on disk
+  // stayed «unsaved» forever (and a journal with such a step no longer chained — see the adoption
+  // suite). Both directions are asserted: redo must land back on the tip, not merely «somewhere».
+  test('NP-D25: undoing an edit of the voice END restores the duration, the signature and isDirty', () => {
+    const m = new GTrackModel(fixture([entry(0, 10), entry(10, 20)]))
+    const sig0 = m.currentSignature
+    expect(m.schedule.totalTimeSec).toBe(20)
+    expect(m.isDirty).toBe(false)
+
+    m.edit(() => m.movePoint(7, 2, 45))
+    const sigMoved = m.currentSignature
+    expect(m.schedule.totalTimeSec).toBe(45)
+    expect(m.isDirty).toBe(true)
+
+    expect(m.undo()).toBe(true)
+    expect(m.schedule.totalTimeSec).toBe(20)
+    expect(m.currentSignature).toBe(sig0)
+    expect(m.isDirty).toBe(false) // the point of the rule: this state IS the file on disk
+
+    expect(m.redo()).toBe(true)
+    expect(m.schedule.totalTimeSec).toBe(45)
+    expect(m.currentSignature).toBe(sigMoved)
+    expect(m.isDirty).toBe(true)
+  })
+
   test('every point field quantizes; an untouched voice keeps reference identity', () => {
     const m = new GTrackModel(twoVoiceData())
     const untouched = m.schedule.voices.find((v) => v.id === 8)!
@@ -1579,8 +1619,10 @@ const voiceIds = (m: GTrackModel): number[] => m.schedule.voices.map((v) => v.id
 
 describe('addVoice / removeVoice / duplicateVoice (NP-D6)', () => {
   test('РИСК ПЛАНА: отмена voice-add возвращает и число голосов, и подпись расписания', () => {
-    // Добавляемый голос НЕ длиннее существующего (10 < 20) намеренно: totalTimeSec выводится из
-    // точек (JF7.6), а applyDelta его не трогает — см. отдельный тест про это ниже.
+    // Добавляемый голос КОРОЧЕ существующего (10 < 20): подпись обязана вернуться и в этом случае,
+    // когда totalTimeSec не двигался вовсе. Случай, когда он двигается, — свой замок ниже
+    // (NP-D25: «отмена voice-add УДЛИНЯЮЩЕГО голоса…»); раньше его длина была выбрана именно чтобы
+    // обойти дефект, теперь это просто ДРУГОЙ случай того же правила.
     const m = new GTrackModel(fixture([entry(0, 10), entry(10, 20)]), [], createGTrackHistory())
     const sig0 = m.currentSignature
     const voices0 = m.schedule.voices.length
@@ -1677,7 +1719,9 @@ describe('addVoice / removeVoice / duplicateVoice (NP-D6)', () => {
     expect(voiceIds(m)).toEqual([0, 1, 2])
     expect(m.schedule.voices[1]!.description).toBe('средний')
     expect(m.schedule.voices[1]!.points.map((p) => p.id)).toEqual(middlePoints)
-    expect(m.currentSignature).toBe(sig0) // все голоса одной длины -> totalTimeSec не двигался
+    // Голоса одной длины -> totalTimeSec не двигался вовсе; удаление САМОГО ДЛИННОГО голоса —
+    // отдельный замок ниже (NP-D25).
+    expect(m.currentSignature).toBe(sig0)
   })
 
   test('членство в дорожках едет в дельте как есть; умолчание — пустой список', () => {
@@ -1751,25 +1795,50 @@ describe('addVoice / removeVoice / duplicateVoice (NP-D6)', () => {
     expect(id).toBe(0)
   })
 
-  // ПРЕДСУЩЕСТВУЮЩИЙ ДЕФЕКТ, а не норма (замечен при подготовке NP1.2, не чинится в нём):
-  // totalTimeSec входит в подпись, выводится из точек при коммите — и НЕ восстанавливается отменой
-  // (applyDelta его не трогает, SCHEDULE_META_FIELDS его не содержит). Тест не объявляет это
-  // правильным: он называет точное место расхождения, чтобы чинящий шаг получил готовый замок.
-  test('ДЕФЕКТ: более ДЛИННЫЙ добавленный голос оставляет totalTimeSec после отмены', () => {
+  // NP1.7 (NP-D25, владелец 2026-09-16). Здесь стоял замок «ДЕФЕКТ: более ДЛИННЫЙ добавленный голос
+  // оставляет totalTimeSec после отмены» — он не объявлял это правильным, а называл точное место
+  // расхождения (подпись отличалась РОВНО на totalTimeSec и ни на чём другом), чтобы чинящий шаг
+  // получил готовый замок. Шаг пришёл: applyDelta выводит длительность из точек так же, как
+  // commitEdit, — и замок переписан на новое поведение, в обе стороны.
+  test('NP-D25: отмена voice-add УДЛИНЯЮЩЕГО голоса возвращает и длительность, и подпись', () => {
     const m = new GTrackModel(fixture([entry(0, 10), entry(10, 20)]), [], createGTrackHistory())
     const sig0 = m.currentSignature
     expect(m.schedule.totalTimeSec).toBe(20)
 
     m.edit(() => m.addVoice(voiceSpec('длинный', [0, 20, 40])), 'voice-add')
-    expect(m.schedule.totalTimeSec).toBe(40)
-    expect(m.undo()).toBe(true)
+    const sigAdded = m.currentSignature
+    expect(m.schedule.totalTimeSec).toBe(40) // предпосылка замка: конец расписания ДЕЙСТВИТЕЛЬНО уехал
 
-    // Голоса вернулись полностью…
-    expect(voiceIds(m)).toEqual([7])
-    // …а длительность — нет, и подпись расходится ИМЕННО на ней и ни на чём другом.
+    expect(m.undo()).toBe(true)
+    expect(voiceIds(m)).toEqual([7]) // голоса вернулись…
+    expect(m.schedule.totalTimeSec).toBe(20) // …и длительность вместе с ними
+    expect(m.currentSignature).toBe(sig0)
+
+    // Правило работает и вперёд: redo возвращает ровно вершину, а не «что-то похожее».
+    expect(m.redo()).toBe(true)
     expect(m.schedule.totalTimeSec).toBe(40)
-    expect(m.currentSignature).not.toBe(sig0)
-    expect(m.currentSignature.replace('"totalTimeSec":40', '"totalTimeSec":20')).toBe(sig0)
+    expect(m.currentSignature).toBe(sigAdded)
+  })
+
+  // Зеркальный случай: длину расписания задавал именно тот голос, который убрали. Отдельный замок,
+  // потому что путь в applyDelta другой — не «выкинуть вставленный», а «вернуть удалённый splice-ом»,
+  // и пересчёт обязан идти ПОСЛЕ него.
+  test('NP-D25: отмена voice-remove САМОГО ДЛИННОГО голоса возвращает и длительность, и подпись', () => {
+    const m = new GTrackModel(
+      multiVoiceData(voiceData(0, 'короткий', 20), voiceData(1, 'длинный', 60)),
+      [], createGTrackHistory(),
+    )
+    const sig0 = m.currentSignature
+    expect(m.schedule.totalTimeSec).toBe(60)
+
+    m.edit(() => m.removeVoice(1), 'voice-remove')
+    expect(voiceIds(m)).toEqual([0])
+    expect(m.schedule.totalTimeSec).toBe(20) // расписание укоротилось вместе с голосом
+
+    expect(m.undo()).toBe(true)
+    expect(voiceIds(m)).toEqual([0, 1])
+    expect(m.schedule.totalTimeSec).toBe(60)
+    expect(m.currentSignature).toBe(sig0)
   })
 })
 
