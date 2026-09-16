@@ -1,0 +1,262 @@
+// new-project NP4.1 (NP-D10): РЕЕСТР команд редактора и сборка меню из него.
+//
+// До этого шага дерево меню было литералом внутри AudioPage.vue: подпись, обработчик и предикат
+// каждой команды жили в одном месте с разметкой, и ни одно из правил дерева (порядок разделов,
+// «серый, когда нельзя», «пустой раздел не показываем») нельзя было запереть — компонентных тестов
+// в репозитории нет. Здесь дерево становится ДАННЫМИ: страница поставляет жгут (предикаты и
+// обработчики, которые только она и знает), а реестр и сборка `MenuNode[]` — чистые функции,
+// проверяемые юнитом (editor-commands.test.ts).
+//
+// Границы, заданные планом:
+//  * Существующие ~55 хоткеев в этом плане НЕ мигрируют (NP-D10), поэтому поля `hotkey` у команды
+//    здесь нет: сегодня его никто не читает, а объявленное, но не читаемое поле — обещание, которое
+//    нечем запереть. Его заведёт тот шаг, который приведёт и потребителя (NP6.2).
+//  * Команды, чьих обработчиков ещё не существует (Проект→Новый/Сохранить как…/Переименовать…,
+//    «Добавить голос…», «Дублировать», «Удалить голос», «Добавить после»), НЕ заводятся заглушками
+//    — они приедут со своими шагами (NP3.3/NP3.4/NP5.x/NP6.1). Раздел, в котором сегодня нет ни
+//    одной команды, просто не рендерится (см. buildMenuModel).
+import { computed, type ComputedRef } from 'vue'
+import type { MenuNode } from '../components/app-menu/menu-node'
+
+/** NP-D10: разделы меню. Порядок объявления — порядок в дереве (см. EDITOR_COMMAND_GROUPS). */
+export type EditorCommandGroupId = 'file' | 'project' | 'voice' | 'point'
+
+/**
+ * NP-D10, дерево меню: `Файл` · `Проект` · `Голос: <имя>` · `Точка: №N`. Порядок принадлежит
+ * модулю, а не вызывающему: иначе «разделы в нужном порядке» было бы свойством AudioPage.vue,
+ * которое нечем проверить.
+ */
+export const EDITOR_COMMAND_GROUPS: readonly EditorCommandGroupId[] = ['file', 'project', 'voice', 'point']
+
+/** NP-D10: одна команда редактора. `enabled()` — единственная форма годности; инверсию в
+ *  `MenuNode.disabled` делает buildMenuModel, ровно в одном месте. */
+export interface EditorCommand {
+  readonly id: string
+  readonly labelKey: string
+  readonly icon?: string
+  readonly group: EditorCommandGroupId
+  readonly enabled: () => boolean
+  readonly run: () => void
+}
+
+/** Адрес точки, к которой относится раздел «Точка» (структурно — `GTrackSelection`). */
+export interface EditorPointRef {
+  readonly laneId: number
+  readonly voiceId: number
+  readonly pointIndex: number
+}
+
+/**
+ * Жгут реестра: ВСЁ, что реестр знает о живом редакторе, приходит сюда геттерами и функциями.
+ * Так модуль остаётся свободным от Vue-синглтонов и алиаса `@panel` (он не резолвится в `bun test`
+ * — там нет tsconfig, и алиасные импорты переживают прогон только как `import type`), а значит
+ * реестр можно строить в юните на подставных зависимостях и проверять предикаты, а не разметку.
+ */
+export interface EditorCommandDeps {
+  /** Расписание открыто (иначе документных команд нет). */
+  readonly hasSchedule: () => boolean
+  /** Экспорт возможен для текущего файла. */
+  readonly canExport: () => boolean
+  /** NP-D12: дорожка текущего голоса — адресат «Свойств голоса»; null — текущего голоса нет. */
+  readonly currentVoiceLaneId: () => number | null
+  /** Выбранная точка; null — точка не выбрана. */
+  readonly selectedPoint: () => EditorPointRef | null
+  /** GT3.7: голос сгенерирован (preparse) — его точки не правятся, пока он не «распечён». */
+  readonly isVoiceLocked: (aVoiceId: number) => boolean
+  readonly openFile: () => void
+  readonly openExport: () => void
+  readonly openScheduleProps: () => void
+  readonly openVoiceProps: (aLaneId: number) => void
+  readonly addLane: () => void
+  readonly openPointProps: (aPoint: EditorPointRef) => void
+  readonly removeSelectedPoint: () => void
+}
+
+/**
+ * Реестр как данные. Порядок внутри раздела — порядок этого массива.
+ *
+ * Состав — только то, у чего СЕГОДНЯ есть настоящий обработчик (NP4.1, граница шага):
+ *  * `file.*` — три команды, перенесённые из прежнего литерала AudioPage без смены id, чтобы MRU
+ *    (MR3.1, список хранится по id листа) пережил перестройку меню. `file.props` переедет в раздел
+ *    «Проект» под именем `project.props` вместе с переименованием в «Свойства проекта» — это шаг
+ *    NP3.5, и id меняет он же.
+ *  * `voice.props` — открыть редактор дорожки текущего голоса (та же панель, что и иконка в шапке
+ *    дорожки).
+ *  * `voice.addLane` — `addLane()` из use-gtrack-lanes (та же команда, что и «+» в тулбаре).
+ *  * `point.props` / `point.remove` — панель «Параметры точки» и удаление выбранной точки
+ *    (`removeSelectedPoint`, та же операция, что у Delete в TRACKS_HOTKEYS).
+ */
+export function buildEditorCommands(aDeps: EditorCommandDeps): readonly EditorCommand[] {
+  // GT3.7 / GT3.6: обе команды раздела «Точка» упираются в одно и то же — есть выбранная точка И
+  // её голос редактируем. Для сгенерированного голоса TracksPanel вместо открытия панели предлагает
+  // «сделать редактируемым» (нужны Quasar+i18n, которых у меню нет), а removeSelectedPoint просто
+  // вернул бы false — то есть пункт бы «нажимался» и молча ничего не делал. Честнее серый.
+  const editablePoint = (): EditorPointRef | null => {
+    const point = aDeps.selectedPoint()
+    if (point === null || aDeps.isVoiceLocked(point.voiceId)) return null
+    return point
+  }
+  return [
+    {
+      id: 'file.open',
+      labelKey: 'audio.menuOpen',
+      icon: 'folder_open',
+      group: 'file',
+      // Обозреватель файлов открывается всегда — он и есть способ получить документ.
+      enabled: () => true,
+      run: aDeps.openFile,
+    },
+    {
+      id: 'file.export',
+      labelKey: 'audio.export',
+      icon: 'download',
+      group: 'file',
+      enabled: aDeps.canExport,
+      run: aDeps.openExport,
+    },
+    // JF6.4 (владелец 2026-08-03): свойства документа — включая флаг цикличности — живут в
+    // отдельном диалоге; пункт меню открывает ту же панель, что и кнопка тулбара.
+    {
+      id: 'file.props',
+      labelKey: 'audio.schedulePropsTitle',
+      icon: 'tune',
+      group: 'file',
+      enabled: aDeps.hasSchedule,
+      run: aDeps.openScheduleProps,
+    },
+    {
+      id: 'voice.props',
+      labelKey: 'audio.menuVoiceProps',
+      icon: 'edit_note',
+      group: 'voice',
+      enabled: () => aDeps.currentVoiceLaneId() !== null,
+      run: () => {
+        const laneId = aDeps.currentVoiceLaneId()
+        if (laneId === null) return
+        aDeps.openVoiceProps(laneId)
+      },
+    },
+    {
+      id: 'voice.addLane',
+      labelKey: 'audio.menuAddLane',
+      icon: 'add',
+      group: 'voice',
+      // GT2.2: «+ дорожка» в тулбаре живёт под тем же условием (кнопка видна только для gnaural), а
+      // дорожки без документа некуда и незачем добавлять — их раскладка пишется в секцию проекта.
+      enabled: aDeps.hasSchedule,
+      run: aDeps.addLane,
+    },
+    {
+      id: 'point.props',
+      labelKey: 'audio.menuPointProps',
+      icon: 'tune',
+      group: 'point',
+      enabled: () => editablePoint() !== null,
+      run: () => {
+        const point = editablePoint()
+        if (point === null) return
+        aDeps.openPointProps(point)
+      },
+    },
+    {
+      id: 'point.remove',
+      labelKey: 'audio.menuPointRemove',
+      icon: 'delete',
+      group: 'point',
+      enabled: () => editablePoint() !== null,
+      run: aDeps.removeSelectedPoint,
+    },
+  ]
+}
+
+/**
+ * NP-D10: Vue-сторона реестра. Список команд НЕ меняется во время работы (команды замыкают
+ * геттеры, а не значения), поэтому computed здесь — честная памятка: он посчитается один раз и
+ * останется. Меняются только ответы `enabled()` и подписи разделов, а их читают при отрисовке.
+ */
+export function useEditorCommands(aDeps: EditorCommandDeps): ComputedRef<readonly EditorCommand[]> {
+  return computed(() => buildEditorCommands(aDeps))
+}
+
+/** Заголовок раздела меню: подпись (с подстановкой — «Голос: {name}», «Точка: №{number}») и
+ *  годность раздела целиком (NP-D12: без текущего голоса/точки раздел серый). */
+export interface EditorMenuGroupSpec {
+  readonly labelKey: string
+  readonly icon?: string
+  readonly labelParams?: Record<string, string | number>
+  readonly enabled?: () => boolean
+}
+
+/**
+ * Реестр → дерево меню. Единственное место, где `enabled()` переворачивается в `MenuNode.disabled`,
+ * и единственное место, где решается судьба ПУСТОГО раздела: он не рендерится вовсе.
+ *
+ * Почему именно «не рендерится», а не «серый»: серый раздел — это обещание, что там что-то есть, но
+ * сейчас нельзя; раздел «Проект» до NP3.3/NP3.4/NP3.5 пуст не «сейчас», а вообще, и серая строка с
+ * шевроном, которая никогда не раскроется, — тупик. Условие проверяется по ДЕТЯМ, а не по списку
+ * разделов, поэтому будущим шагам достаточно добавить команду в реестр: трогать дерево не нужно.
+ *
+ * `aTrailing` — одиночные листья хвоста («Настройки», «Выход» из NP-D10). Они не принадлежат ни
+ * одному разделу и не имеют предиката, поэтому остаются узлами: поле `group` у них было бы ложью,
+ * а `noMru` (нужный «Выходу») — полем команды, которое больше никому не нужно.
+ */
+export function buildMenuModel(
+  aCommands: readonly EditorCommand[],
+  aGroups: Readonly<Record<EditorCommandGroupId, EditorMenuGroupSpec>>,
+  aTrailing: readonly MenuNode[] = [],
+): MenuNode[] {
+  const nodes: MenuNode[] = []
+  for (const groupId of EDITOR_COMMAND_GROUPS) {
+    const children = aCommands.filter((aCommand) => aCommand.group === groupId).map(commandToMenuNode)
+    if (children.length === 0) continue
+    const spec = aGroups[groupId]
+    const groupEnabled = spec.enabled
+    nodes.push({
+      id: groupId,
+      labelKey: spec.labelKey,
+      icon: spec.icon,
+      labelParams: spec.labelParams,
+      children,
+      ...(groupEnabled === undefined ? {} : { disabled: () => !groupEnabled() }),
+    })
+  }
+  return [...nodes, ...aTrailing]
+}
+
+/** Лист меню = команда: id совпадает (на нём держится MRU), годность инвертируется здесь. */
+function commandToMenuNode(aCommand: EditorCommand): MenuNode {
+  return {
+    id: aCommand.id,
+    labelKey: aCommand.labelKey,
+    icon: aCommand.icon,
+    run: aCommand.run,
+    disabled: () => !aCommand.enabled(),
+  }
+}
+
+/**
+ * MR3.1: плоский указатель «id листа → лист». Переехал сюда из AudioPage вместе с деревом — MRU
+ * хранит ИМЕНА команд, и то, что устаревшее имя молча выпадает (переименованная в NP3.5
+ * `file.props` → `project.props`, команда, снятая с производства), — правило, а не случайность.
+ */
+export function collectMenuLeaves(
+  aNodes: readonly MenuNode[],
+  aAcc: Map<string, MenuNode> = new Map(),
+): Map<string, MenuNode> {
+  for (const node of aNodes) {
+    if (node.children !== undefined) collectMenuLeaves(node.children, aAcc)
+    if (node.run !== undefined) aAcc.set(node.id, node)
+  }
+  return aAcc
+}
+
+/** MR3.1: сохранённые id → листья меню, в порядке списка. Неизвестный id и лист с `noMru`
+ *  выпадают молча — список недавних не обязан объяснять, почему команды больше нет. */
+export function resolveMruNodes(
+  aIds: readonly string[],
+  aById: ReadonlyMap<string, MenuNode>,
+): MenuNode[] {
+  return aIds
+    .map((aId) => aById.get(aId))
+    .filter((aNode): aNode is MenuNode => aNode !== undefined && aNode.noMru !== true)
+}

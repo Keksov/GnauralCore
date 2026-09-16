@@ -47,6 +47,7 @@ import {
 import { canMergeBranch, planBranchMerge, resolveBranchMerge, type MergeChoice, type PlannedBranchMerge } from './undo-branch-merge'
 import { perfLog, perfLogVerbose, perfNow, scheduleSize, visibilityInfo } from './perf-log'
 import { clampFocus, focusAfterRemoval } from './lane-focus'
+import { resolveCurrentVoiceId } from './current-voice'
 import { captureStepSelection, resolveStepSelection } from './step-selection'
 import {
   laneRefsForVoice,
@@ -624,6 +625,16 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   function setFocusedLane(id: number | null): void {
     focusedStop.value = id === null ? null : laneFocusStop(id)
   }
+  // new-project NP4.1 (NP-D12): ТЕКУЩИЙ ГОЛОС — тот, к кому относятся разделы меню «Голос» и
+  // «Точка» (а дальше — «Свойства», «Дублировать», «Удалить голос» из NP5.x). Само правило —
+  // чистая функция в current-voice.ts, здесь только подвод фактов; тонкая обёртка нужна ровно
+  // затем, чтобы правило можно было запереть без Vue.
+  // Дорожка отдаёт РАЗРЕШЁННЫЕ голоса (`voices`), а не `voiceIds`: id, за которым голоса в
+  // расписании нет, сделал бы раздел «Голос» живым с адресатом, которого voiceById не найдёт.
+  const currentVoiceId = computed<number | null>(() => resolveCurrentVoiceId({
+    focusedLaneVoiceIds: focusedLane.value === null ? null : focusedLane.value.voices.map((v) => v.id),
+    selectedVoiceId: selection.value?.voiceId ?? null,
+  }))
   // undo-log perf investigation (2026-07-22): resolveLane reads voiceById (-> voices.value, a fresh
   // reference on EVERY edit via syncSchedule), so visibleLanes/hiddenLanes silently depended on the
   // schedule too — every single point edit rebuilt fresh ResolvedGTrackLane objects for ALL lanes,
@@ -3945,6 +3956,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     focusedLane,
     setFocusedStop,
     setFocusedLane,
+    // new-project NP-D12: текущий голос — производная фокуса и выбора, а не отдельное состояние.
+    currentVoiceId,
     visibleLaneStops,
     // graph-dragbars GD2.1: the block order is built from lane IDS, not from resolveLane's output —
     // keeping the keyboard traversal off the schedule dependency, exactly as the note above asks.

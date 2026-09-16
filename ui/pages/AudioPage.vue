@@ -319,7 +319,7 @@ import { useLaneSpectrumPanelState } from '../stores/lane-spectrum-panel'
 import SpectrumSettingsDialog from '../components/SpectrumSettingsDialog.vue'
 import LaneSpectrumSettingsDialog from '../components/LaneSpectrumSettingsDialog.vue'
 import TrackEditorDialog from '../components/TrackEditorDialog.vue'
-import { useTrackEditorPanelState } from '../stores/track-editor-panel'
+import { useTrackEditorPanelState, useTrackEditorTarget } from '../stores/track-editor-panel'
 import TrackHistoryDialog from '../components/TrackHistoryDialog.vue'
 import { useTrackHistoryPanelState } from '../stores/track-history-panel'
 import UndoJournalDialog from '../components/UndoJournalDialog.vue'
@@ -330,6 +330,18 @@ import AppMenuList from '../components/app-menu/AppMenuList.vue'
 import type { MenuNode } from '../components/app-menu/menu-node'
 import { menuNodeDisabled } from '../components/app-menu/menu-node'
 import { useMenuMru } from '../composables/use-menu-mru'
+// new-project NP4.1 (NP-D10): реестр команд и сборка дерева меню — чистый модуль; страница
+// поставляет ему только жгут (предикаты и обработчики) и зовёт готовые функции.
+import {
+  buildMenuModel,
+  collectMenuLeaves,
+  resolveMruNodes,
+  useEditorCommands,
+  type EditorPointRef,
+} from '../composables/editor-commands'
+import { usePointInspector } from '../composables/use-point-inspector'
+import { voiceDisplayName } from '../composables/track-editor-model'
+import { writeTrackEditorTargetMemo } from '../composables/track-editor-target-memo'
 import { useSpectrogramStore } from '../stores/spectrogram'
 
 type ExportAudioFileKind = Exclude<AudioFileKind, 'gnaural'>
@@ -560,66 +572,124 @@ function exitApp(): void {
   })()
 }
 
-const menuModel = computed<MenuNode[]>(() => [
-  {
-    id: 'file',
-    labelKey: 'audio.menuFile',
-    icon: 'insert_drive_file',
-    children: [
-      { id: 'file.open', labelKey: 'audio.menuOpen', icon: 'folder_open', run: openFileDialog },
-      {
-        id: 'file.export',
-        labelKey: 'audio.export',
-        icon: 'download',
-        run: openExportDialog,
-        disabled: () => !canExportCurrentFile.value,
-      },
-      // JF6.4 (owner 2026-08-03): the document's properties — including the cyclic flag, which
-      // briefly lived here as a bare menu item until the owner asked for a proper dialog: «Т.к. у
-      // нас ещё нет диалога с общими свойствами расписания… нужно создать этот диалог, там и будет
-      // этот флажок». The toolbar button right of «Список треков» is the primary way in; this menu
-      // entry is the same panel, reachable from the document's own menu.
-      {
-        id: 'file.props',
-        labelKey: 'audio.schedulePropsTitle',
-        icon: 'tune',
-        run: () => { schedulePropsPanel.open = true },
-        disabled: () => gtracks.liveSchedule.value === null,
-      },
-    ],
-  },
-  // MR4.1 (owner 2026-07-15): no Ctrl+P shortcut — that combination belongs to the print dialog.
-  { id: 'settings', labelKey: 'audio.openSettings', icon: 'settings', run: goToSettings },
-  { id: 'exit', labelKey: 'audio.menuExit', icon: 'logout', run: exitApp, noMru: true },
-])
+// new-project NP4.1 (NP-D10/NP-D12): меню строится из РЕЕСТРА команд, а не из литерального дерева.
+// Здесь остаётся только то, что принадлежит странице: панели, предикаты и обработчики. Порядок
+// разделов, инверсия enabled()→disabled и судьба пустого раздела живут в editor-commands.ts и
+// заперты юнитом — компонентных тестов в репозитории нет, поэтому правило, оставленное в разметке,
+// осталось бы непроверяемым.
+const pointInspector = usePointInspector()
+const trackEditorTargetRef = useTrackEditorTarget()
 
-const menuMru = useMenuMru()
+/** NP-D12: дорожка ТЕКУЩЕГО голоса — адресат «Свойств» (редактор правит дорожку, TE2.1). */
+const currentVoiceLaneId = computed<number | null>(() => {
+  const voiceId = gtracks.currentVoiceId.value
+  if (voiceId === null) return null
+  return gtracks.lanes.value.find((lane) => lane.voiceIds.includes(voiceId))?.id ?? null
+})
+/** NP-D10: заголовок раздела — «Голос: <имя>». Имя по общему правилу TE2.2 (имя, иначе «#id»). */
+const currentVoiceName = computed<string>(() => {
+  const voiceId = gtracks.currentVoiceId.value
+  if (voiceId === null) return ''
+  return voiceDisplayName(voiceId, gtracks.getVoice(voiceId)?.description ?? '')
+})
+/** NP-D10: «Точка: №N». Номер ПОЗИЦИОННЫЙ и 1-based — та же нумерация, что в журнале и в
+ *  инспекторе (PN-D2), иначе меню называло бы точку не так, как остальная программа. */
+const currentPointNumber = computed<number | null>(() => {
+  const selected = gtracks.selection.value
+  return selected === null ? null : selected.pointIndex + 1
+})
 
-// Flat registry of invocable leaves (by id), used to render the MRU rows from stored ids.
-function collectMenuLeaves(nodes: readonly MenuNode[], acc: Map<string, MenuNode>): void {
-  for (const node of nodes) {
-    if (node.children !== undefined) {
-      collectMenuLeaves(node.children, acc)
-    }
-    if (node.run !== undefined) {
-      acc.set(node.id, node)
-    }
+// TE4.8-fix / F-0023: открыть редактор ТАК ЖЕ, как это делает иконка в шапке дорожки — вместе с
+// панелью истории и с записью памятки о цели: без памятки перезапуск вернёт открытую панель на
+// «Трек не выбран». Отличие от иконки одно и намеренное: пункт меню не переключает, а открывает —
+// «Свойства», которые иногда закрывают окно, были бы ловушкой.
+function openVoiceProperties(laneId: number): void {
+  trackEditorTargetRef.value = laneId
+  trackEditorPanel.open = true
+  trackHistoryPanel.open = true
+  const lane = gtracks.lanes.value.find((l) => l.id === laneId)
+  const filePath = audio.displayFilePath
+  if (lane !== undefined && filePath !== null) {
+    writeTrackEditorTargetMemo({ filePath, voiceIds: [...lane.voiceIds] })
   }
 }
 
-const menuLeafById = computed(() => {
-  const map = new Map<string, MenuNode>()
-  collectMenuLeaves(menuModel.value, map)
-  return map
+// PI-D7: панель точки открывается вместе с наведением цели — сама по себе она показала бы «точка
+// не выбрана», потому что цель ставит только setTarget. Ворота на сгенерированный голос (GT3.7)
+// стоят в предикате команды: у меню нет своего места под confirm «сделать редактируемым».
+function openPointProperties(point: EditorPointRef): void {
+  pointInspectorPanel.open = true
+  pointInspector.setTarget(point.laneId, { voiceId: point.voiceId, pointIndex: point.pointIndex })
+}
+
+// GT10.28: новая дорожка приписывается в КОНЕЦ стопки, поэтому «добавить» без прокрутки к ней в
+// длинном документе неотличимо от «ничего не произошло». Подсветку на 1,8 с не переносим — она
+// живёт в локальном состоянии TracksPanel; видимость же — часть самой команды.
+function addLaneFromMenu(): void {
+  const id = gtracks.addLane()
+  void nextTick(() => {
+    document.querySelector(`[data-gtrack-lane-wrap="${id}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  })
+}
+
+const editorCommands = useEditorCommands({
+  hasSchedule: () => gtracks.liveSchedule.value !== null,
+  canExport: () => canExportCurrentFile.value,
+  currentVoiceLaneId: () => currentVoiceLaneId.value,
+  selectedPoint: () => {
+    const selected = gtracks.selection.value
+    if (selected === null) return null
+    return { laneId: selected.laneId, voiceId: selected.voiceId, pointIndex: selected.pointIndex }
+  },
+  isVoiceLocked: (voiceId) => gtracks.isVoicePreparse(voiceId),
+  openFile: openFileDialog,
+  openExport: openExportDialog,
+  // JF6.4 (owner 2026-08-03): the document's properties — including the cyclic flag, which briefly
+  // lived here as a bare menu item until the owner asked for a proper dialog: «Т.к. у нас ещё нет
+  // диалога с общими свойствами расписания… нужно создать этот диалог, там и будет этот флажок».
+  // The toolbar button right of «Список треков» is the primary way in; this menu entry is the same
+  // panel, reachable from the document's own menu.
+  openScheduleProps: () => { schedulePropsPanel.open = true },
+  openVoiceProps: openVoiceProperties,
+  addLane: addLaneFromMenu,
+  openPointProps: openPointProperties,
+  removeSelectedPoint: () => { gtracks.removeSelectedPoint() },
 })
 
+const menuModel = computed<MenuNode[]>(() => buildMenuModel(
+  editorCommands.value,
+  {
+    file: { labelKey: 'audio.menuFile', icon: 'insert_drive_file' },
+    // NP-D10: раздел «Проект» наполняют NP3.3/NP3.4/NP3.5 (Новый / Сохранить как… /
+    // Переименовать… / Свойства проекта) и NP5.2 («Добавить голос…»). Пока в нём нет ни одной
+    // команды, buildMenuModel его не рендерит — заголовок остаётся здесь готовым к ним.
+    project: { labelKey: 'audio.menuProject', icon: 'folder_special' },
+    // NP-D12: без текущего голоса/выбранной точки раздел серый целиком.
+    voice: {
+      labelKey: currentVoiceName.value === '' ? 'audio.menuVoiceNone' : 'audio.menuVoice',
+      icon: 'graphic_eq',
+      labelParams: { name: currentVoiceName.value },
+      enabled: () => gtracks.currentVoiceId.value !== null,
+    },
+    point: {
+      labelKey: currentPointNumber.value === null ? 'audio.menuPointNone' : 'audio.menuPoint',
+      icon: 'scatter_plot',
+      labelParams: { number: currentPointNumber.value ?? 0 },
+      enabled: () => gtracks.selection.value !== null,
+    },
+  },
+  [
+    // MR4.1 (owner 2026-07-15): no Ctrl+P shortcut — that combination belongs to the print dialog.
+    { id: 'settings', labelKey: 'audio.openSettings', icon: 'settings', run: goToSettings },
+    { id: 'exit', labelKey: 'audio.menuExit', icon: 'logout', run: exitApp, noMru: true },
+  ],
+))
+
+const menuMru = useMenuMru()
+
 // MR3.1: the last-5 used commands, resolved back to their leaf nodes (dropping any stale id).
-const mruNodes = computed<MenuNode[]>(() => {
-  const byId = menuLeafById.value
-  return menuMru.ids.value
-    .map((id) => byId.get(id))
-    .filter((node): node is MenuNode => node !== undefined && node.noMru !== true)
-})
+const menuLeafById = computed(() => collectMenuLeaves(menuModel.value))
+const mruNodes = computed<MenuNode[]>(() => resolveMruNodes(menuMru.ids.value, menuLeafById.value))
 
 function invokeMenuCommand(node: MenuNode): void {
   if (node.run === undefined || menuNodeDisabled(node)) {

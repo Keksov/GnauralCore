@@ -4,6 +4,11 @@
 export interface MenuNode {
   readonly id: string
   readonly labelKey: string
+  // new-project NP4.1 (NP-D10): подстановки в labelKey. Заголовки разделов «Голос: {name}» и
+  // «Точка: №{number}» называют СВОЙ предмет, то есть подпись узла перестала быть константой.
+  // Готовая строка вместо ключа здесь не годится: AppMenuList отдаёт labelKey в t(), и текст,
+  // не являющийся ключом, вернулся бы сам собой — но с промахом i18n в консоли на каждом кадре.
+  readonly labelParams?: Record<string, string | number>
   readonly icon?: string
   readonly shortcut?: string
   readonly run?: () => void

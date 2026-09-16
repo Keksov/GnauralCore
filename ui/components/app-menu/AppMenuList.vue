@@ -8,14 +8,14 @@
         v-if="menuNodeHasChildren(node)"
         clickable
         :disable="menuNodeDisabled(node)"
-        @mouseenter="onContainerEnter(node.id)"
+        @mouseenter="onContainerEnter(node)"
         @mouseleave="onContainerLeave"
         @click="showSubmenu(node.id)"
       >
         <q-item-section v-if="node.icon" avatar>
           <q-icon :name="node.icon" size="18px" />
         </q-item-section>
-        <q-item-section>{{ t(node.labelKey) }}</q-item-section>
+        <q-item-section>{{ nodeLabel(node) }}</q-item-section>
         <q-item-section side>
           <q-icon name="chevron_right" size="16px" />
         </q-item-section>
@@ -39,7 +39,7 @@
         <q-item-section v-if="node.icon" avatar>
           <q-icon :name="node.icon" size="18px" />
         </q-item-section>
-        <q-item-section>{{ t(node.labelKey) }}</q-item-section>
+        <q-item-section>{{ nodeLabel(node) }}</q-item-section>
         <q-item-section v-if="node.shortcut" side>
           <span class="text-caption text-grey">{{ node.shortcut }}</span>
         </q-item-section>
@@ -61,6 +61,12 @@ defineProps<{ readonly nodes: readonly MenuNode[] }>()
 const emit = defineEmits<{ select: [node: MenuNode] }>()
 
 const { t } = useI18n()
+
+// new-project NP4.1 (NP-D10): подпись узла может нести подстановку («Голос: <имя>», «Точка: №N»),
+// поэтому она берётся через один помощник, а не через голый t(labelKey) в двух местах шаблона.
+function nodeLabel(node: MenuNode): string {
+  return node.labelParams === undefined ? t(node.labelKey) : t(node.labelKey, node.labelParams)
+}
 
 // Hover-to-open with a small, barely-perceptible delay (owner 2026-07-14). Each container node's
 // q-menu is registered by id; hovering the item shows it (and hides sibling submenus at this level).
@@ -92,11 +98,17 @@ function showSubmenu(id: string): void {
   submenuRefs.get(id)?.show()
 }
 
-function onContainerEnter(id: string): void {
+// new-project NP4.1 (NP-D12): раздел бывает СЕРЫМ целиком («Голос»/«Точка» без текущего голоса или
+// выбранной точки). Клик такой раздел уже не открывает — QItem не эмитит `click`, пока `disable`, —
+// а вот @mouseenter это НАТИВНЫЙ слушатель на корне узла: квазаровский класс `disabled` ставит
+// только cursor/opacity, но не pointer-events, так что без этой проверки серый раздел всё равно
+// раскрывался бы по наведению. Проверено по quasar.css (.disabled) и QItem.js (isClickable).
+function onContainerEnter(node: MenuNode): void {
   clearHoverTimer()
+  if (menuNodeDisabled(node)) return
   hoverTimer = setTimeout(() => {
     hoverTimer = null
-    showSubmenu(id)
+    showSubmenu(node.id)
   }, SUBMENU_HOVER_DELAY_MS)
 }
 
