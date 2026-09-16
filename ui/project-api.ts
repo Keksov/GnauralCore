@@ -159,6 +159,16 @@ export interface NewProjectDefaults {
   readonly voiceTypeIndex: number
 }
 
+/**
+ * NP2.5 (NP-D20): ответ ручки хранения умолчаний. `defaults: null` означает «сервер умолчаний ещё
+ * не видел» — именно null, а не подставленный объект: у сервера своих значений нет (NP-D16), и
+ * знать об этом состоянии клиенту надо правду. PUT отвечает тем, что сервер теперь ДЕЙСТВИТЕЛЬНО
+ * подставит в `--fallback-duration`, а не эхом присланного тела.
+ */
+export interface NewProjectDefaultsResponse {
+  readonly defaults: NewProjectDefaults | null
+}
+
 export interface DefaultProjectResult {
   /** Абсолютный путь `<userDataRoot>/documents/noname.gnaural` — его открывают штатным
    *  `useAudioFileSelection.selectExternalPath` (NP-D2, делает это NP3.2). */
@@ -414,12 +424,29 @@ export const projectApi = {
     })
   },
 
-  // --- new-project NP2.4: четыре ручки NP2.1-NP2.3 ---------------------------------------------
+  // --- new-project NP2.4/NP3.1: пять ручек NP2.1-NP2.3 и NP2.5 ---------------------------------
   //
-  // Все четыре — НОВЫЕ маршруты, и на сервере прошлой сборки каждая отвечает 404 «API route not
+  // Все пять — НОВЫЕ маршруты, и на сервере прошлой сборки каждая отвечает 404 «API route not
   // found». Ни одну из них нельзя звать голой в инициализации: отказ обязан дойти до владельца
   // сообщением (`describeProjectApiFailure` выше, вид `route-missing`), а не оборвать `mounted` —
   // память «Новая ручка ломает mounted».
+
+  /**
+   * NP2.5 (NP-D20): отдать серверу умолчания Настроек НА ХРАНЕНИЕ. Сервер их не придумывает и не
+   * правит — он ими дополняет `--fallback-duration` в рендере расписания без собственного конца,
+   * поэтому узнать их он обязан ДО первого рендера, а не только когда владелец создаст проект.
+   * Зовёт её стор `stores/new-project-defaults.ts` — при старте и при каждой смене (NP3.1).
+   *
+   * Тело — `{defaults}`, ровно как у `create-default`/`reset-default`: маршрут читает
+   * `body.defaults` и на негодную форму отвечает 400 с текстом «new-project defaults: …».
+   */
+  putNewProjectDefaults(defaults: NewProjectDefaults, signal?: AbortSignal): Promise<NewProjectDefaultsResponse> {
+    return requestJson<NewProjectDefaultsResponse>('/api/new-project-defaults', {
+      method: 'PUT',
+      body: JSON.stringify({ defaults }),
+      signal,
+    })
+  },
 
   /** NP-D2: проект по умолчанию — создаётся из заготовки, если файла нет; если есть, возвращается
    *  его путь и файл НЕ трогается. Умолчания приходят из Настроек (NP-D16), своих у сервера нет. */

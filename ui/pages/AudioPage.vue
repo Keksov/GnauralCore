@@ -77,6 +77,7 @@
           <div class="audio-page__settings-content">
             <GnauralSettingsTab v-if="settingsSubsystem === 'cache'" />
             <SpectrogramSettingsTab v-if="settingsSubsystem === 'spectrogram'" />
+            <NewProjectSettingsTab v-if="settingsSubsystem === 'new-project'" />
           </div>
         </div>
         <q-separator />
@@ -300,6 +301,7 @@ import {
   clearAudioFilePickTarget,
 } from '../composables/use-audio-file-pick'
 import { useAudioStore } from '../stores/audio'
+import { useNewProjectDefaultsStore } from '../stores/new-project-defaults'
 import PanelDock from '@panel/PanelDock.vue'
 import PanelWindow from '@panel/PanelWindow.vue'
 import { usePanelLayout } from '@panel/use-panel-layout'
@@ -363,6 +365,12 @@ const { t } = useI18n()
 const $q = useQuasar()
 const router = useRouter()
 const audio = useAudioStore()
+// NP3.1 (NP-D20): «умолчания нового проекта отправлены серверу ПРИ СТАРТЕ» — вот этот вызов и есть
+// старт. Стор шлёт их сам, как только его создают; создаём его здесь, а не во вкладке Настроек,
+// потому что владелец может её не открыть никогда, а `--fallback-duration` нужен серверу при первом
+// же рендере расписания без собственного конца — и любой такой рендер идёт с ЭТОЙ страницы, то есть
+// не может случиться раньше её setup. Значение не используется: важен сам факт создания стора.
+useNewProjectDefaultsStore()
 // PW5.6 (PW-D10): the shared gtrack model (same instance the Треки tab + «Список треков» panel edit),
 // used by the voice-patch save-first guard below.
 const gtracks = useSharedGtrackLanes()
@@ -964,11 +972,15 @@ const settingsDialogOpen = ref(false)
 const settingsSubsystems = [
   { id: 'cache' as const, icon: 'storage', labelKey: 'audio.settingsSubsystemCache' },
   { id: 'spectrogram' as const, icon: 'tune', labelKey: 'audio.settingsSubsystemSpectrogram' },
+  // NP3.1 (NP-D16): «Новый проект» — умолчания, из которых собирается новый проект (NP-D23).
+  { id: 'new-project' as const, icon: 'note_add', labelKey: 'audio.settingsSubsystemNewProject' },
 ]
-const settingsSubsystem = ref<'cache' | 'spectrogram'>('cache')
+const settingsSubsystem = ref<'cache' | 'spectrogram' | 'new-project'>('cache')
 // SG1.1 (SG-D1 rev): the spectrogram subsystem pane, lazy so the 18-field form + preset manager
 // stay out of AudioPage's eager chunk until Меню→Настройки opens it.
 const SpectrogramSettingsTab = defineAsyncComponent(() => import('../components/SpectrogramSettingsTab.vue'))
+// NP3.1: та же причина, что у соседа выше — форма из шести полей не нужна в жадном чанке страницы.
+const NewProjectSettingsTab = defineAsyncComponent(() => import('../settings/NewProjectSettingsTab.vue'))
 function goToSettings() {
   settingsDialogOpen.value = true
 }
