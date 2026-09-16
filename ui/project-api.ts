@@ -44,6 +44,148 @@ export class ProjectApiError extends Error {
 export const isProjectGoneError = (aError: unknown): boolean =>
   aError instanceof ProjectApiError && (aError.status === 404 || aError.status === 410)
 
+/** Текст, которым СТАРЫЙ сервер отвечает на неизвестный маршрут: `errorResponse(404, …)` в самом
+ *  конце его роутера (MindWaveCore/server/server.ts). Литерал, а не догадка по статусу: «проекта
+ *  нет» — тоже 404, и по коду их не различить. */
+const API_ROUTE_NOT_FOUND_MESSAGE = 'API route not found'
+
+/**
+ * NP2.4, память «Новая ручка ломает mounted»: ручки NP2.1-NP2.3 появились в сервере позже клиента,
+ * и на сервере прошлой сборки они дают 404. Такой отказ обязан превращаться в СООБЩЕНИЕ, а не
+ * обрывать инициализацию — голый `.json()` на новой ручке однажды уже унёс с собой весь `mounted`,
+ * и владелец увидел это как «не работает мышка».
+ *
+ * `isProjectGoneError` на этом же отказе тоже отвечает true (статус тот же 404) — и это не
+ * ослаблено намеренно: его читают очередь журнала и `use-project`, где ручки старые и до
+ * несуществующего маршрута дело не доходит. Кто различает оба случая — зовёт эту проверку ПЕРВОЙ
+ * либо, что проще и надёжнее, разбирает отказ через `describeProjectApiFailure`.
+ */
+export const isApiRouteMissingError = (aError: unknown): boolean =>
+  aError instanceof ProjectApiError && aError.status === 404 && aError.message === API_ROUTE_NOT_FOUND_MESSAGE
+
+export type ProjectApiFailureKind =
+  /** Ручки нет на этом сервере (старая сборка) — «обнови программу», а не «проект сломан». */
+  | 'route-missing'
+  /** Проект/документ исчез (404 «Project not found», «Source file not found», 410). */
+  | 'gone'
+  /** Отказ по состоянию: коллизия имени, файл занят проигрыванием, переименование в себя. */
+  | 'conflict'
+  /** Отказ по форме запроса: негодное имя, не абсолютный путь, отсутствующее поле умолчаний. */
+  | 'bad-request'
+  /** Ответа не было вовсе: сервер молчит или не слушает (resilient-request уже отповторял своё). */
+  | 'network'
+  /** Всё остальное, включая 500: показываем текст сервера, как есть. */
+  | 'other'
+
+export interface ProjectApiFailure {
+  readonly kind: ProjectApiFailureKind
+  /** Сообщение сервера (или текст сбоя сети) — уже человеческое, английское, как у всего стора. */
+  readonly message: string
+}
+
+/**
+ * Один разбор отказа на всех вызывающих NP3.2-NP3.4. Заведён здесь, а не у каждого диалога, по той
+ * же причине, по которой сроки запросов свели в одну обёртку (F-0024): три копии одного разбора
+ * разъезжаются, и разъезжается та копия, которую реже правят.
+ *
+ * Текстов для интерфейса тут НЕТ: ключи i18n принадлежат вызывающему, который знает, о какой
+ * операции идёт речь («не удалось переименовать» ≠ «не удалось создать»). Отсюда уходит ВИД отказа
+ * и сообщение сервера, которое вызывающий может показать подробностью.
+ */
+export const describeProjectApiFailure = (aError: unknown): ProjectApiFailure => {
+  if (!(aError instanceof ProjectApiError)) {
+    // Сюда приходит и обрыв по сроку, и отвергнутое соединение: `resilientFetch` бросает исходную
+    // ошибку после всех своих попыток, и ProjectApiError она не является по построению.
+    return { kind: 'network', message: aError instanceof Error ? aError.message : String(aError) }
+  }
+
+  // Порядок важен: «маршрута нет» — тоже 404, и общая проверка «проект исчез» поймала бы его первой.
+  if (isApiRouteMissingError(aError)) return { kind: 'route-missing', message: aError.message }
+  if (aError.status === 404 || aError.status === 410) return { kind: 'gone', message: aError.message }
+  if (aError.status === 409) return { kind: 'conflict', message: aError.message }
+  if (aError.status === 400) return { kind: 'bad-request', message: aError.message }
+  return { kind: 'other', message: aError.message }
+}
+
+/** Расширение документа проекта. Совпадает с `PROJECT_SOURCE_EXTENSION` сервера. */
+const GNAURAL_EXTENSION = '.gnaural'
+
+/**
+ * NP-D5: дописать `.gnaural` к имени, которое набрал владелец. Работа именно КЛИЕНТА: сервер
+ * расширение ТРЕБУЕТ и не дописывает — у копии (NP-D4) оно требуется тоже, и два разных правила на
+ * один вопрос «как называется документ проекта» разъехались бы при первой правке
+ * (project-store.ts, комментарий к requireRenameFileName).
+ *
+ * Регистр уже имеющегося расширения СОХРАНЯЕТСЯ: сервер сверяет его свёрнутым в нижний, а на диске
+ * должно остаться ровно то, что набрал владелец. Точка внутри имени расширением не считается —
+ * «my.preset» станет «my.preset.gnaural», а не подменит «.preset».
+ *
+ * Пустое имя возвращается как есть: дописав расширение, мы получили бы «.gnaural» — скрытый файл,
+ * и сервер отказал бы по причине F-0011 вместо честного «newName is required».
+ */
+export const ensureGnauralExtension = (aName: string): string => {
+  if (aName.trim() === '') return aName
+  const lastDot = aName.lastIndexOf('.')
+  const hasExtension = lastDot >= 0 && aName.slice(lastDot).toLowerCase() === GNAURAL_EXTENSION
+  return hasExtension ? aName : `${aName}${GNAURAL_EXTENSION}`
+}
+
+// --- new-project NP2.4: типы четырёх новых ручек (NP-D18) ---------------------------------------
+//
+// Объявлены ЗДЕСЬ, а не в `SharedPasCore/ts/protocol.ts`, — решение NP-D18, и серверные половины
+// (`server/noname-template.ts`, `server/project-store.ts`) объявлены у себя по той же причине:
+// разделяемым тип станет тогда, когда его начнёт читать Pascal. Зеркало ручное, и сходство держит
+// не компилятор, а замок project-api.test.ts: он шлёт ровно те тела, которые разбирает маршрут.
+
+/**
+ * NP-D16: «Умолчания нового проекта» из клиентских Настроек — ОДИН объект, который уезжает и в
+ * `create-default`, и в `reset-default`. Сервер своих умолчаний НЕ ЗНАЕТ: отсутствующее поле — это
+ * 400 «new-project defaults: … is required», а не повод подставить чужое число. Значения этих полей
+ * в клиентском коде этого слоя тоже отсутствуют: их держит стор Настроек (NP3.1).
+ */
+export interface NewProjectDefaults {
+  /** Длительность расписания, секунды (> 0). Время ВТОРОЙ точки голоса; первая всегда в нуле. */
+  readonly durationSec: number
+  /** Базовая частота, Гц — атрибут `basefreq` (ноль законен: шум и PCM). */
+  readonly baseFreq: number
+  /** Частота биений, Гц, ПОЛНАЯ — ровно то, что стоит в атрибуте `beatfreq` и что показывает
+   *  редактор («Beat freq»). Модель хранит половину; деление на 2 делает сервер. */
+  readonly beatFreq: number
+  /** Громкость левого канала точки, 0..1 — `volume_left`. */
+  readonly volL: number
+  /** Громкость правого канала точки, 0..1 — `volume_right`. */
+  readonly volR: number
+  /** Тип голоса — НОМЕР из таблицы движка (VOICE_TYPES, composables/voice-types.ts); binaural = 0. */
+  readonly voiceTypeIndex: number
+}
+
+export interface DefaultProjectResult {
+  /** Абсолютный путь `<userDataRoot>/documents/noname.gnaural` — его открывают штатным
+   *  `useAudioFileSelection.selectExternalPath` (NP-D2, делает это NP3.2). */
+  readonly path: string
+  readonly project: ProjectInfo
+  /** true — файла не было и он создан из заготовки; false — уже лежал, и его НЕ тронули. */
+  readonly created: boolean
+}
+
+export interface DefaultProjectResetResult {
+  readonly path: string
+  readonly project: ProjectInfo
+}
+
+export interface ProjectCopyResult {
+  /** Абсолютный путь НОВОГО документа — работа продолжается в копии (NP-D4). */
+  readonly path: string
+  readonly project: ProjectInfo
+}
+
+export interface ProjectRenameResult {
+  /** Абсолютный путь ПЕРЕИМЕНОВАННОГО документа. Переоткрытие по нему пересоздаёт
+   *  SpectrogramSession, вотчеры и сессию движка штатно (NP-D5). */
+  readonly path: string
+  readonly project: ProjectInfo
+}
+
 function parseJsonText(text: string, errorMessage: string): unknown {
   if (text === '') {
     return null
@@ -268,6 +410,57 @@ export const projectApi = {
     return requestJson<ProjectInfo>('/api/projects/relink', {
       method: 'POST',
       body: JSON.stringify(request),
+      signal,
+    })
+  },
+
+  // --- new-project NP2.4: четыре ручки NP2.1-NP2.3 ---------------------------------------------
+  //
+  // Все четыре — НОВЫЕ маршруты, и на сервере прошлой сборки каждая отвечает 404 «API route not
+  // found». Ни одну из них нельзя звать голой в инициализации: отказ обязан дойти до владельца
+  // сообщением (`describeProjectApiFailure` выше, вид `route-missing`), а не оборвать `mounted` —
+  // память «Новая ручка ломает mounted».
+
+  /** NP-D2: проект по умолчанию — создаётся из заготовки, если файла нет; если есть, возвращается
+   *  его путь и файл НЕ трогается. Умолчания приходят из Настроек (NP-D16), своих у сервера нет. */
+  createDefaultProject(defaults: NewProjectDefaults, signal?: AbortSignal): Promise<DefaultProjectResult> {
+    return requestJson<DefaultProjectResult>('/api/projects/create-default', {
+      method: 'POST',
+      body: JSON.stringify({ defaults }),
+      signal,
+    })
+  },
+
+  /** NP-D3 «Очистить»: папка проекта сносится вместе с журналом, файл переписывается той же
+   *  заготовкой. Путь и id остаются прежними — это тот же проект без истории. Диалог — NP3.3. */
+  resetDefaultProject(defaults: NewProjectDefaults, signal?: AbortSignal): Promise<DefaultProjectResetResult> {
+    return requestJson<DefaultProjectResetResult>('/api/projects/reset-default', {
+      method: 'POST',
+      body: JSON.stringify({ defaults }),
+      signal,
+    })
+  },
+
+  /** NP-D4 «Сохранить как»: копия документа И папки проекта под новым путём. `targetPath` —
+   *  АБСОЛЮТНЫЙ путь с расширением `.gnaural` (каталог по умолчанию предлагает клиент, NP-D1);
+   *  исходный проект не меняется, а работа продолжается в копии — её открывают по `path`. */
+  copyProject(id: string, targetPath: string, signal?: AbortSignal): Promise<ProjectCopyResult> {
+    return requestJson<ProjectCopyResult>('/api/projects/copy', {
+      method: 'POST',
+      body: JSON.stringify({ id, targetPath }),
+      signal,
+    })
+  },
+
+  /** NP-D5 «Переименовать»: документ и папка проекта одной серверной операцией. `newName` — ИМЯ
+   *  ФАЙЛА С РАСШИРЕНИЕМ (сервер его требует, а не дописывает): вызывающий пропускает набранное
+   *  владельцем через `ensureGnauralExtension`. После успеха клиенту остаётся своё — перенести
+   *  per-path ключи (`composables/per-path-storage`), поправить `recentFiles` и переоткрыть новый
+   *  путь штатным `selectExternalPath`. */
+  renameProject(id: string, newName: string, signal?: AbortSignal): Promise<ProjectRenameResult> {
+    return requestJson<ProjectRenameResult>('/api/projects/rename', {
+      method: 'POST',
+      body: JSON.stringify({ id, newName }),
       signal,
     })
   },

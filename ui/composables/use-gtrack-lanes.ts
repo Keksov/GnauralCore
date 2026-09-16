@@ -58,6 +58,16 @@ import {
 import { baseSharesPointIdentity, type IdentitySchedule } from './undo-log-sync'
 import { journalDiag, journalTripwire, resetJournalTripwire, sigDiff } from './journal-diag'
 import { setDeltaIdMismatchReporter } from './gtrack-model'
+// NP2.4 (NP-D5): ключи-карты `Record<путь, …>` объявлены в отдельном чистом модуле — их читает ещё
+// и перенос состояния при переименовании (per-path-storage.ts), и второй список литералов там
+// разошёлся бы с этим файлом при первом же добавлении ключа.
+import {
+  STORAGE_GTRACK_LANES_KEY,
+  STORAGE_GTRACK_LANE_SPECTRUM_KEY,
+  STORAGE_GTRACK_LANE_SPECTRUM_RANGE_KEY,
+  STORAGE_GTRACK_LANE_SPECTRUM_WINDOW_KEY,
+  STORAGE_GTRACK_MIX_EXCLUDED_KEY,
+} from './gtrack-storage-keys'
 
 // AH2.4 (AH-D14): focus-stop keys. A stop is either a lane or one of the two overall graphs, so the
 // stack's focus order can mix them; TracksPanel builds the full ordered list.
@@ -260,21 +270,18 @@ export interface StoredLane {
   spectrumAutoRange?: boolean
 }
 
-const STORAGE_KEY = 'mindwave-gtrack-lanes'
-// GT8.1 (GT-D19): per-file, per-lane spectrum-settings OVERRIDE. A lane WITHOUT an entry uses the
-// global spectrogram settings (unchanged behaviour); customizing a lane's solo spectrum stores a
-// full independent SpectrogramSettings here (each spectrogram independent, owner req. 36).
-const STORAGE_SPECTRUM_KEY = 'mindwave-gtrack-lane-spectrum'
+// NP2.4 (NP-D5): пять ключей-КАРТ `Record<путь, …>` объявлены теперь в gtrack-storage-keys.ts —
+// вместе с их описаниями и с общим списком, по которому переименование переносит состояние на новый
+// путь. Здесь за ними оставлены прежние короткие имена: места использования от переезда не меняются.
+const STORAGE_KEY = STORAGE_GTRACK_LANES_KEY
+const STORAGE_SPECTRUM_KEY = STORAGE_GTRACK_LANE_SPECTRUM_KEY
+const STORAGE_MIX_KEY = STORAGE_GTRACK_MIX_EXCLUDED_KEY
+const STORAGE_SPECTRUM_RANGE_KEY = STORAGE_GTRACK_LANE_SPECTRUM_RANGE_KEY
+const STORAGE_SPECTRUM_WINDOW_KEY = STORAGE_GTRACK_LANE_SPECTRUM_WINDOW_KEY
+// А этот — НЕ карта и потому НЕ per-path: под ним лежит ОДНО число на редактор (setLaneHeight пишет
+// `String(laneHeight.value)`), общее для всех документов. Переименовывать в нём нечего, поэтому он
+// остаётся здесь и в список переноса не входит.
 const STORAGE_HEIGHT_KEY = 'mindwave-gtrack-lane-height'
-const STORAGE_MIX_KEY = 'mindwave-gtrack-mix-excluded'
-// SA2.1 (SA-D2 rev): the owner's EXPLICITLY entered start/stop per lane — a narrow per-field slot,
-// deliberately NOT part of the whole-object laneSpectrum override (which set-field seeds from the
-// displayed settings, so it cannot distinguish "typed by the owner" from "inherited").
-const STORAGE_SPECTRUM_RANGE_KEY = 'mindwave-gtrack-lane-spectrum-range'
-// SA3.1 (SA-D7, §7б.8 owner): the ONE-TIME auto-window seed of a spectrum sub-lane — a narrow slot
-// holding ONLY the window, NOT a whole SpectrogramSettings copy (ensureLaneSpectrum writes 20
-// fields into the project, which PR-D13 forbids: never seed defaults).
-const STORAGE_SPECTRUM_WINDOW_KEY = 'mindwave-gtrack-lane-spectrum-window'
 // project-store PR2.1 (PR-D11): the per-file lane state now lives in project sections; the
 // localStorage keys above stay as a transition safety net + one-time migration seed.
 const SECTION_LANES = 'gtrackLanes'

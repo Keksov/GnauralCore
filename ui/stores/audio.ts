@@ -443,6 +443,27 @@ export const useAudioStore = defineStore('audio', () => {
     recentFiles.value = [path, ...recentFiles.value.filter((p) => p !== path)].slice(0, RECENT_FILES_LIMIT)
   }
 
+  // new-project NP2.4 (NP-D5): переименование проекта увело документ на новый путь, и список
+  // «недавних» обязан поехать за ним — иначе владелец видит в меню путь, которого на диске больше
+  // нет, и открывает его в 404.
+  //
+  // Путь занимает ТУ ЖЕ позицию, а не поднимается наверх: список упорядочен тем, когда файл
+  // ВЫБИРАЛИ, а переименование — не выбор. Наверх его через мгновение поднимет само переоткрытие
+  // нового пути (`selectExternalPath` -> `recordRecentFile`), и подъём здесь был бы вторым, лишним
+  // перетряхиванием того же списка.
+  //
+  // Старого пути в списке может не быть (файл открывали давно и он вытеснился) — тогда ничего не
+  // происходит: список помнит выбранное, а не всё существующее. Новый путь в списке уже быть может
+  // (документ с таким именем здесь открывали) — тогда выживает его ПЕРВОЕ вхождение, а запись
+  // старого пути уходит; дубликата в списке не остаётся.
+  function renameRecentFile(oldPath: string, newPath: string): void {
+    const index = recentFiles.value.indexOf(oldPath)
+    if (index < 0 || oldPath === newPath) return
+    const next = recentFiles.value.slice()
+    next[index] = newPath
+    recentFiles.value = next.filter((p, i) => next.indexOf(p) === i).slice(0, RECENT_FILES_LIMIT)
+  }
+
   function releaseWavObjectUrl(): void {
     if (wavObjectUrl.value !== null) {
       URL.revokeObjectURL(wavObjectUrl.value)
@@ -1296,6 +1317,8 @@ export const useAudioStore = defineStore('audio', () => {
     applyVoiceStateLocally,
     selectPath,
     selectExternalPath,
+    // NP2.4 (NP-D5): переименование ведёт список «недавних» за документом; зовёт NP3.4.
+    renameRecentFile,
     setClientError,
     queueLocalStartAfterRemoteStop,
     cancelPendingLocalStart,
