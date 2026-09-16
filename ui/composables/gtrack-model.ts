@@ -455,10 +455,33 @@ export interface GTrackVoicePointsDelta {
  *  part of the schedule, so nothing else would carry it and undo would bring the voice back with no
  *  lane to live in. NP1.2 only RECORDS it (this model knows nothing about lanes) — applying it,
  *  i.e. cleaning a removed voice out and recreating an emptied lane, is NP1.4's business. */
+/** NP1.4 (NP-D6): «undo ... воссоздавая удалённые дорожки по снимку». The snapshot itself is the
+ *  LANES layer's own persisted form (StoredLane — the shape the project's `lanes` section holds), and
+ *  this model deliberately does not know it: importing the composable here would turn a pure module
+ *  into a Vue one. So the declared shape is the MINIMUM the journal itself has to vouch for, and
+ *  everything else the lane carries (modes, heights, solo, flags) rides along untouched.
+ *
+ *  `laneIndex` is the one thing the stored form does NOT carry: in the project section a lane's place
+ *  is its position in the array, and a snapshot torn out of that array loses it — yet NP-D6 asks for
+ *  the lane back «на прежнем месте». */
+export interface GTrackVoiceLaneSnapshot {
+  /** The lane's own id — the same number as the ref's `laneId`, so the snapshot reads on its own. */
+  readonly id: number
+  /** The lane's place in the LANE LIST at the moment the snapshot was taken. */
+  readonly laneIndex: number
+}
+
 export interface GTrackVoiceLaneRef {
   readonly laneId: number
   /** The voice's position inside that lane's voice list. */
   readonly position: number
+  /** NP1.4 (NP-D6): the lane's stored form, filled ONLY where the lane will not survive this
+   *  lifecycle op (a removal that empties it; an add that created it for this one voice) — those are
+   *  the only lanes undo/redo has to BUILD rather than find. Filling it everywhere would put a full
+   *  lane record into every journal step that ever touches a voice, to describe a lane that is still
+   *  right there. The snapshot holds the lane WITHOUT this voice: membership is already `position`,
+   *  and saying it twice is how the two halves get to disagree. */
+  readonly lane?: GTrackVoiceLaneSnapshot
 }
 
 export interface GTrackVoiceLifecycleDelta {
@@ -1103,7 +1126,12 @@ export function isGTrackUndoJournal(value: unknown): value is GTrackUndoJournal 
         return (ld.op === 'add' || ld.op === 'remove') && typeof ld.index === 'number'
           && isVoiceLike(ld.voice) && Array.isArray(ld.lanes)
           && ld.lanes.every((l) => l !== null && typeof l === 'object'
-            && typeof l.laneId === 'number' && typeof l.position === 'number')
+            && typeof l.laneId === 'number' && typeof l.position === 'number'
+            // NP1.4: the lane SNAPSHOT is optional and must stay so — every step written before it
+            // exists has to keep reading (BM-D4), and a ref only carries one where the lane has to
+            // be rebuilt. Present, it is checked for the two fields this model vouches for.
+            && (l.lane === undefined || (l.lane !== null && typeof l.lane === 'object'
+              && typeof l.lane.id === 'number' && typeof l.lane.laneIndex === 'number')))
       }
       // BM-D4: the compact point form is journal-legal alongside the legacy whole-voice form.
       if ('points' in d) {

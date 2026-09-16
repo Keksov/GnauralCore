@@ -9,7 +9,7 @@ import type { GnauralScheduleData, ProjectUndoLogBranch, ProjectUndoLogChainResp
 
 import { audioApi } from '../audio-api'
 import { useAudioStore } from '../stores/audio'
-import { GTrackModel, SCHEDULE_META_FIELDS, clampPointTime, createGTrackHistory, normalizeScheduleData, scheduleContentSignature, trimUndoJournal, type GTrackPoint, type GTrackRebaseReport, type GTrackSchedule, type GTrackScheduleMeta, type GTrackUndoJournal, type GTrackUndoStep, type GTrackVoice } from './gtrack-model'
+import { GTrackModel, SCHEDULE_META_FIELDS, clampPointTime, createGTrackHistory, normalizeScheduleData, scheduleContentSignature, trimUndoJournal, type GTrackPoint, type GTrackRebaseReport, type GTrackSchedule, type GTrackScheduleMeta, type GTrackUndoJournal, type GTrackUndoStep, type GTrackVoice, type GTrackVoiceLaneRef, type GTrackVoiceLaneSnapshot, type GTrackVoiceSpec } from './gtrack-model'
 import { useUndoJournalSettings } from './use-undo-journal-settings'
 import { GTRACK_MODES, pointValue, valuePatchForMode, type GTrackBaseScale, type GTrackMode } from './gtrack-render'
 import { findPreparseVoiceIds, patchGnauralXml } from './gtrack-xml'
@@ -48,6 +48,13 @@ import { canMergeBranch, planBranchMerge, resolveBranchMerge, type MergeChoice, 
 import { perfLog, perfLogVerbose, perfNow, scheduleSize, visibilityInfo } from './perf-log'
 import { clampFocus, focusAfterRemoval } from './lane-focus'
 import { captureStepSelection, resolveStepSelection } from './step-selection'
+import {
+  laneRefsForVoice,
+  lanesAfterLifecycleStep,
+  lanesAfterVoiceRemoved,
+  stepLifecycleVoices,
+  type LifecycleSide,
+} from './voice-lifecycle-lanes'
 import { baseSharesPointIdentity, type IdentitySchedule } from './undo-log-sync'
 import { journalDiag, journalTripwire, resetJournalTripwire, sigDiff } from './journal-diag'
 import { setDeltaIdMismatchReporter } from './gtrack-model'
@@ -139,6 +146,16 @@ export interface GTrackLane {
    *  boolean lane flags), and never seeded into the stored lane (PR-D13: an absent key means
    *  the default applies). `false` is the owner's explicit off. */
   spectrumAutoRange?: boolean
+}
+
+/** new-project NP1.4 / NP-D9 (граница): раскладка НОВОЙ дорожки, которую получает добавленный
+ *  голос. Композабл даёт общий параметр, конкретные значения (`modes: ['base','beat']`,
+ *  `soloMode: 'off'`) передаёт шаг NP5.2 — умолчание, придуманное здесь, стало бы ровно тем
+ *  значением, которого никто не может поменять (та же причина, по которой модель не изобретает
+ *  умолчаний голоса, NP-D16). */
+export interface GTrackNewLaneConfig {
+  readonly modes: readonly GTrackMode[]
+  readonly soloMode?: GTrackSoloMode
 }
 
 /** SA2.0: the resolver of the tri-state — absent field IS enabled. Gate every consumer through
@@ -2781,6 +2798,185 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     return true
   }
 
+  // --- new-project NP1.4 (NP-D6): жизненный цикл ГОЛОСА и его след в дорожках ------------------
+  // Модель про дорожки ничего не знает — она лишь перевозит членство из мутатора в lifecycle-дельту
+  // (NP1.2). Здесь вторая половина решения: кто это членство снимает, кто применяет его к раскладке
+  // и кто переигрывает его на отмене/повторе. Сами правила — в voice-lifecycle-lanes.ts, без Vue,
+  // и там же заперты юнитами; отсюда в них уходят два шва — снимок дорожки и её разбор обратно.
+
+  /** Снимок дорожки для дельты: её сохранённая форма (та же, что уезжает в секцию проекта, PR2.1)
+   *  плюс место в списке. Голос из снимка ВЫЧЕРКНУТ: членство описывает `position`, и второй
+   *  экземпляр той же правды — ровно то место, где две половины расходятся. */
+  function laneSnapshotFor(aLane: GTrackLane, aIndex: number, aVoiceId: number): GTrackVoiceLaneSnapshot {
+    return {
+      ...storedLaneSnapshot({ ...aLane, voiceIds: aLane.voiceIds.filter((id) => id !== aVoiceId) }),
+      laneIndex: aIndex,
+    }
+  }
+
+  /** Поднять дорожку из снимка ТЕМ ЖЕ разбором, что и загрузка секции: воссозданная дорожка не
+   *  должна ничем отличаться от поднятой с диска. Приведение через `unknown` честнее вида: снимок —
+   *  это `StoredLane` плюс `laneIndex`, о котором модель знает, а разбор — нет, и лишнее поле он
+   *  просто не читает. Счётчик id двигается, как в restoreLane (GT10.44): вернувшаяся дорожка не
+   *  должна столкнуться с будущей. */
+  function laneFromSnapshot(aSnapshot: GTrackVoiceLaneSnapshot): GTrackLane {
+    const lane = mapStoredLane(aSnapshot as unknown as StoredLane, new Set(voices.value.map((v) => v.id)))
+    nextLaneId = Math.max(nextLaneId, lane.id + 1)
+    return lane
+  }
+
+  /** AH2.1: фокус отдаём соседу ДО того, как список сожмётся — помощнику нужен ПРЕЖНИЙ порядок,
+   *  чтобы знать, какая дорожка была «следующей» (то же делает removeLane, GT10.44). */
+  function handOffFocus(aGoneLaneIds: readonly number[]): void {
+    for (const id of aGoneLaneIds) {
+      focusedStop.value = focusAfterRemoval(visibleLaneStops.value, laneFocusStop(id), focusedStop.value)
+    }
+  }
+
+  /**
+   * Эфемерное и микс после того, как голос ИСЧЕЗ.
+   *
+   * Выделение на исчезнувшем голосе обязано сняться: индекс точки в голосе, которого нет, — ровно
+   * тот способ показать не ту точку, из-за которого заведён step-selection (PS7.2).
+   *
+   * РЕШЕНИЕ NP1.4 ПРО МИКС. Множество хранит ИСКЛЮЧЁННЫХ из общего графика по id. Удержанный id
+   * исчезнувшего голоса (а) уезжает в секцию проекта мусором и переживает там и перезапуск, и сам
+   * файл, (б) при возвращении голоса молча выключил бы его из общего графика — состояния, которого
+   * владелец в этом жесте не выбирал. Поэтому удалённый id из микса вычищается, а возвращённый не
+   * трогается: голос возвращается в микс ПО УМОЛЧАНИЮ. «Был исключён» удаления не переживает — это
+   * осознанная потеря, а не забытая ветка.
+   */
+  function forgetDisappearedVoice(aVoiceId: number): void {
+    if (selection.value?.voiceId === aVoiceId) selection.value = null
+    if (multiAnchor.value?.voiceId === aVoiceId) multiAnchor.value = null
+    const prefix = `${aVoiceId}:`
+    if ([...multiSelection.value].some((k) => k.startsWith(prefix))) {
+      multiSelection.value = new Set([...multiSelection.value].filter((k) => !k.startsWith(prefix)))
+    }
+    if (excludedFromMix.value.has(aVoiceId)) {
+      const next = new Set(excludedFromMix.value)
+      next.delete(aVoiceId)
+      excludedFromMix.value = next
+      persistMix()
+    }
+  }
+
+  interface PlannedLane {
+    readonly lane: GTrackLane
+    readonly index: number
+    readonly refs: GTrackVoiceLaneRef[]
+  }
+  /** Дорожка, которую заводит добавление голоса. Id мятся СЕЙЧАС, до транзакции: ссылка в дельту
+   *  нужна раньше, чем модель вернёт id голоса. Отказ транзакции оставляет в нумерации дыру — id
+   *  дорожки обязан быть лишь уникальным (как и id голоса, NP-D6), и дыра дешевле отката счётчика,
+   *  который к тому времени мог уйти вперёд. */
+  function planNewLane(aConfig: GTrackNewLaneConfig, aIndex: number): PlannedLane {
+    // Канонический порядок GTRACK_MODES — тот же, что у resolveLane: стек рисует режимы в нём.
+    const lane: GTrackLane = {
+      id: nextLaneId++,
+      voiceIds: [],
+      modes: GTRACK_MODES.filter((m) => aConfig.modes.includes(m)),
+      hidden: false,
+      soloMode: aConfig.soloMode ?? 'off',
+    }
+    return {
+      lane,
+      index: aIndex,
+      refs: [{ laneId: lane.id, position: 0, lane: { ...storedLaneSnapshot(lane), laneIndex: aIndex } }],
+    }
+  }
+  function insertPlannedLane(aPlan: PlannedLane, aVoiceId: number): void {
+    const next = lanes.value.slice()
+    next.splice(Math.max(0, Math.min(aPlan.index, next.length)), 0, { ...aPlan.lane, voiceIds: [aVoiceId] })
+    lanes.value = next
+  }
+
+  /**
+   * NP1.4 (NP-D6): удалить голос целиком. Членство в дорожках снимается ДО транзакции и уезжает в
+   * lifecycle-дельту — дорожки живут в секции проекта, журнал их не хранит, и без этой записи
+   * отмене некуда возвращать голос. Снимок кладётся только к дорожкам, которые удаление опустошит:
+   * воссоздавать придётся ровно их.
+   */
+  function removeVoice(voiceId: number): boolean {
+    if (model.value === null || !voices.value.some((v) => v.id === voiceId)) return false
+    const refs = laneRefsForVoice(lanes.value, voiceId, (aLane, aIndex) => laneSnapshotFor(aLane, aIndex, voiceId))
+    const ok = applyEditTransaction((m) => (m as unknown as GTrackModel).removeVoice(voiceId, refs), 'voice-remove')
+    if (!ok) return false
+    const { lanes: next, removed } = lanesAfterVoiceRemoved(lanes.value, voiceId)
+    handOffFocus(removed.map((l) => l.id))
+    lanes.value = next
+    forgetDisappearedVoice(voiceId)
+    persist()
+    return true
+  }
+
+  /**
+   * NP1.4 (NP-D6): добавить голос. `lane` — конфигурация дорожки, которую голос получит; `null` —
+   * дорожку не заводить (голос есть, но нигде не показан — то же положение, в котором живут
+   * шумовые голоса корпуса, GT-D13).
+   */
+  function addVoice(spec: GTrackVoiceSpec, lane: GTrackNewLaneConfig | null = null, index?: number): number | null {
+    if (model.value === null) return null
+    const at = index ?? voices.value.length
+    const plan = lane === null ? null : planNewLane(lane, lanes.value.length)
+    let newId: number | null = null
+    const ok = applyEditTransaction((m) => {
+      newId = (m as unknown as GTrackModel).addVoice(spec, at, plan?.refs ?? [])
+    }, 'voice-add')
+    if (!ok || newId === null) return null
+    if (plan !== null) {
+      insertPlannedLane(plan, newId)
+      persist()
+    }
+    return newId
+  }
+
+  /**
+   * NP1.4 (NP-D6): дубликат голоса. Раскладка копии по умолчанию (`lane` не задан) повторяет ПЕРВУЮ
+   * дорожку оригинала и встаёт сразу за ней: копия ложится сразу за оригиналом и в расписании
+   * (модель, NP-D6), а дорожка, оказавшаяся где-то ещё, читалась бы как чужая. Оригинал не показан
+   * ни в одной дорожке — копия своей тоже не заводит: сделать её виднее оригинала значило бы решить
+   * за владельца. `null` — не заводить дорожку явно.
+   */
+  function duplicateVoice(voiceId: number, description?: string, lane?: GTrackNewLaneConfig | null): number | null {
+    if (model.value === null || !voices.value.some((v) => v.id === voiceId)) return null
+    const ownIndex = lanes.value.findIndex((l) => l.voiceIds.includes(voiceId))
+    const own = ownIndex < 0 ? null : lanes.value[ownIndex]!
+    const config = lane !== undefined
+      ? lane
+      : (own === null ? null : { modes: own.modes, soloMode: own.soloMode ?? 'off' })
+    const plan = config === null ? null : planNewLane(config, own === null ? lanes.value.length : ownIndex + 1)
+    let newId: number | null = null
+    const ok = applyEditTransaction((m) => {
+      newId = (m as unknown as GTrackModel).duplicateVoice(voiceId, description, plan?.refs ?? [])
+    }, 'voice-add')
+    if (!ok || newId === null) return null
+    if (plan !== null) {
+      insertPlannedLane(plan, newId)
+      persist()
+    }
+    return newId
+  }
+
+  /**
+   * NP1.4 (NP-D6): переиграть след ОДНОГО шага журнала в дорожках — единственное место, где
+   * раскладка узнаёт про отмену/повтор жизненного цикла голоса. Зовётся из undoEdit, redoEdit и
+   * отката журнала, и всегда ПОСЛЕ того, как состояние уже восстановлено: воссозданная дорожка
+   * поднимается через mapStoredLane, а он отбрасывает id голосов, которых в расписании нет.
+   *
+   * Шаг без lifecycle-дельт не стоит ни перезаписи списка, ни записи секции — таких шагов
+   * подавляющее большинство (любая правка точки).
+   */
+  function applyLifecycleLanes(aStep: GTrackUndoStep | undefined, aSide: LifecycleSide): void {
+    const { disappearing, appearing } = stepLifecycleVoices(aStep, aSide)
+    if (disappearing.length === 0 && appearing.length === 0) return
+    const next = lanesAfterLifecycleStep(lanes.value, aStep, aSide, laneFromSnapshot)
+    handOffFocus(lanes.value.filter((l) => !next.some((n) => n.id === l.id)).map((l) => l.id))
+    lanes.value = next
+    for (const delta of disappearing) forgetDisappearedVoice(delta.voiceId)
+    persist()
+  }
+
   /** JF6.2 (JF-D16): «Циклическое расписание» — a DOCUMENT-level property, so it is not routed by
    *  voice capture and never staged: it is one edit on the live model, one journal step, one write. */
   const cyclic = computed(() => scheduleRef.value?.cyclic ?? true)
@@ -3417,6 +3613,9 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     if (!m.undo()) return false
     syncSchedule()
     refreshEditState()
+    // NP1.4 (NP-D6): дорожки — секция проекта, а не журнал, поэтому их след шага переигрывает слой
+    // дорожек, и делает это ПОСЛЕ восстановления состояния (см. applyLifecycleLanes).
+    applyLifecycleLanes(undoneStep, 'undo')
     // PS7.2: решение принимает чистое правило, по УЖЕ восстановленному состоянию. undefined —
     // шаг о выделении ничего не знает (записан до PS7.2 либо пришёл из реплея): не трогаем.
     const restored = resolveStepSelection(undoneStep, m.schedule.voices, lanes.value)
@@ -3427,9 +3626,12 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   function redoEdit(): void {
     const m = model.value
     if (m === null || m.inTransaction) return
+    // NP1.4: шаг, который сейчас применится ВПЕРЁД, стоит НА курсоре (у отмены — перед ним).
+    const redoneStep = m.historySteps[m.historyCursor]
     if (m.redo()) {
       syncSchedule()
       refreshEditState()
+      applyLifecycleLanes(redoneStep, 'redo')
     }
   }
 
@@ -3486,8 +3688,24 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     // не работает — там жест ещё не совершён.
     const undoneStep = clamped < cursorBefore ? m.historySteps[clamped] : undefined
     let moved = false
-    while (m.historyCursor > clamped && m.undo()) moved = true
-    while (m.historyCursor < clamped && m.redo()) moved = true
+    // NP1.4 (NP-D6): откат берёт несколько шагов за раз, и след В ДОРОЖКАХ есть у каждого — поэтому
+    // шаг снимается перед КАЖДЫМ движением курсора, а не один раз на весь откат. Применяются они
+    // ниже, ПОСЛЕ syncSchedule: воссоздание дорожки поднимается через mapStoredLane, а тот отбросит
+    // id голоса, которого в отражении расписания ещё нет. Условия циклов те же, что были: движение
+    // прекращается на первом же отказе модели.
+    const walked: { readonly step: GTrackUndoStep | undefined; readonly side: LifecycleSide }[] = []
+    while (m.historyCursor > clamped) {
+      const step = m.historySteps[m.historyCursor - 1]
+      if (!m.undo()) break
+      moved = true
+      walked.push({ step, side: 'undo' })
+    }
+    while (m.historyCursor < clamped) {
+      const step = m.historySteps[m.historyCursor]
+      if (!m.redo()) break
+      moved = true
+      walked.push({ step, side: 'redo' })
+    }
     journalDiag('rollback', {
       target,
       clamped,
@@ -3499,6 +3717,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     if (moved) {
       syncSchedule()
       refreshEditState()
+      for (const done of walked) applyLifecycleLanes(done.step, done.side)
       const restored = resolveStepSelection(undoneStep, m.schedule.voices, lanes.value)
       if (restored !== undefined) selection.value = restored
     }
@@ -3687,6 +3906,11 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     allLanesHidden,
     model,
     applyEditTransaction,
+    // new-project NP1.4 (NP-D6): жизненный цикл голоса. Кнопки и меню к ним подключает NP5.2 —
+    // здесь только общий API, конфигурация дорожки приходит параметром (NP-D9).
+    addVoice,
+    removeVoice,
+    duplicateVoice,
     // The schedule as a reactive ref. Reading model.schedule instead is NOT reactive (the model
     // mutates in place), so anything watching it would freeze at whatever the document said when it
     // was built. JF4.1: `voices` used to overlay a captured track's staged copy on top of this, which
