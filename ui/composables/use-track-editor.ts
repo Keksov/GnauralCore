@@ -561,10 +561,13 @@ function buildTrackEditor(): TrackEditor {
       return { ok: false, message: 'audio-ref-unresolved' }
     }
     // NP-D7: a parsed voice of 0 or 1 points is a legitimate voice now, so the old `< 2` refusal is
-    // gone. Note what still guards the empty end of the range, and where: <entries></entries> is
-    // rejected UPSTREAM by Gnaural's own --validate-strict (code `no-entry`, GnauralValidate.pas),
-    // so the hatch never gets that far — measured 2026-09-15. That is the engine's rule, not the
-    // editor's, and this is not the place to duplicate or to contradict it.
+    // gone. Note what guards the empty end of the range, and where: NOTHING does any more, on
+    // purpose. Until NP1.5 `<entries></entries>` was rejected upstream by Gnaural's own
+    // --validate-strict (code `no-entry`), so the hatch never got this far; NP-D19 (owner
+    // 2026-09-16: «Пустой голос не должен ронять движок») dropped that finding — the engine keeps
+    // an empty voice silent instead of failing on it, so an empty voice now arrives here and is
+    // accepted. That is the engine's rule, not the editor's, and this is not the place to duplicate
+    // or to contradict it.
     const points = segmentsToPoints(parsed.entries)
     // The editor's own invariant, not Gnaural's: every operation assumes the point list is sorted
     // (movePoint clamps between neighbours, the table addresses points by index). Gnaural is lenient

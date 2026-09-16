@@ -102,8 +102,33 @@ describe.if(HAS_EXE)('gnaural --validate-strict (TE5.5)', () => {
     expect(result.issues.find((i) => i.code === 'below-minimum')?.entryIndex).toBe(1)
   })
 
-  test('a voice with no entries at all is reported', () => {
-    expect(validate(VOICE('')).issues.map((i) => i.code)).toContain('no-entry')
+  // NP-D19 (new-project, owner 2026-09-16: «Пустой голос не должен ронять движок»): a voice with
+  // no <entry> at all used to be the finding `no-entry`. It is a legitimate state now — the state a
+  // new project starts from — and the synth keeps such a voice silent instead of failing on it, so
+  // the strict pass has nothing to report. This pair pins BOTH halves, because they are different
+  // things and only one of them changed.
+  test('NP-D19: a voice with no entries at all is accepted — empty is legal, not a finding', () => {
+    const result = validate(VOICE(''))
+    expect(result.exitCode).toBe(0)
+    expect(result.ok).toBe(true)
+    expect(result.issues).toEqual([])
+  })
+
+  test('a voice with no <entries> TAG is still reported — that is broken markup, not an empty voice', () => {
+    const noEntriesTag = `<?xml version="1.0" encoding="UTF-8"?>
+<gnaural>
+  <title>strict</title>
+  <loops>1</loops>
+  <voice>
+    <description>v</description>
+    <id>0</id>
+    <type>0</type>
+  </voice>
+</gnaural>
+`
+    const result = validate(noEntriesTag)
+    expect(result.ok).toBe(false)
+    expect(result.issues.map((i) => i.code)).toContain('no-entries')
   })
 
   // A generator entry carries entirely different attributes; its contents are the generator's business.

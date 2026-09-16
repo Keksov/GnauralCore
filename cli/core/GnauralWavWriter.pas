@@ -118,6 +118,8 @@ var
     dataSize: Cardinal;
     chunkBytes: Cardinal;
     threads: Integer;
+    framesLeft: Int64;
+    take: Integer;
 begin
     fs := TFileStream.Create(aFileName, fmCreate);
     try
@@ -131,7 +133,29 @@ begin
         // sequential (PS-D9: libsndfile writes via its own handle, not a TStream, and export is
         // not the latency pain the spectrogram render is).
         threads := resolveRenderThreads;
-        if Fsynth.renderOfflineData(fs, threads) then
+        framesLeft := Fsynth.RenderLimitFrames;
+        if framesLeft > 0 then
+        begin
+            // NP-D20 (new-project, владелец 2026-09-16, п.17): у расписания без длительности своего
+            // конца нет — isCompleted не наступит никогда. Длину задаёт --fallback-duration, и
+            // пишется РОВНО она: цикл считает кадры, а не ждёт завершения. Последний кусок урезан
+            // по остатку, поэтому длина файла — точное число кадров, а не округление до 4096.
+            // Параллельный путь сюда не заходит: renderOfflineData на таком расписании отказывает
+            // (Emin не находит ни одного голоса с длительностью).
+            dataSize := 0;
+            while framesLeft > 0 do
+            begin
+                take := RENDER_FRAMES;
+                if framesLeft < take then
+                    take := Integer(framesLeft);
+                Fsynth.fillBuffer(@buf[0], Cardinal(take));
+                chunkBytes := Cardinal(take) * WAV_BLOCK_ALIGN;
+                fs.WriteBuffer(buf, chunkBytes);
+                Inc(dataSize, chunkBytes);
+                Dec(framesLeft, take);
+            end;
+        end
+        else if Fsynth.renderOfflineData(fs, threads) then
             dataSize := Cardinal(fs.Position - 44)
         else
         begin

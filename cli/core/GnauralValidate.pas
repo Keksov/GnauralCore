@@ -227,8 +227,13 @@ begin
         en := en.NextSibling;
     end;
 
-    if actual = 0 then
-        aIssues.AddIssue(issueJson(voiceId, -1, 'no-entry', ''));
+    // NP-D19 (new-project, владелец 2026-09-16): `no-entry` здесь БОЛЬШЕ НЕ ВЫДАЁТСЯ. Голос без
+    // единого <entry> — законное состояние по NP-D7 (новый проект начинается именно с него, и
+    // редактор умеет его показать), а движок с NP1.5 его просто молчит. Правило «пустой голос —
+    // находка» было верно ровно до тех пор, пока пустой голос ронял рендер.
+    //
+    // `no-entries` выше (нет самого тега <entries>) остаётся: это НЕ пустой голос, а сломанная
+    // разметка — редактор всегда пишет хотя бы <entries></entries>.
 
     // journal-first JF-D16: with the wrap off, the LAST entry is the terminal one — it exists to
     // carry the last point's values, and its own duration is time nobody plays. A non-zero one is

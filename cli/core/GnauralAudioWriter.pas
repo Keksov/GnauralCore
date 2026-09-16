@@ -135,6 +135,8 @@ procedure writeSynthToSndfile(aSynth: TGnauralSynth; const aFileName: string;
     aFormat: Integer);
 var
     framesWritten: Int64;
+    framesLeft: Int64;
+    take: Integer;
     sndfileHandle: TSNDFILE_HANDLE;
     sndfileInfo: TSF_INFO;
     pcmBuffer: array[0..AUDIO_RENDER_FRAMES * AUDIO_CHANNELS - 1] of SmallInt;
@@ -142,6 +144,27 @@ begin
     sndfileHandle := nil;
     openSndfileForWrite(aFileName, aFormat, sndfileHandle, sndfileInfo);
     try
+        framesLeft := aSynth.RenderLimitFrames;
+        if framesLeft > 0 then
+        begin
+            // NP-D20: то же, что в TWavWriter.renderToFile — у расписания без длительности конца
+            // нет, длину задаёт --fallback-duration, и пишется ровно она (последний кусок урезан
+            // по остатку). Экспорт во FLAC идёт этим путём.
+            while framesLeft > 0 do
+            begin
+                take := AUDIO_RENDER_FRAMES;
+                if framesLeft < take then
+                    take := Integer(framesLeft);
+                aSynth.fillBuffer(@pcmBuffer[0], Cardinal(take));
+                framesWritten := sf_writef_short(sndfileHandle,
+                    ctypes.pcshort(@pcmBuffer[0]), take);
+                if framesWritten <> take then
+                    raise Exception.CreateFmt('Failed while writing audio output: %s',
+                        [aFileName]);
+                Dec(framesLeft, take);
+            end;
+        end
+        else
         while not aSynth.isCompleted do
         begin
             aSynth.fillBuffer(@pcmBuffer[0], AUDIO_RENDER_FRAMES);

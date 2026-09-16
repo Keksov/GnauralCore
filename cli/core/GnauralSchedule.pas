@@ -70,6 +70,26 @@ public
     procedure   addEntry(const aEntry: TScheduleEntry);
     function    getEntry(aIndex: Integer): TScheduleEntry;
 
+    { NP-D19 / NP-D20 (new-project, владелец 2026-09-16: «Пустой голос не должен ронять движок»).
+      Три состояния голоса — и синтез спрашивает ровно про них, каждое ОДНИМ предикатом, чтобы
+      последовательный рендер, параллельный и посев состояния не разошлись: до NP1.5 все три места
+      звали getEntry(0) вслепую и голос с нулём entries обрывал рендер всего файла.
+
+        isSilent    — ни одного <entry>: синтезировать нечего, голос пропускается ЦЕЛИКОМ, как
+                      замьюченный. Именно пропускается, а не глушится громкостью: pink noise берёт
+                      из ОБЩЕГО генератора, и холостой draw сдвинул бы звук соседних голосов.
+        isStatic    — entries есть, но ни у одного нет duration > 0 (одна точка): голос ДЕРЖИТ
+                      значения своего первого entry всё расписание (factor = 0, ровный тон).
+        hasDuration — обычный голос. ТОЛЬКО такие решают, когда расписание кончилось; если их нет
+                      ни одного, расписание не кончается вовсе (NP-D20).
+
+      External-stdin голос — ни один из трёх: entries у него нет по построению (значения приходят
+      из stdin), но молчать он не должен, и конца расписания он тоже не определяет. У него своя
+      ветка в fillBuffer, и все три предиката его сознательно не признают своим. }
+    function    isSilent: Boolean;
+    function    isStatic: Boolean;
+    function    hasDuration: Boolean;
+
     property Id             : Integer   read Fid              write Fid;
     property VoiceType      : TVoiceType read FvoiceType      write FvoiceType;
     property Hidden         : Boolean   read Fhidden          write Fhidden;
@@ -136,6 +156,11 @@ public
 
     procedure   loadFromFile(const aFileName: string);
     function    getVoice(aIndex: Integer): TVoice;
+    { NP-D20: есть ли у расписания конец. False — ни один голос не владеет временем (все пустые,
+      все одноточечные, или голосов нет вовсе): живое воспроизведение идёт до остановки, а офлайн
+      рендер без --fallback-duration отказывает. Считается ТЕМ ЖЕ поголосным предикатом, который
+      смотрит синтез, — иначе «конец есть» у приложения и «конец есть» у fillBuffer разъедутся. }
+    function    hasDuration: Boolean;
     function    scheduleToJson: string;
 
     property Title          : string  read Ftitle;
@@ -242,6 +267,28 @@ begin
         raise Exception.CreateFmt('Voice entry index out of range: %d', [aIndex]);
 
     Result := Fentries[aIndex];
+end;
+
+{*******************************************************************************
+* isSilent / isStatic / hasDuration (NP-D19, NP-D20) — см. объявление.
+*
+* Отрицательная сумма длительностей (ленивый читатель её пропускает, --validate-strict — нет)
+* попадает в isStatic, а не в hasDuration: голос без положительной длительности не имеет права
+* решать, когда кончилось расписание.
+*******************************************************************************}
+function TVoice.isSilent: Boolean;
+begin
+    Result := (not FisExternalStdin) and (FentryCount = 0);
+end;
+
+function TVoice.isStatic: Boolean;
+begin
+    Result := (not FisExternalStdin) and (FentryCount > 0) and (FtotalDuration <= 0);
+end;
+
+function TVoice.hasDuration: Boolean;
+begin
+    Result := (not FisExternalStdin) and (FentryCount > 0) and (FtotalDuration > 0);
 end;
 
 { TGnauralSchedule }
@@ -906,6 +953,19 @@ begin
         raise Exception.CreateFmt('Voice index out of range: %d', [aIndex]);
 
     Result := Fvoices[aIndex];
+end;
+
+{*******************************************************************************
+* hasDuration (NP-D20) — см. объявление.
+*******************************************************************************}
+function TGnauralSchedule.hasDuration: Boolean;
+var
+    v: Integer;
+begin
+    Result := False;
+    for v := 0 to FvoiceCount - 1 do
+        if Fvoices[v].hasDuration then
+            Exit(True);
 end;
 
 {*******************************************************************************

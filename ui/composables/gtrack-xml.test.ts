@@ -646,10 +646,13 @@ describe.if(HAS_EXE)('patchGnauralXml round-trip via Gnaural.exe (GT1.2 gate)', 
     }
   })
 
-  test('NP-D7: an empty voice is what Gnaural itself calls `no-entry` — the hatch\'s gate, measured', () => {
-    // use-track-editor dropped its own `< 2 points` refusal (NP-D7) and leans on this instead. If
-    // the engine ever stops reporting it, the XML hatch silently starts accepting empty voices and
-    // this test is the place that says so.
+  test('NP-D19: an empty voice is VALID — the engine no longer calls it `no-entry`', () => {
+    // NP1.1 wrote this lock the other way round: `<entries></entries>` was a finding (`no-entry`),
+    // and use-track-editor leaned on that refusal after dropping its own `< 2 points` rule. NP-D19
+    // (owner 2026-09-16: «Пустой голос не должен ронять движок») reverses the engine's answer — an
+    // empty voice is a legitimate state, the state a new project starts from, and the synth simply
+    // keeps it silent. The CONTRACT the lock guards is unchanged: what --validate-strict says about
+    // an emptied voice is exactly what the XML hatch will accept. Only the answer moved.
     const dir = mkdtempSync(join(tmpdir(), 'gtrack-np11-val-'))
     try {
       const srcPath = join(dir, 'src.gnaural')
@@ -660,9 +663,8 @@ describe.if(HAS_EXE)('patchGnauralXml round-trip via Gnaural.exe (GT1.2 gate)', 
       writeFileSync(outPath, patchGnauralXml(STANDARD_XML, model.schedule))
 
       const report = validateFile(outPath)
-      expect(report.ok).toBe(false)
-      expect(report.issues.some((i) => i.voiceId === 1 && i.code === 'no-entry')).toBe(true)
-      expect(report.issues.some((i) => i.voiceId === 2)).toBe(false)
+      expect(report.ok).toBe(true)
+      expect(report.issues).toEqual([])
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

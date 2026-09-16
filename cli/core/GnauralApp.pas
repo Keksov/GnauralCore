@@ -32,6 +32,9 @@ private
     FrangeMode              : Boolean;
     FrangeStartSec          : Double;
     FrangeEndSec            : Double;
+    // NP-D20 (new-project, владелец 2026-09-16, п.17): --fallback-duration <sec>. Сколько рендерить
+    // расписание, у которого своего конца нет (ни одного голоса с длительностью). 0 — флаг не задан.
+    FfallbackDurationSec    : Double;
 
     procedure   clearLoadedSchedule;
     procedure   dumpSchedule;
@@ -1003,8 +1006,12 @@ begin
 
     Fschedule := TGnauralSchedule.Create;
     Fschedule.loadFromFile(aFileName);
-    if Fschedule.VoiceCount = 0 then
-        raise Exception.Create('No voices found in schedule.');
+    { NP-D19/NP-D20 (new-project, владелец 2026-09-16): расписания БЕЗ голосов здесь больше нет
+      отказа. Именно так выглядит noname после удаления последнего голоса, и по NP-D20 такое
+      расписание обязано открываться и играть до остановки — отказ на загрузке делал бы и ворота
+      -o (ниже, в run) недостижимыми. Что это ослабляет: файл, который вообще не .gnaural, теперь
+      грузится как пустое расписание, а не как ошибка. Если стража нужна обратно, её место — на
+      корневом элементе документа (<gnaural>), а не на числе голосов. }
 
     FloadedFileName := ExpandFileName(aFileName);
     rebuildSynth;
@@ -1074,6 +1081,11 @@ begin
     WriteLn('                 byte-identical to the same slice of a full render (for splicing).');
     WriteLn('                 Prints the actual window: "Range: firstFrame=N frameCount=M".');
     WriteLn('                 Exit code 2 = this schedule does not support ranged rendering.');
+    WriteLn('  --fallback-duration <sec>  With -o: how long to render a schedule that has NO');
+    WriteLn('                 duration of its own (no voice with an entry longer than zero).');
+    WriteLn('                 Such a schedule plays until stopped, so an offline render needs');
+    WriteLn('                 a length; without this flag -o refuses instead of writing silence.');
+    WriteLn('                 Ignored (with a warning) when the schedule does have a duration.');
     WriteLn('  --convert-audio <input> <output>  Convert a source audio file to WAV or FLAC');
     WriteLn('  --dump-schedule <file.gnaural>  Dump calibrated schedule JSON to stdout');
     WriteLn('  --validate-strict <file>        Strict check (entrycount, entry values); JSON to stdout');
@@ -1083,6 +1095,7 @@ begin
     WriteLn('  gnaural.exe alert.gnaural');
     WriteLn('  gnaural.exe alert.gnaural -o output.wav');
     WriteLn('  gnaural.exe alert.gnaural -o output.flac');
+    WriteLn('  gnaural.exe one-point.gnaural -o output.wav --fallback-duration 600');
     WriteLn('  gnaural.exe --convert-audio voice.flac voice.wav');
     WriteLn('  gnaural.exe --dump-schedule alert.gnaural');
     WriteLn('  gnaural.exe --server');
@@ -1573,7 +1586,7 @@ var
     fileName: string;
     convertMode: Boolean;
     serverMode: Boolean;
-    rangeFormat: TFormatSettings;
+    secondsFormat: TFormatSettings;
     dumpScheduleMode: Boolean;
     validateStrictMode: Boolean;
     rangeFirstFrame, rangeFrameCount: Int64;
@@ -1588,9 +1601,11 @@ begin
     FrangeMode := False;
     dumpScheduleMode := False;
     validateStrictMode := False;
-    // --range takes seconds with a '.' decimal separator regardless of the machine's locale.
-    rangeFormat := DefaultFormatSettings;
-    rangeFormat.DecimalSeparator := '.';
+    FfallbackDurationSec := 0;
+    // --range and --fallback-duration take seconds with a '.' decimal separator regardless of the
+    // machine's locale.
+    secondsFormat := DefaultFormatSettings;
+    secondsFormat.DecimalSeparator := '.';
     convertSourceFileName := '';
     convertTargetFileName := '';
 
@@ -1624,14 +1639,14 @@ begin
                 Exit;
             end;
             Inc(i);
-            if not TryStrToFloat(ParamStr(i), FrangeStartSec, rangeFormat) then
+            if not TryStrToFloat(ParamStr(i), FrangeStartSec, secondsFormat) then
             begin
                 WriteLn(ErrOutput, 'ERROR: --range start is not a number: ', ParamStr(i));
                 Result := 1;
                 Exit;
             end;
             Inc(i);
-            if not TryStrToFloat(ParamStr(i), FrangeEndSec, rangeFormat) then
+            if not TryStrToFloat(ParamStr(i), FrangeEndSec, secondsFormat) then
             begin
                 WriteLn(ErrOutput, 'ERROR: --range end is not a number: ', ParamStr(i));
                 Result := 1;
@@ -1644,6 +1659,30 @@ begin
                 Exit;
             end;
             FrangeMode := True;
+        end
+        else if arg = '--fallback-duration' then
+        begin
+            // NP-D20: длительность из Настроек «Новый проект» (NP-D16) для расписания без своего
+            // конца. Разбор — по образцу --range: те же настройки числа, та же форма ошибок.
+            if i >= ParamCount then
+            begin
+                WriteLn(ErrOutput, 'ERROR: --fallback-duration requires a duration in seconds');
+                Result := 1;
+                Exit;
+            end;
+            Inc(i);
+            if not TryStrToFloat(ParamStr(i), FfallbackDurationSec, secondsFormat) then
+            begin
+                WriteLn(ErrOutput, 'ERROR: --fallback-duration is not a number: ', ParamStr(i));
+                Result := 1;
+                Exit;
+            end;
+            if FfallbackDurationSec <= 0 then
+            begin
+                WriteLn(ErrOutput, 'ERROR: --fallback-duration must be greater than zero');
+                Result := 1;
+                Exit;
+            end;
         end
         else if arg = '--convert-audio' then
         begin
@@ -1697,6 +1736,49 @@ begin
             Exit;
         end;
         Inc(i);
+    end;
+
+    { NP-D20 (new-project): --fallback-duration — это БЮДЖЕТ ОФЛАЙН-РЕНДЕРА, и больше ничей. У
+      остальных режимов рендера нет вовсе (--validate-strict, --dump-schedule), либо источник у
+      него свой (--convert-audio), либо расписание по условию играет до остановки (--server и
+      живое воспроизведение без -o). Отказ формулируется как у соседних флагов — молча принять
+      флаг, который ни на что не влияет, хуже, чем сказать об этом. }
+    if FfallbackDurationSec > 0 then
+    begin
+        if serverMode then
+        begin
+            WriteLn(ErrOutput, 'ERROR: --fallback-duration is not supported with --server.');
+            Result := 1;
+            Exit;
+        end;
+
+        if dumpScheduleMode then
+        begin
+            WriteLn(ErrOutput, 'ERROR: --fallback-duration is not supported with --dump-schedule.');
+            Result := 1;
+            Exit;
+        end;
+
+        if validateStrictMode then
+        begin
+            WriteLn(ErrOutput, 'ERROR: --fallback-duration is not supported with --validate-strict.');
+            Result := 1;
+            Exit;
+        end;
+
+        if convertMode then
+        begin
+            WriteLn(ErrOutput, 'ERROR: --fallback-duration is not supported with --convert-audio.');
+            Result := 1;
+            Exit;
+        end;
+
+        if FoutputFileName = '' then
+        begin
+            WriteLn(ErrOutput, 'ERROR: --fallback-duration requires -o <file.wav|file.flac>');
+            Result := 1;
+            Exit;
+        end;
     end;
 
     { track-editor TE5.5 (owner 2026-07-31): the strict pass. Reading stays lenient — this
@@ -1849,6 +1931,40 @@ begin
     loadScheduleFile(fileName);
 
     printInfo;
+
+    { NP-D20 (new-project, владелец 2026-09-16, п.17: «играть до остановки, экспорт по Настройкам»).
+      У расписания, где ни один голос не владеет временем (все голоса пустые, все одноточечные, или
+      голосов нет вовсе), конца НЕТ — и у офлайн-рендера его тоже нет. Молча записать пустой файл
+      (как было до NP1.5: 44 байта заголовка) или крутиться вечно одинаково недопустимо, поэтому
+      длину приносит флаг, а без флага -o отказывает и говорит, какой именно флаг нужен.
+
+      Расписание С длительностью флаг ИГНОРИРУЕТ с предупреждением, а не отвергает: серверу (NP2.5)
+      тогда можно подставлять его во ВСЕ вызовы -o, не спрашивая заранее, кончается ли расписание.
+      Отказ здесь означал бы, что вызывающая сторона обязана знать ответ до запуска движка — то
+      самое знание, ради которого движок и запускают. }
+    if (FoutputFileName <> '') and (not Fschedule.hasDuration) then
+    begin
+        if FfallbackDurationSec <= 0 then
+        begin
+            WriteLn(ErrOutput, 'ERROR: schedule has no duration; pass --fallback-duration <seconds> to render it');
+            Result := 1;
+            Exit;
+        end;
+
+        { --range существует, чтобы вклеить кусок в КЭШИРОВАННЫЙ полный рендер (IR2.1), а полного
+          рендера у такого расписания нет — склеивать не во что. Отказ кодом 2 — ровно тот, по
+          которому вызывающая сторона перезапускает движок без --range (см. ветку ниже). }
+        if FrangeMode then
+        begin
+            WriteLn(ErrOutput, 'ERROR: --range is not supported for this schedule');
+            Result := 2;
+            Exit;
+        end;
+
+        Fsynth.setRenderLimitSeconds(FfallbackDurationSec);
+    end
+    else if FfallbackDurationSec > 0 then
+        WriteLn(ErrOutput, 'WARNING: --fallback-duration ignored: this schedule has a duration');
 
     if FrangeMode and (FoutputFileName = '') then
     begin

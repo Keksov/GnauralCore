@@ -25,6 +25,14 @@ private
     FcurrentLoop            : Integer;
     FtotalSamples           : Cardinal;
     Fcompleted              : LongBool;
+    // NP-D20 (new-project, владелец 2026-09-16): БЮДЖЕТ ОФЛАЙН-РЕНДЕРА для расписания, у которого
+    // своего конца нет (--fallback-duration). 0 — бюджета нет, всё как прежде.
+    //
+    // Это сознательно НЕ условие завершения: выставить Fcompleted посреди fillBuffer значило бы
+    // залить тишиной все кадры этого же вызова после пересечения границы (счётчик двигается раз в
+    // BB_UPDATE_PERIOD кадров, так что «хвост» до 15 кадров звучал бы пустотой). Бюджетом владеют
+    // ПИСАТЕЛИ файла: они просто перестают просить кадры — и длина выходит ровно заказанная.
+    FrenderLimitFrames      : Int64;
     // Immutable after Create (from schedule):
     FstereoSwap             : Boolean;
     // Real-time control fields (lock-free on x86-64 via alignment):
@@ -68,6 +76,12 @@ public
     function    getCurrentLoop: Integer;
     function    isCompleted: Boolean;
     function    getVoiceCount: Integer;
+
+    // NP-D20: сколько рендерить у расписания, у которого своего конца нет. Значение приходит
+    // флагом CLI --fallback-duration (длительность из Настроек «Новый проект», NP-D16) и только
+    // для офлайн-рендера: живое воспроизведение такого расписания идёт до остановки.
+    procedure   setRenderLimitSeconds(aSeconds: Double);
+    property    RenderLimitFrames: Int64 read FrenderLimitFrames;
 
     // PS2.1 (synth-parallel-render): offline-only. canRenderParallel = single-loop && all voices
     // binaural/PCM (their update is decoupled from per-sample state). renderOfflineData renders the
@@ -117,6 +131,7 @@ begin
     FcurrentSampleCount := 0;
     FcurrentLoop := aSchedule.LoopCount;
     FtotalSamples := Round(aSchedule.TotalTime * BB_AUDIOSAMPLERATE);
+    FrenderLimitFrames := 0;
     Fcompleted := False;
     Fpaused := False;
     FseekTarget := -1;
@@ -270,6 +285,7 @@ var
     voice: TVoice;
     tick, ticks: Int64;
     entry: TScheduleEntry;
+    isStaticVoice: Boolean;
     facL, facR, factor, bfreq, bhalf: Double;
 begin
     if aStartFrame <= 0 then
@@ -280,15 +296,27 @@ begin
         if FvoiceStates[v].Fmuted then
             Continue;
         voice := Fschedule.getVoice(v);
-        if (voice.VoiceType <> vtBinaural) or (voice.EntryCount = 0) then
+        // NP-D19: молчащий голос fillBuffer не синтезирует вовсе — значит и фазе его сеять нечего
+        // (она никогда не двигалась). Это ровно тот же пропуск, что у замьюченного выше.
+        if (voice.VoiceType <> vtBinaural) or voice.isSilent or voice.IsExternalStdin then
             Continue;
+        // NP-D19: голос без длительности держит entry 0 всё расписание — обход entries ему не
+        // положен (иначе при двух entry с duration="0" посев ушёл бы на entry 1, а fillBuffer
+        // остался бы на нулевом). Формула ниже сама даёт factor = 0, то есть ровно те значения,
+        // которые держит fillBuffer.
+        isStaticVoice := voice.isStatic;
 
         ce := FvoiceStates[v].FcurEntry;
+        if isStaticVoice then
+            ce := 0;
         for tick := 0 to ticks - 1 do
         begin
             csc := Cardinal(tick * BB_UPDATE_PERIOD);
-            while (ce > 0) and (csc < voice.getEntry(ce).absoluteStart) do Dec(ce);
-            while (ce < voice.EntryCount - 1) and (csc > voice.getEntry(ce).absoluteEnd) do Inc(ce);
+            if not isStaticVoice then
+            begin
+                while (ce > 0) and (csc < voice.getEntry(ce).absoluteStart) do Dec(ce);
+                while (ce < voice.EntryCount - 1) and (csc > voice.getEntry(ce).absoluteEnd) do Inc(ce);
+            end;
             entry := voice.getEntry(ce);
             if entry.duration > 0 then
                 factor := (csc - entry.absoluteStart) / (entry.duration * BB_AUDIOSAMPLERATE)
@@ -347,6 +375,11 @@ begin
         if FvoiceStates[v].Fmuted then
             Continue;
         if Fschedule.getVoice(v).VoiceType <> vtPinkNoise then
+            Continue;
+        // NP-D19: молчащий (без entries) голос fillBuffer не синтезирует, значит из общего
+        // генератора он НЕ черпает — и в множитель «два draw на кадр на голос» входить не должен,
+        // иначе позиция потока после прыжка разъедется с полным рендером.
+        if Fschedule.getVoice(v).isSilent then
             Continue;
         pink[pinkCount] := v;
         Inc(pinkCount);
@@ -664,6 +697,14 @@ begin
                                 FvoiceStates[v].FextGlide := 0;
                         end;
                     end
+                    else if voice.isSilent then
+                    begin
+                        // NP-D19 (new-project, владелец 2026-09-16): у голоса НЕТ ни одного entry.
+                        // Читать нечего (getEntry(0) здесь и ронял рендер всего файла), владеть
+                        // временем нечем — голос просто молчит: ни периодического апдейта, ни
+                        // синтеза, ни вклада в сумму, состояние не трогается. Ровно как у
+                        // замьюченного; поэтому и параллельный рендер исключает его из ctx.live.
+                    end
                     else
                     begin
                     ce := FvoiceStates[v].FcurEntry;
@@ -675,6 +716,17 @@ begin
                         ce := 0;
                     end;
 
+                    if voice.isStatic then
+                    begin
+                        // NP-D19: entries есть, но ни у одного нет длительности (одна точка).
+                        // Голос ДЕРЖИТ значения первого entry всё расписание: обхода нет, конца
+                        // нет — формула ниже сама даёт factor = 0, то есть ровный тон. Раньше
+                        // absoluteEnd = 0 у такого голоса заканчивал расписание на первом же
+                        // тике и обрезал файл до 16 428 байт (замер NP1.1).
+                        ce := 0;
+                    end
+                    else
+                    begin
                     // Walk backward if sample count is before current entry
                     while (ce > 0) and (FcurrentSampleCount < voice.getEntry(ce).absoluteStart) do
                     begin
@@ -682,6 +734,10 @@ begin
                     end;
 
                     // Walk forward if sample count is past current entry
+                    // NP-D20: конец расписания считают ТОЛЬКО голоса с длительностью — они одни
+                    // сюда и попадают. Если таких нет ни одного, Fcompleted не выставляется
+                    // никогда: расписание играет до остановки (офлайн-рендеру конец задаёт
+                    // --fallback-duration через FrenderLimitFrames).
                     while FcurrentSampleCount > voice.getEntry(ce).absoluteEnd do
                     begin
                         Inc(ce);
@@ -695,6 +751,7 @@ begin
                                 Fcompleted := True;
                             Break;
                         end;
+                    end;
                     end;
 
                     FvoiceStates[v].FcurEntry := ce;
@@ -798,7 +855,10 @@ begin
                 end; // if updateperiod = 0
 
                 // ===== PER-SAMPLE SYNTHESIS =====
-                if not FvoiceStates[v].Fmuted then
+                // NP-D19: молчащий (без entries) голос пропускается так же, как замьюченный. Не
+                // «с громкостью 0», а именно пропускается: pink noise черпает из ОБЩЕГО генератора,
+                // и холостой draw сдвинул бы поток остальным шумовым голосам.
+                if (not FvoiceStates[v].Fmuted) and (not voice.isSilent) then
                 begin
                     // PS1.1: per-sample synthesis extracted to synthVoiceSample (reused by the
                     // future parallel renderer); mono mix + volume + accumulation stay below.
@@ -943,6 +1003,7 @@ var
     entry: TScheduleEntry;
     ce, tick, k, i: Integer;
     csc: Cardinal;
+    isStaticVoice: Boolean;
     factor, bfreq, bhalf: Double;
     sL, sR: Double;
 begin
@@ -951,12 +1012,22 @@ begin
 
     // Control row: the per-voice periodic-update at each 16-frame tick. The entry walk carries
     // FcurEntry across blocks; the bulk has no wrap by construction (all frames pre-completion).
+    // NP-D19: голос без длительности держит entry 0 всё расписание — обхода entries у него нет,
+    // ровно как в fillBuffer (иначе при двух entry с duration="0" контрольная строка ушла бы на
+    // entry 1 и параллельный рендер разошёлся бы с последовательным). Голос БЕЗ entries сюда не
+    // доходит вовсе: renderOfflineWindow не берёт его в ctx.live.
+    isStaticVoice := voice.isStatic;
     ce := s.FvoiceStates[aV].FcurEntry;
+    if isStaticVoice then
+        ce := 0;
     for tick := 0 to aCtx^.ticks - 1 do
     begin
         csc := Cardinal(aCtx^.blockStart + Int64(tick) * BB_UPDATE_PERIOD);
-        while (ce > 0) and (csc < voice.getEntry(ce).absoluteStart) do Dec(ce);
-        while (ce < voice.EntryCount - 1) and (csc > voice.getEntry(ce).absoluteEnd) do Inc(ce);
+        if not isStaticVoice then
+        begin
+            while (ce > 0) and (csc < voice.getEntry(ce).absoluteStart) do Dec(ce);
+            while (ce < voice.EntryCount - 1) and (csc > voice.getEntry(ce).absoluteEnd) do Inc(ce);
+        end;
         entry := voice.getEntry(ce);
         if entry.duration > 0 then
             factor := (csc - entry.absoluteStart) / (entry.duration * BB_AUDIOSAMPLERATE)
@@ -1284,11 +1355,16 @@ begin
     if aThreads <= 1 then Exit;
 
     // Single-loop completion tick: first update tick where currentSampleCount > min last-entry end.
+    // NP-D19/NP-D20: считают его ТОЛЬКО голоса с длительностью — те же, что заканчивают расписание
+    // в fillBuffer. Пустой голос читать нечем, а одноточечный дал бы Emin = 0 и «завершение» на
+    // первом же тике. Если таких голосов нет вовсе, конца у расписания нет: параллельный путь
+    // честно отказывается (Exit False), и писатель уходит на последовательный, где длину задаёт
+    // бюджет --fallback-duration.
     Emin := High(Int64);
     for v := 0 to FvoiceCount - 1 do
     begin
         voice := Fschedule.getVoice(v);
-        if voice.EntryCount > 0 then
+        if voice.hasDuration then
             if voice.getEntry(voice.EntryCount - 1).absoluteEnd < Emin then
                 Emin := voice.getEntry(voice.EntryCount - 1).absoluteEnd;
     end;
@@ -1329,10 +1405,13 @@ begin
     // Live voices (unmuted), ascending. fillBuffer neither synthesizes nor sums muted voices and
     // their state stays frozen — excluding them here reproduces that exactly. In offline -o mode
     // mutes only come from the schedule XML, fixed for the whole render.
+    // NP-D19: голос без entries исключается здесь по той же причине, по которой исключён
+    // замьюченный — fillBuffer его не синтезирует и в сумму не кладёт. Это не оптимизация: без
+    // исключения parRenderVoice позвал бы getEntry(0) и уронил бы рендер.
     ctx.synth := Self;
     SetLength(ctx.live, 0);
     for v := 0 to FvoiceCount - 1 do
-        if not FvoiceStates[v].Fmuted then
+        if (not FvoiceStates[v].Fmuted) and (not Fschedule.getVoice(v).isSilent) then
         begin
             SetLength(ctx.live, Length(ctx.live) + 1);
             ctx.live[High(ctx.live)] := v;
@@ -1510,6 +1589,27 @@ end;
 function TGnauralSynth.getVoiceCount: Integer;
 begin
     Result := FvoiceCount;
+end;
+
+{*******************************************************************************
+* setRenderLimitSeconds (NP-D20) — бюджет офлайн-рендера, см. объявление FrenderLimitFrames.
+*
+* Число кадров вычисляется ЗДЕСЬ из секунд, пришедших флагом: ни одной подобранной константы в
+* Pascal нет и быть не должно — длительность задают Настройки «Новый проект» (NP-D16).
+*
+* Предел бесконечного воспроизведения (не этого бюджета, а самого счётчика): FcurrentSampleCount —
+* Cardinal, и при 44100 кадрах в секунду он переполняется через 2^32/44100 ≈ 97 392 с ≈ 27 часов
+* непрерывной игры. Проверок переполнения в сборке нет (fpc-x64.cfg без -Co/-Cr), так что счётчик
+* молча завернётся. Для расписания БЕЗ длительности это безвредно: его голоса (молчащие и
+* одноточечные) счётчиком ничего не адресуют — ни entry, ни позицию PCM, — а звук держится на
+* значениях entry 0. Заметно станет только по позиции воспроизведения в событиях прогресса.
+*******************************************************************************}
+procedure TGnauralSynth.setRenderLimitSeconds(aSeconds: Double);
+begin
+    if aSeconds <= 0 then
+        FrenderLimitFrames := 0
+    else
+        FrenderLimitFrames := Round(aSeconds * BB_AUDIOSAMPLERATE);
 end;
 
 procedure TGnauralSynth.pushExternalEntry(aVoiceIndex: Integer;
