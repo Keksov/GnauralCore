@@ -292,6 +292,7 @@ import { bindProjectViewState } from '../composables/use-project-view-state'
 import { bindProjectPanelLayout } from '../composables/use-project-panel-layout'
 import { flushPendingProjectWrites } from '../composables/use-project'
 import { writeVoiceStatePatches } from '../composables/use-voice-state'
+import { liveVoiceMuteItems } from '../composables/voice-state-model'
 import { documentDirectory } from '../composables/audio-file-ref'
 import {
   applyPickedAudioFile,
@@ -829,12 +830,10 @@ async function applyScheduleVoiceStatePatches(aPatches: readonly ScheduleVoiceSt
     await writeVoiceStatePatches(filePath, normalizedPatches, currentSchedule)
     audio.applyVoiceStateLocally(filePath, normalizedPatches)
 
-    // Live playback: mute changes are pushed into the running engine by voice INDEX (dump order).
-    const voices = currentSchedule?.voices ?? []
-    const muteItems = normalizedPatches
-      .filter((patch) => patch.muted !== undefined)
-      .map((patch) => ({ voiceIndex: voices.findIndex((v) => v.id === patch.voiceId), muted: patch.muted === true }))
-      .filter((item) => item.voiceIndex >= 0)
+    // Live playback: mute changes are pushed into the running engine. NP2.7 (NP-D24): the order now
+    // carries the voice's `<id>` beside the dump index, because the engine plays the composition it
+    // LOADED — see liveVoiceMuteItems, where that rule and its lock live.
+    const muteItems = liveVoiceMuteItems(currentSchedule?.voices ?? [], normalizedPatches)
     if (muteItems.length > 0) {
       await audioApi.applyLiveVoiceMute(filePath, muteItems).catch(() => undefined)
     }

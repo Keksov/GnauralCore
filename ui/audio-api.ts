@@ -164,9 +164,14 @@ export const audioApi = {
 
   // project-store PR2.4: live mute for the RUNNING engine only — persistence lives in the
   // project's voiceState section, the .gnaural file is not touched (owner req 9).
+  // new-project NP2.7 (NP-D24): `voiceId` rides beside the index and is what the server resolves
+  // against the composition the ENGINE loaded — the index is counted in the dump of the file, and the
+  // two part company once a voice is deleted mid-playback. Optional on purpose: the field is the
+  // server's preference, not its requirement (`AudioVoiceMuteItem` in protocol.ts keeps the index
+  // required), so a caller that has only an index still compiles and still works.
   applyLiveVoiceMute(
     filePath: string,
-    items: readonly { readonly voiceIndex: number; readonly muted: boolean }[],
+    items: readonly { readonly voiceIndex: number; readonly voiceId?: number; readonly muted: boolean }[],
     signal?: AbortSignal,
   ): Promise<{ readonly applied: number }> {
     return requestJson<{ readonly applied: number }>('/api/audio/voice-mute', {

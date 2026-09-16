@@ -43,6 +43,52 @@ export function seedVoiceStateFromSchedule(data: GnauralScheduleData): VoiceStat
   return section
 }
 
+/** new-project NP2.7 (NP-D24): one live-mute order for the RUNNING engine — the voice addressed
+ *  BOTH ways. Same shape as `AudioVoiceMuteItem` in protocol.ts, which the server parses. */
+export interface LiveVoiceMuteItem {
+  readonly voiceIndex: number
+  readonly voiceId: number
+  readonly muted: boolean
+}
+
+/**
+ * new-project NP2.7 (NP-D24): the mute orders a batch of voice-state patches owes the RUNNING engine.
+ *
+ * WHY BOTH ADDRESSES. The index is counted here, in the dump of the FILE — and the engine plays the
+ * schedule it LOADED. Saving while it plays does not reload it, so after a voice is deleted
+ * mid-playback (NP5.2) the two compositions differ and the same index means different voices on the
+ * two sides. `voiceId` is therefore what the server resolves against the loaded composition;
+ * `voiceIndex` rides along as the fallback for a server that predates NP2.7 and for the case where
+ * the engine has loaded nothing to resolve against.
+ *
+ * WHY A PURE FUNCTION rather than three lines inside AudioPage. The component cannot be booted under
+ * `bun test` (GnauralCore's devDependencies carry vue and pinia, not Quasar), so a rule left there is
+ * a rule with no lock — and this one is precisely an ADDRESSING rule, the kind that fails silently:
+ * a wrong index mutes the wrong voice and nothing reports an error. The IO (the POST itself) stays in
+ * the component.
+ *
+ * Semantics carried over verbatim from the block this replaces: only patches that speak about `muted`
+ * produce an order, and a voice the dump does not know is dropped — an index of -1 would be refused
+ * by the server for the WHOLE batch (`voiceIndex: int >= 0`), taking its healthy siblings with it.
+ */
+export function liveVoiceMuteItems(
+  voices: readonly { readonly id: number }[],
+  patches: readonly VoiceStatePatch[],
+): LiveVoiceMuteItem[] {
+  const items: LiveVoiceMuteItem[] = []
+  for (const patch of patches) {
+    if (patch.muted === undefined) {
+      continue
+    }
+    const voiceIndex = voices.findIndex((voice) => voice.id === patch.voiceId)
+    if (voiceIndex < 0) {
+      continue
+    }
+    items.push({ voiceIndex, voiceId: patch.voiceId, muted: patch.muted === true })
+  }
+  return items
+}
+
 /** Merge UI patches into a section value (immutably). */
 export function mergeVoiceStatePatchesInto(base: VoiceStateSection, patches: readonly VoiceStatePatch[]): VoiceStateSection {
   const next: VoiceStateSection = { ...base }
