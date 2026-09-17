@@ -23,6 +23,8 @@ import type {
   ProjectUndoLogRefsResponse,
 } from '@protocol'
 import { perfLog, perfNow } from './composables/perf-log'
+// NP3.3: шесть умолчаний нового проекта объявлены там, где живёт правило заготовки, — см. ниже.
+import type { NewProjectDefaults } from './composables/noname-template'
 import { resilientFetch } from './resilient-request'
 
 const isRecord = (value: unknown): value is Record<string, unknown> => {
@@ -130,34 +132,29 @@ export const ensureGnauralExtension = (aName: string): string => {
   return hasExtension ? aName : `${aName}${GNAURAL_EXTENSION}`
 }
 
-// --- new-project NP2.4: типы четырёх новых ручек (NP-D18) ---------------------------------------
+// --- new-project NP2.4: типы новых ручек (NP-D18) ------------------------------------------------
 //
 // Объявлены ЗДЕСЬ, а не в `SharedPasCore/ts/protocol.ts`, — решение NP-D18, и серверные половины
-// (`server/noname-template.ts`, `server/project-store.ts`) объявлены у себя по той же причине:
-// разделяемым тип станет тогда, когда его начнёт читать Pascal. Зеркало ручное, и сходство держит
-// не компилятор, а замок project-api.test.ts: он шлёт ровно те тела, которые разбирает маршрут.
+// (`server/project-store.ts`) объявлены у себя по той же причине: разделяемым тип станет тогда,
+// когда его начнёт читать Pascal. Зеркало ручное, и сходство держит не компилятор, а замок
+// project-api.test.ts: он шлёт ровно те тела, которые разбирает маршрут.
+//
+// ИСКЛЮЧЕНИЕ ОДНО, И ОНО ОБЪЯСНЕНО НИЖЕ: `NewProjectDefaults` уехал туда, где живёт правило
+// заготовки, потому что по нему строят заготовку ОБЕ стороны (NP3.3).
 
 /**
  * NP-D16: «Умолчания нового проекта» из клиентских Настроек — ОДИН объект, который уезжает и в
  * `create-default`, и в `reset-default`. Сервер своих умолчаний НЕ ЗНАЕТ: отсутствующее поле — это
- * 400 «new-project defaults: … is required», а не повод подставить чужое число. Значения этих полей
- * в клиентском коде этого слоя тоже отсутствуют: их держит стор Настроек (NP3.1).
+ * 400 «new-project defaults: … is required», а не повод подставить чужое число.
+ *
+ * NP3.3: ОБЪЯВЛЕН НЕ ЗДЕСЬ, а там, где живёт единственное правило заготовки
+ * (`composables/noname-template.ts`), — и ре-экспортирован сюда, чтобы ни один импортёр не узнал о
+ * переезде. Причина: заготовку строят по этим шести числам ОБЕ стороны (сервер — файл, клиент —
+ * модель для критерия NP-D3), и тип, отдельно объявленный у каждого читателя, разъезжается с
+ * правилом при первой же правке. Оговорка NP-D18 «зеркало ручное» осталась в силе для четырёх
+ * типов ОТВЕТОВ ниже: их Pascal не читает, и разделять их не с кем.
  */
-export interface NewProjectDefaults {
-  /** Длительность расписания, секунды (> 0). Время ВТОРОЙ точки голоса; первая всегда в нуле. */
-  readonly durationSec: number
-  /** Базовая частота, Гц — атрибут `basefreq` (ноль законен: шум и PCM). */
-  readonly baseFreq: number
-  /** Частота биений, Гц, ПОЛНАЯ — ровно то, что стоит в атрибуте `beatfreq` и что показывает
-   *  редактор («Beat freq»). Модель хранит половину; деление на 2 делает сервер. */
-  readonly beatFreq: number
-  /** Громкость левого канала точки, 0..1 — `volume_left`. */
-  readonly volL: number
-  /** Громкость правого канала точки, 0..1 — `volume_right`. */
-  readonly volR: number
-  /** Тип голоса — НОМЕР из таблицы движка (VOICE_TYPES, composables/voice-types.ts); binaural = 0. */
-  readonly voiceTypeIndex: number
-}
+export type { NewProjectDefaults }
 
 /**
  * NP2.5 (NP-D20): ответ ручки хранения умолчаний. `defaults: null` означает «сервер умолчаний ещё

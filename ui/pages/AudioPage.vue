@@ -262,6 +262,17 @@
       @cancel="projectNameStore.cancel()"
     />
 
+    <!-- NP3.3 (NP-D3): «Проект→Новый» — что сделать с данными noname. Монтируется по ЗАПРОСУ, а не
+         по `panel.open`, ровно по той же причине, что и форма имени: открытость панели персистится,
+         а вопрос о данных пережить перезапуск программы не должен. Все три слушателя объявленные:
+         корень формы — PanelWindow, и fallthrough там теряется (F-0039/F-0051). -->
+    <ProjectNewDialog
+      v-if="projectNewStore.request !== null"
+      @clear="handleProjectNewClear"
+      @save-as="handleProjectNewSaveAs"
+      @cancel="projectNewStore.cancel()"
+    />
+
     <!-- SF7.1: small non-blocking load-progress dialog over the tracks screen. -->
     <q-dialog :model-value="audio.spectrogramLoading" persistent no-focus>
       <q-card class="audio-page__load-dialog">
@@ -342,7 +353,16 @@ import { useLintProblemsPanelState } from '../stores/lint-problems-panel'
 import ProjectNameDialog from '../components/ProjectNameDialog.vue'
 import { useProjectNamePanelState } from '../stores/project-name-panel'
 import { useProjectNameStore } from '../stores/project-name'
-import { projectFileName, projectNameProblemKey } from '../composables/project-name-rules'
+import {
+  describeProjectApiFailureReason,
+  projectFileName,
+  projectNameProblemKey,
+} from '../composables/project-name-rules'
+// new-project NP3.3 (NP-D3): «Проект→Новый». Решение живёт в чистом правиле, исполнение — в сторе;
+// странице остаются порты, монтирование формы и плашки.
+import ProjectNewDialog from '../components/ProjectNewDialog.vue'
+import { useProjectNewPanelState } from '../stores/project-new-panel'
+import { useProjectNewStore } from '../stores/project-new'
 import AppMenuList from '../components/app-menu/AppMenuList.vue'
 import type { MenuNode } from '../components/app-menu/menu-node'
 import { menuNodeDisabled } from '../components/app-menu/menu-node'
@@ -559,6 +579,92 @@ function openProjectRename(): void {
   void projectNameStore.requestRename()
 }
 
+// ── NP3.3 (NP-D3): «Проект→Новый» ──────────────────────────────────────────────────────────────
+//
+// Страница здесь — ТОЛЬКО проводка. Решение («переключить на noname / спросить о данных /
+// промолчать / сказать, что не знает, где noname») живёт в чистой функции
+// `composables/project-new-rules`, порядок шагов «Очистить» — в `stores/project-new`.
+const projectNewStore = useProjectNewStore()
+
+/** Порты стора. Все обязательны, и каждый берётся ровно там, где он настоящий. */
+const projectNewPorts = {
+  // Критерий «непуст» (NP-D3), ПЕРВАЯ половина: шаги ЖИВОЙ модели редактора — той же, чьи строки
+  // рисует панель «Журнал операций»; второго счётчика истории в программе нет.
+  journalStepCount: () => gtracks.undoSteps.value.length,
+  // ВТОРАЯ половина: подпись содержимого того же расписания. Берётся у МОДЕЛИ, а не у дампа в
+  // сторе аудио: модель — это то, что владелец видит и правит, и именно её подпись сравнима с
+  // подписью заготовки (обе считает одна функция, gtrack-model.scheduleSignature).
+  contentSignature: () => gtracks.model.value?.currentSignature ?? null,
+  // F-0041: только через общую точку выбора файла, никогда через `audio.selectExternalPath`.
+  openPath: fileSelection.selectExternalPath,
+  // ПЕРЕОТКРЫТЬ ПОСЛЕ «ОЧИСТИТЬ» (NP-D3 «переоткрыть»). Два действия, и каждое нужно своё:
+  //   * выбор файла останавливает живую сессию движка, которая играла ТОЛЬКО ЧТО подменённый файл
+  //     (FS-D5), и заново заводит проект — сервер снёс его папку и создал её заново;
+  //   * принудительное перечитывание расписания: путь не изменился, а `loadGnauralSchedule` на
+  //     известном пути без `force` возвращается из кэша (stores/audio.ts) — редактор остался бы
+  //     показывать содержимое, которого на диске уже нет. Ждать здесь вотчера файлов сервера
+  //     значило бы поставить правильность команды в зависимость от чужого срока.
+  reloadSchedule: (aPath: string): void => {
+    fileSelection.selectExternalPath(aPath, 'gnaural')
+    void audio.loadGnauralSchedule(aPath, true, 'np33-project-new')
+  },
+  // F-0013-оснастка: дописка журнала, поставленная в очередь ДО сноса папки, доехала бы после него
+  // и воссоздала бы папку, которую сервер только что удалил.
+  flushBeforeWrite: () => gtracks.flushPendingWritesBeforeExit(),
+  // JF7.2/F-0013: серверный лог снесён вместе с папкой — клиент обязан забыть его зеркало.
+  forgetJournal: (): void => { gtracks.forgetJournalAfterProjectDelete() },
+}
+
+/** Пункт меню «Проект→Новый». Реестр команд зовёт синхронно — разговор ведём в стороне. */
+function openProjectNew(): void {
+  void handleProjectNew()
+}
+
+async function handleProjectNew(): Promise<void> {
+  const outcome = await projectNewStore.start(projectNewPorts)
+  if (outcome.kind === 'unknown-noname') {
+    // «Решай честно и скажи человеку, а не молчи»: без пути заготовки команда невыполнима.
+    $q.notify({ type: 'negative', timeout: 10_000, message: t('audio.projectNewNoNoname') })
+    return
+  }
+  if (outcome.kind === 'already-fresh') {
+    // Пункт меню, который молчит, неотличим от сломанного: говорим, что нового проекта уже
+    // достаточно. Ни файл, ни журнал при этом не тронуты (NP-D3, первая половина verify).
+    $q.notify({ type: 'info', message: t('audio.projectNewAlreadyFresh') })
+    return
+  }
+  if (outcome.kind === 'cleared') {
+    $q.notify({ type: 'positive', message: t('audio.projectNewCleared') })
+  }
+  // «switched» молчит нарочно: имя открытого документа на панели меню сменилось само, и плашка
+  // поверх этого была бы шумом. «saved-as» о себе говорит сам обработчик формы имени (NP3.4).
+}
+
+function handleProjectNewClear(): void {
+  void runProjectNewClear()
+}
+
+async function runProjectNewClear(): Promise<void> {
+  const outcome = await projectNewStore.clear(projectNewPorts)
+  if (outcome.kind !== 'clear-failed') return
+
+  // Плашка ЗДЕСЬ дублирует ту, что форма показывает в своём теле, — нарочно: форма могла уехать в
+  // док или под другое окно, а отказ обязан быть замечен. Причина разбирается ОБЩИМ разбором
+  // (NP3.4), заголовок — свой: «не удалось очистить noname» ≠ «не удалось переименовать».
+  const reason = describeProjectApiFailureReason(outcome.failure)
+  $q.notify({
+    type: 'negative',
+    timeout: 10_000,
+    message: t('audio.projectNewClearFailed', { reason: t(reason.reasonKey, reason.params) }),
+  })
+}
+
+/** Кнопка «Сохранить как» диалога NP3.3 — та же точка входа, что и у пункта меню (NP-D4). Сброс
+ *  noname после копии делает ОНА САМА, второго сброса отсюда нет. */
+function handleProjectNewSaveAs(): void {
+  void projectNewStore.saveAs()
+}
+
 let selectionChangeToken = 0
 
 // FB3.1/FB3.2 (file-browser): the classic File -> Open menu opens the universal dialog; a chosen file
@@ -603,6 +709,9 @@ const lintProblemsPanel = useLintProblemsPanelState()
 // NP3.4 (NP-D4/NP-D5): форма имени проекта — такая же панель дока, как соседи. Открытость ею НЕ
 // правится: её монтирует `v-if="projectNameStore.request !== null"`, а `open` ведёт сама форма.
 const projectNamePanel = useProjectNamePanelState()
+// NP3.3 (NP-D3): форма «Новый проект» — такая же панель дока и на тех же условиях, что соседняя
+// форма имени: `open` ею не правится, её монтирует `v-if="projectNewStore.request !== null"`.
+const projectNewPanel = useProjectNewPanelState()
 
 // PL2.3 (panel-layout-tree): the dock is now the layout tree (PL-D1). init() migrates the legacy
 // per-panel '-mode'/'-dock-size' keys into the tree ONCE (PL-D4); the defaults mirror what the
@@ -625,12 +734,15 @@ layout.init([
   // иначе владелец, притащивший её в док минимапой, получил бы панель, которой негде рендериться
   // (PanelWindow чинит это сбросом в floating, и правка дока пропадала бы каждый раз).
   { panelId: 'project-name' },
+  // NP3.3: место в дереве нужно ей по той же причине, что и форме имени, — иначе притащенная в док
+  // панель оказалась бы без ячейки (PanelWindow чинит это сбросом в floating, и правка пропадала бы).
+  { panelId: 'project-new' },
 ])
 
 const allDockablePanels = [
   filePanel, tracksListPanel, schedulePropsPanel, pointInspectorPanel, spectrumSettingsPanel,
   laneSpectrumPanel, trackEditorPanel, trackHistoryPanel, undoJournalPanel, lintProblemsPanel,
-  projectNamePanel,
+  projectNamePanel, projectNewPanel,
 ]
 
 // A docked panel that is closed or detached keeps its CELL in the tree but is not rendered —
@@ -781,7 +893,9 @@ const editorCommands = useEditorCommands({
   // its name — it names the PANEL (schedule-props-panel / ScheduleSettingsDialog), whose identity
   // NP-D10 deliberately left alone; only the menu wording changed.
   openScheduleProps: () => { schedulePropsPanel.open = true },
-  // NP3.4: обе команды — один вход в стор, и он же вход для чужого диалога NP3.3.
+  // NP3.3 (NP-D3): «Новый» — первый пункт раздела «Проект».
+  newProject: openProjectNew,
+  // NP3.4: обе команды — один вход в стор, и он же вход для диалога NP3.3.
   saveProjectAs: openProjectSaveAs,
   renameProject: openProjectRename,
   openVoiceProps: openVoiceProperties,
@@ -794,10 +908,10 @@ const menuModel = computed<MenuNode[]>(() => buildMenuModel(
   editorCommands.value,
   {
     file: { labelKey: 'audio.menuFile', icon: 'insert_drive_file' },
-    // NP-D10: раздел «Проект». NP3.5 привёл в него первую команду — «Свойства проекта», и с этого
-    // момента раздел рендерится (buildMenuModel смотрит на детей). Остальные — «Новый»,
-    // «Сохранить как…», «Переименовать…» (NP3.3/NP3.4) и «Добавить голос…» (NP5.2) — приедут в
-    // реестр, а не сюда: заголовок раздела уже на месте.
+    // NP-D10: раздел «Проект». Команды приезжают в РЕЕСТР, а не сюда: заголовок раздела уже на
+    // месте, и раздел рендерится, пока у него есть хоть один ребёнок (buildMenuModel). Сегодня их
+    // четыре — «Новый» (NP3.3), «Сохранить как…»/«Переименовать…» (NP3.4), «Свойства проекта»
+    // (NP3.5); ждёт своего шага «Добавить голос…» (NP5.2).
     project: { labelKey: 'audio.menuProject', icon: 'folder_special' },
     // NP-D12: без текущего голоса/выбранной точки раздел серый целиком.
     voice: {

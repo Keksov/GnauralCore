@@ -55,6 +55,7 @@ const makeDeps = (aState: HarnessState, aLog: CallLog): EditorCommandDeps => ({
   openFile: () => { aLog.calls.push('openFile') },
   openExport: () => { aLog.calls.push('openExport') },
   openScheduleProps: () => { aLog.calls.push('openScheduleProps') },
+  newProject: () => { aLog.calls.push('newProject') },
   saveProjectAs: () => { aLog.calls.push('saveProjectAs') },
   renameProject: () => { aLog.calls.push('renameProject') },
   openVoiceProps: (aLaneId) => { aLog.calls.push(`openVoiceProps:${aLaneId}`) },
@@ -194,18 +195,20 @@ describe('buildMenuModel — дерево из реестра (NP-D10)', () => {
     const bare = buildMenuModel(withoutProject, GROUP_SPECS)
     expect(bare.some((aNode) => aNode.id === 'project')).toBe(false)
     expect(bare.map((aNode) => aNode.id)).toEqual(['file', 'voice', 'point'])
-    // …и появляется, как только в реестре есть хоть одна его команда — будущим шагам (NP3.3/NP5.2)
+    // …и появляется, как только в реестре есть хоть одна его команда — будущим шагам (NP5.2)
     // достаточно добавить команду, дерево трогать не нужно.
     const grown = buildMenuModel(h.commands, GROUP_SPECS)
     expect(grown.map((aNode) => aNode.id)).toEqual(['file', 'project', 'voice', 'point'])
     expect(childIds(grown.find((aNode) => aNode.id === 'project')))
-      .toEqual(['project.saveAs', 'project.rename', 'project.props'])
+      .toEqual(['project.new', 'project.saveAs', 'project.rename', 'project.props'])
+    // NP3.3 привёл «Новый» по-настоящему, поэтому изобразить «ещё не приехавшую команду» берём
+    // следующую по решению — «Добавить голос…» (NP5.2), последнюю в разделе по NP-D10.
     const withMore: EditorCommand[] = [
-      { id: 'project.new', labelKey: 'x', group: 'project', enabled: () => true, run: () => undefined },
       ...h.commands,
+      { id: 'project.addVoice', labelKey: 'x', group: 'project', enabled: () => true, run: () => undefined },
     ]
     expect(childIds(buildMenuModel(withMore, GROUP_SPECS).find((aNode) => aNode.id === 'project')))
-      .toEqual(['project.new', 'project.saveAs', 'project.rename', 'project.props'])
+      .toEqual(['project.new', 'project.saveAs', 'project.rename', 'project.props', 'project.addVoice'])
   })
 
   test('id листьев совпадают с id команд — иначе MRU не сойдётся', () => {
@@ -213,7 +216,7 @@ describe('buildMenuModel — дерево из реестра (NP-D10)', () => {
     const model = buildMenuModel(h.commands, GROUP_SPECS)
     expect(childIds(model.find((aNode) => aNode.id === 'file'))).toEqual(['file.open', 'file.export'])
     expect(childIds(model.find((aNode) => aNode.id === 'project')))
-      .toEqual(['project.saveAs', 'project.rename', 'project.props'])
+      .toEqual(['project.new', 'project.saveAs', 'project.rename', 'project.props'])
     expect(childIds(model.find((aNode) => aNode.id === 'voice'))).toEqual(['voice.props', 'voice.addLane'])
     expect(childIds(model.find((aNode) => aNode.id === 'point'))).toEqual(['point.props', 'point.remove'])
   })
@@ -227,8 +230,11 @@ describe('buildMenuModel — дерево из реестра (NP-D10)', () => {
     ])
     // NP3.5: переезд в «Проект» не отменил предиката — без документа свойства по-прежнему серые.
     // NP3.4: обе новые команды серы там же и по той же причине.
+    // NP3.3: «Новый» — единственный живой пункт раздела на пустом месте, и это его смысл: он и
+    // есть способ получить чистый документ (та же причина, что у «Открыть…»).
     const emptyProject = empty.find((aNode) => aNode.id === 'project')?.children ?? []
     expect(emptyProject.map((aNode) => [aNode.id, aNode.disabled?.()])).toEqual([
+      ['project.new', false],
       ['project.saveAs', true],
       ['project.rename', true],
       ['project.props', true],
@@ -237,7 +243,7 @@ describe('buildMenuModel — дерево из реестра (NP-D10)', () => {
     const liveFile = live.find((aNode) => aNode.id === 'file')?.children ?? []
     expect(liveFile.map((aNode) => aNode.disabled?.())).toEqual([false, false])
     const liveProject = live.find((aNode) => aNode.id === 'project')?.children ?? []
-    expect(liveProject.map((aNode) => aNode.disabled?.())).toEqual([false, false, false])
+    expect(liveProject.map((aNode) => aNode.disabled?.())).toEqual([false, false, false, false])
   })
 
   test('NP-D12: раздел серый целиком, когда его enabled() отказывает', () => {
@@ -279,7 +285,7 @@ describe('MRU по id команд (MR3.1 + NP4.1)', () => {
     const byId = collectMenuLeaves(model())
     expect([...byId.keys()].sort()).toEqual([
       'exit', 'file.export', 'file.open',
-      'point.props', 'point.remove', 'project.props', 'project.rename', 'project.saveAs',
+      'point.props', 'point.remove', 'project.new', 'project.props', 'project.rename', 'project.saveAs',
       'settings', 'voice.addLane', 'voice.props',
     ])
     expect(byId.has('file')).toBe(false)
@@ -377,23 +383,19 @@ describe('подпись «Свойства проекта» — один клю
 //     «Новому»: NP3.3 вставит его первым, и переставлять ради этого ничего не придётся.
 //   * ГОДНОСТЬ. Обе команды упираются в ДВА условия, а не в одно: документ расписания открыт И у
 //     него есть проект на сервере. Второе легко потерять — оно про ответ сервера, а не про экран.
-//   * ГРАНИЦА ШАГА. «Проект→Новый» в реестре по-прежнему НЕТ: у него нет обработчика, а команда без
-//     обработчика — обещание, которое нечем запереть (шапка editor-commands.ts).
+//   * ГРАНИЦА ШАГА. Команды без обработчика в реестр не заводятся (шапка editor-commands.ts);
+//     «Проект→Новый» приехал на NP3.3 — его собственный замок ниже.
 describe('раздел «Проект»: «Сохранить как…» и «Переименовать…» (NP3.4)', () => {
   test('порядок NP-D10: обе команды стоят ПЕРЕД «Свойствами проекта»', () => {
     const ids = makeHarness(liveState()).commands
       .filter((aCommand) => aCommand.group === 'project')
       .map((aCommand) => aCommand.id)
 
-    expect(ids).toEqual(['project.saveAs', 'project.rename', 'project.props'])
-    // Отношение, а не позиция: оно переживёт врезку «Нового» (NP3.3) без правки этой строки.
+    // NP3.3 врезал «Новый» первым — отношения ниже это пережили без правки, как и было задумано.
+    expect(ids).toEqual(['project.new', 'project.saveAs', 'project.rename', 'project.props'])
     expect(ids.indexOf('project.saveAs')).toBeLessThan(ids.indexOf('project.props'))
     expect(ids.indexOf('project.rename')).toBeLessThan(ids.indexOf('project.props'))
     expect(ids.indexOf('project.saveAs')).toBeLessThan(ids.indexOf('project.rename'))
-  })
-
-  test('граница шага: «Проект→Новый» в реестре НЕ заводится — его привезёт NP3.3', () => {
-    expect(makeHarness(liveState()).commands.map((aCommand) => aCommand.id)).not.toContain('project.new')
   })
 
   test('годность двойная: и расписание, и проект — по отдельности не хватает ни того, ни другого', () => {
@@ -433,5 +435,68 @@ describe('раздел «Проект»: «Сохранить как…» и «�
     for (const value of [ru.audio.menuProjectSaveAs, ru.audio.menuProjectRename]) {
       expect(value.toLowerCase()).not.toContain('трек')
     }
+  })
+})
+
+// ЗАМОК NP3.3 (NP-D3 «Проект→Новый» + NP-D10 «Проект {Новый, Сохранить как…, Переименовать…,
+// Свойства проекта, Добавить голос…}»). Что здесь стережётся и почему именно здесь:
+//
+//   * МЕСТО В РАЗДЕЛЕ. NP-D10 ставит «Новый» ПЕРВЫМ, а выражен порядок ПОРЯДКОМ МАССИВА в реестре —
+//     то есть ничем, что compiler мог бы проверить. Проверяется ОТНОШЕНИЕМ ко всем трём соседям:
+//     оно переживёт приезд «Добавить голос…» (NP5.2) без правки этих строк.
+//   * ГОДНОСТЬ. «Новый» — единственная команда раздела БЕЗ предиката, и это решение, а не
+//     недосмотр: он и есть способ получить чистый документ (та же причина, по которой всегда жив
+//     «Открыть…»). Единственное, чего ему может не хватать, — путь noname, но серый пункт молчал бы
+//     о причине, а команда о ней говорит (ветка `unknown-noname` в stores/project-new).
+//   * ОДИН ОБРАБОТЧИК НА ОДНУ КОМАНДУ: «Новый» не имеет права оказаться вторым входом в «Сохранить
+//     как» — именно эту кнопку предлагает его диалог, и перепутать их легко.
+describe('раздел «Проект»: «Новый» (NP3.3)', () => {
+  const projectIds = (): string[] => makeHarness(liveState()).commands
+    .filter((aCommand) => aCommand.group === 'project')
+    .map((aCommand) => aCommand.id)
+
+  test('порядок NP-D10: «Новый» стоит ПЕРЕД всеми соседями раздела', () => {
+    const ids = projectIds()
+
+    expect(ids[0]).toBe('project.new')
+    for (const neighbour of ['project.saveAs', 'project.rename', 'project.props']) {
+      expect(`${neighbour}: ${ids.indexOf('project.new') < ids.indexOf(neighbour)}`).toBe(`${neighbour}: true`)
+    }
+  })
+
+  test('жив ВСЕГДА — и на пустом месте, и с документом', () => {
+    expect(makeHarness(emptyState()).command('project.new').enabled()).toBe(true)
+    expect(makeHarness(liveState()).command('project.new').enabled()).toBe(true)
+    // …и не тянет за собой соседей: у них годность своя и на пустом месте отрицательная.
+    const empty = makeHarness(emptyState())
+    expect(empty.command('project.saveAs').enabled()).toBe(false)
+    expect(empty.command('project.props').enabled()).toBe(false)
+  })
+
+  test('зовёт СВОЙ обработчик, а не «Сохранить как»', () => {
+    const h = makeHarness(liveState())
+    h.command('project.new').run()
+
+    expect(h.log.calls).toEqual(['newProject'])
+  })
+
+  test('подпись живёт в обеих локалях и не спорит со словарём NP-D11', () => {
+    // Ключ берётся У КОМАНДЫ, а не повторяется здесь литералом.
+    const key = makeHarness(liveState()).command('project.new').labelKey
+    expect(key).toBe('audio.menuProjectNew')
+    expect(ru.audio.menuProjectNew).toBe('Новый')
+    expect(en.audio.menuProjectNew).toBe('New')
+    // NP-D11 + слово владельца 2026-09-17: словарь шага — проект, голос, дорожка, точка.
+    expect(ru.audio.menuProjectNew.toLowerCase()).not.toContain('трек')
+  })
+
+  // Пункты меню сценарий uitest адресует ИКОНКАМИ (подписи зависят от языка), поэтому иконка внутри
+  // раздела обязана быть уникальной — иначе селектор `i:text-is(…)` возьмёт не тот пункт.
+  test('иконка «Нового» не совпадает ни с одной иконкой соседей по разделу', () => {
+    const commands = makeHarness(liveState()).commands.filter((aCommand) => aCommand.group === 'project')
+    const icons = commands.map((aCommand) => aCommand.icon)
+
+    expect(icons).toEqual(['note_add', 'save_as', 'drive_file_rename_outline', 'tune'])
+    expect(new Set(icons).size).toBe(icons.length)
   })
 })

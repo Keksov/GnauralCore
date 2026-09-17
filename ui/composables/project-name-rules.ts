@@ -240,30 +240,49 @@ export interface ProjectNameFailureNotice {
  *  текст: `assertSameVolume`/`mapRenameError` пишут в сообщение EXDEV (project-store.ts:342/:358). */
 const isCrossVolumeMessage = (aMessage: string): boolean => /EXDEV/i.test(aMessage)
 
-export function describeProjectNameFailure(
-  aFailure: ProjectApiFailure,
-  aOperation: ProjectNameOperation,
-): ProjectNameFailureNotice {
-  const titleKey = aOperation === 'copy' ? 'audio.projectNameCopyFailed' : 'audio.projectNameRenameFailed'
+/** ПОЧЕМУ ручка отказала — ключ подписи и её подстановки, БЕЗ упоминания операции. */
+export interface ProjectApiFailureReason {
+  readonly reasonKey: string
+  readonly params: Readonly<Record<string, string>>
+}
+
+/**
+ * ВИД ОТКАЗА → ПРИЧИНА СЛОВАМИ. Отделено от `describeProjectNameFailure` на NP3.3: причина отказа
+ * у ручек проектов ОДНА И ТА ЖЕ («старый сервер», «занято», «проекта нет», «сервер не ответил»), а
+ * названий операций много — «не удалось переименовать», «не удалось сохранить копию», «не удалось
+ * очистить noname». Диалог NP3.3 берёт отсюда те же семь подписей со СВОИМ заголовком, и второго
+ * разбора `ProjectApiFailure` в программе не заводится (та же причина, по которой сам разбор свели
+ * в один `describeProjectApiFailure`, F-0024).
+ */
+export function describeProjectApiFailureReason(aFailure: ProjectApiFailure): ProjectApiFailureReason {
   const params = { message: aFailure.message }
 
   switch (aFailure.kind) {
     case 'route-missing':
       // Ручки нет на этом сервере — «обновите программу», а не «проект сломан» (NP2.4).
-      return { titleKey, reasonKey: 'audio.projectNameReasonRouteMissing', params: {} }
+      return { reasonKey: 'audio.projectNameReasonRouteMissing', params: {} }
     case 'conflict':
       return isCrossVolumeMessage(aFailure.message)
-        ? { titleKey, reasonKey: 'audio.projectNameReasonCrossVolume', params: {} }
-        : { titleKey, reasonKey: 'audio.projectNameReasonConflict', params }
+        ? { reasonKey: 'audio.projectNameReasonCrossVolume', params: {} }
+        : { reasonKey: 'audio.projectNameReasonConflict', params }
     case 'gone':
-      return { titleKey, reasonKey: 'audio.projectNameReasonGone', params: {} }
+      return { reasonKey: 'audio.projectNameReasonGone', params: {} }
     case 'bad-request':
-      return { titleKey, reasonKey: 'audio.projectNameReasonBadRequest', params }
+      return { reasonKey: 'audio.projectNameReasonBadRequest', params }
     case 'network':
-      return { titleKey, reasonKey: 'audio.projectNameReasonNetwork', params }
+      return { reasonKey: 'audio.projectNameReasonNetwork', params }
     default:
-      return { titleKey, reasonKey: 'audio.projectNameReasonOther', params }
+      return { reasonKey: 'audio.projectNameReasonOther', params }
   }
+}
+
+export function describeProjectNameFailure(
+  aFailure: ProjectApiFailure,
+  aOperation: ProjectNameOperation,
+): ProjectNameFailureNotice {
+  const titleKey = aOperation === 'copy' ? 'audio.projectNameCopyFailed' : 'audio.projectNameRenameFailed'
+
+  return { titleKey, ...describeProjectApiFailureReason(aFailure) }
 }
 
 /** Ключ подписи для негодного имени. Отдельной функцией, а не картой в компоненте: набор причин

@@ -777,6 +777,17 @@ export function scheduleContentSignature(data: GnauralScheduleData, preparseIds:
   return signature(scheduleToEditable(data, new Set(preparseIds)), 'scheduleContentSignature')
 }
 
+/**
+ * NP3.3: signature of a schedule the editor already holds — the SAME function behind
+ * `currentSignature`/`savedSignature`, exposed so that a schedule built without a model (the noname
+ * template, composables/noname-template.ts) is comparable with a live one. Exported rather than
+ * re-implemented: `signature()` carries BM-D3's id-less projection and JF-D16's `cyclic`
+ * compatibility rule, and a second spelling of either would compare two different things.
+ */
+export function scheduleSignature(schedule: GTrackSchedule): string {
+  return signature(schedule, 'scheduleSignature')
+}
+
 /** UG3.2b (undo-global-journal, req 12): a human-oriented diff of one step — WHICH points changed
  *  and HOW (was/became), for the operations-panel hover tooltip. Pure and bounded. Same-length
  *  point lists are paired by index (field edits, clamp moves); a length change is resolved as
