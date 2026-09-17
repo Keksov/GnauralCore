@@ -370,6 +370,8 @@
     "exportAction": "Export",
     "exportCancel": "Cancel",
     "exportFailed": "Failed to export the selected audio file.",
+    "newProjectStartupFailed": "Could not open the default project (noname): {message}. The application keeps working — open a file by hand.",
+    "newProjectStartupRouteMissing": "This server build cannot create the default project (noname) — update the application. Everything else keeps working; open a file by hand.",
     "clearOutput": "Clear output",
     "chartTitle": "Gnaural schedule",
     "noChartData": "No live Gnaural chart data yet.",

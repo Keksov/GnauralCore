@@ -370,6 +370,8 @@
     "exportAction": "Экспорт",
     "exportCancel": "Отмена",
     "exportFailed": "Не удалось экспортировать выбранный аудиофайл.",
+    "newProjectStartupFailed": "Не удалось открыть проект по умолчанию (noname): {message}. Программа работает, откройте файл вручную.",
+    "newProjectStartupRouteMissing": "Сервер этой сборки не умеет создавать проект по умолчанию (noname) — обновите программу. Всё остальное работает, откройте файл вручную.",
     "clearOutput": "Очистить вывод",
     "chartTitle": "Расписание Gnaural",
     "noChartData": "Пока нет данных для live-графика Gnaural.",

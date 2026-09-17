@@ -1,0 +1,156 @@
+// new-project NP3.2 (NP-D2) — ЗАПУСК ПРОГРАММЫ ОТКРЫВАЕТ noname.
+//
+// ЧТО ДЕЛАЕТ. Один раз за запуск программы просит у сервера проект по умолчанию
+// (`POST /api/projects/create-default`, NP2.1) и отдаёт его путь наружу — ШТАТНОЙ точке выбора
+// файла. Сам `audio.selectExternalPath` отсюда не зовётся НИКОГДА: правило «выбор файла
+// останавливает живую сессию» записано в `composables/use-audio-file-selection.ts`, вебсокет стору
+// недоступен по устройству, и вызов в обход общей точки вернул бы дефект F-0041 ровно тем способом,
+// каким он появился (шапка того файла говорит это прямым текстом). Поэтому открытие приходит
+// КОЛЛБЭКОМ от страницы, у которой композабл есть.
+//
+// ПОЧЕМУ СТОР, А НЕ КОМПОЗАБЛ СТРАНИЦЫ. Признак «запуск программы» обязан пережить размонтирование
+// AudioPage (вкладки хоста рендерятся без `<keep-alive>` — разбор в
+// `composables/startup-default-project.ts`), а модульный синглтон вместо стора протёк бы между
+// тестами: свежая Pinia даёт свежее состояние, свежий модуль — нет.
+//
+// SF20 НЕ ОТМЕНЁН И НЕ ОБОЙДЁН. Восстановления ПОСЛЕДНЕГО файла здесь нет ни в каком виде: сервер
+// отвечает всегда одним и тем же путём `<userDataRoot>/documents/noname.gnaural` (NP-D1), и открыт
+// будет он, а не то, что владелец смотрел вчера. Ровно это и требует вторая половина verify шага.
+//
+// ОТКАЗ НЕ РВЁТ ИНИЦИАЛИЗАЦИЮ. Ручка новая, и сервер прошлой сборки отвечает на неё 404 «API route
+// not found» — память «Новая ручка ломает mounted» (голый `.json()` на новой ручке однажды унёс
+// весь `mounted`, и владелец увидел это как «не работает мышка»). Здесь наружу не летит НИЧЕГО:
+// действие возвращает исход, а вид отказа разбирает `describeProjectApiFailure` (NP2.4).
+import { ref } from 'vue'
+import { defineStore } from 'pinia'
+
+import type { AudioFileKind } from '@protocol'
+import { describeProjectApiFailure, projectApi, type ProjectApiFailure } from '../project-api'
+import {
+  decideEditorVacancy,
+  decideStartupDefaultProject,
+  type StartupDefaultProjectSkipReason,
+} from '../composables/startup-default-project'
+import { useAudioStore } from './audio'
+import { useNewProjectDefaultsStore } from './new-project-defaults'
+
+export interface StartupDefaultProjectOptions {
+  /**
+   * ШТАТНАЯ точка выбора файла — `useAudioFileSelection().selectExternalPath`. Тип совпадает с ней
+   * буква в букву нарочно: так на месте вызова нельзя подсунуть `audio.selectExternalPath` по
+   * ошибке «сигнатуры же одинаковые» — читатель видит имя параметра и комментарий выше.
+   */
+  readonly openPath: (aPath: string, aFileKind: AudioFileKind) => void
+}
+
+export type StartupDefaultProjectOutcome =
+  | { readonly kind: 'opened'; readonly path: string; readonly created: boolean }
+  | { readonly kind: 'skipped'; readonly reason: StartupDefaultProjectSkipReason }
+  | { readonly kind: 'failed'; readonly failure: ProjectApiFailure }
+
+/** `idle` — попытки ещё не было; `skipped` — был возврат на вкладку или занятый редактор. */
+export type StartupProjectState = 'idle' | 'opening' | 'opened' | 'skipped' | 'failed'
+
+export const useStartupProjectStore = defineStore('startup-project', () => {
+  const state = ref<StartupProjectState>('idle')
+  const failure = ref<ProjectApiFailure | null>(null)
+  /** Путь noname, который сервер назвал В ЭТОМ запуске. Не второй источник правды: источник —
+   *  сервер (NP-D1), здесь лежит его последний ответ, чтобы NP3.3/NP3.4 не спрашивали заново. */
+  const defaultProjectPath = ref<string | null>(null)
+
+  /**
+   * ПРИЗНАК ЗАПУСКА. Обычная переменная замыкания, а не `ref`: её не показывают, на неё не
+   * подписываются, и реактивность дала бы ложное обещание, что кто-то имеет право её читать.
+   * Взводится ДО первого `await` — иначе два синхронных вызова подряд (двойное монтирование)
+   * успели бы проскочить оба.
+   */
+  let startupAttempted = false
+
+  /**
+   * Позвать РОВНО ОДИН РАЗ за запуск программы. Повторные вызовы (каждое монтирование AudioPage)
+   * дёшевы и ничего не делают. Не бросает никогда — ни при отказе ручки, ни при поломке открытия.
+   */
+  async function openDefaultProjectAtStartup(
+    aOptions: StartupDefaultProjectOptions,
+  ): Promise<StartupDefaultProjectOutcome> {
+    // Оба стора берутся ДО единственного `await`: после него активной Pinia может уже не быть
+    // (страница ушла), а сами объекты — живые прокси, и свежие значения читаются через них.
+    const audio = useAudioStore()
+    // ЕДИНСТВЕННЫЙ источник умолчаний — стор Настроек NP3.1. Своих значений здесь нет и быть не
+    // может: вторая копия шести чисел и есть то расхождение, ради которого написано NP-D16.
+    const newProjectDefaults = useNewProjectDefaultsStore()
+
+    const decision = decideStartupDefaultProject({
+      startupAttempted,
+      selectedPath: audio.selectedPath,
+      playbackBusy: audio.canStop,
+    })
+    if (decision.kind === 'skip') {
+      // Состояние трогаем только если попытка вообще была нашей: иначе возврат на вкладку стирал бы
+      // `opened`/`failed` предыдущего старта, и по стору нельзя было бы узнать, чем кончился запуск.
+      if (!startupAttempted) state.value = 'skipped'
+
+      return { kind: 'skipped', reason: decision.reason }
+    }
+
+    startupAttempted = true
+    state.value = 'opening'
+    failure.value = null
+
+    let result
+    try {
+      // Умолчания уходят В ТЕЛЕ этого же запроса — сервер запоминает их прямо здесь
+      // (server.ts: «умолчания запоминаются ЗДЕСЬ»). Поэтому ждать отдельной отправки NP3.1
+      // (`PUT /api/new-project-defaults`) не надо и НЕЛЬЗЯ: это было бы второе условие на один факт.
+      result = await projectApi.createDefaultProject({ ...newProjectDefaults.defaults })
+    } catch (error) {
+      const parsed = describeProjectApiFailure(error)
+      failure.value = parsed
+      state.value = 'failed'
+      console.warn('[startup-project] проект по умолчанию не получен:', parsed.message)
+
+      return { kind: 'failed', failure: parsed }
+    }
+
+    defaultProjectPath.value = result.path
+
+    // ВТОРАЯ СВЕРКА, И ОНА НЕ ФОРМАЛЬНОСТЬ: пока летел запрос, владелец мог открыть свой файл
+    // диалогом. Разбор причин — в чистом правиле.
+    const vacancy = decideEditorVacancy({ selectedPath: audio.selectedPath, playbackBusy: audio.canStop })
+    if (vacancy.kind === 'skip') {
+      state.value = 'skipped'
+
+      return { kind: 'skipped', reason: vacancy.reason }
+    }
+
+    try {
+      // `created === false` — «файл уже лежал, и его НЕ тронули» (project-api.ts). Это НЕ отказ:
+      // вчерашняя работа владельца в noname открывается как есть, затирать её старт не имеет права.
+      // Вид файла известен по построению: документ проекта — всегда `.gnaural` (NP-D1).
+      aOptions.openPath(result.path, 'gnaural')
+    } catch (error) {
+      // Отказ РУЧКИ и поломка ОТКРЫТИЯ — разные беды, и вторую нельзя выдавать за «сервер не
+      // ответил»: `describeProjectApiFailure` назвал бы её `network`, и искали бы не там.
+      const parsed: ProjectApiFailure = {
+        kind: 'other',
+        message: error instanceof Error ? error.message : String(error),
+      }
+      failure.value = parsed
+      state.value = 'failed'
+      console.warn('[startup-project] проект по умолчанию не открылся:', parsed.message)
+
+      return { kind: 'failed', failure: parsed }
+    }
+
+    state.value = 'opened'
+
+    return { kind: 'opened', path: result.path, created: result.created }
+  }
+
+  return {
+    state,
+    failure,
+    defaultProjectPath,
+    openDefaultProjectAtStartup,
+  }
+})

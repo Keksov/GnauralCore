@@ -302,6 +302,7 @@ import {
 } from '../composables/use-audio-file-pick'
 import { useAudioStore } from '../stores/audio'
 import { useNewProjectDefaultsStore } from '../stores/new-project-defaults'
+import { useStartupProjectStore } from '../stores/startup-project'
 import PanelDock from '@panel/PanelDock.vue'
 import PanelWindow from '@panel/PanelWindow.vue'
 import { usePanelLayout } from '@panel/use-panel-layout'
@@ -440,6 +441,34 @@ const fileSelection = useAudioFileSelection({
     wsService.watchChannelLiveness()
   },
 })
+
+// NP3.2 (NP-D2) — СТАРТ ПРОГРАММЫ ОТКРЫВАЕТ noname. Стоит ЗДЕСЬ, сразу за `fileSelection`, потому
+// что открытие обязано идти через неё, а не через стор напрямую (правило F-0041, шапка
+// composables/use-audio-file-selection.ts).
+//
+// ЭТОТ ВЫЗОВ СЛУЧАЕТСЯ НА КАЖДОМ МОНТИРОВАНИИ СТРАНИЦЫ, И ЭТО НАРОЧНО. Вкладки хоста живут без
+// `<keep-alive>` (MainLayout.vue:43), поэтому возврат на «Аудио» монтирует AudioPage заново —
+// отличить запуск программы от возврата страница не может в принципе. Различает стор: признак
+// попытки живёт ровно один экземпляр Pinia, то есть ровно один запуск программы. Правило и его
+// обоснование — в composables/startup-default-project.ts, замки — в тестах рядом с ними.
+//
+// SF20 при этом цел: последний файл по-прежнему не восстанавливается, открывается ВСЕГДА один и тот
+// же noname, и только пока редактор свободен. Отказ ручки (старый сервер, сеть) не бросается —
+// действие возвращает исход, а мы говорим о нём человеку и продолжаем работать.
+const startupProject = useStartupProjectStore()
+void startupProject
+  .openDefaultProjectAtStartup({ openPath: fileSelection.selectExternalPath })
+  .then((outcome) => {
+    if (outcome.kind !== 'failed') return
+
+    $q.notify({
+      type: 'negative',
+      timeout: 10_000,
+      message: outcome.failure.kind === 'route-missing'
+        ? t('audio.newProjectStartupRouteMissing')
+        : t('audio.newProjectStartupFailed', { message: outcome.failure.message }),
+    })
+  })
 
 let selectionChangeToken = 0
 

@@ -1,0 +1,202 @@
+// Замок NP3.2 — КЛЮЧ, НА КОТОРЫЙ ССЫЛАЕТСЯ КОД, ОБЯЗАН СУЩЕСТВОВАТЬ В ОБЕИХ ЛОКАЛЯХ.
+//
+// ПОЧЕМУ ОН ПОЯВИЛСЯ. На NP3.2 подписи отказа старта были заведены в разделе `settings` (рядом с
+// формой Настроек NP3.1), а зовутся из AudioPage через `t('audio.newProjectStartupFailed')`. Ключа
+// в разделе `audio` нет, и vue-i18n в таком случае отдаёт САМУ СТРОКУ КЛЮЧА: при старом сервере —
+// ровно в том случае, ради которого эти подписи и написаны, — владелец увидел бы в красной плашке
+// текст «audio.newProjectStartupRouteMissing». Молчаливый отказ вместо внятного.
+//
+// ПОЧЕМУ СУЩЕСТВУЮЩИЕ ЗАМКИ ЭТОГО НЕ ЛОВЯТ. vocabulary.test.ts смотрит на ЗНАЧЕНИЯ (запрещённые
+// слова), паритет ru/en — на СОВПАДЕНИЕ НАБОРОВ. Обе локали были согласованно неправы, поэтому
+// паритет 742/742 остался честным и ничего не заметил. Никто в репозитории не проверял, что
+// ССЫЛКА из кода куда-то ведёт.
+//
+// КАК УСТРОЕН. Тем же способом, каким editor-commands.test.ts (NP3.5) сверяет подпись с
+// потребителями: исходники читаются ТЕКСТОМ, ключи вынимаются регуляркой из самих вызовов `t(…)` /
+// `$t(…)`. Никакого списка ключей руками — список, который ведут руками, и разъезжается.
+//
+// ГРАНИЦА ЗАМКА НАЗВАНА ЯВНО: берутся только СТАТИЧЕСКИЕ ключи-литералы. Вызовы с шаблонной
+// строкой (`t(`audio.gtrackMode_${mode}`)` и ещё два десятка таких) пропускаются НАМЕРЕННО: их
+// ключ известен только в рантайме, и попытка «досчитать» его дала бы ложные тревоги — а замок с
+// ложными тревогами хуже отсутствующего. Отдельный тест ниже следит, чтобы динамические вызовы
+// действительно опознавались и не протекали в статический список.
+//
+// ЛОКАЛИ СКЛЕИВАЮТСЯ С ХОСТОВЫМИ. В рантайме сообщения модуля сливаются с сообщениями
+// MindWaveCore (`MindWaveCore/ui/src/i18n/index.ts`), и AudioPage законно зовёт чужой ключ
+// `panel.tracksArea` — он принадлежит подсистеме панелей хоста. Сверять только со своими локалями
+// значило бы объявить этот живой вызов битым. Отсутствие хостовых локалей — ОТКАЗ, а не пропуск:
+// молча выродиться в проверку половины ссылок этот замок не имеет права.
+import { readdirSync, readFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+
+import { describe, expect, test } from 'bun:test'
+
+import en from './en.json'
+import ru from './ru.json'
+
+type Tree = { readonly [key: string]: unknown }
+
+/** Корень исходников модуля: .../GnauralCore/ui (этот файл лежит в .../GnauralCore/ui/i18n). */
+const UI_ROOT = resolve(import.meta.dir, '..')
+/** Локали хоста: .../MindWaveCore/ui/src/i18n/locales (раскладка рабочего пространства, AGENTS.md). */
+const HOST_LOCALES_DIR = resolve(import.meta.dir, '..', '..', '..', 'MindWaveCore', 'ui', 'src', 'i18n', 'locales')
+
+/** Ключ, который AudioPage берёт у ХОСТА, — им проверяется, что склейка локалей вправду работает. */
+const HOST_OWNED_KEY = 'panel.tracksArea'
+/** Подписи этого шага: notify страницы Аудио, а не подписи формы Настроек. */
+const NP32_KEYS = ['audio.newProjectStartupFailed', 'audio.newProjectStartupRouteMissing'] as const
+
+function readHostLocale(aLocale: string): Tree {
+  const path = join(HOST_LOCALES_DIR, `${aLocale}.json`)
+  try {
+    return JSON.parse(readFileSync(path, 'utf8')) as Tree
+  } catch (error) {
+    throw new Error(
+      `локали хоста не прочитаны (${path}): ${error instanceof Error ? error.message : String(error)}. ` +
+        'Без них замок проверял бы только половину ссылок — это отказ, а не пропуск.',
+    )
+  }
+}
+
+const isTree = (aValue: unknown): aValue is Tree =>
+  typeof aValue === 'object' && aValue !== null && !Array.isArray(aValue)
+
+/** Та же склейка, что делает `MindWaveCore/ui/src/i18n/index.ts` в рантайме. */
+function mergeTrees(aTarget: Tree, aSource: Tree): Tree {
+  const result: Record<string, unknown> = { ...aTarget }
+  for (const [key, value] of Object.entries(aSource)) {
+    const existing = result[key]
+    result[key] = isTree(existing) && isTree(value) ? mergeTrees(existing, value) : value
+  }
+
+  return result
+}
+
+const MESSAGES: Record<'ru' | 'en', Tree> = {
+  ru: mergeTrees(readHostLocale('ru'), ru as Tree),
+  en: mergeTrees(readHostLocale('en'), en as Tree),
+}
+
+/** Ключ считается живым, только если ведёт к СТРОКЕ: ветка дерева подписью не является. */
+function resolvesToString(aTree: Tree, aKey: string): boolean {
+  let node: unknown = aTree
+  for (const part of aKey.split('.')) {
+    if (!isTree(node) || !(part in node)) return false
+    node = node[part]
+  }
+
+  return typeof node === 'string'
+}
+
+function listSourceFiles(aDir: string, aSink: string[] = []): string[] {
+  for (const entry of readdirSync(aDir, { withFileTypes: true })) {
+    if (entry.name === 'node_modules') continue
+    const path = join(aDir, entry.name)
+    if (entry.isDirectory()) {
+      listSourceFiles(path, aSink)
+      continue
+    }
+    // Тесты не берутся нарочно: в них ключи бывают КОНСТАНТАМИ ЗАМКА (editor-commands.test.ts
+    // держит OLD_KEY именно затем, чтобы проверить его отсутствие), и замок обвинял бы сам себя.
+    if ((path.endsWith('.vue') || path.endsWith('.ts')) && !path.endsWith('.test.ts')) aSink.push(path)
+  }
+
+  return aSink
+}
+
+/**
+ * `t('…')` / `$t("…")`, но НЕ `split('…')`, `concat('…')`, `trackMount('…')` — отсечка по символу
+ * перед `t`: идентификатор или точка означают чужой вызов, просто оканчивающийся на «t».
+ */
+const STATIC_KEY_RE = /(?<![A-Za-z0-9_$.])\$?t\(\s*(['"])((?:(?!\1).)*)\1/g
+/** Тот же вызов, но с шаблонной строкой: ключ известен только в рантайме. */
+const DYNAMIC_CALL_RE = /(?<![A-Za-z0-9_$.])\$?t\(\s*`/g
+
+interface KeyReference {
+  readonly file: string
+  readonly key: string
+}
+
+const staticReferences: KeyReference[] = []
+const dynamicSites: string[] = []
+
+for (const file of listSourceFiles(UI_ROOT)) {
+  const text = readFileSync(file, 'utf8')
+  const shortName = file.slice(UI_ROOT.length + 1).replace(/\\/g, '/')
+  for (const match of text.matchAll(STATIC_KEY_RE)) {
+    staticReferences.push({ file: shortName, key: match[2] ?? '' })
+  }
+  for (let i = [...text.matchAll(DYNAMIC_CALL_RE)].length; i > 0; i -= 1) dynamicSites.push(shortName)
+}
+
+const referencedKeys = new Set(staticReferences.map((aReference) => aReference.key))
+
+describe('ссылки на подписи: ключ из кода обязан существовать в обеих локалях', () => {
+  // ГЛАВНЫЙ ТЕСТ. Список нарушений собирается целиком и печатается целиком: иначе сообщение
+  // называло бы первое, и следующий прогон открывал бы второе.
+  test('каждый статический ключ резолвится и в ru, и в en', () => {
+    const broken = staticReferences
+      .filter(({ key }) => !resolvesToString(MESSAGES.ru, key) || !resolvesToString(MESSAGES.en, key))
+      .map(({ file, key }) => `${file}: ${key} (ru=${resolvesToString(MESSAGES.ru, key)} en=${resolvesToString(MESSAGES.en, key)})`)
+
+    expect(broken).toEqual([])
+  })
+
+  // NP3.2 поимённо: подписи отказа старта — notify СТРАНИЦЫ АУДИО, и живут там же, где остальные
+  // notify этой страницы (audio.gtrackSaveFailed / audio.scheduleTrackPatchFailed /
+  // audio.exportFailed), а не в разделе `settings`, где лежит форма Настроек NP3.1.
+  test('NP3.2: обе подписи отказа старта — в разделе audio и в обеих локалях', () => {
+    for (const key of NP32_KEYS) {
+      expect(`${key} в ru: ${resolvesToString(MESSAGES.ru, key)}`).toBe(`${key} в ru: true`)
+      expect(`${key} в en: ${resolvesToString(MESSAGES.en, key)}`).toBe(`${key} в en: true`)
+      // Свои локали, без хостовых: подпись страницы принадлежит модулю, а не хосту.
+      expect(resolvesToString(ru as Tree, key)).toBe(true)
+      expect(resolvesToString(en as Tree, key)).toBe(true)
+    }
+  })
+
+  // Проводка обязана ссылаться на них САМА — иначе тест выше остался бы зелёным и тогда, когда
+  // AudioPage зовёт совсем другие ключи, а эти лежат сиротами.
+  test('NP3.2: на обе подписи ссылается проводка старта в AudioPage.vue', () => {
+    const fromAudioPage = new Set(
+      staticReferences.filter(({ file }) => file === 'pages/AudioPage.vue').map(({ key }) => key),
+    )
+
+    expect([...NP32_KEYS].filter((aKey) => !fromAudioPage.has(aKey))).toEqual([])
+  })
+})
+
+describe('ссылки на подписи: замок не проходит сам по себе', () => {
+  // Память «Assertions that pass by themselves»: если регулярка однажды перестанет совпадать
+  // (переформатирование, другой способ звать t), главный тест станет зелёной пустотой.
+  test('сканер нашёл ссылки, и среди них — ссылки страницы Аудио', () => {
+    const fromAudioPage = staticReferences.filter(({ file }) => file === 'pages/AudioPage.vue')
+
+    expect(staticReferences.length).toBeGreaterThan(300)
+    expect(fromAudioPage.length).toBeGreaterThan(20)
+    expect(referencedKeys.has('audio.exportFailed')).toBe(true)
+  })
+
+  test('чужие вызовы, оканчивающиеся на «t(», за ключи не принимаются', () => {
+    // trackMount(`GTrackView[${props.mode}]`) в components/GTrackView.vue — не i18n.
+    expect([...referencedKeys].filter((aKey) => aKey.includes('GTrackView['))).toEqual([])
+    // split('\n') / concat('…') и прочие: ни одна подпись не может быть переводом строки.
+    expect([...referencedKeys].filter((aKey) => aKey.includes('\n'))).toEqual([])
+  })
+
+  // Граница замка: динамические ключи ОПОЗНАНЫ и пропущены осознанно, а не потеряны.
+  test('вызовы с шаблонной строкой опознаны и в статический список не протекли', () => {
+    expect(dynamicSites.length).toBeGreaterThan(0)
+    expect([...referencedKeys].filter((aKey) => aKey.includes('${'))).toEqual([])
+  })
+
+  // Склейка с локалями хоста: без неё живой вызов `t('panel.tracksArea')` из AudioPage выглядел бы
+  // битым, и первый же прогон соблазнил бы «поправить» замок списком исключений.
+  test('локали хоста подмешаны: чужой ключ страницы резолвится только в объединённом дереве', () => {
+    expect(referencedKeys.has(HOST_OWNED_KEY)).toBe(true)
+    expect(resolvesToString(ru as Tree, HOST_OWNED_KEY)).toBe(false)
+    expect(resolvesToString(en as Tree, HOST_OWNED_KEY)).toBe(false)
+    expect(resolvesToString(MESSAGES.ru, HOST_OWNED_KEY)).toBe(true)
+    expect(resolvesToString(MESSAGES.en, HOST_OWNED_KEY)).toBe(true)
+  })
+})
