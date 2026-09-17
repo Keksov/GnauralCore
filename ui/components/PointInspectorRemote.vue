@@ -23,6 +23,10 @@ const EMPTY_SNAPSHOT: PointInspectorSnapshot = {
   mode: 'none',
   voiceName: '',
   multiCount: 0,
+  // NP5.1: отсоединённое окно панели точки обслуживает ЖИВОЙ редактор — других снимков ему не
+  // присылают, и заглушка обязана говорить то же, что скажет первый пришедший снимок. Виден этот
+  // литерал не бывает: три блока, которые он открывает, живут в режиме single, а заглушка — 'none'.
+  editorOps: true,
   canUndo: false,
   canRedo: false,
   mono: false,

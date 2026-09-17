@@ -6,8 +6,12 @@
        which re-seeds the buffer. Used in-window (PointInspectorPanel) and in the detached child
        (PointInspectorRemote) alike. -->
   <div ref="rootEl" class="point-inspector-panel" :class="{ 'point-inspector-panel--horizontal': rowLayout }">
-    <!-- Undo/redo apply to the whole model history — shown in every mode. -->
-    <div class="point-inspector-panel__toolbar">
+    <!-- Undo/redo apply to the whole model history — shown in every mode.
+         NP5.1 (NP-D8): …всякий раз, когда история вообще есть. `editorOps` — объявленное поле
+         снимка (см. point-inspector-model.ts), и «Диалог создания голоса» ставит его в false:
+         черновик нового голоса не журналируется, и отменять в нём нечего. Пара вечно погашенных
+         кнопок над формой была бы не «единым механизмом», а мёртвым хромом. -->
+    <div v-if="snapshot.editorOps" class="point-inspector-panel__toolbar">
       <q-btn
         flat dense round size="sm" icon="undo" :disable="!snapshot.canUndo"
         :aria-label="t('audio.gtrackUndo')"
@@ -23,7 +27,8 @@
         <app-tooltip>{{ t('audio.gtrackRedo') }}</app-tooltip>
       </q-btn>
     </div>
-    <q-separator />
+    <!-- Разделитель принадлежит панели журнала: без неё он был бы чертой ни над чем. -->
+    <q-separator v-if="snapshot.editorOps" />
 
     <!-- PI-D7: nothing selected — the docked panel keeps its place and invites a selection. -->
     <div v-if="snapshot.mode === 'none'" class="point-inspector-panel__empty text-grey">
@@ -138,8 +143,14 @@
           </div>
         </div>
       </div>
-      <q-separator />
-      <div class="point-inspector-panel__actions">
+      <!-- NP5.1 (NP-D8): строка действий — про НАБОР точек и про редактор, а не про значения этой
+           точки, поэтому она закрыта тем же объявленным полем, что и панель журнала. В «Диалоге
+           создания голоса» набором распоряжается переключатель «две/одну/ноль» (требование
+           владельца п. 7): «Удалить точку» спорила бы с ним, «Добавить точку →» приписывала бы
+           точку к голосу, которого ещё нет, а «Показывать выбранную точку» — редакторская
+           настройка при отсутствующем вьюпорте. Разделитель уходит вместе со строкой. -->
+      <q-separator v-if="snapshot.editorOps" />
+      <div v-if="snapshot.editorOps" class="point-inspector-panel__actions">
         <q-btn dense flat no-caps color="negative" icon="delete" :label="t('audio.gtrackDeletePoint')" @click="emit('action', { kind: 'delete-point' })" />
         <q-btn dense flat no-caps icon="add" :label="t('audio.gtrackAddPointRight')" :disable="!snapshot.hasNext" @click="emit('action', { kind: 'add-point-right' })" />
         <q-space />

@@ -72,6 +72,10 @@ export function usePointInspectorSnapshot(): ComputedRef<PointInspectorSnapshot>
       mode,
       voiceName: inspector.pointDialogVoiceName.value,
       multiCount: gtracks.multiSelection.value.size,
+      // NP5.1: ЭТО и есть живой редактор — журнал, соседние точки и вьюпорт здесь настоящие, и все
+      // три блока панели работают. Литерал, а не вычисление: у этого поставщика снимка другого
+      // значения не бывает (единственный `false` ставит черновик нового голоса, voice-create-model).
+      editorOps: true,
       canUndo: gtracks.canUndo.value,
       canRedo: gtracks.canRedo.value,
       mono: inspector.pointDialogVoiceMono.value,
