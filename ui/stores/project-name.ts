@@ -1,0 +1,322 @@
+// new-project NP3.4 (NP-D4/NP-D5) — «СОХРАНИТЬ КАК…» И «ПЕРЕИМЕНОВАТЬ…»: ЗАПРОС, ХОД, ИСХОД.
+//
+// ЧТО ЭТО. Одна точка, через которую проходят ОБА пункта меню раздела «Проект» и — по требованию
+// порядка шагов — чужой диалог NP3.3 («Проект→Новый» предлагает кнопку «Сохранить как», и у неё
+// обязан быть вызываемый извне обработчик, а не копия механики внутри пункта меню). Наружу отсюда
+// смотрят ровно два имени: `requestSaveAs()` и `requestRename()`.
+//
+// ПОЧЕМУ СТОР, А НЕ КОМПОЗАБЛ ФОРМЫ. Запрос переживает форму: панель @panel размонтируется на уходе
+// со вкладки «Аудио» (вкладки хоста живут без `<keep-alive>` — разбор в
+// `composables/startup-default-project.ts`), а начатый разговор «как назвать проект» терять при
+// этом нельзя. Pinia же даёт замку свежее состояние на каждый тест, чего модульный синглтон не даёт.
+//
+// ЧЕГО ЗДЕСЬ НЕТ НАРОЧНО:
+//  * ПАНЕЛИ. Стор не знает ни `PanelWindow`, ни `usePanelWindowState`: они приходят через алиас
+//    `@panel`, который в `bun test` не резолвится (проверено пробой: `Cannot find module '@panel/…'`),
+//    и один такой импорт унёс бы весь замок. Форму монтирует страница по `request !== null`.
+//  * `audio.selectExternalPath`. Открытие нового пути идёт ШТАТНОЙ точкой
+//    (`useAudioFileSelection().selectExternalPath`) и приходит сюда портом — запрет прямого вызова
+//    записан в шапке `composables/use-audio-file-selection.ts` (F-0041).
+//  * ТЕКСТОВ. Отказ уезжает наружу ПАРОЙ КЛЮЧЕЙ (`describeProjectNameFailure`), слова живут в i18n.
+//
+// ПОЧЕМУ ОТКАЗ НЕ ЗАКРЫВАЕТ ФОРМУ. Самый частый отказ этих ручек — 409 «имя занято»: владелец
+// набрал имя, которое уже есть. Закрыть форму значило бы заставить его начинать сначала, поэтому
+// отказ садится в `failure` и показывается В ФОРМЕ, а обещание запроса не разрешается: разговор не
+// кончился. Кончают его только «сделано», «отмена» и «стало не с чем работать».
+import { ref } from 'vue'
+import { defineStore } from 'pinia'
+
+import type { AudioFileKind } from '@protocol'
+import { describeProjectApiFailure, projectApi, type ProjectApiFailure } from '../project-api'
+import { renameStoredFileKeys } from '../composables/per-path-storage'
+import { useProject } from '../composables/use-project'
+import {
+  checkProjectName,
+  describeProjectNameFailure,
+  isSameProjectPath,
+  planProjectNameAction,
+  projectBaseName,
+  replaceFileName,
+  resolveCopyTemplatePath,
+  type ProjectNameFailureNotice,
+  type ProjectNameMode,
+  type ProjectNameOperation,
+  type ProjectNamePlan,
+  type ProjectNameProblem,
+} from '../composables/project-name-rules'
+import { useAudioStore } from './audio'
+import { useNewProjectDefaultsStore } from './new-project-defaults'
+import { useStartupProjectStore } from './startup-project'
+
+/** Живой запрос: что спросили и у КАКОГО проекта. Адресат снимается в момент открытия формы и
+ *  больше не пересматривается — см. проверку «проект не сменился» в `commit`. */
+export interface ProjectNameRequest {
+  /** Какой пункт меню нажали. Показывается формой; на выбор ручки влияет через `plan`. */
+  readonly mode: ProjectNameMode
+  readonly projectId: string
+  /** Путь документа на момент открытия формы. */
+  readonly sourcePath: string
+  /** Что стоит в поле при открытии: имя документа БЕЗ `.gnaural`. */
+  readonly initialName: string
+  /** Какая ручка позовётся и надо ли после неё вернуть noname к заготовке (NP-D4/NP-D5). */
+  readonly plan: ProjectNamePlan
+  /** Путь-образец для копии: у него берутся каталог и разделитель (NP-D1 — `documents/`). */
+  readonly templatePath: string
+  /** Текущий проект — это noname. Форма говорит об этом владельцу прямо: работа уедет в копию. */
+  readonly noname: boolean
+}
+
+/** Почему разговор кончился ничем. Отдельные значения: «нечего переименовывать» и «пока вы
+ *  набирали имя, открылся другой проект» — разные вещи и для подписи, и для NP3.3. */
+export type ProjectNameUnavailableReason =
+  /** Открытого проекта нет вовсе (документ не загружен / проект не завёлся). */
+  | 'no-project'
+  /** За время набора открылся другой документ: адресат запроса больше не текущий. */
+  | 'project-changed'
+  /** Поверх пришёл новый запрос — прежний разговор закончен не своим ответом. */
+  | 'superseded'
+
+export type ProjectNameOutcome =
+  | {
+    readonly kind: 'done'
+    readonly operation: ProjectNameOperation
+    /** Абсолютный путь документа, в котором продолжается работа. */
+    readonly path: string
+    /** noname действительно вернулся к заготовке. */
+    readonly nonameReset: boolean
+    /** Сброс noname был нужен, но не удался: копия при этом СОСТОЯЛАСЬ. */
+    readonly resetFailure: ProjectApiFailure | null
+  }
+  | { readonly kind: 'cancelled' }
+  | { readonly kind: 'failed'; readonly notice: ProjectNameFailureNotice }
+  | { readonly kind: 'invalid-name'; readonly problem: ProjectNameProblem }
+  | { readonly kind: 'unavailable'; readonly reason: ProjectNameUnavailableReason }
+
+/**
+ * Всё, чего стор не умеет сам, — портами от страницы. Оба ОБЯЗАТЕЛЬНЫ: необязательный порт это
+ * правило, которое новый вызывающий молча потеряет, а прогон при этом останется зелёным (та же
+ * причина, по которой обязателен `watchChannelLiveness` у `useAudioFileSelection`).
+ */
+export interface ProjectNameCommitPorts {
+  /**
+   * ШТАТНАЯ точка выбора файла — `useAudioFileSelection().selectExternalPath`. Тип совпадает с ней
+   * буква в букву нарочно: так на месте вызова нельзя подсунуть `audio.selectExternalPath` по
+   * ошибке «сигнатуры же одинаковые» (F-0041).
+   */
+  readonly openPath: (aPath: string, aFileKind: AudioFileKind) => void
+  /**
+   * Довести до диска ВСЁ незаписанное — обычно `gtracks.flushPendingWritesBeforeExit()`.
+   *
+   * Это не предосторожность «на всякий случай», а условие правильности обеих операций. Копия
+   * читает папку проекта С ДИСКА, а запись самого документа идёт своим дебаунсом в 250 мс
+   * (write-through в use-gtrack-lanes) — незаписанная правка просто не попала бы в копию, и
+   * владелец получил бы «сохранил как» без последней минуты работы. У переименования беда другая:
+   * дописка журнала, поставленная в очередь до переезда, доехала бы до СТАРОГО пути и воссоздала бы
+   * папку, которую сервер только что переименовал (F-0013).
+   */
+  readonly flushBeforeWrite: () => Promise<void>
+}
+
+export const useProjectNameStore = defineStore('project-name', () => {
+  /** Живой запрос; `null` — формы нет. По нему страница и монтирует ProjectNameDialog. */
+  const request = ref<ProjectNameRequest | null>(null)
+  /** Ручка в работе: форма гасит кнопки, чтобы второй раз не позвали то же самое. */
+  const busy = ref(false)
+  /** Отказ ПОСЛЕДНЕЙ попытки — показывается в форме, пока владелец не изменит имя. */
+  const failure = ref<ProjectNameFailureNotice | null>(null)
+
+  const project = useProject()
+
+  /** Обещание живого запроса. Разрешается ровно один раз — «сделано», «отмена» или «не с чем». */
+  let settle: ((aOutcome: ProjectNameOutcome) => void) | null = null
+
+  /** Закрыть форму и разрешить обещание запроса. Единственное место, где разговор заканчивается. */
+  function finish(aOutcome: ProjectNameOutcome): ProjectNameOutcome {
+    const resolve = settle
+    settle = null
+    request.value = null
+    failure.value = null
+    busy.value = false
+    resolve?.(aOutcome)
+
+    return aOutcome
+  }
+
+  /**
+   * ОТКРЫТЬ ФОРМУ. Единственный вход для обоих пунктов меню и для чужого диалога NP3.3.
+   *
+   * Обещание разрешается ТЕМ, ЧЕМ КОНЧИЛСЯ ВЕСЬ РАЗГОВОР, а не первой попыткой: отказ ручки его не
+   * разрешает (форма остаётся открытой, владелец правит имя). Вызывающему, которому исход не нужен,
+   * достаточно `void`.
+   */
+  function open(aMode: ProjectNameMode): Promise<ProjectNameOutcome> {
+    const info = project.currentProject.value
+    if (info === null) {
+      // Формы не открываем вовсе: «как назвать то, чего нет» — это не вопрос, а недоразумение.
+      return Promise.resolve(finish({ kind: 'unavailable', reason: 'no-project' }))
+    }
+
+    // Прежний разговор закончен не своим ответом — но ЗАКОНЧЕН: обещание обязано разрешиться,
+    // иначе вызывающий (NP3.3) ждал бы его вечно.
+    if (settle !== null) finish({ kind: 'unavailable', reason: 'superseded' })
+
+    const startup = useStartupProjectStore()
+    const sourcePath = info.source.path
+    // NP-D1: путь noname клиент знает ровно из одного места — из ответа `create-default`, который
+    // стор старта (NP3.2) положил сюда. Признака «это noname» в `ProjectInfo` нет (проверено по
+    // `SharedPasCore/ts/protocol.ts`), и выдумывать его на клиенте — вторая правда о том же файле.
+    const defaultProjectPath = startup.defaultProjectPath
+    const noname = isSameProjectPath(sourcePath, defaultProjectPath)
+    const plan = planProjectNameAction(aMode, noname)
+
+    request.value = {
+      mode: aMode,
+      projectId: info.id,
+      sourcePath,
+      initialName: projectBaseName(sourcePath),
+      plan,
+      templatePath: plan.operation === 'copy'
+        ? resolveCopyTemplatePath(defaultProjectPath, sourcePath)
+        : sourcePath,
+      noname,
+    }
+    failure.value = null
+    busy.value = false
+
+    return new Promise<ProjectNameOutcome>((aResolve) => {
+      settle = aResolve
+    })
+  }
+
+  /** Пункт меню «Проект→Сохранить как…» И кнопка «Сохранить как» диалога NP3.3. */
+  const requestSaveAs = (): Promise<ProjectNameOutcome> => open('save-as')
+
+  /** Пункт меню «Проект→Переименовать…». У noname ведёт в ту же копию (NP-D5). */
+  const requestRename = (): Promise<ProjectNameOutcome> => open('rename')
+
+  function cancel(): void {
+    if (settle === null && request.value === null) return
+    finish({ kind: 'cancelled' })
+  }
+
+  /** Память «Отказ принадлежит значению, а не полю»: любая смена имени гасит прошлый отказ. */
+  function clearFailure(): void {
+    failure.value = null
+  }
+
+  /**
+   * ПОДТВЕРЖДЕНИЕ. Возвращает то, что случилось ИМЕННО СЕЙЧАС, — это не то же самое, чем
+   * разрешится обещание запроса: отказ ручки возвращается вызывающему (он покажет плашку), но
+   * разговор не заканчивает.
+   */
+  async function commit(aTypedName: string, aPorts: ProjectNameCommitPorts): Promise<ProjectNameOutcome> {
+    const pending = request.value
+    // `busy` сюда же: форма гасит кнопку на время ручки, но чужой вызывающий (NP3.3) этого не
+    // видит, а второй `copy` тем же телом завёл бы вторую копию под тем же именем. Обе ветки
+    // означают «просить сейчас нечего» — и отвечают одним и тем же «не с чем работать».
+    if (pending === null || busy.value) {
+      return { kind: 'unavailable', reason: 'no-project' }
+    }
+
+    const check = checkProjectName(aTypedName)
+    if (!check.ok) {
+      // Кнопка формы при негодном имени серая, поэтому сюда приходят только чужие вызывающие —
+      // им отвечаем причиной, а не молчанием.
+      return { kind: 'invalid-name', problem: check.problem }
+    }
+
+    // АДРЕСАТ СНЯТ ПРИ ОТКРЫТИИ, А ПАНЕЛЬ НЕ МОДАЛЬНА: пока владелец набирал имя, он мог открыть
+    // другой файл. Позвать ручку со СТАРЫМ id значило бы переименовать (или скопировать) не тот
+    // проект и увести редактор с того, что он смотрит сейчас.
+    const info = project.currentProject.value
+    if (info === null || info.id !== pending.projectId || !isSameProjectPath(info.source.path, pending.sourcePath)) {
+      return finish({ kind: 'unavailable', reason: 'project-changed' })
+    }
+
+    const audio = useAudioStore()
+    const newProjectDefaults = useNewProjectDefaultsStore()
+    const { operation, resetNoname } = pending.plan
+
+    busy.value = true
+    failure.value = null
+
+    // Флаш — СВОЕЙ попыткой: он и так лучшее-из-возможного (внутри гонка со сроком и `.catch`),
+    // и объявлять его отказ отказом операции значило бы приписать ручке чужую беду.
+    try {
+      await aPorts.flushBeforeWrite()
+    } catch (error) {
+      console.warn('[project-name] запись перед операцией не завершилась штатно:', error)
+    }
+
+    let path: string
+    try {
+      if (operation === 'copy') {
+        // `targetPath` — АБСОЛЮТНЫЙ путь: каталог берётся у образца, имя — у владельца.
+        path = (await projectApi.copyProject(pending.projectId, replaceFileName(pending.templatePath, check.fileName))).path
+      } else {
+        // `newName` — ИМЯ ФАЙЛА С РАСШИРЕНИЕМ: сервер его требует и не дописывает (project-api.ts).
+        path = (await projectApi.renameProject(pending.projectId, check.fileName)).path
+      }
+    } catch (error) {
+      const notice = describeProjectNameFailure(describeProjectApiFailure(error), operation)
+      failure.value = notice
+      busy.value = false
+
+      return { kind: 'failed', notice }
+    }
+
+    // КЛИЕНТСКАЯ ПОЛОВИНА ПЕРЕИМЕНОВАНИЯ, и только его. Копия исходный документ не трогает: он
+    // продолжает жить, его per-path состояние обязано остаться на своём пути (шапка
+    // composables/per-path-storage.ts), и в «недавних» ему по-прежнему место.
+    if (operation === 'rename') {
+      // СТРОГО ДО открытия: `restoreOrDefault` в use-gtrack-lanes читает `loadAllStored()[path]`
+      // СИНХРОННО на открытии, и ключ, перенесённый после, опоздал бы ровно на ту отрисовку, ради
+      // которой переносится.
+      renameStoredFileKeys(pending.sourcePath, path)
+      audio.renameRecentFile(pending.sourcePath, path)
+    }
+
+    // Форма уходит ДО открытия: дальше работает уже другой документ, и висящая над ним форма со
+    // старым именем — ложь. Обещание разрешится в самом конце, когда станет известен сброс noname.
+    request.value = null
+    failure.value = null
+    busy.value = false
+
+    try {
+      aPorts.openPath(path, 'gnaural')
+    } catch (error) {
+      // Операция СОСТОЯЛАСЬ — на диске новый документ; не открылся он уже своей бедой. Выдавать её
+      // за отказ ручки нельзя: искали бы не там (та же оговорка в сторе старта NP3.2).
+      console.warn('[project-name] новый путь не открылся:', error)
+    }
+
+    // NP-D4: «для noname дополнительно `reset-default`». ПОСЛЕ открытия копии, а не до: пока
+    // редактор смотрит на noname, подмена его файла заготовкой прилетела бы правкой ИЗВНЕ (шаг
+    // журнала `external`), а папку журнала сброс в этот самый момент сносит.
+    let nonameReset = false
+    let resetFailure: ProjectApiFailure | null = null
+    if (resetNoname) {
+      try {
+        await projectApi.resetDefaultProject({ ...newProjectDefaults.defaults })
+        nonameReset = true
+      } catch (error) {
+        // Копия уже состоялась — это НЕ отказ операции: владелец получил, что просил, а noname
+        // остался со старым содержимым. Говорим об этом отдельной подписью, не отменяя успеха.
+        resetFailure = describeProjectApiFailure(error)
+      }
+    }
+
+    return finish({ kind: 'done', operation, path, nonameReset, resetFailure })
+  }
+
+  return {
+    request,
+    busy,
+    failure,
+    requestSaveAs,
+    requestRename,
+    commit,
+    cancel,
+    clearFailure,
+  }
+})

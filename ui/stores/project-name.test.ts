@@ -1,0 +1,531 @@
+// ЗАМОК NP3.4 — ЖИВАЯ ПОЛОВИНА «СОХРАНИТЬ КАК…» / «ПЕРЕИМЕНОВАТЬ…».
+//
+// ЧТО ЗДЕСЬ ПРЕДМЕТ, А ЧТО ЖИВЁТ В СОСЕДНЕМ ЗАМКЕ. Чистые правила (форма имени, ветка noname,
+// разбор отказа, арифметика путей) заперты в `composables/project-name-rules.test.ts` без единой
+// зависимости. Здесь проверяется то, чего чистая функция не знает:
+//
+//   1. КАКАЯ РУЧКА И С КАКИМ ТЕЛОМ уходит на сервер — `copy {id, targetPath}` против
+//      `rename {id, newName}`, и что каталог копии берётся из `documents/` (NP-D1), а имя
+//      уезжает С РАСШИРЕНИЕМ (сервер его требует и не дописывает).
+//   2. КЛИЕНТСКАЯ ПОЛОВИНА ПЕРЕИМЕНОВАНИЯ ЦЕЛИКОМ (NP-D5): per-path ключи localStorage переехали,
+//      «недавние» переехали, новый путь открыт ШТАТНОЙ точкой — и всё это ТОЛЬКО у переименования:
+//      копия исходный документ не трогает.
+//   3. ПОРЯДОК ШАГОВ. Флаш записей ДО ручки (иначе копия уедет без последней правки), а сброс
+//      noname — ПОСЛЕ открытия копии (иначе подмена файла прилетела бы в открытый редактор).
+//   4. ОТКАЗ НЕ ЛОМАЕТ РАЗГОВОР: 409 «имя занято» оставляет форму открытой, и повтор с другим
+//      именем проходит; старый сервер (404 «API route not found») называется своим видом.
+//   5. ТОЧКА ВХОДА ДЛЯ NP3.3: `requestSaveAs()` возвращает ОБЕЩАНИЕ исхода — чужой диалог
+//      «Проект→Новый» узнаёт, чем кончилось, не заглядывая внутрь формы.
+//
+// УСТРОЙСТВО. Сторы берутся НАСТОЯЩИЕ (память «GnauralCore/ui boots in bun test»), сеть
+// подменяется ГЛОБАЛЬНЫМ fetch — так через замок работают настоящие resilient-request, requestJson
+// и разбор отказа. Входящие запросы фильтруются ПО URL: в одном прогоне `bun test` модули общие, и
+// соседние сторы шлют сюда же свои запросы (память «Стаб fetch собирает чужой трафик»).
+import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
+import { createPinia, setActivePinia } from 'pinia'
+
+const OPEN_URL = '/api/projects/open'
+const COPY_URL = '/api/projects/copy'
+const RENAME_URL = '/api/projects/rename'
+const RESET_URL = '/api/projects/reset-default'
+
+/** `<userDataRoot>/documents/noname.gnaural` — то, что отдаёт `create-default` (NP-D1). */
+const NONAME_PATH = 'C:\\Users\\1\\AppData\\Local\\KKSoundCore\\documents\\noname.gnaural'
+const DOCUMENTS_DIR = 'C:\\Users\\1\\AppData\\Local\\KKSoundCore\\documents\\'
+/** Файл владельца НЕ в каталоге документов: на нём видно, что каталог копии берётся из NP-D1. */
+const OWNER_PATH = 'D:\\music\\Лес.gnaural'
+
+const storage = new Map<string, string>()
+const storageStub = {
+  getItem: (aKey: string): string | null => storage.get(aKey) ?? null,
+  setItem: (aKey: string, aValue: string): void => void storage.set(aKey, aValue),
+  removeItem: (aKey: string): void => void storage.delete(aKey),
+  clear: (): void => storage.clear(),
+}
+
+const globals = globalThis as unknown as { localStorage?: unknown }
+const hadLocalStorage = 'localStorage' in globals
+const previousLocalStorage = globals.localStorage
+globals.localStorage = storageStub
+
+const originalFetch = globalThis.fetch
+
+interface RecordedCall {
+  readonly url: string
+  readonly body: unknown
+}
+
+let calls: RecordedCall[] = []
+/** Ответ, которым отвечает КАЖДАЯ из трёх ручек шага. Меняется по тесту. */
+let responses: Record<string, () => Response> = {}
+/** Порядок всех наблюдаемых событий — ручки, флаш, открытие: по нему проверяются шаги. */
+let trace: string[] = []
+
+const ourCalls = (aUrl: string): RecordedCall[] => calls.filter((aCall) => aCall.url === aUrl)
+
+const json = (aBody: unknown, aStatus = 200): Response =>
+  new Response(JSON.stringify(aBody), { status: aStatus, headers: { 'content-type': 'application/json' } })
+
+const projectInfo = (aId: string, aPath: string): unknown => ({
+  id: aId,
+  dir: `C:\\projects\\${aId}`,
+  source: { path: aPath, size: 1, mtimeMs: 1, hash: 'h' },
+  sourceStatus: 'ok',
+  createdAt: '2026-09-17T00:00:00.000Z',
+  updatedAt: '2026-09-17T00:00:00.000Z',
+  sections: [],
+  undoJournalBytes: null,
+  projectBytes: 0,
+})
+
+/** Проект, который отдаёт `POST /api/projects/open`: id выводится из пути, как на сервере. */
+const idForPath = (aPath: string): string =>
+  `${aPath.split(/[\\/]/).pop()?.replace(/\.gnaural$/i, '').toLowerCase() ?? 'x'}-deadbeef`
+
+const stubFetch = (async (aInput: unknown, aInit?: RequestInit): Promise<Response> => {
+  const url = String(aInput)
+  const body = typeof aInit?.body === 'string' ? (JSON.parse(aInit.body) as unknown) : null
+  if (url === OPEN_URL) {
+    const path = (body as { path: string }).path
+    return json(projectInfo(idForPath(path), path))
+  }
+  if (url === COPY_URL || url === RENAME_URL || url === RESET_URL) {
+    calls.push({ url, body })
+    trace.push(url)
+    return (responses[url] ?? (() => json({}, 500)))()
+  }
+
+  // Чужой трафик соседних сторов — пустой ответ, и в `calls` он не попадает.
+  return json({})
+}) as unknown as typeof fetch
+
+globalThis.fetch = stubFetch
+
+const { useAudioStore } = await import('./audio')
+const { useStartupProjectStore } = await import('./startup-project')
+const { useProjectNameStore } = await import('./project-name')
+const { openProjectForFile, closeCurrentProject } = await import('../composables/use-project')
+const { PER_PATH_STORAGE_KEYS } = await import('../composables/per-path-storage')
+const { DEFAULT_NEW_PROJECT_DEFAULTS } = await import('./new-project-defaults')
+
+type ProjectNameStore = ReturnType<typeof useProjectNameStore>
+type AudioStore = ReturnType<typeof useAudioStore>
+
+interface OpenedCall {
+  readonly path: string
+  readonly kind: string
+}
+
+interface Harness {
+  readonly store: ProjectNameStore
+  readonly audio: AudioStore
+  readonly opened: OpenedCall[]
+  readonly ports: {
+    readonly openPath: (aPath: string, aKind: string) => void
+    readonly flushBeforeWrite: () => Promise<void>
+  }
+}
+
+/** Свежий запуск программы: новая Pinia, новые сторы, чистые следы. */
+function freshRun(): Harness {
+  setActivePinia(createPinia())
+  const opened: OpenedCall[] = []
+
+  return {
+    store: useProjectNameStore(),
+    audio: useAudioStore(),
+    opened,
+    ports: {
+      openPath: (aPath: string, aKind: string): void => {
+        trace.push('openPath')
+        opened.push({ path: aPath, kind: aKind })
+      },
+      flushBeforeWrite: async (): Promise<void> => {
+        trace.push('flush')
+      },
+    },
+  }
+}
+
+/** Сделать `aPath` ТЕКУЩИМ проектом — тем же способом, каким это делает стор аудио на выборе. */
+async function openCurrent(aPath: string): Promise<void> {
+  await openProjectForFile(aPath)
+}
+
+/** Сервер сказал, где лежит noname (стор старта NP3.2). Без этого «это noname» не определить. */
+function tellNonamePath(aPath: string | null): void {
+  useStartupProjectStore().defaultProjectPath = aPath
+}
+
+beforeEach(() => {
+  globals.localStorage = storageStub
+  storage.clear()
+  calls = []
+  trace = []
+  closeCurrentProject()
+  responses = {
+    [COPY_URL]: () => json({ path: `${DOCUMENTS_DIR}Вечер.gnaural`, project: projectInfo('вечер-1', `${DOCUMENTS_DIR}Вечер.gnaural`) }),
+    [RENAME_URL]: () => json({ path: 'D:\\music\\Вечер.gnaural', project: projectInfo('вечер-2', 'D:\\music\\Вечер.gnaural') }),
+    [RESET_URL]: () => json({ path: NONAME_PATH, project: projectInfo('noname-1', NONAME_PATH) }),
+  }
+})
+
+afterAll(() => {
+  globalThis.fetch = originalFetch
+  if (hadLocalStorage) globals.localStorage = previousLocalStorage
+  else delete globals.localStorage
+})
+
+describe('NP3.4: «Сохранить как…» обычного проекта — копия (NP-D4)', () => {
+  test('уходит copy с абсолютным путём в documents/ и именем С РАСШИРЕНИЕМ', async () => {
+    const h = freshRun()
+    await openCurrent(OWNER_PATH)
+    tellNonamePath(NONAME_PATH)
+
+    const promise = h.store.requestSaveAs()
+    expect(h.store.request?.mode).toBe('save-as')
+    // Поле открывается ИМЕНЕМ ТЕКУЩЕГО ДОКУМЕНТА без расширения — владельцу есть что править.
+    expect(h.store.request?.initialName).toBe('Лес')
+    expect(h.store.request?.noname).toBe(false)
+    expect(h.store.request?.plan).toEqual({ operation: 'copy', resetNoname: false })
+
+    const now = await h.store.commit('Вечер', h.ports)
+    const outcome = await promise
+
+    expect(now.kind).toBe('done')
+    expect(outcome).toEqual({
+      kind: 'done',
+      operation: 'copy',
+      path: `${DOCUMENTS_DIR}Вечер.gnaural`,
+      nonameReset: false,
+      resetFailure: null,
+    })
+    // NP-D1: каталог копии — `documents/`, даже когда сам документ лежит на другом диске.
+    expect(ourCalls(COPY_URL)).toEqual([
+      { url: COPY_URL, body: { id: idForPath(OWNER_PATH), targetPath: `${DOCUMENTS_DIR}Вечер.gnaural` } },
+    ])
+    // Работа продолжается В КОПИИ, и открывается она ШТАТНОЙ точкой (F-0041).
+    expect(h.opened).toEqual([{ path: `${DOCUMENTS_DIR}Вечер.gnaural`, kind: 'gnaural' }])
+    // Обычный проект не noname: заготовку никто не трогает.
+    expect(ourCalls(RESET_URL)).toHaveLength(0)
+    expect(h.store.request).toBeNull()
+  })
+
+  test('копия НЕ трогает per-path ключи и «недавние» исходника', async () => {
+    const h = freshRun()
+    const key = PER_PATH_STORAGE_KEYS[0]!
+    storage.set(key, JSON.stringify({ [OWNER_PATH]: ['раскладка владельца'] }))
+    h.audio.recentFiles = [OWNER_PATH]
+    await openCurrent(OWNER_PATH)
+    tellNonamePath(NONAME_PATH)
+
+    void h.store.requestSaveAs()
+    await h.store.commit('Вечер', h.ports)
+
+    // Исходный документ продолжает жить, и его состояние обязано остаться на своём пути
+    // (шапка composables/per-path-storage.ts говорит это прямым текстом про копии).
+    expect(JSON.parse(storage.get(key) ?? 'null')).toEqual({ [OWNER_PATH]: ['раскладка владельца'] })
+    expect(h.audio.recentFiles).toEqual([OWNER_PATH])
+  })
+
+  test('запись доводится до диска ДО ручки — иначе копия уедет без последней правки', async () => {
+    const h = freshRun()
+    await openCurrent(OWNER_PATH)
+    tellNonamePath(NONAME_PATH)
+
+    void h.store.requestSaveAs()
+    await h.store.commit('Вечер', h.ports)
+
+    expect(trace).toEqual(['flush', COPY_URL, 'openPath'])
+  })
+})
+
+describe('NP3.4: «Переименовать…» обычного проекта — серверная ручка + клиентская половина (NP-D5)', () => {
+  test('уходит rename с именем файла, и клиентская половина делается ЦЕЛИКОМ', async () => {
+    const h = freshRun()
+    const key = PER_PATH_STORAGE_KEYS[0]!
+    const otherKey = PER_PATH_STORAGE_KEYS[1]!
+    storage.set(key, JSON.stringify({ [OWNER_PATH]: ['раскладка владельца'], 'D:\\чужой.gnaural': [] }))
+    storage.set(otherKey, JSON.stringify({ [OWNER_PATH]: { window: 'hann' } }))
+    h.audio.recentFiles = ['D:\\music\\другой.gnaural', OWNER_PATH]
+    await openCurrent(OWNER_PATH)
+    tellNonamePath(NONAME_PATH)
+
+    const promise = h.store.requestRename()
+    expect(h.store.request?.plan).toEqual({ operation: 'rename', resetNoname: false })
+
+    await h.store.commit('Вечер', h.ports)
+    const outcome = await promise
+
+    expect(outcome.kind).toBe('done')
+    // Расширение дописывает КЛИЕНТ: сервер его требует и не дописывает (project-api.ts).
+    expect(ourCalls(RENAME_URL)).toEqual([
+      { url: RENAME_URL, body: { id: idForPath(OWNER_PATH), newName: 'Вечер.gnaural' } },
+    ])
+    // (1) per-path ключи переехали — оба, и чужие записи в них целы.
+    expect(JSON.parse(storage.get(key) ?? 'null'))
+      .toEqual({ 'D:\\чужой.gnaural': [], 'D:\\music\\Вечер.gnaural': ['раскладка владельца'] })
+    expect(JSON.parse(storage.get(otherKey) ?? 'null'))
+      .toEqual({ 'D:\\music\\Вечер.gnaural': { window: 'hann' } })
+    // (2) «недавние» поехали за документом, ЗАНЯВ ТУ ЖЕ позицию (переименование — не выбор).
+    expect(h.audio.recentFiles).toEqual(['D:\\music\\другой.gnaural', 'D:\\music\\Вечер.gnaural'])
+    // (3) новый путь открыт штатной точкой.
+    expect(h.opened).toEqual([{ path: 'D:\\music\\Вечер.gnaural', kind: 'gnaural' }])
+    expect(ourCalls(RESET_URL)).toHaveLength(0)
+  })
+
+  test('ключи переносятся ДО открытия — на открытии их читают синхронно', async () => {
+    const h = freshRun()
+    const key = PER_PATH_STORAGE_KEYS[0]!
+    storage.set(key, JSON.stringify({ [OWNER_PATH]: ['раскладка владельца'] }))
+    await openCurrent(OWNER_PATH)
+    tellNonamePath(NONAME_PATH)
+
+    const seenAtOpen: unknown[] = []
+    const ports = {
+      ...h.ports,
+      openPath: (aPath: string, aKind: string): void => {
+        // Момент истины: `restoreOrDefault` в use-gtrack-lanes читает карту СИНХРОННО именно здесь.
+        seenAtOpen.push(JSON.parse(storage.get(key) ?? 'null'))
+        h.ports.openPath(aPath, aKind)
+      },
+    }
+
+    void h.store.requestRename()
+    await h.store.commit('Вечер', ports)
+
+    expect(seenAtOpen).toEqual([{ 'D:\\music\\Вечер.gnaural': ['раскладка владельца'] }])
+  })
+})
+
+describe('NP3.4: noname — оба пункта ведут в копию со сбросом (NP-D4 + NP-D5, п.13 владельца)', () => {
+  test('«Переименовать» у noname — это copy + reset-default, а не rename', async () => {
+    const h = freshRun()
+    await openCurrent(NONAME_PATH)
+    tellNonamePath(NONAME_PATH)
+
+    const promise = h.store.requestRename()
+    expect(h.store.request?.noname).toBe(true)
+    expect(h.store.request?.plan).toEqual({ operation: 'copy', resetNoname: true })
+
+    await h.store.commit('Вечер', h.ports)
+    const outcome = await promise
+
+    expect(outcome).toEqual({
+      kind: 'done',
+      operation: 'copy',
+      path: `${DOCUMENTS_DIR}Вечер.gnaural`,
+      nonameReset: true,
+      resetFailure: null,
+    })
+    expect(ourCalls(RENAME_URL)).toHaveLength(0)
+    expect(ourCalls(COPY_URL)).toHaveLength(1)
+    // Сброс идёт умолчаниями НАСТРОЕК (NP-D16): своих чисел у этого стора нет.
+    expect(ourCalls(RESET_URL)).toEqual([{ url: RESET_URL, body: { defaults: { ...DEFAULT_NEW_PROJECT_DEFAULTS } } }])
+  })
+
+  test('«Сохранить как» у noname — та же копия со сбросом', async () => {
+    const h = freshRun()
+    await openCurrent(NONAME_PATH)
+    tellNonamePath(NONAME_PATH)
+
+    void h.store.requestSaveAs()
+    const now = await h.store.commit('Вечер', h.ports)
+
+    expect(now.kind === 'done' && now.nonameReset).toBe(true)
+    expect(ourCalls(COPY_URL)).toHaveLength(1)
+    expect(ourCalls(RESET_URL)).toHaveLength(1)
+  })
+
+  // ПОРЯДОК, А НЕ ПРОСТО НАБОР: пока редактор смотрит на noname, подмена его файла заготовкой
+  // прилетела бы в него правкой ИЗВНЕ, а папку журнала сброс в этот момент как раз сносит.
+  test('сброс noname идёт ПОСЛЕ открытия копии', async () => {
+    const h = freshRun()
+    await openCurrent(NONAME_PATH)
+    tellNonamePath(NONAME_PATH)
+
+    void h.store.requestSaveAs()
+    await h.store.commit('Вечер', h.ports)
+
+    expect(trace).toEqual(['flush', COPY_URL, 'openPath', RESET_URL])
+  })
+
+  test('сброс не удался — копия всё равно СОСТОЯЛАСЬ, и об этом говорят отдельно', async () => {
+    const h = freshRun()
+    await openCurrent(NONAME_PATH)
+    tellNonamePath(NONAME_PATH)
+    responses[RESET_URL] = () => json({ error: 'noname.gnaural is held by another process (EBUSY)' }, 409)
+
+    void h.store.requestSaveAs()
+    const now = await h.store.commit('Вечер', h.ports)
+
+    expect(now).toEqual({
+      kind: 'done',
+      operation: 'copy',
+      path: `${DOCUMENTS_DIR}Вечер.gnaural`,
+      nonameReset: false,
+      resetFailure: { kind: 'conflict', message: 'noname.gnaural is held by another process (EBUSY)' },
+    })
+    expect(h.opened).toHaveLength(1)
+  })
+
+  test('сервер не сказал, где noname — текущий проект за него не принимается', async () => {
+    const h = freshRun()
+    await openCurrent(NONAME_PATH)
+    // Стор старта отказал (старый сервер, сеть): пути noname клиент не знает.
+    tellNonamePath(null)
+
+    void h.store.requestRename()
+
+    // Без знания пути «это noname» недоказуемо, и выдумывать его нельзя: переименование обычного
+    // проекта — обратимая правка, а ошибочный сброс noname уничтожил бы журнал.
+    expect(h.store.request?.noname).toBe(false)
+    expect(h.store.request?.plan).toEqual({ operation: 'rename', resetNoname: false })
+  })
+})
+
+describe('NP3.4: отказы — разговор не рвётся, причина названа', () => {
+  test('409 «имя занято»: форма ОСТАЁТСЯ открытой, повтор с другим именем проходит', async () => {
+    const h = freshRun()
+    await openCurrent(OWNER_PATH)
+    tellNonamePath(NONAME_PATH)
+    responses[RENAME_URL] = () => json({ error: 'Cannot rename: a file already exists at D:\\music\\Вечер.gnaural' }, 409)
+
+    const promise = h.store.requestRename()
+    let settled = false
+    void promise.then(() => { settled = true })
+
+    const first = await h.store.commit('Вечер', h.ports)
+    expect(first).toEqual({
+      kind: 'failed',
+      notice: {
+        titleKey: 'audio.projectNameRenameFailed',
+        reasonKey: 'audio.projectNameReasonConflict',
+        params: { message: 'Cannot rename: a file already exists at D:\\music\\Вечер.gnaural' },
+      },
+    })
+    // ГЛАВНОЕ: разговор НЕ окончен — владелец правит имя, а не начинает сначала.
+    expect(h.store.request).not.toBeNull()
+    expect(h.store.failure?.reasonKey).toBe('audio.projectNameReasonConflict')
+    expect(h.store.busy).toBe(false)
+    expect(settled).toBe(false)
+
+    // Смена значения гасит отказ (память «Отказ принадлежит значению, а не полю»).
+    h.store.clearFailure()
+    expect(h.store.failure).toBeNull()
+
+    responses[RENAME_URL] = () => json({ path: 'D:\\music\\Ночь.gnaural', project: projectInfo('ночь-1', 'D:\\music\\Ночь.gnaural') })
+    await h.store.commit('Ночь', h.ports)
+    const outcome = await promise
+
+    expect(outcome.kind).toBe('done')
+    expect(ourCalls(RENAME_URL).map((aCall) => (aCall.body as { newName: string }).newName))
+      .toEqual(['Вечер.gnaural', 'Ночь.gnaural'])
+  })
+
+  test('кросс-томный перенос (EXDEV) назван своей причиной, а не «имя занято»', async () => {
+    const h = freshRun()
+    await openCurrent(OWNER_PATH)
+    tellNonamePath(NONAME_PATH)
+    responses[RENAME_URL] = () =>
+      json({ error: 'Cannot rename across volumes (EXDEV): d:\\ -> c:\\ — a different volume needs a copy, not a rename' }, 409)
+
+    void h.store.requestRename()
+    const now = await h.store.commit('Вечер', h.ports)
+
+    expect(now.kind === 'failed' && now.notice.reasonKey).toBe('audio.projectNameReasonCrossVolume')
+  })
+
+  test('старый сервер (404 «API route not found») — «обновите программу», а не «проект сломан»', async () => {
+    const h = freshRun()
+    await openCurrent(OWNER_PATH)
+    tellNonamePath(NONAME_PATH)
+    responses[COPY_URL] = () => json({ error: 'API route not found' }, 404)
+
+    void h.store.requestSaveAs()
+    const now = await h.store.commit('Вечер', h.ports)
+
+    expect(now.kind === 'failed' && now.notice).toEqual({
+      titleKey: 'audio.projectNameCopyFailed',
+      reasonKey: 'audio.projectNameReasonRouteMissing',
+      params: {},
+    })
+    // Ни открытия, ни сброса: ничего не случилось, и притворяться нечем.
+    expect(h.opened).toHaveLength(0)
+    expect(h.store.request).not.toBeNull()
+  })
+})
+
+describe('NP3.4: адресат запроса', () => {
+  test('проекта нет — форма не открывается вовсе', async () => {
+    const h = freshRun()
+    tellNonamePath(NONAME_PATH)
+
+    const outcome = await h.store.requestSaveAs()
+
+    expect(outcome).toEqual({ kind: 'unavailable', reason: 'no-project' })
+    expect(h.store.request).toBeNull()
+    expect(ourCalls(COPY_URL)).toHaveLength(0)
+  })
+
+  // ПАНЕЛЬ НЕ МОДАЛЬНА: пока владелец набирал имя, он мог открыть другой файл. Позвать ручку со
+  // старым id значило бы переименовать не тот проект и увести редактор с того, что он смотрит.
+  test('за время набора открылся другой проект — ручка НЕ зовётся', async () => {
+    const h = freshRun()
+    await openCurrent(OWNER_PATH)
+    tellNonamePath(NONAME_PATH)
+
+    const promise = h.store.requestRename()
+    await openCurrent('D:\\music\\Другой.gnaural')
+
+    const now = await h.store.commit('Вечер', h.ports)
+    const outcome = await promise
+
+    expect(now).toEqual({ kind: 'unavailable', reason: 'project-changed' })
+    expect(outcome).toEqual({ kind: 'unavailable', reason: 'project-changed' })
+    expect(ourCalls(RENAME_URL)).toHaveLength(0)
+    expect(h.store.request).toBeNull()
+  })
+
+  test('отмена разрешает обещание отменой', async () => {
+    const h = freshRun()
+    await openCurrent(OWNER_PATH)
+    tellNonamePath(NONAME_PATH)
+
+    const promise = h.store.requestSaveAs()
+    h.store.cancel()
+
+    expect(await promise).toEqual({ kind: 'cancelled' })
+    expect(h.store.request).toBeNull()
+    expect(ourCalls(COPY_URL)).toHaveLength(0)
+  })
+
+  test('второй запрос поверх первого закрывает первый, а не подвешивает его', async () => {
+    const h = freshRun()
+    await openCurrent(OWNER_PATH)
+    tellNonamePath(NONAME_PATH)
+
+    const first = h.store.requestSaveAs()
+    const second = h.store.requestRename()
+
+    expect(await first).toEqual({ kind: 'unavailable', reason: 'superseded' })
+    expect(h.store.request?.mode).toBe('rename')
+    h.store.cancel()
+    expect(await second).toEqual({ kind: 'cancelled' })
+  })
+
+  // ТОЧКА ВХОДА ДЛЯ NP3.3, названная явно: чужой диалог зовёт то же самое имя и получает исход.
+  test('чужой вызывающий с негодным именем получает причину, а не молчание', async () => {
+    const h = freshRun()
+    await openCurrent(OWNER_PATH)
+    tellNonamePath(NONAME_PATH)
+
+    void h.store.requestSaveAs()
+    const now = await h.store.commit('CON', h.ports)
+
+    expect(now).toEqual({ kind: 'invalid-name', problem: 'reserved' })
+    expect(ourCalls(COPY_URL)).toHaveLength(0)
+    // Форма на месте: негодное имя — повод исправить его, а не закрыть разговор.
+    expect(h.store.request).not.toBeNull()
+  })
+})

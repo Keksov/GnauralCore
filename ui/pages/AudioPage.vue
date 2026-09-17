@@ -252,6 +252,16 @@
          внутри TracksPanel, теперь обычная панель этого же дока. -->
     <LintProblemsDialog v-if="lintProblemsPanel.open" />
 
+    <!-- NP3.4 (NP-D4/NP-D5): форма имени проекта. Монтируется по ЗАПРОСУ, а не по `panel.open`, —
+         открытость панели персистится, а начатый разговор «как назвать проект» переживать
+         перезапуск программы не должен (разбор — в stores/project-name-panel.ts). Оба слушателя
+         объявленные: корень формы — PanelWindow, и fallthrough там теряется (F-0039/F-0051). -->
+    <ProjectNameDialog
+      v-if="projectNameStore.request !== null"
+      @confirm="handleProjectNameConfirm"
+      @cancel="projectNameStore.cancel()"
+    />
+
     <!-- SF7.1: small non-blocking load-progress dialog over the tracks screen. -->
     <q-dialog :model-value="audio.spectrogramLoading" persistent no-focus>
       <q-card class="audio-page__load-dialog">
@@ -291,7 +301,7 @@ import GnauralTransportControls from '../components/GnauralTransportControls.vue
 import FileOpenDialog from '../components/FileOpenDialog.vue'
 import { bindProjectViewState } from '../composables/use-project-view-state'
 import { bindProjectPanelLayout } from '../composables/use-project-panel-layout'
-import { flushPendingProjectWrites } from '../composables/use-project'
+import { flushPendingProjectWrites, useProject } from '../composables/use-project'
 import { writeVoiceStatePatches } from '../composables/use-voice-state'
 import { liveVoiceMuteItems } from '../composables/voice-state-model'
 import { documentDirectory } from '../composables/audio-file-ref'
@@ -327,6 +337,12 @@ import UndoJournalDialog from '../components/UndoJournalDialog.vue'
 import { useUndoJournalPanelState } from '../stores/undo-journal-panel'
 import LintProblemsDialog from '../components/LintProblemsDialog.vue'
 import { useLintProblemsPanelState } from '../stores/lint-problems-panel'
+// new-project NP3.4 (NP-D4/NP-D5): форма имени проекта и стор, который её просит. Стор держит
+// ЗАПРОС, а не окно, — поэтому и точка входа для чужого диалога NP3.3 живёт в нём, а не здесь.
+import ProjectNameDialog from '../components/ProjectNameDialog.vue'
+import { useProjectNamePanelState } from '../stores/project-name-panel'
+import { useProjectNameStore } from '../stores/project-name'
+import { projectFileName, projectNameProblemKey } from '../composables/project-name-rules'
 import AppMenuList from '../components/app-menu/AppMenuList.vue'
 import type { MenuNode } from '../components/app-menu/menu-node'
 import { menuNodeDisabled } from '../components/app-menu/menu-node'
@@ -470,6 +486,79 @@ void startupProject
     })
   })
 
+// ── NP3.4 (NP-D4/NP-D5): «Проект→Сохранить как…» и «Проект→Переименовать…» ──────────────────────
+//
+// Страница здесь — ТОЛЬКО проводка: она поставляет стору два порта, которых у него нет по
+// построению (штатная точка открытия файла и доведение записей до диска), монтирует форму и
+// показывает плашки. Само правило — какая ручка, в каком порядке и что делается на клиенте после
+// успеха — живёт в `stores/project-name` и запертых им чистых функциях.
+const projectNameStore = useProjectNameStore()
+// Проект ТЕКУЩЕГО документа: по нему обе команды меню и решают, есть ли им к чему обращаться.
+const project = useProject()
+
+/** Порты стора. Оба обязательны, и оба берутся ровно там, где они настоящие. */
+const projectNamePorts = {
+  // F-0041: только через общую точку выбора файла, никогда через `audio.selectExternalPath`.
+  openPath: fileSelection.selectExternalPath,
+  // F-0014-оснастка: сначала сам документ (write-through идёт дебаунсом), затем очередь журнала и
+  // секции. Для копии это условие полноты (копируется ДИСК), для переименования — условие того,
+  // что дописка не воссоздаст папку по старому пути.
+  flushBeforeWrite: () => gtracks.flushPendingWritesBeforeExit(),
+}
+
+async function handleProjectNameConfirm(name: string): Promise<void> {
+  const outcome = await projectNameStore.commit(name, projectNamePorts)
+  if (outcome.kind === 'failed') {
+    // Плашка ЗДЕСЬ дублирует ту, что форма показывает в своём теле, — нарочно: форма могла уехать в
+    // док или под другое окно, а отказ обязан быть замечен.
+    $q.notify({
+      type: 'negative',
+      timeout: 10_000,
+      message: t(outcome.notice.titleKey, { reason: t(outcome.notice.reasonKey, outcome.notice.params) }),
+    })
+    return
+  }
+  if (outcome.kind === 'invalid-name') {
+    $q.notify({ type: 'negative', message: t(projectNameProblemKey(outcome.problem), { detail: '' }) })
+    return
+  }
+  if (outcome.kind === 'unavailable') {
+    $q.notify({
+      type: 'warning',
+      message: outcome.reason === 'project-changed'
+        ? t('audio.projectNameProjectChanged')
+        : t('audio.projectNameNoProject'),
+    })
+    return
+  }
+  if (outcome.kind !== 'done') return
+
+  $q.notify({
+    type: 'positive',
+    message: outcome.operation === 'copy'
+      ? t('audio.projectNameSavedAs', { name: projectFileName(outcome.path) })
+      : t('audio.projectNameRenamed', { name: projectFileName(outcome.path) }),
+  })
+  // Копия состоялась, а noname к заготовке не вернулся: отдельная беда и отдельная подпись —
+  // объявлять её отказом операции нельзя, владелец получил то, что просил.
+  if (outcome.resetFailure !== null) {
+    $q.notify({
+      type: 'warning',
+      timeout: 10_000,
+      message: t('audio.projectNameNonameResetFailed', { message: outcome.resetFailure.message }),
+    })
+  }
+}
+
+/** Пункт меню «Сохранить как…». Та же точка, которую позовёт диалог NP3.3 — см. стор. */
+function openProjectSaveAs(): void {
+  void projectNameStore.requestSaveAs()
+}
+
+function openProjectRename(): void {
+  void projectNameStore.requestRename()
+}
+
 let selectionChangeToken = 0
 
 // FB3.1/FB3.2 (file-browser): the classic File -> Open menu opens the universal dialog; a chosen file
@@ -511,6 +600,9 @@ const trackHistoryPanel = useTrackHistoryPanelState()
 const undoJournalPanel = useUndoJournalPanelState()
 // LP1.1 (lint-problems-panel, LP-D2): «Проблемы расписания» joins the same dock.
 const lintProblemsPanel = useLintProblemsPanelState()
+// NP3.4 (NP-D4/NP-D5): форма имени проекта — такая же панель дока, как соседи. Открытость ею НЕ
+// правится: её монтирует `v-if="projectNameStore.request !== null"`, а `open` ведёт сама форма.
+const projectNamePanel = useProjectNamePanelState()
 
 // PL2.3 (panel-layout-tree): the dock is now the layout tree (PL-D1). init() migrates the legacy
 // per-panel '-mode'/'-dock-size' keys into the tree ONCE (PL-D4); the defaults mirror what the
@@ -529,11 +621,16 @@ layout.init([
   // LP-D2: свежая установка ставит список проблем СПРАВА — рядом с графиком, а не поверх точки,
   // ради чего владелец и выбрал форму панели вместо самописной авто-репозиции флайаута.
   { panelId: 'lint-problems', defaultMode: 'right', defaultDockSize: 340 },
+  // NP3.4: форма имени. Плавающая по умолчанию (её `defaultMode`), но место в дереве ей нужно —
+  // иначе владелец, притащивший её в док минимапой, получил бы панель, которой негде рендериться
+  // (PanelWindow чинит это сбросом в floating, и правка дока пропадала бы каждый раз).
+  { panelId: 'project-name' },
 ])
 
 const allDockablePanels = [
   filePanel, tracksListPanel, schedulePropsPanel, pointInspectorPanel, spectrumSettingsPanel,
   laneSpectrumPanel, trackEditorPanel, trackHistoryPanel, undoJournalPanel, lintProblemsPanel,
+  projectNamePanel,
 ]
 
 // A docked panel that is closed or detached keeps its CELL in the tree but is not rendered —
@@ -663,6 +760,8 @@ function addLaneFromMenu(): void {
 
 const editorCommands = useEditorCommands({
   hasSchedule: () => gtracks.liveSchedule.value !== null,
+  // NP3.4: у обеих новых команд адресат — ПРОЕКТ (обе ручки берут его id), и без него они серые.
+  hasProject: () => project.currentProject.value !== null,
   canExport: () => canExportCurrentFile.value,
   currentVoiceLaneId: () => currentVoiceLaneId.value,
   selectedPoint: () => {
@@ -682,6 +781,9 @@ const editorCommands = useEditorCommands({
   // its name — it names the PANEL (schedule-props-panel / ScheduleSettingsDialog), whose identity
   // NP-D10 deliberately left alone; only the menu wording changed.
   openScheduleProps: () => { schedulePropsPanel.open = true },
+  // NP3.4: обе команды — один вход в стор, и он же вход для чужого диалога NP3.3.
+  saveProjectAs: openProjectSaveAs,
+  renameProject: openProjectRename,
   openVoiceProps: openVoiceProperties,
   addLane: addLaneFromMenu,
   openPointProps: openPointProperties,
