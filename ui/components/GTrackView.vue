@@ -103,6 +103,9 @@ import {
   type GTrackMode,
 } from '../composables/gtrack-render'
 import { voiceDotColor } from '../composables/gtrack-voice-color'
+// new-project NP6.2 (NP-D14): правило режима Free Hand — чистое, без канвы. Отсюда берётся и
+// «кривая под курсором без ограничения [first,last]», и выбор цели среди голосов дорожки.
+import { curvePointAt, pickFreeHandTarget } from '../composables/free-hand-point'
 import { formatTimeSec, timeAxisTicksWithMinor } from '../composables/spectrogram-axes'
 import {
   FULL_UNIT,
@@ -183,6 +186,10 @@ interface Props {
   /** TS-D4 (owner 2026-07-18): the display scale for the base-frequency axis (global editor setting).
    *  Only affects mode==='base'. Defaults to 'log' (the classic auto axis). */
   baseScaleMode?: GTrackBaseScale
+  /** new-project NP6.2 (NP-D14): the host's Free Hand mode is ON. A single UNMODIFIED click then
+   *  becomes «add a point here» — it neither opens the point panel nor moves the playhead. The mode
+   *  itself is the host's state (TracksPanel, not persisted); this lane only obeys it. */
+  freeHand?: boolean
 }
 const props = withDefaults(defineProps<Props>(), {
   playheadSec: null,
@@ -196,6 +203,7 @@ const props = withDefaults(defineProps<Props>(), {
   showBeatBand: false,
   showBalanceBand: false,
   baseScaleMode: 'log',
+  freeHand: false,
 })
 const emit = defineEmits<{
   (event: 'seek', sec: number): void
@@ -220,6 +228,11 @@ const emit = defineEmits<{
   (event: 'edit-point', point: GTrackPointRef): void
   /** GT3.6: double-click on a curve — add an interpolated point there. */
   (event: 'add-point', payload: { voiceId: number; timeSec: number }): void
+  /** new-project NP6.2 (NP-D14): a single click in Free Hand mode. Distinct from 'add-point' on
+   *  purpose: that one is the Ctrl gesture, carries no value (the point interpolates) and opens the
+   *  point panel afterwards — all three differ here. The VALUE is the mode axis value under the
+   *  cursor; which mode that is the host knows and supplies, exactly as it does for 'drag-move'. */
+  (event: 'free-hand-point', payload: { voiceId: number; timeSec: number; value: number }): void
   /** GT3.15: Ctrl+click on a vertex — toggle it in the multi-selection. */
   (event: 'toggle-multi-select', point: GTrackPointRef): void
   /** MSR-D1: Shift+click on a vertex — select the range from the anchor to this point. */
@@ -1206,6 +1219,24 @@ function onClick(aEvent: MouseEvent): void {
   // multi-selection on pointerup, and the browser's trailing click must neither open the inspector on
   // top of it nor (when a Shift-drag was released over empty space) jump the playhead there.
   if (aEvent.ctrlKey || aEvent.metaKey || aEvent.shiftKey) return
+  // new-project NP6.2 (NP-D14, владелец п.4/п.12: «одиночный клик = новая точка»). Ветка стоит
+  // ПОСЛЕ проверки модификаторов и ПЕРЕД всем остальным, и оба места выбраны, а не достались:
+  //  * после модификаторов — Ctrl/Shift-жесты режимом не меняются вовсе (их ветки в onPointerDown
+  //    не тронуты, а здесь они как и прежде уходят возвратом выше);
+  //  * перед попаданием в вершину и перед seek — NP-D14 требует, чтобы в режиме панель точки не
+  //    открывалась, а seek по пустому месту был подавлен. Поэтому возврат здесь БЕЗУСЛОВНЫЙ: даже
+  //    когда цели не нашлось, клик в режиме не должен «провалиться» в перемещение позиции.
+  if (props.freeHand) {
+    // Годность абсциссы спрашивается тем же `xFraction`, каким её спрашивает seek ниже: клик по полю
+    // осей жестом не является, а `cursorToTimeValue` сам по себе этого не скажет — он ЗАЖИМАЕТ долю
+    // в [0,1] и на клик левее графика ответил бы началом видимого окна.
+    if (xFraction(aEvent) !== null) {
+      const tv = cursorToTimeValue(aEvent.offsetX, aEvent.offsetY)
+      const voiceId = tv === null ? null : freeHandTargetVoice(aEvent.offsetY, tv.timeSec)
+      if (tv !== null && voiceId !== null) emit('free-hand-point', { voiceId, timeSec: tv.timeSec, value: tv.value })
+    }
+    return
+  }
   // GT10.25 (owner req. 74): in NORMAL mode a single click on a vertex opens its dialog.
   // SK2.3 (seek-any-graph, SK-D4): `hasData` gates ONLY this hit-test now. It used to return from
   // the whole handler, so a click on an EMPTY lane (just added, no voices yet) was silently dead —
@@ -1263,6 +1294,34 @@ function voiceCurveAtPixel(offsetX: number, offsetY: number): { voiceId: number;
     }
   }
   return best === null ? null : { voiceId: best, timeSec }
+}
+
+/**
+ * new-project NP6.2 (NP-D14): ЦЕЛЬ клика в режиме Free Hand — «кривая под курсором
+ * (`voiceCurveAtPixel` БЕЗ ограничения `[first,last]`), иначе кривая единственного/первого голоса
+ * дорожки в режиме той полосы, куда кликнули».
+ *
+ * ОТДЕЛЬНАЯ ФУНКЦИЯ, А НЕ ФЛАГ У `voiceCurveAtPixel`. Та отвечает Ctrl-жесту «добавить узел на
+ * кривой» и обязана молчать там, где кривой нет: её отказ за пределами `[first,last]` — не
+ * недосмотр, а её работа. Здесь вопрос другой: за последней точкой жест ДОБАВЛЯЕТ точку в конец, а
+ * левее первой — внятно отказывает, и оба ответа требуют, чтобы цель нашлась. Снятие ограничения
+ * прямо в той функции поменяло бы поведение Ctrl-ветки — то самое, чего NP-D14 запрещает касаться.
+ *
+ * Пиксели считаются здесь (геометрия канвы — дело компонента), ВЫБОР делает чистое правило.
+ */
+function freeHandTargetVoice(offsetY: number, timeSec: number): number | null {
+  const rect = plotRect()
+  if (rect === null) return null
+  const { plotY, plotH } = rect
+  const ax = axis.value
+  const candidates = props.voices.map((voice) => {
+    const point = curvePointAt(voice.points, timeSec)
+    return {
+      voiceId: voice.id,
+      y: point === null ? null : valueUnitToY(plotY, plotH, valueToUnit(pointValue(point, props.mode), ax)),
+    }
+  })
+  return pickFreeHandTarget(candidates, offsetY, CURVE_HIT_PX)
 }
 
 // Audacity-style keyboard nav (parity with the waveform lane), exposed for AudioPage delegation.

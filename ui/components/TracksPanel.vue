@@ -122,6 +122,30 @@
           >
             <app-tooltip>{{ t('audio.gtrackAddLane') }}</app-tooltip>
           </q-btn>
+          <!-- new-project NP6.2 (NP-D14; владелец п.4: «нужна соответствующая кнопка в тулбаре»,
+               п.12: «кнопка-тоггл в тулбаре + хоткей, Esc выключает»): режим Free Hand.
+               ТОГГЛ, А НЕ КОМАНДА РЕЕСТРА, и потому не через `commands`: реестр строит МЕНЮ
+               (buildMenuModel разносит команды по разделам Файл/Проект/Голос/Точка), а раздела для
+               режима рисования там нет — и `run()` реестра нажимается один раз, тогда как эта
+               кнопка обязана и включать, и выключать. `:color` + `aria-expanded` — те же, что у
+               соседних тоггл-кнопок панелей, чтобы состояние читалось одинаково везде.
+               ПОДСКАЗКА НЕСЁТ ДВЕ ВЕЩИ: имя с клавишей (`withHotkey` читает саму таблицу хоткеев,
+               так что переназначение переподпишет кнопку) и уточнение про подавленный `seek` —
+               открытый вопрос плана, ответ на который обязан звучать и здесь, и в статус-строке.
+               Строка уточнения ОДНА на оба места: две разошлись бы. -->
+          <q-btn
+            v-if="audio.displayMode === 'gnaural'"
+            dense flat round size="sm"
+            icon="draw"
+            :color="freeHand ? 'primary' : undefined"
+            :aria-label="t('audio.freeHand')"
+            :aria-expanded="freeHand"
+            @click="setFreeHand(!freeHand)"
+          >
+            <app-tooltip>
+              {{ withHotkey(t('audio.freeHand'), 'freeHand') }}<br>{{ t('audio.freeHandHint') }}
+            </app-tooltip>
+          </q-btn>
           <!-- JF1.3 (JF-D3): the Save button and its dirty highlight are GONE — the file follows the
                journal (write-through, JF1.1), so there is nothing for the user to persist by hand. -->
           <!-- GT11.14 (owner 2026-07-15): the Select/Add/Delete tool switcher was REMOVED — it
@@ -489,6 +513,7 @@
                 :show-beat-band="block.lane.beatBand"
                 :show-balance-band="block.lane.balanceBand"
                 :base-scale-mode="gtracks.baseScaleMode.value"
+                :free-hand="freeHand"
                 :class="{ 'audio-page__track--dragging': blockDragging === block.id }"
                 @pointerdown.capture="gtracks.setFocusedLane(block.lane.id)"
                 @seek="handleSeek"
@@ -502,6 +527,7 @@
                 @drag-cancel="gtracks.cancelPointDrag()"
                 @edit-point="(p: GTrackPointRef) => { gtracks.clearMultiSelection(); openPointDialog(block.lane.id, p) }"
                 @add-point="(e: GTrackAddPoint) => onAddPoint(block.lane.id, e)"
+                @free-hand-point="(e: GTrackFreeHandPoint) => onFreeHandPoint(block.lane.id, g.mode, e)"
                 @toggle-multi-select="(p: GTrackPointRef) => gtracks.toggleMultiSelect(p.voiceId, p.pointIndex)"
                 @range-multi-select="(p: GTrackPointRef) => gtracks.rangeMultiSelect(p.voiceId, p.pointIndex)"
               />
@@ -1156,6 +1182,8 @@
       :current-loop="audio.currentLoop"
       :loop-count="gtracks.loopCount.value"
       :minimap-visible="minimapVisible"
+      :hint="statusHint"
+      :hint-alert="freeHandNotice !== null"
       @update:position-sec="handleSeek"
       @update:format="setTimeFormat"
       @update:minimap-visible="(v: boolean) => (minimapVisible = v)"
@@ -1262,7 +1290,7 @@ import { editHintWindows, type EditHintWindow } from '../composables/edit-hint-w
 import { audiblyChanged, scheduleAudibleParts } from '../composables/schedule-audible-parts'
 import { bindProjectViewState } from '../composables/use-project-view-state'
 import { readProjectSectionFor, writeProjectSectionFor } from '../composables/use-project'
-import { isLaneSpectrumAutoRangeOn, laneFocusStop, useSharedGtrackLanes, type GTrackAddPoint, type GTrackBalanceDragMove, type GTrackBeatDragMove, type GTrackDragMove, type GTrackPointDragMode, type GTrackPointRef, type GTrackSoloMode, type ResolvedGTrackLane } from '../composables/use-gtrack-lanes'
+import { isLaneSpectrumAutoRangeOn, laneFocusStop, useSharedGtrackLanes, type GTrackAddPoint, type GTrackBalanceDragMove, type GTrackBeatDragMove, type GTrackDragMove, type GTrackFreeHandPoint, type GTrackPointDragMode, type GTrackPointRef, type GTrackSoloMode, type ResolvedGTrackLane } from '../composables/use-gtrack-lanes'
 import {
   LANE_GRAPH_SPECTRUM,
   LANE_GRAPH_WAVE,
@@ -1611,6 +1639,73 @@ function onAddPoint(laneId: number, e: GTrackAddPoint): void {
   if (!gtracks.insertPointAt(laneId, e.voiceId, e.timeSec)) return
   const sel = gtracks.selection.value
   if (sel !== null) openPointDialog(laneId, { voiceId: sel.voiceId, pointIndex: sel.pointIndex })
+}
+
+// --- new-project NP6.2 (NP-D14): режим Free Hand ------------------------------------------------
+//
+// СОСТОЯНИЕ ЛОКАЛЬНОЕ И НЕ ПЕРСИСТИТСЯ (NP-D14 дословно). Это не упущение: режим меняет смысл
+// ОДИНОЧНОГО КЛИКА по любому графику — пережив перезапуск, он встретил бы владельца молчащим
+// плейхедом и точками, которых тот не просил. Прецедент рядом — `hotkeyHelpOpen`.
+const freeHand = ref(false)
+
+// Отказ правила живёт СЕКУНДЫ и гаснет сам: статус-строка — не журнал, а последняя реплика. Сроком
+// взят тот же, что у самого длинного notify этой панели (journalReplayRefused), чтобы «сколько
+// висит сообщение» не стало третьим числом в файле.
+const FREE_HAND_NOTICE_MS = 6000
+const freeHandNotice = ref<string | null>(null)
+let freeHandNoticeTimer: ReturnType<typeof setTimeout> | null = null
+function clearFreeHandNotice(): void {
+  if (freeHandNoticeTimer !== null) clearTimeout(freeHandNoticeTimer)
+  freeHandNoticeTimer = null
+  freeHandNotice.value = null
+}
+function showFreeHandNotice(aMessage: string): void {
+  clearFreeHandNotice()
+  freeHandNotice.value = aMessage
+  freeHandNoticeTimer = setTimeout(() => { freeHandNotice.value = null }, FREE_HAND_NOTICE_MS)
+}
+
+/** ЕДИНСТВЕННЫЙ вход в переключение режима: кнопка тулбара, хоткей `A` и Escape зовут его, а не
+ *  трогают `freeHand` каждый по-своему — иначе «гасить отказ при выходе» пришлось бы помнить трижды. */
+function setFreeHand(aOn: boolean): void {
+  freeHand.value = aOn
+  clearFreeHandNotice()
+}
+
+// Режим живёт только у расписания: у wav/flac кривых нет, кнопка тулбара и хоткей там выключены
+// (`v-if` / `when` по displayMode). Без этого владелец, открывший wav из включённого режима, унёс бы
+// в новый документ и подавленный `seek`, и строку состояния, обещающую точку по клику, — при том что
+// выключить режим стало бы нечем: кнопки на месте нет.
+watch(() => audio.displayMode, (aMode) => { if (aMode !== 'gnaural') setFreeHand(false) })
+
+/**
+ * NP-D14: что показывает статус-строка. Отказ правила сильнее пояснения режима — он и новее, и
+ * относится к только что сделанному жесту; вне режима строка пуста.
+ *
+ * Пояснение про подавленный `seek` — ответ на открытый вопрос плана («клики по пустому месту
+ * перестают двигать плейхед в режиме — уточнить в статус-баре и подсказке кнопки»), и подпись у
+ * него ОДНА на оба места: подсказка кнопки берёт тот же ключ.
+ */
+const statusHint = computed(() => {
+  if (freeHandNotice.value !== null) return freeHandNotice.value
+  return freeHand.value ? t('audio.freeHandHint') : ''
+})
+
+/**
+ * Клик в режиме. Вся арифметика (какая кривая, вставка или дописывание в конец, какие значения)
+ * живёт в опе слоя дорожек и в чистом правиле за ним; здесь только то, чего там быть не может, —
+ * СЛОВА. `openPointDialog` отсюда не зовётся вовсе: NP-D14 требует, чтобы панель точки в режиме не
+ * открывалась, и это видно прямо в тексте, а не выводится из поведения опа.
+ *
+ * `blocked` молчит намеренно: это не «здесь нельзя», а «не с этим голосом» (генератор GT3.7 заперт,
+ * и у него свой разговор — «сделать редактируемым» по Ctrl-жесту). Сказать про место графика тут
+ * нечего, а сообщение не по адресу хуже молчания.
+ */
+function onFreeHandPoint(laneId: number, mode: GTrackMode, e: GTrackFreeHandPoint): void {
+  const outcome = gtracks.addFreeHandPoint(laneId, e.voiceId, e.timeSec, e.value, mode)
+  if (outcome === 'added') clearFreeHandNotice()
+  else if (outcome === 'before-first') showFreeHandNotice(t('audio.freeHandRefusedBeforeFirst'))
+  else if (outcome === 'on-point') showFreeHandNotice(t('audio.freeHandRefusedOnPoint'))
 }
 
 // VSF4.1: цвет голоса — из общего модуля (см. его шапку). Своя копия жила здесь до 2026-08-22 и
@@ -3613,6 +3708,23 @@ function setAllRowsFolded(aFolded: boolean): void {
 const MAIN_SURFACE = ['main'] as const
 
 const TRACKS_HOTKEYS: readonly HotkeyCommand<null>[] = [
+  // new-project NP6.2 (NP-D14 дословно: «Escape выключает — запись ставится ПЕРВОЙ в Escape-цепочке
+  // под `when: freeHand`»). Первенство здесь — не вкус: Free Hand меняет смысл клика по всему
+  // редактору, и выход из него — то, чего Escape ждут в первую очередь. Порядок ОСТАЛЬНЫХ четырёх
+  // записей не тронут — каждая из них оплачена своим шагом (см. комментарий у closeScheduleProps).
+  //
+  // guard 'always' — как у трёх соседей ниже: без него запись была бы «первой» лишь на словах,
+  // потому что в поле ввода она бы вовсе не сработала, а закрытие панели ('always') сработало бы.
+  // Undocumented (без titleKey/group) по тому же правилу AH7.1, по какому не документированы
+  // соседние Escape: строка про выход из режима стоит в описании самого режима, у клавиши `A`.
+  {
+    id: 'exitFreeHand',
+    keys: [namedKey('Escape')],
+    guard: 'always',
+    surfaces: MAIN_SURFACE,
+    when: () => freeHand.value,
+    run: () => setFreeHand(false),
+  },
   // GT3.9 / GT9.2 / GT3.16: Escape closes the overlays, voice panel first, then problems, then the
   // point inspector. Distinct commands so the priority stays visible.
   {
@@ -3620,8 +3732,9 @@ const TRACKS_HOTKEYS: readonly HotkeyCommand<null>[] = [
     keys: [namedKey('Escape')],
     guard: 'always',
     surfaces: MAIN_SURFACE,
-    // AH7.1: only the FIRST Escape command is documented — three identical "Escape" rows would be
-    // noise, and one description covers all three overlays.
+    // AH7.1: of the Escape commands only THIS one is documented — several identical "Escape" rows
+    // would be noise, and one description covers all three overlays. NP6.2 put exitFreeHand above it
+    // in the table (NP-D14) without documenting it, so this stays the only Escape row in the help.
     titleKey: 'audio.hotkey_closePanel',
     group: 'panels',
     when: () => tracksListPanel.open,
@@ -3691,6 +3804,30 @@ const TRACKS_HOTKEYS: readonly HotkeyCommand<null>[] = [
     titleKey: 'audio.hotkey_redo',
     group: 'edit',
     run: () => { redoWithFocus() },
+  },
+  // new-project NP6.2 (NP-D14: «хоткей `A` (свободная буква; guard `editor`, surface `main`)»).
+  //
+  // `A` СВОБОДНА: голыми буквами в этой таблице заняты j k x p b (и Space/Escape/Delete/стрелки/
+  // Home/End) — ни одна из них не `A`, а модификаторные сочетания голой букве не мешают: модификаторы
+  // сверяются ТОЧНО (matchHotkey), так что Shift+A и Ctrl+A сюда не попадут.
+  //
+  // guard 'editor' — это УМОЛЧАНИЕ диспетчера (`command.guard ?? 'editor'` в findHotkeyCommand),
+  // поэтому его не пишет ни одна команда таблицы, и писать здесь значило бы завести второе
+  // начертание одного и того же. Нужное свойство — «мертва в поле ввода, жива на сфокусированной
+  // кнопке» — именно оно и есть, и без него `A` печаталась бы в имя проекта как команда.
+  //
+  // Клавишу у нас не отбирает и сама тоггл-кнопка: QBtn глотает только коды 13 и 32 (Enter/Space,
+  // QBtn.js:191) — ради Space и заведён отдельный перехват в фазе захвата, а букве он не нужен.
+  {
+    id: 'freeHand',
+    keys: [letterKey('a')],
+    surfaces: MAIN_SURFACE,
+    titleKey: 'audio.hotkey_freeHand',
+    group: 'edit',
+    // Режим осмыслен только там, где есть кривые: у wav/flac расписания нет вовсе, и кнопки тулбара
+    // там тоже нет (`v-if` по displayMode) — иначе `A` включала бы невидимый режим.
+    when: () => audio.displayMode === 'gnaural',
+    run: () => setFreeHand(!freeHand.value),
   },
   // GT10.22: Alt+Arrow big-step lives in PointInspectorView (its own window listener) so it works in
   // the detached child too (PI3.2); the host does not handle inspector-field steps.
@@ -4181,6 +4318,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleTracksKeyDownCapture, true)
   window.removeEventListener('keydown', handleTracksKeyDown)
   if (newLaneTimer !== null) clearTimeout(newLaneTimer)
+  if (freeHandNoticeTimer !== null) clearTimeout(freeHandNoticeTimer) // NP6.2: срок отказа режима
   metaSpec.dispose()
 })
 </script>

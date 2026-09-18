@@ -54,6 +54,8 @@ import { clampFocus, focusAfterRemoval } from './lane-focus'
 import { takeGtrackLanesTemplate } from './gtrack-lanes-template'
 // NP6.1 (NP-D15): правило шага «Добавить после» — чистое и общее на все входы жеста.
 import { addPointAfter as addPointAfterOp, type NewPointDefaults } from './point-table-ops'
+// NP6.2 (NP-D14): правило режима Free Hand — какую кривую взял клик и что с ней делать. Тоже чистое.
+import { curvePointAt, planFreeHandPoint } from './free-hand-point'
 import { useNewProjectDefaultsStore } from '../stores/new-project-defaults'
 import { resolveCurrentVoiceId } from './current-voice'
 import { captureStepSelection, resolveStepSelection } from './step-selection'
@@ -226,6 +228,28 @@ export interface GTrackAddPoint {
   readonly voiceId: number
   readonly timeSec: number
 }
+
+/**
+ * new-project NP6.2 (NP-D14): payload emitted by GTrackView on a SINGLE click while Free Hand is on.
+ * The component has already answered the only question it can answer — WHICH voice's curve the click
+ * chose (pixels are its business) — and hands over the (time, mode-value) under the cursor. Which
+ * mode's axis that value belongs to the HOST knows, and passes on: the same split as 'drag-move'.
+ */
+export interface GTrackFreeHandPoint {
+  readonly voiceId: number
+  readonly timeSec: number
+  readonly value: number
+}
+
+/**
+ * new-project NP6.2 (NP-D14): чем кончился клик в режиме Free Hand.
+ *  * `added` — точка добавлена (шаг журнала `point-insert`);
+ *  * `before-first` / `on-point` — отказы ПРАВИЛА, и о них говорит статус-строка (NP-D14: «левее
+ *    первой → отказ в статус-баре»);
+ *  * `blocked` — жест не состоялся по причине, которая не про это место графика: модели нет либо
+ *    голос заперт генератором (GT3.7, у него свой разговор «сделать редактируемым»).
+ */
+export type GTrackFreeHandOutcome = 'added' | 'before-first' | 'on-point' | 'blocked'
 
 /** JF1.2 (JF-D9): a detected external change to the current file, awaiting the owner's arbitration. */
 export interface GTrackFileConflict {
@@ -3760,6 +3784,81 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     perfLog('addPointAfter', perfStart, scheduleSize(m.schedule))
     return true
   }
+  /**
+   * new-project NP6.2 (NP-D14, требование владельца п.4 и п.12: «Добавлять точки на график можно в
+   * режиме Free Hand … одиночный клик = новая точка») — ЕДИНСТВЕННЫЙ живой оп режима.
+   *
+   * ЧТО ЗДЕСЬ, А ЧЕГО НЕТ. Правило «какую кривую взял клик и что с ней делать» приходит из
+   * `free-hand-point.ts` — чистого, без Vue и без модели. Перевод «значение оси режима → поля точки»
+   * делает `valuePatchForMode` — ТОТ ЖЕ, которым идёт перетаскивание вершины: второе мнение о том,
+   * что такое «громкость 0,6» на оси Volume, разошлось бы с первым в тот же день. Здесь остаются
+   * ровно три вещи, которых у чистого правила быть не может: живая модель, умолчания Настроек для
+   * ПУСТОГО голоса (NP-D16, тот же `newPointDefaults`, что у «Добавить после») и транзакция журнала.
+   *
+   * ВИД ШАГА — `point-insert`, тот же, что у NP6.1 и у Ctrl-клика по кривой. Добавление точки — одно
+   * событие журнала, как бы к нему ни пришли; NP6.1 снял отсюда отдельный 'append-point' ровно за это.
+   *
+   * ПАНЕЛЬ ТОЧКИ НЕ ОТКРЫВАЕТСЯ (NP-D14), и это свойство ЭТОГО опа: панель открывает
+   * `openPointDialog` в TracksPanel, сюда он не зовётся. Выделение при этом переезжает на
+   * добавленную точку — как у `insertPointAt` и у «Добавить после»: уже открытая панель обязана
+   * показывать ту точку, которую владелец только что поставил, а закрытая так и останется закрытой.
+   */
+  function addFreeHandPoint(
+    laneId: number,
+    voiceId: number,
+    timeSec: number,
+    value: number,
+    mode: GTrackMode,
+  ): GTrackFreeHandOutcome {
+    const m = model.value
+    if (m === null || !m.isVoiceEditable(voiceId)) return 'blocked'
+    // Годность чисел проверяется ЗДЕСЬ: они пришли из пикселей, а чистое правило про их
+    // происхождение ничего не знает и своего исхода для «не число» не имеет.
+    if (!Number.isFinite(timeSec) || !Number.isFinite(value)) return 'blocked'
+    const voice = voiceById(voiceId)
+    if (voice === undefined) return 'blocked'
+    const plan = planFreeHandPoint(voice.points, timeSec)
+    if (plan.kind === 'refuse') return plan.reason
+    // ОТ ЧЕГО считается значение: точка КРИВОЙ в этот момент. За концами набора кривая плоская, то
+    // есть это копия крайней точки — ровно «значения — копия последней точки» из NP-D15, и второй
+    // формулировки того же здесь нет. У пустого голоса кривой нет вовсе, и четвёрку дают умолчания.
+    const base = curvePointAt(voice.points, plan.timeSec) ?? emptyVoicePoint(plan.timeSec)
+    const patch = valuePatchForMode(base, mode, value, voice.mono)
+    const perfStart = perfNow()
+    let idx = -1
+    // PS7.2: активную ДО вставки точку модель снимает сама на beginEdit (selectionProbe), поэтому
+    // выделение переставляется уже ПОСЛЕ коммита — как в insertPointAt и addPointAfter.
+    const ok = applyEditTransaction((live) => {
+      idx = plan.kind === 'insert'
+        ? live.insertPoint(voiceId, plan.timeSec, patch)
+        : live.appendPoint(voiceId, plan.timeSec, {
+          baseFreq: base.baseFreq,
+          beatFreqHalf: base.beatFreqHalf,
+          volL: base.volL,
+          volR: base.volR,
+          ...patch,
+        })
+    }, 'point-insert')
+    if (!ok) return 'blocked'
+    selection.value = { laneId, voiceId, pointIndex: idx }
+    reindexMultiSelectionAfterInsert(voiceId, idx)
+    perfLog('addFreeHandPoint', perfStart, scheduleSize(m.schedule))
+    return 'added'
+  }
+  /** NP6.2: первая точка ПУСТОГО голоса — значения из Настроек (NP-D16), время от правила (там 0:
+   *  формат хранит длительности, и первая точка стоит в нуле по построению). Стор спрашивается в
+   *  момент жеста и только когда он вправду нужен — см. шапку `newPointDefaults`. */
+  function emptyVoicePoint(aTimeSec: number): GTrackPoint {
+    const defaults = newPointDefaults()
+    return {
+      id: '',
+      timeSec: aTimeSec,
+      baseFreq: defaults.baseFreq,
+      beatFreqHalf: defaults.beatFreqHalf,
+      volL: defaults.volL,
+      volR: defaults.volR,
+    }
+  }
   /** GT3.6: remove the currently selected point (Delete key). False when blocked (min 2 points). */
   function removeSelectedPoint(): boolean {
     const sel = selection.value
@@ -4112,6 +4211,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     applyPointEdit,
     insertPointAt,
     addPointAfter,
+    addFreeHandPoint,
     removeSelectedPoint,
     isVoiceVisible,
     voiceMode,

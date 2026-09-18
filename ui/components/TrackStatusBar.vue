@@ -90,6 +90,19 @@
         <span class="track-status-bar__duration">{{ currentLoop ?? '–' }} / {{ loopCount }}</span>
       </div>
 
+      <!-- new-project NP6.2 (NP-D14: «левее первой → отказ в статус-баре»; открытый вопрос плана:
+           «клики по пустому месту перестают двигать плейхед в режиме — уточнить в статус-баре»).
+           ОДНА строка на оба сообщения, а не две: у полосы состояния и должна быть одна реплика —
+           последняя. Что в ней сейчас, решает хозяин (TracksPanel), здесь только показ.
+           role="status" — сообщение появляется без участия читателя экрана и обязано быть
+           объявлено; `aria-live` в role="status" подразумевается («polite»). -->
+      <div
+        v-if="hint !== ''"
+        class="track-status-bar__hint"
+        :class="{ 'track-status-bar__hint--alert': hintAlert }"
+        role="status"
+      >{{ hint }}</div>
+
       <q-space />
 
       <!-- (feedback #2) show/hide the minimap — pinned to the right of the status bar. -->
@@ -133,10 +146,18 @@ const props = withDefaults(defineProps<{
   currentLoop?: number | null
   /** TP2.2: total loops; the loop readout shows only when this is > 1. */
   loopCount?: number
+  /** NP6.2 (NP-D14): the bar's one message line — a refusal of the Free Hand gesture, or the note
+   *  that the mode is on and a click no longer moves the position. Empty = nothing to say. */
+  hint?: string
+  /** NP6.2: the hint is a REFUSAL rather than a standing note — shown in the warning colour. A
+   *  refusal that looks exactly like a permanent caption is a refusal nobody reads. */
+  hintAlert?: boolean
 }>(), {
   minimapVisible: true,
   currentLoop: null,
   loopCount: 1,
+  hint: '',
+  hintAlert: false,
 })
 
 const emit = defineEmits<{
@@ -345,6 +366,21 @@ function step(dir: 1 | -1): void {
 
 .track-status-bar__duration {
   font-variant-numeric: tabular-nums;
+}
+
+/* NP6.2 (NP-D14): the message line. It shrinks before the numeric fields do (they are fixed-width
+   and must stay readable), and never wraps the bar into a second row — the bar is a thin strip. */
+.track-status-bar__hint {
+  color: #94a3b8;
+  flex: 0 1 auto;
+  font-size: 12px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.track-status-bar__hint--alert {
+  color: #fbbf24;
 }
 
 .track-status-bar__gear {
