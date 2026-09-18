@@ -2,7 +2,14 @@
 // patch logic with no Vue or transport imports, so it unit-tests under `bun test` from the repo
 // root (use-project pulls in vue, which the GnauralCore runner cannot resolve). The IO wrappers
 // live in use-voice-state.ts.
+//
+// new-project NP5.5: здесь же живёт и ПРАВИЛО ЖИЗНЕННОГО ЦИКЛА — что делает с секцией появление
+// голоса (`voiceStateAfterLifecycleStep`). Оно чистое по той же причине, что и всё остальное в этом
+// файле: слой, который его зовёт, — Vue-композабл, и юнита на нём не бывает.
 import type { GnauralScheduleData } from '@protocol'
+
+import { stepLifecycleVoices, type LifecycleSide } from './voice-lifecycle-lanes'
+import type { GTrackUndoStep } from './gtrack-model'
 
 export const VOICE_STATE_SECTION = 'voiceState'
 
@@ -87,6 +94,80 @@ export function liveVoiceMuteItems(
     items.push({ voiceIndex, voiceId: patch.voiceId, muted: patch.muted === true })
   }
   return items
+}
+
+/** NP5.5: две записи секции об одном голосе — одно и то же? Три поля, по значению. Нужно затем,
+ *  чтобы отмена удаления, которая ничего не меняет (запись на месте), не стоила записи на диск. */
+function sameEntry(a: VoiceStateEntry | undefined, b: VoiceStateEntry): boolean {
+  return a !== undefined && a.color === b.color && a.hidden === b.hidden && a.muted === b.muted
+}
+
+/**
+ * new-project NP5.5 — ПРАВИЛО ЖИЗНЕННОГО ЦИКЛА СЕКЦИИ, одной фразой:
+ *
+ *   ГОЛОС, КОТОРЫЙ ПОЯВЛЯЕТСЯ В РАСПИСАНИИ, ПОЛУЧАЕТ РОВНО ТО СОСТОЯНИЕ, КОТОРОЕ ЗАПИСАНО В ЕГО
+ *   LIFECYCLE-ДЕЛЬТЕ, — новый голос никакого (запись из секции удаляется), возвращённый отменой —
+ *   своё. Голос, который ИСЧЕЗАЕТ, секцию не трогает.
+ *
+ * ЗАЧЕМ. Идентификатор выдаётся как «максимум живых плюс один» (NP-D6, `nextVoiceId`), то есть id
+ * удалённого голоса СВОБОДЕН и достаётся следующему добавленному. Секция `voiceState` ключуется
+ * идентификатором и не чистилась ничем: новый голос молча наследовал цвет и ПРИГЛУШЕНИЕ прежнего —
+ * для владельца это «добавил голос, а он не звучит». Дословный прецедент рядом: NP-D6 так же
+ * возит в дельте членство в дорожках («дорожки — секция, не журнал»), и цвет с приглушением — такая
+ * же секция.
+ *
+ * ПОЧЕМУ ЧИСТИТ ПОЯВЛЕНИЕ, А НЕ ИСЧЕЗНОВЕНИЕ. Вычистить запись при удалении значило бы вернуть
+ * голос отменой БЕЗ его цвета и приглушения — вторая половина verify шага запрещает ровно это.
+ * Удаление поэтому не трогает секцию вовсе, и обычная отмена работает БЕЗ ЕДИНОЙ СТРОКИ здесь: она
+ * возвращает голос в секцию, которая про него и не забывала. Оставшаяся при этом запись мёртвого
+ * голоса — мусор, но мусор НЕНАБЛЮДАЕМЫЙ ПО ПОСТРОЕНИЮ: увидеть его может только голос, которому
+ * достанется тот же id, а он приходит через появление, то есть через это правило. Вторая половина
+ * решения — та самая, из-за которой дельта возит состояние: последовательность «удалил, добавил
+ * новый, отменил добавление, отменил удаление» должна вернуть СТАРОЕ состояние, а к этому моменту
+ * добавление уже стёрло запись. Возвращает её дельта удаления.
+ *
+ * СТАРЫЕ ЗАПИСИ ЖУРНАЛА (BM-D4, «читаемы всегда»). Шаг, записанный до NP5.5, поля `voiceState` не
+ * несёт — и такой шаг НЕ ГОВОРИТ НИЧЕГО: секция остаётся как есть. Это не деградация, а точное
+ * поведение: удаление тех времён секцию тоже не трогало, значит запись и так на месте.
+ *
+ * `null` в ответе — «писать нечего»: ни одного появления, все они молчат, или секция уже такова.
+ * Вызывающий на этом экономит запись в проект, а не изобретает своё «а изменилось ли».
+ */
+export function voiceStateAfterLifecycleStep(
+  section: VoiceStateSection,
+  step: Pick<GTrackUndoStep, 'voices'> | undefined,
+  side: LifecycleSide,
+): VoiceStateSection | null {
+  // Сторону («что на ней ПОЯВЛЯЕТСЯ») спрашиваем у того же правила, что и дорожки: отмена `add` —
+  // исчезновение, отмена `remove` — возвращение. Второй экземпляр этой развилки разошёлся бы с
+  // дорожками молча.
+  const { appearing } = stepLifecycleVoices(step, side)
+  let next: VoiceStateSection | null = null
+  for (const delta of appearing) {
+    // Поле ОТСУТСТВУЕТ — шаг молчит (см. BM-D4 выше). `null` при этом ЗНАЧЕНИЕ: «записи нет».
+    if (!('voiceState' in delta)) continue
+    const recorded = delta.voiceState
+    // Секция и журнал — пользовательский JSON: всё, что не похоже на запись, читается как «записи
+    // нет». Отказываться от шага из-за мусорного поля было бы хуже самой находки.
+    const state = recorded !== null && typeof recorded === 'object' && !Array.isArray(recorded)
+      ? (recorded as VoiceStateEntry)
+      : null
+    // Аннотация обязательна, а не украшение: без неё вывод типов уходит в круг (`next` получает
+    // значение из выражения, которое читает `current`, а `current` читает `next`) и TS7022 гасит
+    // оба в `any`. Ошибка видна только настоящим typecheck-ом — `bun test` типов не проверяет.
+    const current: VoiceStateSection = next ?? section
+    const key = String(delta.voiceId)
+    if (state === null) {
+      if (!Object.hasOwn(current, key)) continue
+      const without: VoiceStateSection = { ...current }
+      delete (without as Record<string, VoiceStateEntry>)[key]
+      next = without
+      continue
+    }
+    if (sameEntry(current[key], state)) continue
+    next = { ...current, [key]: state }
+  }
+  return next
 }
 
 /** Merge UI patches into a section value (immutably). */

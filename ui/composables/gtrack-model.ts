@@ -16,6 +16,12 @@
 
 import type { GnauralScheduleData, GnauralScheduleEntry, GnauralScheduleVoice } from '@protocol'
 import { perfLogVerbose, perfNow, scheduleSize } from './perf-log'
+// NP5.5: ТОЛЬКО ТИП записи секции `voiceState` — её форму возит lifecycle-дельта (см.
+// GTrackVoiceLifecycleDelta). Импорт типовой, то есть стирается ещё до сборки: во время выполнения
+// зависимость идёт СТРОГО В ОБРАТНУЮ СТОРОНУ (voice-state-model -> voice-lifecycle-lanes -> сюда),
+// и кольца нет. Второе объявление той же тройки полей здесь было бы ровно тем расхождением, от
+// которого уводит VSD-D6.
+import type { VoiceStateEntry } from './voice-state-model'
 
 /** A single editable vertex-point of a voice's schedule curve. */
 export interface GTrackPoint {
@@ -519,6 +525,18 @@ export interface GTrackVoiceLifecycleDelta {
   readonly index: number
   readonly voice: GTrackVoice
   readonly lanes: readonly GTrackVoiceLaneRef[]
+  /** NP5.5: состояние голоса в секции проекта `voiceState` (цвет / скрытость / приглушение) —
+   *  ровно по той же причине, по какой рядом лежит `lanes`: секция ключуется id голоса, id
+   *  удалённого голоса СВОБОДЕН (`nextVoiceId` = максимум живых плюс один), и без этой записи
+   *  добавленному голосу молча достаётся чужое приглушение, а отмене удаления неоткуда вернуть
+   *  своё. Модель ни секции, ни её значений не знает и не толкует — как и с дорожками, она лишь
+   *  перевозит запись от мутатора в дельту; толкует правило voice-state-model.ts.
+   *
+   *  ТРИ СОСТОЯНИЯ ПОЛЯ РАЗЛИЧНЫ. Запись — «вот его состояние»; `null` — «состояния нет» (так
+   *  помечает себя ДОБАВЛЕНИЕ: новый голос ничего не наследует); ОТСУТСТВИЕ поля — «шаг об этом
+   *  не говорит»: так выглядят все шаги, записанные до NP5.5 (BM-D4, читаемы всегда), и такой шаг
+   *  обязан оставить секцию нетронутой. */
+  readonly voiceState?: VoiceStateEntry | null
 }
 
 /** A step's per-voice delta: the compact point form (new commits), the legacy whole-voice
@@ -1237,6 +1255,10 @@ export class GTrackModel {
   // voice id. The model has no idea what a lane is; it only carries the caller's record from the
   // mutator to the lifecycle delta commitEdit builds. Cleared with the transaction, like txnSelection.
   private txnLanes = new Map<number, readonly GTrackVoiceLaneRef[]>()
+  // NP5.5: то же и про запись секции `voiceState` — её кладёт addVoice (всегда `null`: новый голос
+  // состояния не имеет) и вызывающий removeVoice (состояние уходящего голоса). Отсутствие ключа
+  // здесь и означает «шаг об этом не говорит»: дельта поля не получит вовсе.
+  private txnVoiceState = new Map<number, VoiceStateEntry | null>()
 
   /** PS7.2: кто расскажет модели про активную точку в момент жеста. Ставит слой дорожек; у моделей
    *  реплея и усыновления его нет — их шаги пометки не получают, и это честно: восстановленный
@@ -1402,6 +1424,7 @@ export class GTrackModel {
     this.txnKind = kind
     this.txnSelection = this.selectionProbe === null ? undefined : this.selectionProbe()
     this.txnLanes.clear() // NP-D6: чужой транзакции её записи не достаются
+    this.txnVoiceState.clear() // NP5.5: и записи про состояние голоса тоже
   }
 
   /** Commit the open transaction. If nothing actually changed, it is dropped (no undo entry). The step
@@ -1421,6 +1444,8 @@ export class GTrackModel {
     // commitEdit (в том числе сброшенный no-op) не оставил записи следующему жесту.
     const txnLanes = this.txnLanes
     this.txnLanes = new Map()
+    const txnVoiceState = this.txnVoiceState // NP5.5: по тому же правилу, что и txnLanes
+    this.txnVoiceState = new Map()
     // JF1.1: normalize the mutated voices to the file's precision BEFORE the no-op check, so a
     // sub-quantum tweak (e.g. a 1e-4 drag) is dropped instead of committing a step the file cannot
     // express. Only voices whose reference changed are touched — structural sharing stays intact.
@@ -1471,6 +1496,9 @@ export class GTrackModel {
           index: before.voices.indexOf(bv),
           voice: bv,
           lanes: txnLanes.get(bv.id) ?? [],
+          // NP5.5: поле появляется ТОЛЬКО когда вызывающий вправду что-то сказал. Подставить здесь
+          // `null` за молчащего значило бы велеть отмене ВЫЧИСТИТЬ запись, которой она не касалась.
+          ...(txnVoiceState.has(bv.id) ? { voiceState: txnVoiceState.get(bv.id) ?? null } : {}),
         })
         continue
       }
@@ -1499,7 +1527,14 @@ export class GTrackModel {
     // redo splices it back (and what tells undo which voice to pull out).
     this.current.voices.forEach((av, index) => {
       if (beforeIds.has(av.id)) return
-      deltas.push({ voiceId: av.id, op: 'add', index, voice: av, lanes: txnLanes.get(av.id) ?? [] })
+      deltas.push({
+        voiceId: av.id,
+        op: 'add',
+        index,
+        voice: av,
+        lanes: txnLanes.get(av.id) ?? [],
+        ...(txnVoiceState.has(av.id) ? { voiceState: txnVoiceState.get(av.id) ?? null } : {}),
+      })
     })
     // JF6.2/JF6.4 (JF-D16): the document-level part of the transaction — the reason a step may
     // legitimately carry no voice delta at all. Only the keys that actually moved are recorded.
@@ -1550,6 +1585,7 @@ export class GTrackModel {
     this.txnBefore = null
     this.txnSelection = undefined // PS7.2: отменённый жест не оставляет пометки следующему
     this.txnLanes.clear() // NP-D6: и записи про дорожки тоже
+    this.txnVoiceState.clear() // NP5.5: и про состояние голоса
   }
 
   /** Convenience: run a single atomic edit (begin -> mutate -> commit). */
@@ -1957,6 +1993,21 @@ export class GTrackModel {
     voices.splice(at, 0, voice)
     this.current = { ...this.current, voices }
     this.txnLanes.set(id, lanes.map((l) => ({ ...l })))
+    // NP5.5: НОВЫЙ ГОЛОС НИЧЕГО НЕ НАСЛЕДУЕТ ПО СВОЕМУ НОМЕРУ. `nextVoiceId` смотрит только на
+    // ЖИВОЙ состав, поэтому id только что удалённого голоса достаётся этому; всё, что ключуется
+    // идентификатором, обязано быть про НЕГО, а не про покойника. Здесь — обе такие вещи:
+    //
+    //  * запись секции `voiceState` (цвет / скрытость / приглушение). Сама секция — не дело модели,
+    //    поэтому в дельту кладётся `null` — «состояния нет», — а вычистит его слой, у которого есть
+    //    проект (правило в voice-state-model.ts). Без этого владелец добавлял голос, а тот молча
+    //    приходил замьюченным: «добавил голос, а он не звучит»;
+    //  * счётчик серийников точек. Он тоже живёт по id голоса и тоже переживал удаление: дубликат,
+    //    занявший освободившийся id, получал номера точек 5, 6, 7 вместо 1, 2, 3 (находка NP5.3).
+    //    Отставка серийника (PS-D2, «удалённый номер не переиспользуется») принадлежит ГОЛОСУ и
+    //    его точкам, а у нового голоса ни того, ни другого не было. Удаление голоса счётчик НЕ
+    //    трогает — тогда отмена вернула бы голос в отставку прежних номеров.
+    this.txnVoiceState.set(id, null)
+    this.serialCounters.delete(id)
     this.normalizeVoiceSerials() // PS-D2
     return id
   }
@@ -1971,7 +2022,11 @@ export class GTrackModel {
    * delta carries the voice entire, `preparse` flag included, so undo brings the generator back as
    * it was. (Whether the FILE loses its generator node is the save path's question — NP1.6.)
    */
-  public removeVoice(voiceId: number, lanes: readonly GTrackVoiceLaneRef[] = []): void {
+  public removeVoice(
+    voiceId: number,
+    lanes: readonly GTrackVoiceLaneRef[] = [],
+    voiceState?: VoiceStateEntry | null,
+  ): void {
     this.ensureOpen()
     const at = this.current.voices.findIndex((v) => v.id === voiceId)
     if (at < 0) throw new Error(`gtrack: unknown voice id ${voiceId}`)
@@ -1979,6 +2034,12 @@ export class GTrackModel {
     voices.splice(at, 1)
     this.current = { ...this.current, voices }
     this.txnLanes.set(voiceId, lanes.map((l) => ({ ...l })))
+    // NP5.5: состояние уходящего голоса — той же природы, что и `lanes` выше, и по той же причине
+    // необязательно: вызывающий, которому его негде взять, ДОЛЖЕН МОЛЧАТЬ, а не говорить «нет
+    // состояния». Само удаление секцию не трогает (иначе отмена вернула бы голос без цвета и
+    // приглушения) — запись нужна затем, чтобы отмена пережила ДОБАВЛЕНИЕ, успевшее занять этот id
+    // и вычистить запись.
+    if (voiceState !== undefined) this.txnVoiceState.set(voiceId, voiceState)
   }
 
   /**

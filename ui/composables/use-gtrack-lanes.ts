@@ -56,6 +56,10 @@ import {
   stepLifecycleVoices,
   type LifecycleSide,
 } from './voice-lifecycle-lanes'
+// NP5.5: секция `voiceState` ходит через СВОЙ модуль ввода-вывода — тот же, которым её пишет
+// AudioPage. Второе место, знающее имя секции и порядок «прочитать, слить, записать», разошлось бы
+// с первым молча.
+import { applyVoiceStateLifecycle, type VoiceStateEntry } from './use-voice-state'
 import { baseSharesPointIdentity, type IdentitySchedule } from './undo-log-sync'
 import { journalDiag, journalTripwire, resetJournalTripwire, sigDiff } from './journal-diag'
 import { setDeltaIdMismatchReporter } from './gtrack-model'
@@ -2910,15 +2914,58 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   }
 
   /**
+   * NP5.5: состояние голоса в секции проекта — то, что уезжает в lifecycle-дельту рядом с дорожками.
+   *
+   * СПРАШИВАЕТСЯ У ДАМПА, а не у секции, и это решение, а не обход. Секция читается только
+   * асинхронно, а снять запись надо ДО транзакции (после неё голоса уже нет) — асинхронный
+   * `removeVoice` заразил бы ожиданием весь путь жеста. Дамп при этом отвечает на тот же вопрос
+   * ТОЧНЕЕ: секция подмешана в него сервером (project-voice-state.ts), то есть его три поля и есть
+   * действующее состояние голоса — ровно то, что владелец видит и слышит.
+   *
+   * `null` — дампа нет или он этого голоса не знает (голос добавлен в этой сессии и до файла ещё не
+   * доехал). Это честное «состояния нет»: запись такому голосу уже вычистило его собственное
+   * добавление, и отмена обязана оставить секцию без неё.
+   */
+  function voiceStateOf(aVoiceId: number): VoiceStateEntry | null {
+    const voice = schedule.value?.voices.find((v) => v.id === aVoiceId)
+    return voice === undefined ? null : { color: voice.color, hidden: voice.hidden, muted: voice.muted }
+  }
+
+  /**
+   * NP5.5: след шага жизненного цикла в секции `voiceState`. Правило — в voice-state-model.ts,
+   * ввод-вывод — в use-voice-state.ts; здесь только адрес файла и решение «звать или нет».
+   *
+   * Ошибка записи не откатывает жест: голос уже добавлен или возвращён, а секция — вид, а не
+   * содержимое. Уронить на ней всю операцию было бы хуже (тот же довод, что у `applyVoiceStateToDump`
+   * на сервере).
+   */
+  function applyLifecycleVoiceState(aStep: GTrackUndoStep | undefined, aSide: LifecycleSide): void {
+    const key = filePath.value
+    if (key === null || stepLifecycleVoices(aStep, aSide).appearing.length === 0) return
+    void applyVoiceStateLifecycle(key, aStep, aSide).catch(() => undefined)
+  }
+
+  /** NP5.5: шаг, который только что лёг в журнал, — источник дельт для правила выше. */
+  function lastCommittedStep(): GTrackUndoStep | undefined {
+    const m = model.value
+    return m === null ? undefined : m.historySteps[m.historyCursor - 1]
+  }
+
+  /**
    * NP1.4 (NP-D6): удалить голос целиком. Членство в дорожках снимается ДО транзакции и уезжает в
    * lifecycle-дельту — дорожки живут в секции проекта, журнал их не хранит, и без этой записи
    * отмене некуда возвращать голос. Снимок кладётся только к дорожкам, которые удаление опустошит:
    * воссоздавать придётся ровно их.
+   *
+   * NP5.5: тем же порядком и по той же причине снимается состояние голоса (цвет/приглушение) —
+   * СЕКЦИЮ САМО УДАЛЕНИЕ НЕ ТРОГАЕТ, запись нужна отмене на случай, когда id уже занял добавленный
+   * голос и запись вычистил.
    */
   function removeVoice(voiceId: number): boolean {
     if (model.value === null || !voices.value.some((v) => v.id === voiceId)) return false
     const refs = laneRefsForVoice(lanes.value, voiceId, (aLane, aIndex) => laneSnapshotFor(aLane, aIndex, voiceId))
-    const ok = applyEditTransaction((m) => (m as unknown as GTrackModel).removeVoice(voiceId, refs), 'voice-remove')
+    const state = voiceStateOf(voiceId)
+    const ok = applyEditTransaction((m) => (m as unknown as GTrackModel).removeVoice(voiceId, refs, state), 'voice-remove')
     if (!ok) return false
     const { lanes: next, removed } = lanesAfterVoiceRemoved(lanes.value, voiceId)
     handOffFocus(removed.map((l) => l.id))
@@ -2942,6 +2989,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       newId = (m as unknown as GTrackModel).addVoice(spec, at, plan?.refs ?? [])
     }, 'voice-add')
     if (!ok || newId === null) return null
+    // NP5.5: id нового голоса — это id недавно удалённого, и секция проекта ключуется именно им.
+    applyLifecycleVoiceState(lastCommittedStep(), 'redo')
     if (plan !== null) {
       insertPlannedLane(plan, newId)
       persist()
@@ -2969,6 +3018,10 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       newId = (m as unknown as GTrackModel).duplicateVoice(voiceId, description, plan?.refs ?? [])
     }, 'voice-add')
     if (!ok || newId === null) return null
+    // NP5.5: копия — это тоже ПОЯВЛЕНИЕ голоса (NP-D6: «voice-duplicate = voice-add с копией»), и
+    // свободный id ей достаётся ровно тем же способом. Цвет копия берёт у оригинала ЧЕРЕЗ МОДЕЛЬ, а
+    // не через секцию покойника.
+    applyLifecycleVoiceState(lastCommittedStep(), 'redo')
     if (plan !== null) {
       insertPlannedLane(plan, newId)
       persist()
@@ -2993,6 +3046,19 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     lanes.value = next
     for (const delta of disappearing) forgetDisappearedVoice(delta.voiceId)
     persist()
+  }
+
+  /**
+   * NP5.5: ВЕСЬ след шага жизненного цикла в секциях проекта — и дорожки, и состояние голоса.
+   *
+   * Отдельной функцией, а не двумя вызовами у каждого потребителя: мест, где журнал переигрывается,
+   * три (отмена, повтор, откат журнала), и список из двух действий, переписанный трижды, — ровно та
+   * пара, которая расходится молча. Переиграть половину следа — это «отмена сработала, голос на
+   * месте», но приглушение у него чужое, и сказать об этом некому.
+   */
+  function applyLifecycleStep(aStep: GTrackUndoStep | undefined, aSide: LifecycleSide): void {
+    applyLifecycleLanes(aStep, aSide)
+    applyLifecycleVoiceState(aStep, aSide)
   }
 
   /** JF6.2 (JF-D16): «Циклическое расписание» — a DOCUMENT-level property, so it is not routed by
@@ -3632,8 +3698,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     syncSchedule()
     refreshEditState()
     // NP1.4 (NP-D6): дорожки — секция проекта, а не журнал, поэтому их след шага переигрывает слой
-    // дорожек, и делает это ПОСЛЕ восстановления состояния (см. applyLifecycleLanes).
-    applyLifecycleLanes(undoneStep, 'undo')
+    // дорожек, и делает это ПОСЛЕ восстановления состояния (см. applyLifecycleStep).
+    applyLifecycleStep(undoneStep, 'undo')
     // PS7.2: решение принимает чистое правило, по УЖЕ восстановленному состоянию. undefined —
     // шаг о выделении ничего не знает (записан до PS7.2 либо пришёл из реплея): не трогаем.
     const restored = resolveStepSelection(undoneStep, m.schedule.voices, lanes.value)
@@ -3649,7 +3715,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     if (m.redo()) {
       syncSchedule()
       refreshEditState()
-      applyLifecycleLanes(redoneStep, 'redo')
+      applyLifecycleStep(redoneStep, 'redo')
     }
   }
 
@@ -3735,7 +3801,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     if (moved) {
       syncSchedule()
       refreshEditState()
-      for (const done of walked) applyLifecycleLanes(done.step, done.side)
+      for (const done of walked) applyLifecycleStep(done.step, done.side)
       const restored = resolveStepSelection(undoneStep, m.schedule.voices, lanes.value)
       if (restored !== undefined) selection.value = restored
     }

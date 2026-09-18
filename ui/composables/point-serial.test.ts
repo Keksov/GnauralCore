@@ -151,6 +151,47 @@ describe('point-serial (PS1.1, QA-I17)', () => {
     expect(m.currentSignature).toBe(scheduleContentSignature(fixture(), []))
   })
 
+  // new-project NP5.5 (побочная находка NP5.3, тот же корень, что у цвета и приглушения):
+  // счётчик серийников живёт по id ГОЛОСА, а `nextVoiceId` выдаёт id как «максимум ЖИВЫХ плюс
+  // один» — то есть id удалённого голоса достаётся следующему добавленному. До починки копия,
+  // занявшая освободившийся id, получала номера точек 5, 6, 7 вместо 1, 2, 3.
+  test('новый голос, занявший id удалённого, нумерует точки С НАЧАЛА', () => {
+    const m = new GTrackModel(fixture())
+    m.edit(() => m.insertPoint(1, 15), 'point-insert') // голос 1: серийники 1..4, счётчик 5
+    expect(serialsOf(m, 1)).toEqual([1, 4, 2, 3])
+    m.edit(() => m.removeVoice(1), 'voice-remove')
+    let fresh = -1
+    m.edit(() => {
+      fresh = m.addVoice({
+        type: 'binaural',
+        typeIndex: 0,
+        description: 'новый',
+        mono: false,
+        color: null,
+        audioFilePath: '',
+        points: [
+          { timeSec: 0, baseFreq: 300, beatFreqHalf: 4, volL: 1, volR: 1 },
+          { timeSec: 30, baseFreq: 320, beatFreqHalf: 4, volL: 1, volR: 1 },
+        ],
+      })
+    }, 'voice-add')
+    expect(fresh).toBe(1) // ПРЕДПОСЫЛКА находки: id вправду переиспользован
+    expect(serialsOf(m, 1)).toEqual([1, 2]) // не 5, 6
+  })
+
+  test('удаление голоса счётчик НЕ обнуляет: отмена возвращает голос в его же отставку', () => {
+    // Оборотная сторона правила выше. Отставка серийника (PS-D2) принадлежит голосу и его точкам:
+    // сбрасывать счётчик на УДАЛЕНИИ значило бы, что вернувшийся отменой голос начнёт раздавать
+    // номера, которые его же точки уже носили.
+    const m = new GTrackModel(fixture())
+    m.edit(() => m.insertPoint(1, 15), 'point-insert') // серийник 4, счётчик 5
+    m.edit(() => m.removeVoice(1), 'voice-remove')
+    expect(m.undo()).toBe(true)
+    expect(serialsOf(m, 1)).toEqual([1, 4, 2, 3])
+    m.edit(() => m.insertPoint(1, 45), 'point-insert')
+    expect(m.schedule.voices.find((v) => v.id === 1)!.points.find((p) => p.timeSec === 45)!.serial).toBe(5)
+  })
+
   test('describeStepChanges называет старую позицию у перемещения через соседей (fromIndex)', () => {
     const m = new GTrackModel(fixture())
     m.edit(() => m.insertPoint(0, 15), 'point-insert') // точки: 0,15,30,60

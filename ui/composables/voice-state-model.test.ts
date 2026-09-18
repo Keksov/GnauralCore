@@ -6,7 +6,10 @@ import {
   liveVoiceMuteItems,
   mergeVoiceStatePatchesInto,
   seedVoiceStateFromSchedule,
+  voiceStateAfterLifecycleStep,
+  type VoiceStateSection,
 } from './voice-state-model'
+import type { GTrackUndoStep, GTrackVoiceLifecycleDelta } from './gtrack-model'
 
 function schedule(): GnauralScheduleData {
   const voice = (id: number, over: Partial<GnauralScheduleData['voices'][number]> = {}) => ({
@@ -59,6 +62,81 @@ describe('voice-state section (project-store PR2.4 / PR-D11)', () => {
     expect(next['1']).toEqual({ color: '#ABCDEF', hidden: false, muted: true })
     expect(next['3']).toEqual({ hidden: true })
     expect(base['1']).toEqual({ color: '#111111', hidden: false, muted: false })
+  })
+})
+
+// new-project NP5.5 — ПРАВИЛО ЖИЗНЕННОГО ЦИКЛА СЕКЦИИ.
+//
+// Что здесь, а что в np55-voice-state-reuse.test.ts. Здесь — САМО правило и его края, включая два,
+// которых живая модель произвести уже не может: шаг БЕЗ поля `voiceState` (журнал, записанный до
+// NP5.5, — BM-D4 «читаемы всегда») и мусор на месте записи (секция и журнал — пользовательский
+// JSON). Связка «жест -> модель -> дельта -> секция проекта» заперта там, на настоящем композабле.
+describe('NP5.5: появление голоса решает, что будет в секции voiceState', () => {
+  /** Lifecycle-дельта в терминах этого правила. `voice`/`index` оно не читает — их не изобретаем. */
+  const delta = (over: Partial<GTrackVoiceLifecycleDelta> & Pick<GTrackVoiceLifecycleDelta, 'voiceId' | 'op'>) =>
+    ({ index: 0, lanes: [], voice: { id: over.voiceId, points: [] }, ...over }) as unknown as GTrackVoiceLifecycleDelta
+  const step = (...voices: GTrackVoiceLifecycleDelta[]): Pick<GTrackUndoStep, 'voices'> => ({ voices })
+  const RED = { color: '#ff0000', hidden: false, muted: true }
+  const section = (): VoiceStateSection => ({ '0': { color: '#111111', hidden: false, muted: false }, '1': { ...RED } })
+
+  test('ДОБАВЛЕНИЕ вычищает запись освободившегося id — новый голос не наследует чужое приглушение', () => {
+    const next = voiceStateAfterLifecycleStep(section(), step(delta({ voiceId: 1, op: 'add', voiceState: null })), 'redo')
+    expect(next).not.toBeNull()
+    expect(Object.hasOwn(next!, '1')).toBe(false)
+    expect(next!['0']).toEqual({ color: '#111111', hidden: false, muted: false }) // соседа не задело
+    expect(section()['1']).toEqual(RED) // вход не мутирован
+  })
+
+  test('ОТМЕНА УДАЛЕНИЯ возвращает записанное состояние — даже если запись успели вычистить', () => {
+    // Ровно самая опасная последовательность: добавление заняло освободившийся id и стёрло запись,
+    // а отмена удаления обязана вернуть цвет И приглушение из дельты, а не из секции.
+    const wiped: VoiceStateSection = { '0': { color: '#111111', hidden: false, muted: false } }
+    const next = voiceStateAfterLifecycleStep(wiped, step(delta({ voiceId: 1, op: 'remove', voiceState: RED })), 'undo')
+    expect(next?.['1']).toEqual(RED)
+  })
+
+  test('ИСЧЕЗНОВЕНИЕ секцию не трогает — ни удаление вперёд, ни отмена добавления', () => {
+    expect(voiceStateAfterLifecycleStep(section(), step(delta({ voiceId: 1, op: 'remove', voiceState: RED })), 'redo')).toBeNull()
+    expect(voiceStateAfterLifecycleStep(section(), step(delta({ voiceId: 1, op: 'add', voiceState: null })), 'undo')).toBeNull()
+  })
+
+  test('шаг БЕЗ поля `voiceState` не говорит ничего (BM-D4): секция остаётся как есть', () => {
+    // Журнал, записанный до NP5.5. Тогда удаление секцию тоже не трогало — значит запись на месте,
+    // и «восстановить» её нечем и незачем. `null` здесь — не деградация, а точное поведение.
+    expect(voiceStateAfterLifecycleStep(section(), step(delta({ voiceId: 1, op: 'remove' })), 'undo')).toBeNull()
+    expect(voiceStateAfterLifecycleStep(section(), step(delta({ voiceId: 1, op: 'add' })), 'redo')).toBeNull()
+  })
+
+  test('писать нечего — ответ `null`: не шаг жизненного цикла, нет шага, запись уже такова', () => {
+    expect(voiceStateAfterLifecycleStep(section(), undefined, 'undo')).toBeNull()
+    expect(voiceStateAfterLifecycleStep(section(), { voices: [] }, 'redo')).toBeNull()
+    // id, записи о котором и так нет: вычищать нечего
+    expect(voiceStateAfterLifecycleStep(section(), step(delta({ voiceId: 7, op: 'add', voiceState: null })), 'redo')).toBeNull()
+    // отмена удаления, которую ничьё добавление не обогнало: запись уже ровно та
+    expect(voiceStateAfterLifecycleStep(section(), step(delta({ voiceId: 1, op: 'remove', voiceState: RED })), 'undo')).toBeNull()
+  })
+
+  test('мусор на месте записи читается как «записи нет», а не роняет шаг', () => {
+    for (const junk of [42, 'ff0000', [], true] as unknown[]) {
+      const next = voiceStateAfterLifecycleStep(
+        section(),
+        step(delta({ voiceId: 1, op: 'remove', voiceState: junk as never })),
+        'undo',
+      )
+      expect(next).not.toBeNull()
+      expect(Object.hasOwn(next!, '1')).toBe(false)
+    }
+  })
+
+  test('несколько голосов в одном шаге — все, и ни один не затирает предыдущего', () => {
+    const next = voiceStateAfterLifecycleStep(
+      section(),
+      step(delta({ voiceId: 1, op: 'add', voiceState: null }), delta({ voiceId: 5, op: 'add', voiceState: null })),
+      'redo',
+    )
+    // id 5 записи не имел — но id 1 имел, и его вычистка не должна потеряться на втором голосе
+    expect(Object.hasOwn(next!, '1')).toBe(false)
+    expect(Object.keys(next!)).toEqual(['0'])
   })
 })
 
