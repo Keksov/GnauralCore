@@ -37,6 +37,7 @@
     "menuPoint": "Точка: №{number}",
     "menuPointNone": "Точка",
     "menuPointProps": "Свойства",
+    "menuPointAddAfter": "Добавить после",
     "menuPointRemove": "Удалить",
     "noFileSelected": "Файл не выбран",
     "recentFilesEmpty": "Нет недавних файлов",

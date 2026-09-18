@@ -43,7 +43,6 @@ import type { GnauralScheduleData } from '@protocol'
 import type { PointTableAction, PointTableGroup } from './point-inspector-model'
 import { beatFromHalf, tableValuesToPointPatch } from './point-inspector-model'
 import {
-  appendPoint as appendPointOp,
   deletePoints,
   insertAfter as insertAfterOp,
   pasteAt,
@@ -244,8 +243,9 @@ function buildTrackEditor(): TrackEditor {
       // TE3.4: the Excel operations run through the SAME pure transforms as the live surface; only the
       // model they are applied to differs. NP-D7: neither side floors at two points any more — the
       // table may empty a voice, and replaceVoicePoints takes whatever is left. A transform still
-      // returns null when it has nothing to do at all (an empty selection, a missing anchor, an
-      // append with no last point to copy), and that stays a silent no-op rather than a throw.
+      // returns null when it has nothing to do at all (an empty selection, a missing anchor), and
+      // that stays a silent no-op rather than a throw. The Append case left this list on NP6.1: it
+      // is now ONE op shared with the live surface (see its branch below).
       case 'delete-rows': {
         const byVoice = new Map<number, number[]>()
         for (const ref of action.refs) {
@@ -270,12 +270,14 @@ function buildTrackEditor(): TrackEditor {
           if (next !== null) m.replaceVoicePoints(action.voiceId, next)
         })
         break
+      // NP6.1 (NP-D15): «Добавить после» — жест с ОДНИМ правилом шага на все входы, и табличная
+      // половина редактора дорожки ничем не выделена: она зовёт тот же `gtracks.addPointAfter`, что
+      // и панель точки, и пункт меню. Прежняя ветка повторяла здесь и `+1 с`, и обход голоса —
+      // вторая запись одного правила, расходящаяся молча. `editStaging` ей больше не нужен: он и
+      // сам сводится к `gtracks.applyEditTransaction` с видом шага по JOURNAL_KIND, а вид у этого
+      // жеста — тот же `point-insert`.
       case 'append-point':
-        editStaging(action.kind, [action.voiceId], (m) => {
-          const voice = m.schedule.voices.find((v) => v.id === action.voiceId)
-          const next = voice === undefined ? null : appendPointOp(voice.points, 1)
-          if (next !== null) m.replaceVoicePoints(action.voiceId, next)
-        })
+        gtracks.addPointAfter(action.voiceId, null)
         break
       case 'paste-rows':
         editStaging(action.kind, [action.voiceId], (m) => {
@@ -295,7 +297,9 @@ function buildTrackEditor(): TrackEditor {
     'apply-all-rows': 'point-edit',
     'delete-rows': 'point-remove',
     'insert-after': 'point-insert',
-    'append-point': 'point-insert',
+    // NP6.1: 'append-point' СНЯТ с карты вместе с веткой — он больше не проходит через editStaging,
+    // а вид шага ставит общий оп (`addPointAfter`, тот же 'point-insert'). Запись, которую некому
+    // прочесть, врала бы, что вид жеста решается здесь.
     'paste-rows': 'point-insert',
   }
 

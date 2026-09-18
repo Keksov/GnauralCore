@@ -1065,6 +1065,10 @@ const editorCommands = useEditorCommands({
   openVoiceProps: openVoiceProperties,
   addLane: addLaneFromMenu,
   openPointProps: openPointProperties,
+  // NP6.1 (NP-D15): «Добавить после» — третий вход в ОДИН жест (кнопка панели точки и Append
+  // таблицы — два других), и все трое зовут один оп слоя дорожек. Своего правила у пункта меню
+  // нет: он только называет адрес, который реестр выдал ему из выбранной точки.
+  addPointAfter: (aPoint) => { gtracks.addPointAfter(aPoint.voiceId, aPoint.pointIndex, aPoint.laneId) },
   removeSelectedPoint: () => { gtracks.removeSelectedPoint() },
 })
 

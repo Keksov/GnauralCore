@@ -152,7 +152,11 @@
       <q-separator v-if="snapshot.editorOps" />
       <div v-if="snapshot.editorOps" class="point-inspector-panel__actions">
         <q-btn dense flat no-caps color="negative" icon="delete" :label="t('audio.gtrackDeletePoint')" @click="emit('action', { kind: 'delete-point' })" />
-        <q-btn dense flat no-caps icon="add" :label="t('audio.gtrackAddPointRight')" :disable="!snapshot.hasNext" @click="emit('action', { kind: 'add-point-right' })" />
+        <!-- NP6.1 (NP-D15, требование владельца п.12): `:disable="!snapshot.hasNext"` СНЯТ. Кнопка
+             жива и на последней точке — там жест добавляет точку на шаг правее, и голос удлиняется.
+             Серой ей остаётся быть нечему: на пустом голосе правило кладёт первую точку в нуль, а
+             отказ сгенерированного голоса (GT3.7) и так живёт в модели. -->
+        <q-btn dense flat no-caps icon="add" :label="t('audio.gtrackAddPointRight')" @click="emit('action', { kind: 'add-point-right' })" />
         <q-space />
         <!-- JF3.5 (JF-D6): the «автосохранение» checkbox and this Apply are gone — a field commits
              on blur/Enter, exactly like a table row (owner: «пусть поведение будет однообразно»). -->

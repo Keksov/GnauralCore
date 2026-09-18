@@ -52,6 +52,9 @@ import { clampFocus, focusAfterRemoval } from './lane-focus'
 // дорожек (Vue, стор аудио, сеть, журнал) им было бы не за что. Значения раскладки тот модуль тоже
 // не знает — оно приходит в него параметром (см. `gtrack-lanes-template.ts`).
 import { takeGtrackLanesTemplate } from './gtrack-lanes-template'
+// NP6.1 (NP-D15): правило шага «Добавить после» — чистое и общее на все входы жеста.
+import { addPointAfter as addPointAfterOp, type NewPointDefaults } from './point-table-ops'
+import { useNewProjectDefaultsStore } from '../stores/new-project-defaults'
 import { resolveCurrentVoiceId } from './current-voice'
 import { captureStepSelection, resolveStepSelection } from './step-selection'
 import {
@@ -3696,6 +3699,67 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     perfLog('insertPointAt', perfStart, scheduleSize(m.schedule))
     return true
   }
+  /**
+   * NP6.1 (NP-D15/NP-D16): умолчания для правила шага — ЕДИНСТВЕННЫЙ их источник в программе, стор
+   * Настроек (NP3.1). Второй копии чисел здесь нет и быть не может: ни длительности, ни частоты, ни
+   * громкости этот файл не называет.
+   *
+   * Стор спрашивается В МОМЕНТ ЖЕСТА, а не при постройке слоя: слой — синглтон процесса в
+   * отсоединённой области (`effectScope`), он строится раньше, чем владелец успевает что-нибудь
+   * поправить в Настройках, и захваченный при постройке объект отдавал бы вчерашние значения.
+   *
+   * Деление на 2 — та самая граница GT-D6: в `NewProjectDefaults.beatFreq` частота ПОЛНАЯ (роль
+   * поля объявлена в `noname-template.ts:41-44`), модель хранит половину. Пересчёт стоит здесь,
+   * потому что здесь читается стор; чистое правило получает уже модельные единицы и о показе
+   * ничего не знает.
+   */
+  function newPointDefaults(): NewPointDefaults {
+    const defaults = useNewProjectDefaultsStore().defaults
+
+    return {
+      durationSec: defaults.durationSec,
+      baseFreq: defaults.baseFreq,
+      beatFreqHalf: defaults.beatFreq / 2,
+      volL: defaults.volL,
+      volR: defaults.volR,
+    }
+  }
+  /**
+   * new-project NP6.1 (NP-D15) — «Добавить после»: ЕДИНСТВЕННЫЙ живой оп этого жеста.
+   *
+   * Правило шага сюда ПРИХОДИТ (`addPointAfter` в point-table-ops — чистое, без Vue и без модели), а
+   * здесь только две вещи, которых у чистого правила быть не может: умолчания из стора Настроек и
+   * транзакция журнала. Все входы (кнопка инспектора, табличный Append, пункт меню «Добавить после»,
+   * табличная половина редактора дорожки) зовут ЭТУ функцию — раньше их было три, и каждый решал
+   * по-своему: инспектор ставил середину и не умел последнюю точку, таблица клала `+1 с`, меню не
+   * умело ничего.
+   *
+   * `pointIndex === null` — «после последней»; так спрашивает таблица, у которой адреса точки нет.
+   *
+   * ФОКУС ПРИНАДЛЕЖИТ ЖЕСТУ, А НЕ ПРАВИЛУ, поэтому `laneId` необязателен, и это не полумера: жест,
+   * адресованный ТОЧКЕ в дорожке (кнопка её же панели, пункт меню раздела «Точка: №N»), переводит
+   * выделение на добавленную — ровно то, что делает `insertPointAt` над двойным щелчком; табличный
+   * Append адресован НАБОРУ строк и каретку не трогал никогда. Сведение их к одному поведению было
+   * бы не унификацией правила, а незаказанной правкой двух поверхностей.
+   */
+  function addPointAfter(voiceId: number, pointIndex: number | null, laneId: number | null = null): boolean {
+    const m = model.value
+    if (m === null || !m.isVoiceEditable(voiceId)) return false
+    const voice = voiceById(voiceId)
+    if (voice === undefined) return false
+    const added = addPointAfterOp(voice.points, pointIndex, newPointDefaults())
+    if (added === null) return false
+    const perfStart = perfNow()
+    // PS7.2: активную ДО вставки точку модель снимает сама на beginEdit (selectionProbe), поэтому
+    // выделение переставляется уже ПОСЛЕ коммита — как и в insertPointAt.
+    if (!applyEditTransaction((live) => { live.replaceVoicePoints(voiceId, added.points) }, 'point-insert')) return false
+    if (laneId !== null) {
+      selection.value = { laneId, voiceId, pointIndex: added.index }
+      reindexMultiSelectionAfterInsert(voiceId, added.index)
+    }
+    perfLog('addPointAfter', perfStart, scheduleSize(m.schedule))
+    return true
+  }
   /** GT3.6: remove the currently selected point (Delete key). False when blocked (min 2 points). */
   function removeSelectedPoint(): boolean {
     const sel = selection.value
@@ -4047,6 +4111,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     unignoreDiagnostic,
     applyPointEdit,
     insertPointAt,
+    addPointAfter,
     removeSelectedPoint,
     isVoiceVisible,
     voiceMode,

@@ -131,9 +131,10 @@ export function setVoiceCreatePointCount(aState: VoiceCreateState, aCount: Voice
  *   * `editorOps: false` — и это НЕ «выдуманное значение», а точное утверждение: у черновика нет
  *     журнала (значит нет отмены), нет набора точек, которым правят кнопки «Удалить/Добавить
  *     справа» (их число выбрано переключателем), и нет вьюпорта, за которым следит редакторская
- *     настройка. Панель по этому полю свои три блока не рисует, и потому `canUndo`, `canRedo`,
- *     `hasNext` и `followViewport` до разметки не доходят НИ ПРИ КАКОМ значении; `false` у них
- *     стоит как утверждение «ничего этого хост не даёт», а не как заглушка на месте неизвестного.
+ *     настройка. Панель по этому полю свои три блока не рисует, и потому `canUndo`, `canRedo` и
+ *     `followViewport` до разметки не доходят НИ ПРИ КАКОМ значении; `false` у них стоит как
+ *     утверждение «ничего этого хост не даёт», а не как заглушка на месте неизвестного.
+ *     (NP6.1 снял с контракта и `hasNext`: кнопка «Добавить точку →» соседа больше не спрашивает.)
  *   * `pointSerial: null` — серийники чеканит модель (PS-D2), у черновика их НЕ СУЩЕСТВУЕТ.
  *     Панель это умеет: строка личности вырождается в «Точка n/N» (`identityPrefix`).
  *   * `multiCount: 0`, `groups: []`, `mode` никогда не `'table'` — множественного выбора у
@@ -166,7 +167,6 @@ export function voiceCreateSnapshot(aState: VoiceCreateState): PointInspectorSna
     canUndo: false,
     canRedo: false,
     mono: aState.mono,
-    hasNext: false,
     form,
     pointNumber: aState.activePointIndex + 1,
     pointSerial: null,

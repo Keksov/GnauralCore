@@ -79,7 +79,6 @@ export function usePointInspectorSnapshot(): ComputedRef<PointInspectorSnapshot>
       canUndo: gtracks.canUndo.value,
       canRedo: gtracks.canRedo.value,
       mono: inspector.pointDialogVoiceMono.value,
-      hasNext: inspector.pointDialogHasNext.value,
       form,
       pointNumber,
       pointSerial,

@@ -30,7 +30,6 @@ const EMPTY_SNAPSHOT: PointInspectorSnapshot = {
   canUndo: false,
   canRedo: false,
   mono: false,
-  hasNext: false,
   form: null,
   pointNumber: null,
   pointSerial: null,

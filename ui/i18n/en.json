@@ -37,6 +37,7 @@
     "menuPoint": "Point: #{number}",
     "menuPointNone": "Point",
     "menuPointProps": "Properties",
+    "menuPointAddAfter": "Add after",
     "menuPointRemove": "Delete",
     "noFileSelected": "No file selected",
     "recentFilesEmpty": "No recent files",

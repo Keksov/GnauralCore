@@ -34,7 +34,7 @@ import {
   type GTrackVoiceSpec,
 } from './gtrack-model'
 // NP1.1: the table ops are the other half of `delete-rows` / `append-point`; see the describe below.
-import { appendPoint as appendPointOp, deletePoints } from './point-table-ops'
+import { addPointAfter, deletePoints } from './point-table-ops'
 
 function entry(startSec: number, endSec: number, over: Partial<GnauralScheduleEntry> = {}): GnauralScheduleEntry {
   return {
@@ -639,21 +639,30 @@ describe('table transforms through replaceVoicePoints (NP-D7)', () => {
     expect(model.historySteps.length).toBe(2)
   })
 
-  test('append-point works on a single-point voice; on an EMPTY one only the model op can (NP6.1)', () => {
+  // NP6.1 (NP-D15) переписал вторую половину этого замка, а не снял её. До него пустой голос для
+  // чистого правила был тупиком — копировать значения было неоткуда, — и вернуть точку умела только
+  // модель. Теперь умолчания приезжают ПАРАМЕТРОМ, и та же пара «правило + replaceVoicePoints»
+  // проходит весь путь 1 → 2 → 0 → 1, ни разу не назвав числа сама.
+  test('addPointAfter through replaceVoicePoints: one point, then none, then back (NP6.1)', () => {
+    const DEFAULTS = { durationSec: 7, baseFreq: 321, beatFreqHalf: 6, volL: 0.4, volR: 0.6 }
     const model = new GTrackModel(fixture([entry(0, 0)], { cyclic: false }), [], createGTrackHistory())
     const voice = (): GTrackVoice => model.schedule.voices[0]!
     expect(voice().points.length).toBe(1)
 
-    model.edit(() => model.replaceVoicePoints(7, appendPointOp(voice().points, 1)!), 'point-insert')
-    expect(voice().points.map((p) => p.timeSec)).toEqual([0, 1])
+    // Одна точка: предыдущего интервала нет, шаг — умолчание длительности (7, не «секунда»).
+    model.edit(() => model.replaceVoicePoints(7, addPointAfter(voice().points, null, DEFAULTS)!.points), 'point-insert')
+    expect(voice().points.map((p) => p.timeSec)).toEqual([0, 7])
 
-    // Emptied: the pure op has no values to copy, so the table stays a no-op until the owner's
-    // defaults land (NP3.1/NP6.1). appendPoint is the way back, and it takes the values from here.
     model.edit(() => model.replaceVoicePoints(7, []), 'point-remove')
-    expect(appendPointOp(model.schedule.voices[0]!.points, 1)).toBeNull()
-    model.edit(() => model.appendPoint(7, 0, VALS), 'point-insert')
+    expect(voice().points).toEqual([])
+
+    // Пустой голос: первая точка в нуле со значениями умолчаний — и это тот же оп, а не модельный.
+    model.edit(() => model.replaceVoicePoints(7, addPointAfter(voice().points, null, DEFAULTS)!.points), 'point-insert')
     expect(voice().points.length).toBe(1)
+    expect(voice().points[0]!.timeSec).toBe(0)
     expect(voice().points[0]!.baseFreq).toBe(321)
+    // Серийник чеканит replaceVoicePoints (PS-D2) — у точки, пришедшей от чистого опа, его нет.
+    expect(voice().points[0]!.serial).toBeGreaterThan(0)
   })
 })
 

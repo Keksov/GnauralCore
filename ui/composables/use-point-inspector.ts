@@ -19,7 +19,6 @@ import type { PointClipboardEntry, PointFormValues, PointRowValues, PointTailMod
 import { tableValuesToPointPatch } from './point-inspector-model'
 import type { GTrackPoint } from './gtrack-model'
 import {
-  appendPoint as appendPointOp,
   deletePoints,
   insertAfter as insertAfterOp,
   pasteAt,
@@ -55,13 +54,12 @@ function buildPointInspector() {
     const tgt = pointDialogTarget.value
     return tgt !== null && (gtracks.getVoice(tgt.voiceId)?.mono ?? false)
   })
-  /** Whether the inspected point has a right neighbour (Add-node-right needs one to interpolate into). */
-  const pointDialogHasNext = computed(() => {
-    const tgt = pointDialogTarget.value
-    if (tgt === null) return false
-    const voice = gtracks.getVoice(tgt.voiceId)
-    return voice !== undefined && tgt.pointIndex < voice.points.length - 1
-  })
+  // NP6.1 (NP-D15): `pointDialogHasNext` больше нет. Он существовал ради ОДНОГО потребителя —
+  // запрета на кнопке «Добавить точку →», — а запрет снят требованием владельца п.12: точка после
+  // последней добавляется, и голос удлиняется. Вычисление, которое никто не спрашивает, и поле
+  // снимка, до которого не доходит разметка, — это обещание, которое нечем запереть; поэтому убрано
+  // целиком, а не оставлено «на всякий случай» (та же причина, по которой NP-D10 не завёл поле
+  // `hotkey` без потребителя).
 
   /** PTI-D1: единственный конструктор цели — штампует личность точки, стоящей под позицией. */
   function targetFor(laneId: number, voiceId: number, pointIndex: number): PointInspectorTarget {
@@ -216,16 +214,17 @@ function buildPointInspector() {
     pointDialogTarget.value = targetFor(tgt.laneId, tgt.voiceId, nextIndex)
     gtracks.selectPoint(tgt.laneId, { voiceId: tgt.voiceId, pointIndex: nextIndex })
   }
-  // GT3.12 (owner req. 32): insert an interpolated point to the right, at the midpoint of the segment
-  // leading to the next point (disabled when this is the voice's last point).
+  // GT3.12 (owner req. 32): вставить точку справа от осмотренной.
+  //
+  // NP6.1 (NP-D15, требование владельца п.12): БОЛЬШЕ НЕ ТРЕБУЕТ ПРАВОГО СОСЕДА. Между соседями —
+  // по-прежнему середина; после последней — `t_last + шаг`, и голос от этого удлиняется (NP1.7
+  // выводит длительность расписания из точек). Прежняя ранняя ветка «нет next — выходим» была
+  // второй половиной того же запрета, что стоял на кнопке (`:disable="!hasNext"`), и ушла вместе с
+  // ним: правило шага теперь ОДНО и живёт в `gtracks.addPointAfter` (point-table-ops + стор NP3.1).
   function addPointToRight(): void {
     const tgt = pointDialogTarget.value
     if (tgt === null) return
-    const voice = gtracks.getVoice(tgt.voiceId)
-    const cur = voice?.points[tgt.pointIndex]
-    const next = voice?.points[tgt.pointIndex + 1]
-    if (voice === undefined || cur === undefined || next === undefined) return
-    gtracks.insertPointAt(tgt.laneId, tgt.voiceId, (cur.timeSec + next.timeSec) / 2)
+    gtracks.addPointAfter(tgt.voiceId, tgt.pointIndex, tgt.laneId)
   }
   // PN1.2 (point-number-nav): navigate to the 1-based POSITIONAL number n (PN-D2, the same numbering
   // the journal rows/tips use). Selection change only — never journalled (PN-D4). The clamp here is
@@ -317,9 +316,11 @@ function buildPointInspector() {
   function insertAfter(voiceId: number, pointIndex: number): void {
     editVoicePoints(new Map([[voiceId, [pointIndex]]]), (points) => insertAfterOp(points, pointIndex), 'point-insert')
   }
+  // NP6.1 (NP-D15): табличный Append — тот же жест «Добавить после», только адреса точки у него нет:
+  // добавляется после ПОСЛЕДНЕЙ (`null`). Константы `+1 с` здесь больше нет — шаг выводит общее
+  // правило, а умолчание ему даёт стор Настроек. Каретку таблица не трогает (см. addPointAfter).
   function appendPoint(voiceId: number): void {
-    // A one-second tail by default — the same fallback the pure op uses when asked for no gap.
-    editVoicePoints(new Map([[voiceId, []]]), (points) => appendPointOp(points, 1), 'point-insert')
+    gtracks.addPointAfter(voiceId, null)
   }
   function pasteRows(voiceId: number, pointIndex: number, block: readonly PointClipboardEntry[], mode: PointTailMode): void {
     if (block.length === 0) return
@@ -332,7 +333,6 @@ function buildPointInspector() {
     // computed
     pointDialogVoiceName,
     pointDialogVoiceMono,
-    pointDialogHasNext,
     inspectorMode,
     // target ops
     setTarget,

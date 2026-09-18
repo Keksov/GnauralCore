@@ -122,20 +122,86 @@ export function insertAfter(points: readonly GTrackPoint[], index: number): GTra
 }
 
 /**
- * Append a point after the last one, `gapSec` later, repeating the last point's values (nothing to
- * interpolate past the end). Always in-place — it only extends the tail.
+ * new-project NP-D15/NP-D16 (NP6.1): what the step rule cannot read off the points themselves. The
+ * owner's «Новый проект» defaults (`stores/new-project-defaults.ts`, NP3.1) and nothing else — this
+ * module still invents no numbers, it is simply handed them now.
  *
- * An EMPTY list still returns null, and deliberately so: the values of a first point cannot be
- * copied from a predecessor that does not exist, and this module invents no numbers of its own
- * (NP-D16 — the owner's defaults land in NP3.1, and NP-D15 replaces `gapSec` with the step rule in
- * NP6.1; both arrive through the caller). The empty-voice case is served by the MODEL's
- * appendPoint(voiceId, 0, values), where the caller supplies them — see NP-D7.
+ * `durationSec` is not «a gap chosen for the rule»: it is the very field whose declared role is the
+ * time of a voice's SECOND point, the first standing at 0 (`noname-template.ts:37-38`) — that is,
+ * the interval a voice which has never had two points has never had either.
+ *
+ * MODEL UNITS, like `ClipboardPoint` above: `beatFreqHalf` is the half-beat the model stores, so
+ * the display convention (GT-D6: the full beat) is halved by whoever reads the store and never
+ * crosses into here. Second copies of that division are called out where they live.
  */
-export function appendPoint(points: readonly GTrackPoint[], gapSec: number): GTrackPoint[] | null {
+export interface NewPointDefaults {
+  readonly durationSec: number
+  readonly baseFreq: number
+  readonly beatFreqHalf: number
+  readonly volL: number
+  readonly volR: number
+}
+
+/** The new point set plus WHERE the added point landed, so the caller can move the focus onto it
+ *  instead of recomputing the position by a second rule of its own. */
+export interface AddedPoint {
+  readonly points: GTrackPoint[]
+  readonly index: number
+}
+
+/**
+ * new-project NP-D15 — «Добавить после»: THE step rule, ONE for every entry into that gesture (the
+ * inspector's button, the point table's Append, the «Точка» menu command and the track editor's
+ * staging copy of the same table). Whoever asks, the time and the values are decided here.
+ *
+ * `index` names the point to add AFTER. Anything that does not address a point WITH A RIGHT
+ * NEIGHBOUR — `null`, a negative index, the last point, an index past the end — means «after the
+ * last one». That is exactly what the table's Append asks for, and saying it in one sentence is
+ * what keeps it from becoming a second rule.
+ *
+ *   * INSIDE a segment — the interpolated midpoint, so the curve does not move (`insertAfter`);
+ *   * AFTER THE LAST point — `t_last + step`, where `step` is the PREVIOUS interval and the values
+ *     are a copy of the last point (past the end there is nothing to interpolate between). A voice
+ *     with a single point has no previous interval, and there `step` is `defaults.durationSec`;
+ *   * into an EMPTY voice — the first point, at 0 (a .gnaural voice stores DURATIONS, so nothing is
+ *     representable before it — see the model's appendPoint), with the defaults' values.
+ *
+ * The `+1 s` that used to live in this module's `appendPoint` was precisely the constant NP-D15
+ * ordered to disappear, and with it went the last number this file chose for itself. A DEGENERATE
+ * tail (two points on the same instant) yields no positive interval to step by, and the defaults'
+ * duration answers there as well; if even that is not a positive number the rule REFUSES — null,
+ * the same silent no-op every transform here returns when it has nothing to do.
+ */
+export function addPointAfter(
+  points: readonly GTrackPoint[],
+  index: number | null,
+  defaults: NewPointDefaults,
+): AddedPoint | null {
   const last = points[points.length - 1]
-  if (last === undefined) return null
-  const gap = Number.isFinite(gapSec) && gapSec > 0 ? gapSec : 1
-  return [...points.map((p) => ({ ...p })), { ...last, id: newPointId(), timeSec: last.timeSec + gap }]
+  if (last === undefined) {
+    const first: GTrackPoint = {
+      id: newPointId(),
+      timeSec: 0,
+      baseFreq: defaults.baseFreq,
+      beatFreqHalf: defaults.beatFreqHalf,
+      volL: defaults.volL,
+      volR: defaults.volR,
+    }
+    return { points: [first], index: 0 }
+  }
+  if (index !== null && index >= 0 && index < points.length - 1) {
+    const inside = insertAfter(points, index)
+    return inside === null ? null : { points: inside, index: index + 1 }
+  }
+  const previous = points[points.length - 2]
+  const interval = previous === undefined ? Number.NaN : last.timeSec - previous.timeSec
+  const step = Number.isFinite(interval) && interval > 0 ? interval : defaults.durationSec
+  if (!Number.isFinite(step) || step <= 0) return null
+
+  return {
+    points: [...points.map((p) => ({ ...p })), { ...last, id: newPointId(), timeSec: last.timeSec + step }],
+    index: points.length,
+  }
 }
 
 /**

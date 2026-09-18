@@ -4,7 +4,7 @@
 import { describe, expect, test } from 'bun:test'
 
 import {
-  appendPoint,
+  addPointAfter,
   copyPoints,
   deletePoints,
   insertAfter,
@@ -92,7 +92,7 @@ describe('deletePoints tail modes (TE-D8)', () => {
   })
 })
 
-describe('insertAfter / appendPoint (always in-place, TE-D8)', () => {
+describe('insertAfter (always in-place, TE-D8)', () => {
   test('insert splits the segment at its midpoint and interpolates', () => {
     const out = insertAfter(pts([0, 10]), 0)
     expect(times(out)).toEqual([0, 5, 10])
@@ -113,32 +113,92 @@ describe('insertAfter / appendPoint (always in-place, TE-D8)', () => {
     expect(insertAfter(pts([0, 0]), 0)).toBeNull()
   })
 
-  test('append extends the tail by the gap, repeating the last values', () => {
-    const out = appendPoint(pts([0, 10]), 5)!
-    expect(times(out)).toEqual([0, 10, 15])
-    expect(out[2]!.baseFreq).toBe(out[1]!.baseFreq)
+})
+
+// ЗАМОК NP6.1 (NP-D15) — ПРАВИЛО ШАГА «ДОБАВИТЬ ПОСЛЕ», ВСЕ ТРИ ЧИСЛА ТОЧЕК.
+//
+// verify шага требует ровно этого: «правило шага при ≥2, 1 и 0 точках». Правило чистое, поэтому все
+// три случая проверяются здесь без модели, без Vue и без стора — оснастки у них нет вовсе.
+//
+// УМОЛЧАНИЯ БЕРУТСЯ РАЗЛИЧИМЫЕ, а не «похожие на настоящие»: длительность 7 не совпадает ни с одним
+// интервалом набора, поэтому подмена «шаг = умолчание» там, где он обязан быть предыдущим
+// интервалом (и наоборот), красит тест, а не проходит незамеченной. Значения умолчаний тоже не
+// равны значениям точек — иначе «скопировал последнюю» и «взял умолчание» были бы неотличимы.
+describe('addPointAfter — правило шага NP-D15 (NP6.1)', () => {
+  const DEFAULTS = { durationSec: 7, baseFreq: 321, beatFreqHalf: 11, volL: 0.25, volR: 0.75 }
+
+  test('≥2 точек, есть правый сосед — середина сегмента, значения интерполированы (как и было)', () => {
+    const out = addPointAfter(pts([0, 10, 30]), 0, DEFAULTS)!
+    expect(times(out.points)).toEqual([0, 5, 10, 30])
+    expect(out.index).toBe(1)
+    expect(out.points[1]!.baseFreq).toBe(100.5)
+    expect(out.points[1]!.beatFreqHalf).toBe(2.5)
+    // Умолчания в эту ветку не входят вовсе: кривая не двигается.
+    expect(out.points[1]!.baseFreq).not.toBe(DEFAULTS.baseFreq)
   })
 
-  test('append falls back to a 1s gap for a non-positive one', () => {
-    expect(times(appendPoint(pts([0, 10]), 0))).toEqual([0, 10, 11])
-    expect(times(appendPoint(pts([0, 10]), Number.NaN))).toEqual([0, 10, 11])
+  test('≥2 точек, ПОСЛЕДНЯЯ — t_last + предыдущий интервал, значения копией последней', () => {
+    const out = addPointAfter(pts([0, 10, 30]), 2, DEFAULTS)!
+    // Предыдущий интервал — 20, а не 10 (не первый и не средний) и не умолчание 7.
+    expect(times(out.points)).toEqual([0, 10, 30, 50])
+    expect(out.index).toBe(3)
+    expect(out.points[3]!.baseFreq).toBe(out.points[2]!.baseFreq)
+    expect(out.points[3]!.beatFreqHalf).toBe(out.points[2]!.beatFreqHalf)
+    expect(out.points[3]!.id).not.toBe(out.points[2]!.id)
   })
 
-  // NP-D7/NP-D16: the ONE case this pure op still refuses, and it is refused for a reason rather
-  // than a threshold — the first point of an empty voice has no predecessor to copy its values from,
-  // and this module invents no numbers. That case is served by the MODEL's appendPoint, where the
-  // caller supplies the values (see gtrack-model.test.ts, "appendPoint into an empty voice").
-  test('NP-D7: append on an EMPTY list is still null — values cannot be copied from nowhere', () => {
-    expect(appendPoint([], 5)).toBeNull()
-    expect(appendPoint([], 1)).toBeNull()
+  test('ОДНА точка — предыдущего интервала нет, шаг берётся из умолчания длительности', () => {
+    const out = addPointAfter(pts([4]), 0, DEFAULTS)!
+    expect(times(out.points)).toEqual([4, 11])
+    expect(out.index).toBe(1)
+    // Значения всё равно копия последней (копировать есть с чего), а не умолчания.
+    expect(out.points[1]!.baseFreq).toBe(100)
   })
 
-  // A single-point list, on the other hand, has everything it needs: a last point to copy.
-  test('NP-D7: append onto a single-point list works — the first segment is born', () => {
-    const out = appendPoint(pts([0]), 5)!
-    expect(times(out)).toEqual([0, 5])
-    expect(out[1]!.baseFreq).toBe(out[0]!.baseFreq)
-    expect(out[1]!.id).not.toBe(out[0]!.id)
+  test('НОЛЬ точек — первая точка в нуле, значения из умолчаний', () => {
+    const out = addPointAfter([], null, DEFAULTS)!
+    expect(times(out.points)).toEqual([0])
+    expect(out.index).toBe(0)
+    expect(out.points[0]).toMatchObject({
+      baseFreq: DEFAULTS.baseFreq,
+      beatFreqHalf: DEFAULTS.beatFreqHalf,
+      volL: DEFAULTS.volL,
+      volR: DEFAULTS.volR,
+    })
+    expect(out.points[0]!.id).not.toBe('')
+  })
+
+  test('адрес без правого соседа — всегда «после последней»: null, отрицательный, за краем', () => {
+    const tail = times(addPointAfter(pts([0, 10]), 1, DEFAULTS)!.points)
+    expect(times(addPointAfter(pts([0, 10]), null, DEFAULTS)!.points)).toEqual(tail)
+    expect(times(addPointAfter(pts([0, 10]), -1, DEFAULTS)!.points)).toEqual(tail)
+    expect(times(addPointAfter(pts([0, 10]), 99, DEFAULTS)!.points)).toEqual(tail)
+    expect(tail).toEqual([0, 10, 20])
+  })
+
+  test('вырожденный хвост (две точки на одном мгновении) — шага нет, отвечает умолчание', () => {
+    expect(times(addPointAfter(pts([0, 0]), null, DEFAULTS)!.points)).toEqual([0, 0, 7])
+  })
+
+  test('вырожденный сегмент внутри — по-прежнему отказ, а не выдуманная середина', () => {
+    expect(addPointAfter(pts([0, 0, 10]), 0, DEFAULTS)).toBeNull()
+  })
+
+  // Своих чисел у правила нет НИ ОДНОГО — отсюда и единственный отказ хвостовой ветки: негодное
+  // умолчание нечем заменить, и выдумать замену значило бы вернуть ту самую константу.
+  test('умолчание не положительно — правило ОТКАЗЫВАЕТ, а не подставляет число от себя', () => {
+    expect(addPointAfter(pts([0]), 0, { ...DEFAULTS, durationSec: 0 })).toBeNull()
+    expect(addPointAfter(pts([0]), 0, { ...DEFAULTS, durationSec: Number.NaN })).toBeNull()
+    expect(addPointAfter(pts([0, 0]), null, { ...DEFAULTS, durationSec: -1 })).toBeNull()
+  })
+
+  test('исходный набор не тронут — оп чистый', () => {
+    const before = pts([0, 10])
+    const out = addPointAfter(before, 1, DEFAULTS)!
+    expect(before.length).toBe(2)
+    expect(out.points).not.toBe(before)
+    expect(out.points[0]).not.toBe(before[0])
+    expect(sorted(out.points)).toBe(true)
   })
 })
 

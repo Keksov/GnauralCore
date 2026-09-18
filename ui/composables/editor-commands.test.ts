@@ -67,6 +67,8 @@ const makeDeps = (aState: HarnessState, aLog: CallLog): EditorCommandDeps => ({
   openVoiceProps: (aLaneId) => { aLog.calls.push(`openVoiceProps:${aLaneId}`) },
   addLane: () => { aLog.calls.push('addLane') },
   openPointProps: (aPoint) => { aLog.calls.push(`openPointProps:${aPoint.voiceId}:${aPoint.pointIndex}`) },
+  // NP6.1: «Добавить после» несёт АДРЕС точки — в журнале он и проверяется.
+  addPointAfter: (aPoint) => { aLog.calls.push(`addPointAfter:${aPoint.voiceId}:${aPoint.pointIndex}`) },
   removeSelectedPoint: () => { aLog.calls.push('removeSelectedPoint') },
 })
 
@@ -119,6 +121,7 @@ describe('buildEditorCommands — предикаты enabled() (NP-D10/NP-D12)',
     expect(h.command('voice.props').enabled()).toBe(false)
     expect(h.command('voice.addLane').enabled()).toBe(false)
     expect(h.command('point.props').enabled()).toBe(false)
+    expect(h.command('point.addAfter').enabled()).toBe(false)
     expect(h.command('point.remove').enabled()).toBe(false)
   })
 
@@ -146,11 +149,14 @@ describe('buildEditorCommands — предикаты enabled() (NP-D10/NP-D12)',
     expect(h.command('project.props').enabled()).toBe(true)
   })
 
-  test('GT3.7: у сгенерированного (preparse) голоса обе команды точки выключены', () => {
+  test('GT3.7: у сгенерированного (preparse) голоса ВСЕ команды точки выключены', () => {
     const state = liveState()
     state.lockedVoiceIds = [5]
     const h = makeHarness(state)
     expect(h.command('point.props').enabled()).toBe(false)
+    // NP6.1: «Добавить после» правит ТОЧКИ, а точки генератора заперты до «распекания» — значит
+    // гаснет она вместе с соседями, а не живёт «потому что только добавляет».
+    expect(h.command('point.addAfter').enabled()).toBe(false)
     expect(h.command('point.remove').enabled()).toBe(false)
     // …а голосовые команды к личности точки отношения не имеют и остаются живыми.
     expect(h.command('voice.props').enabled()).toBe(true)
@@ -168,6 +174,19 @@ describe('buildEditorCommands — run() адресует то же, что и п
     const h = makeHarness(liveState())
     h.command('point.props').run()
     expect(h.log.calls).toEqual(['openPointProps:5:3'])
+  })
+
+  // NP6.1 (NP-D15): у «Добавить после» три входа, и ЭТОТ адресуется выбранной точкой. Адрес обязан
+  // приехать из предиката, а не быть угадан обработчиком: правило шага смотрит на соседей ИМЕННО
+  // этой точки, и промах адреса дал бы середину чужого сегмента.
+  test('«Добавить после» несёт адрес выбранной точки, а на запертом голосе молчит', () => {
+    const h = makeHarness(liveState())
+    h.command('point.addAfter').run()
+    expect(h.log.calls).toEqual(['addPointAfter:5:3'])
+
+    const locked = makeHarness({ ...liveState(), lockedVoiceIds: [5] })
+    locked.command('point.addAfter').run()
+    expect(locked.log.calls).toEqual([])
   })
 
   // Запуск выключенной команды всё равно невозможен через меню (invokeMenuCommand проверяет
@@ -209,17 +228,22 @@ describe('buildMenuModel — дерево из реестра (NP-D10)', () => {
     expect(grown.map((aNode) => aNode.id)).toEqual(['file', 'project', 'voice', 'point'])
     expect(childIds(grown.find((aNode) => aNode.id === 'project')))
       .toEqual(['project.new', 'project.saveAs', 'project.rename', 'project.props', 'project.addVoice'])
-    // NP5.3 привёл «Дублировать» по-настоящему, и раздел «Голос» закрыт целиком. Изобразить «ещё не
-    // приехавшую команду» берём следующую по решению — «Добавить после» (NP6.1) из раздела «Точка»
-    // (NP-D10: «Точка: №N {Свойства, Добавить после, Удалить}»). Замок НЕ снимается вместе с той
-    // командой, ради которой он писался: он про buildMenuModel, а не про состав реестра, и
-    // стоять ему ровно до тех пор, пока в дереве есть хоть один раздел, который может пополниться.
+    // NP6.1 привёл «Добавить после» по-настоящему, и дерево NP-D10 заполнено целиком: команды, ещё
+    // не имеющей обработчика, в решении не осталось НИ ОДНОЙ. Замок при этом не снимается вместе с
+    // той командой, ради которой писался, — он про buildMenuModel, а не про состав реестра, и
+    // стоять ему ровно до тех пор, пока в дереве есть раздел, который может пополниться.
+    //
+    // Поэтому «ещё не приехавшая команда» здесь БОЛЬШЕ НЕ ПРИТВОРЯЕТСЯ будущим пунктом решения:
+    // заглушка получает заведомо небывалый id и говорит о себе прямо. Взять вместо неё «следующую
+    // по решению» теперь нельзя, а оставить прежний `point.addAfter` значило бы проверять, что
+    // ЖИВАЯ команда добавляется в раздел вторым экземпляром и встаёт в хвост — то есть врать и про
+    // порядок раздела (её место — между «Свойствами» и «Удалить», это проверяет соседний тест).
     const withMore: EditorCommand[] = [
       ...h.commands,
-      { id: 'point.addAfter', labelKey: 'x', group: 'point', enabled: () => true, run: () => undefined },
+      { id: 'point.notYetWritten', labelKey: 'x', group: 'point', enabled: () => true, run: () => undefined },
     ]
     expect(childIds(buildMenuModel(withMore, GROUP_SPECS).find((aNode) => aNode.id === 'point')))
-      .toEqual(['point.props', 'point.remove', 'point.addAfter'])
+      .toEqual(['point.props', 'point.addAfter', 'point.remove', 'point.notYetWritten'])
   })
 
   test('id листьев совпадают с id команд — иначе MRU не сойдётся', () => {
@@ -230,7 +254,11 @@ describe('buildMenuModel — дерево из реестра (NP-D10)', () => {
       .toEqual(['project.new', 'project.saveAs', 'project.rename', 'project.props', 'project.addVoice'])
     expect(childIds(model.find((aNode) => aNode.id === 'voice')))
       .toEqual(['voice.props', 'voice.duplicate', 'voice.remove', 'voice.addLane'])
-    expect(childIds(model.find((aNode) => aNode.id === 'point'))).toEqual(['point.props', 'point.remove'])
+    // NP6.1 (NP-D10 дословно: «Точка: №N {Свойства, Добавить после, Удалить}») — порядок раздела и
+    // есть порядок массива реестра, поэтому «Добавить после» проверяется НА СВОЁМ месте, между
+    // соседями, а не по факту присутствия.
+    expect(childIds(model.find((aNode) => aNode.id === 'point')))
+      .toEqual(['point.props', 'point.addAfter', 'point.remove'])
   })
 
   test('disabled листа — это инверсия enabled() команды, а не отдельное мнение', () => {
@@ -299,7 +327,7 @@ describe('MRU по id команд (MR3.1 + NP4.1)', () => {
     const byId = collectMenuLeaves(model())
     expect([...byId.keys()].sort()).toEqual([
       'exit', 'file.export', 'file.open',
-      'point.props', 'point.remove',
+      'point.addAfter', 'point.props', 'point.remove',
       'project.addVoice', 'project.new', 'project.props', 'project.rename', 'project.saveAs',
       'settings', 'voice.addLane', 'voice.duplicate', 'voice.props', 'voice.remove',
     ])
