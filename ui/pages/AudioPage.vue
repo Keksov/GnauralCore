@@ -387,7 +387,7 @@ import { useProjectNewStore } from '../stores/project-new'
 // приехала на NP5.1 и ждала потребителя; правила жеста — чистый модуль с юнитом.
 import VoiceCreateDialog from '../components/VoiceCreateDialog.vue'
 import { useVoiceCreatePanelState } from '../stores/voice-create-panel'
-import { NEW_VOICE_LANE, planVoiceRemoval } from '../composables/voice-actions'
+import { NEW_VOICE_LANE, duplicateVoiceDescription, planVoiceRemoval } from '../composables/voice-actions'
 import type { GTrackVoiceSpec } from '../composables/gtrack-model'
 import AppMenuList from '../components/app-menu/AppMenuList.vue'
 import type { MenuNode } from '../components/app-menu/menu-node'
@@ -930,12 +930,66 @@ function handleVoiceCreate(aSpec: GTrackVoiceSpec): void {
   voiceCreateOpen.value = false
   const voiceId = gtracks.addVoice(aSpec, NEW_VOICE_LANE)
   if (voiceId === null) return
-  const laneId = gtracks.lanes.value.find((aLane) => aLane.voiceIds.includes(voiceId))?.id ?? null
+  revealVoiceLane(voiceId)
+}
+
+/**
+ * NP5.2/NP5.3: показать дорожку ТОЛЬКО ЧТО ПОЯВИВШЕГОСЯ голоса — фокус плюс прокрутка.
+ *
+ * Одна функция на оба жеста нарочно: «добавить» и «дублировать» приводят голос одинаково, и второй
+ * список тех же двух действий разошёлся бы молча — расходятся ровно такие пары (один жест
+ * перестал бы отдавать фокус, и разделы «Голос»/«Точка» продолжали бы адресовать прежний голос).
+ *
+ * Фокус — не украшение: фокус дорожки И ЕСТЬ правило «текущий голос» (NP-D12), то есть только так
+ * новый голос становится адресатом раздела «Голос». Без него владелец, дублировав голос, обнаружил
+ * бы, что «Свойства»/«Удалить…» всё ещё относятся к ОРИГИНАЛУ — а у дубликата это опаснее, чем у
+ * пустого нового голоса: два голоса выглядят одинаково, и перепутать их нечем.
+ *
+ * Прокрутка — как у «+ дорожка» (GT10.28): в длинном документе жест иначе неотличим от «ничего не
+ * произошло».
+ */
+function revealVoiceLane(aVoiceId: number): void {
+  const laneId = gtracks.lanes.value.find((aLane) => aLane.voiceIds.includes(aVoiceId))?.id ?? null
   if (laneId === null) return
   gtracks.setFocusedLane(laneId)
   void nextTick(() => {
     document.querySelector(`[data-gtrack-lane-wrap="${laneId}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
   })
+}
+
+/**
+ * NP5.3 (NP-D6: «voice-duplicate = voice-add с копией»): дублировать голос.
+ *
+ * СВОЕЙ КОПИИ ГОЛОСА ЗДЕСЬ НЕТ. Копию делает модель (`GTrackModel.duplicateVoice` через композабл
+ * дорожек), и это принципиально: она одна знает, что у копии обязана быть новая идентичность —
+ * свой id голоса, свежие id точек (BM-D2) и свежие серийники из СОБСТВЕННОГО счётчика копии
+ * (PS-D2). Вторая реализация копирования в разметке отдала бы дубликату чужие идентификаторы, и
+ * дельта одного голоса начала бы адресовать точки другого.
+ *
+ * СТРАНИЦЕ ПРИНАДЛЕЖИТ ТОЛЬКО СЛОВО — имя копии: правило в `duplicateVoiceDescription` (чистое, с
+ * юнитом), подпись в локалях. Модель слов не придумывает (NP-D6).
+ *
+ * ДОРОЖКА КОПИИ НЕ ЗАДАЁТСЯ — и это НЕ забытый аргумент. Её выбрал ещё NP1.4: копия повторяет
+ * дорожку оригинала (её режимы и соло) и встаёт сразу за ней, а голос, не показанный нигде,
+ * копируется тоже никуда. Передать сюда `NEW_VOICE_LANE` (NP-D9) значило бы отнять у копии вид
+ * оригинала: NP-D9 названо «раскладкой НОВОГО ПРОЕКТА» и ограничено собой же — «только шаблон
+ * noname/„Очистить“ и „Добавить голос“», — а дубликат в этом списке не значится.
+ *
+ * ВОПРОСА ЗДЕСЬ НЕ ЗАДАЁТСЯ, в отличие от удаления (NP-D13): дублирование ничего не теряет, и
+ * отмена у него есть — шаг `voice-add` в журнале (NP-D6).
+ */
+function handleVoiceDuplicate(aVoiceId: number): void {
+  // Голос спрашивается у модели ЗАНОВО: id мог прийти из устаревшего снимка (отмена, чужая правка),
+  // а имени несуществующего голоса взять неоткуда.
+  const source = gtracks.getVoice(aVoiceId)
+  if (source === undefined) return
+  const description = duplicateVoiceDescription(
+    source.description,
+    (aName) => t('audio.voiceDuplicateSuffix', { name: aName }),
+  )
+  const copyId = gtracks.duplicateVoice(aVoiceId, description)
+  if (copyId === null) return
+  revealVoiceLane(copyId)
 }
 
 /**
@@ -1005,6 +1059,8 @@ const editorCommands = useEditorCommands({
   // же команду реестра). «Удалить…» ведёт в общий жест, второй вход в который — выпадашка дорожки.
   addVoice: () => { voiceCreateOpen.value = true },
   removeVoice: handleVoiceRemove,
+  // NP5.3: «Дублировать» — единственный вход в жест (NP-D10 называет его только в меню).
+  duplicateVoice: handleVoiceDuplicate,
   openVoiceProps: openVoiceProperties,
   addLane: addLaneFromMenu,
   openPointProps: openPointProperties,

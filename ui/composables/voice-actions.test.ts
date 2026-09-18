@@ -24,8 +24,15 @@ import { describe, expect, test } from 'bun:test'
 import en from '../i18n/en.json'
 import ru from '../i18n/ru.json'
 import { resolveCurrentVoiceId } from './current-voice'
+import { voiceDisplayName } from './track-editor-model'
 import { liveVoiceMuteItems } from './voice-state-model'
-import { NEW_VOICE_LANE, laneRemovalVoiceId, planVoiceRemoval, type RemovableVoice } from './voice-actions'
+import {
+  NEW_VOICE_LANE,
+  duplicateVoiceDescription,
+  laneRemovalVoiceId,
+  planVoiceRemoval,
+  type RemovableVoice,
+} from './voice-actions'
 
 /** Голос в терминах правила удаления: id, имя и СКОЛЬКО у него точек. Значения точек не важны —
  *  граница проведена по их наличию, и подсовывать сюда настоящие GTrackPoint значило бы утверждать
@@ -207,5 +214,150 @@ describe('NP5.2: подписи и единственность вопроса (
     expect(sources.length).toBeGreaterThan(100)
     expect(sources.some((aPath) => aPath.endsWith('AudioPage.vue'))).toBe(true)
     expect(sources.some((aPath) => aPath.endsWith('LaneViewDropdown.vue'))).toBe(true)
+  })
+})
+
+// ЗАМОК NP5.3 (new-project, NP-D6) — ИМЯ КОПИИ И ПРОВОДКА ЖЕСТА «ДУБЛИРОВАТЬ».
+//
+// Что здесь стережётся и почему именно это:
+//
+//   1. ПРАВИЛО ИМЕНИ. У жеста «Дублировать» ровно одно решение, которое можно спросить без окна, —
+//      каким становится имя копии. Обе его ветки молчаливы: безымянный голос, получивший имя
+//      «(копия)», выглядит рабочим (и ломается только на ВТОРОМ дубликате, когда два голоса
+//      оказываются названы одинаково), а именованный голос без суффикса выглядит рабочим всегда.
+//   2. СЛОВО ПРИХОДИТ ИЗВНЕ. NP-D6 держит суффикс вне модели («слова принадлежат слою интерфейса»);
+//      правило обязано остаться таким же безъязыким — иначе локаль появится в чистом модуле, и
+//      английский интерфейс начнёт приписывать копиям русское слово.
+//   3. ПОДПИСЬ ЖИВА В ОБЕИХ ЛОКАЛЯХ и несёт подстановку: суффикс без {name} потерял бы имя целиком.
+//   4. КОПИРУЕТ ОДИН — МОДЕЛЬ. Вторая реализация копирования в разметке отдала бы дубликату чужие
+//      идентификаторы (id точек, серийники), и дельта одного голоса начала бы адресовать точки
+//      другого — самый дорогой и самый тихий из возможных промахов этого шага.
+//   5. ДОРОЖКА КОПИИ НЕ ПЕРЕОПРЕДЕЛЯЕТСЯ. NP1.4 решил, что копия повторяет дорожку оригинала и
+//      встаёт сразу за ней; подать в жест `NEW_VOICE_LANE` (NP-D9 — «раскладка НОВОГО ПРОЕКТА»,
+//      ограниченная собой же: «только шаблон noname/„Очистить“ и „Добавить голос“») значило бы
+//      молча отнять у копии вид оригинала, и заметить это можно было бы только глазом.
+describe('NP5.3: имя копии голоса (NP-D6)', () => {
+  /** Подставной форматировщик: правило обязано звать ЕГО, а не знать слово само. */
+  const suffix = (aName: string): string => `${aName} (копия)`
+
+  test('именованный голос получает суффикс', () => {
+    expect(duplicateVoiceDescription('бас', suffix)).toBe('бас (копия)')
+  })
+
+  test('БЕЗЫМЯННЫЙ остаётся безымянным — суффикс не зовётся вовсе', () => {
+    // Не «вернуло пустую строку», а «форматировщик не звали»: правило обязано решить ДО слова.
+    let calls = 0
+    const counted = (aName: string): string => { calls += 1; return suffix(aName) }
+    expect(duplicateVoiceDescription('', counted)).toBe('')
+    expect(calls).toBe(0)
+    // Имя из одних пробелов — то же «имени нет»: так его читает и voiceDisplayName (TE2.2).
+    expect(duplicateVoiceDescription('   ', counted)).toBe('   ')
+    expect(calls).toBe(0)
+  })
+
+  test('различает безымянных не суффикс, а id — и это работает на ЛЮБОМ их числе', () => {
+    // Обоснование ветки выше, проверенное её последствием: копия и оригинал без имени всё равно
+    // зовутся по-разному, потому что зовёт их voiceDisplayName, а id у них разные. Суффикс дал бы
+    // ДВУМ дубликатам одного безымянного оригинала одно и то же имя «(копия)».
+    const copyOf = (aId: number): string =>
+      voiceDisplayName(aId, duplicateVoiceDescription('', suffix))
+    const names = [voiceDisplayName(0, ''), copyOf(1), copyOf(2)]
+    expect(names).toEqual(['#0', '#1', '#2'])
+    expect(new Set(names).size).toBe(3)
+  })
+
+  test('повторное дублирование кладёт суффикс СНОВА — решение, а не случайность', () => {
+    // «бас» → «бас (копия)» → «бас (копия) (копия)». Умный вариант («копия 2») обязан узнать в
+    // имени свой прошлый суффикс, то есть разобрать ЛОКАЛИЗОВАННУЮ строку; локалей две, они
+    // переключаются, и имя переживает переключение. Здесь заперто именно это поведение, чтобы
+    // «улучшение» разбором подписи не приехало молча.
+    const once = duplicateVoiceDescription('бас', suffix)
+    const twice = duplicateVoiceDescription(once, suffix)
+    expect([once, twice]).toEqual(['бас (копия)', 'бас (копия) (копия)'])
+    // …и каждый шаг остаётся РАЗЛИЧИМЫМ: цена длины — это цена, а не потеря.
+    expect(new Set(['бас', once, twice]).size).toBe(3)
+  })
+
+  test('правило безъязыко: слово приходит только из форматировщика', () => {
+    // Другой язык — другой результат, без единой правки правила.
+    expect(duplicateVoiceDescription('bass', (aName) => `${aName} (copy)`)).toBe('bass (copy)')
+    // И оно не «дополняет» подпись собой: что форматировщик вернул, то и имя.
+    expect(duplicateVoiceDescription('бас', () => 'ровно это')).toBe('ровно это')
+  })
+})
+
+describe('NP5.3: подписи и проводка «Дублировать» (по исходникам)', () => {
+  const UI_DIR_53 = resolve(import.meta.dir, '..')
+  const readUi53 = (...aParts: string[]): string => readFileSync(resolve(UI_DIR_53, ...aParts), 'utf8')
+
+  /** Все прод-исходники модуля (.ts/.vue, без node_modules и без самих тестов). */
+  function uiSources53(aDir: string = UI_DIR_53, aAcc: string[] = []): string[] {
+    for (const entry of readdirSync(aDir, { withFileTypes: true })) {
+      if (entry.name === 'node_modules') continue
+      const full = join(aDir, entry.name)
+      if (entry.isDirectory()) uiSources53(full, aAcc)
+      else if (entry.name.endsWith('.test.ts')) continue
+      else if (entry.name.endsWith('.ts') || entry.name.endsWith('.vue')) aAcc.push(full)
+    }
+    return aAcc
+  }
+
+  const shortName53 = (aPath: string): string => aPath.slice(UI_DIR_53.length + 1).replace(/\\/gu, '/')
+
+  test('суффикс живёт в обеих локалях, несёт {name} и не спорит со словарём NP-D11', () => {
+    expect(ru.audio.voiceDuplicateSuffix).toBe('{name} (копия)')
+    expect(en.audio.voiceDuplicateSuffix).toBe('{name} (copy)')
+    for (const value of [ru.audio.voiceDuplicateSuffix, en.audio.voiceDuplicateSuffix]) {
+      // Без подстановки суффикс потерял бы имя целиком, и все копии назывались бы одинаково.
+      expect(value.includes('{name}')).toBe(true)
+    }
+    expect(ru.audio.voiceDuplicateSuffix.toLowerCase()).not.toContain('трек')
+    // Подпись пункта меню — та же пара локалей (её ключ стережёт editor-commands.test.ts).
+    expect([ru.audio.menuVoiceDuplicate, en.audio.menuVoiceDuplicate]).toEqual(['Дублировать', 'Duplicate'])
+  })
+
+  test('суффикс произносится ровно в ОДНОМ месте программы', () => {
+    const speakers = uiSources53()
+      .filter((aPath) => readFileSync(aPath, 'utf8').includes("t('audio.voiceDuplicateSuffix'"))
+      .map(shortName53)
+    expect(speakers).toEqual(['pages/AudioPage.vue'])
+  })
+
+  test('копирует ОДИН — модель: второй реализации копирования в модуле нет', () => {
+    // Жест идёт по ОДНОЙ цепочке, и у каждого её звена своя роль. Список закрыт нарочно: пятый
+    // файл, заговоривший про `duplicateVoice(`, — это либо второй вход в жест, либо (хуже) вторая
+    // сборка «копии» руками, которая отдала бы дубликату чужие идентификаторы точек и серийники.
+    //
+    //   gtrack-model.ts       — ЕДИНСТВЕННАЯ реализация (NP-D6: voice-duplicate = voice-add с копией);
+    //   use-gtrack-lanes.ts   — транзакция, журнал и дорожка копии (NP1.4);
+    //   editor-commands.ts    — пункт меню, несущий только АДРЕС;
+    //   pages/AudioPage.vue   — хозяин жеста: имя копии и показ её дорожки.
+    const callers = uiSources53()
+      .filter((aPath) => /\bduplicateVoice\s*\(/u.test(readFileSync(aPath, 'utf8')))
+      .map(shortName53)
+      .sort()
+    expect(callers).toEqual([
+      'composables/editor-commands.ts',
+      'composables/gtrack-model.ts',
+      'composables/use-gtrack-lanes.ts',
+      'pages/AudioPage.vue',
+    ])
+  })
+
+  test('NP1.4: дорожка копии НЕ переопределяется страницей', () => {
+    // Композабл сам решает раскладку копии (повторяет дорожку оригинала и встаёт сразу за ней).
+    // Третий аргумент здесь означал бы «отнять у копии вид оригинала» — см. шапку замка.
+    const page = readUi53('pages', 'AudioPage.vue')
+    const call = page.match(/gtracks\.duplicateVoice\([^)]*\)/u)
+    expect(call === null ? 'вызова нет' : call[0]).toBe('gtracks.duplicateVoice(aVoiceId, description)')
+  })
+
+  test('у скана есть зубы: он вправду читает исходники модуля', () => {
+    // Память «Assertions that pass by themselves»: пустой список файлов сделал бы тесты выше
+    // зелёной пустотой.
+    const sources = uiSources53()
+    expect(sources.length).toBeGreaterThan(100)
+    expect(sources.some((aPath) => aPath.endsWith('AudioPage.vue'))).toBe(true)
+    expect(sources.some((aPath) => aPath.endsWith('use-gtrack-lanes.ts'))).toBe(true)
   })
 })

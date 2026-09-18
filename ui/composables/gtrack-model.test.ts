@@ -1976,3 +1976,111 @@ describe('журнал с lifecycle-шагом: форма, усыновлени
     expect(m.schedule.voices[0]!.points[1]!.baseFreq).toBe(200)
   })
 })
+
+// ЗАМОК NP5.3 (new-project, NP-D6) — ИДЕНТИЧНОСТЬ ДУБЛИКАТА.
+//
+// Verify шага требует дословно: «дубликат имеет новый id, те же точки с новыми serial; undo
+// убирает». Два из трёх утверждений уже стерёг замок NP1.2 выше («duplicateVoice кладёт копию сразу
+// за оригиналом, с новой идентичностью»: новый id голоса, свежие id точек, совпадающие значения,
+// отмена). Не стерёг он ровно СЕРИЙНИКИ — и это не придирка, а самое молчаливое место жеста.
+//
+// ПОЧЕМУ ОБЫЧНАЯ ПРОВЕРКА ЗДЕСЬ БЕССИЛЬНА. Серийник (PS-D1) уникален ВНУТРИ ГОЛОСА, и у нетронутого
+// голоса он равен 1..N. Значит копия голоса с серийниками 1,2,3 получит 1,2,3 — И ЕСЛИ ОНИ
+// ПЕРЕЧЕКАНЕНЫ ЗАНОВО, И ЕСЛИ ОНИ ПРОСТО ПЕРЕНЕСЕНЫ ИЗ ОРИГИНАЛА. Тест на таком голосе зелен в
+// обоих случаях, то есть не проверяет ничего.
+//
+// ПОЭТОМУ У ИСТОЧНИКА СЕРИЙНИКИ НАРОЧНО НЕ 1..N (41, 42, 43 — их приносит снимок журнала, поля
+// pointSerial/endPointSerial/nextPointSerial). Такой голос живёт у владельца всегда: серийник не
+// переиспользуется в сессии, и после десятка правок счётчик голоса уходит далеко вперёд. На нём два
+// поведения РАЗЛИЧИМЫ: перечеканенная копия получит 1,2,3, перенесённая — 41,42,43.
+//
+// ЦЕНА ПРОМАХА. `normalizeVoiceSerials` (PS-D2) уважает ПРИНЕСЁННЫЙ серийник («first claim wins») и
+// мостит только недостающие. Значит стоило бы `addVoice` протащить `serial` вместе со значениями —
+// и копия унесла бы номера оригинала, не уронив ничего: счётчик копии встал бы на 44, номера в
+// панели точек выглядели бы осмысленными, а разъехалось бы только то, ради чего серийник и заведён
+// (владелец называет точку номером, а номер уже занят в другом голосе тем же жестом). Сегодня
+// протаскивания нет — addVoice перечисляет ПЯТЬ значимых полей точки поимённо, — но это
+// договорённость одной строки в одном методе, и держать её обязан замок, а не память.
+describe('NP5.3 (NP-D6): серийники дубликата перечеканены, а не перенесены', () => {
+  /** Голос, серийники которого НЕ 1..N: их приносит снимок (PS-D1 «rides like pointId»). */
+  function serialVoiceData(): GnauralScheduleData {
+    return multiVoiceData({
+      id: 0, type: 'tone', typeIndex: 0, description: 'первый', hidden: false, muted: false,
+      mono: false, color: null, audioFilePath: '', totalDurationSec: 20, entryCount: 2,
+      entries: [
+        entry(0, 10, { pointSerial: 41 }),
+        entry(10, 20, { pointSerial: 42, endPointSerial: 43 }),
+      ],
+      nextPointSerial: 44,
+    })
+  }
+
+  test('ИНСТРУМЕНТ ЖИВ: у источника серийники и правда 41,42,43, а не 1,2,3', () => {
+    // Память «Assertions that pass by themselves»: если бы снимок не доезжал, источник получил бы
+    // 1,2,3 — и главный тест ниже стал бы зелёной пустотой (сравнивал бы 1,2,3 с 1,2,3).
+    const m = new GTrackModel(serialVoiceData(), [], createGTrackHistory())
+    expect(m.schedule.voices[0]!.points.map((p) => p.serial)).toEqual([41, 42, 43])
+  })
+
+  test('копия получает СВОИ серийники 1..N, а не номера оригинала', () => {
+    const m = new GTrackModel(serialVoiceData(), [], createGTrackHistory())
+    let copyId = -1
+    m.edit(() => { copyId = m.duplicateVoice(0, 'первый (копия)') }, 'voice-add')
+
+    const src = m.schedule.voices[0]!
+    const copy = m.schedule.voices[1]!
+    // Новый id голоса — и он не совпадает с оригиналом.
+    expect(copy.id).toBe(copyId)
+    expect(copy.id).not.toBe(src.id)
+    // РАЗЛИЧАЮЩЕЕ УТВЕРЖДЕНИЕ: перенос дал бы здесь [41, 42, 43].
+    expect(copy.points.map((p) => p.serial)).toEqual([1, 2, 3])
+    // …а у источника они остались своими: копирование ничего не правит в оригинале.
+    expect(src.points.map((p) => p.serial)).toEqual([41, 42, 43])
+    // Пересечения нет вовсе — ни одного общего номера, а не «в основном разные».
+    const shared = copy.points.map((p) => p.serial).filter((s) => src.points.some((q) => q.serial === s))
+    expect(shared).toEqual([])
+    // Серийники копии уникальны ВНУТРИ неё (PS-D1) — это и есть их инвариант.
+    expect(new Set(copy.points.map((p) => p.serial)).size).toBe(copy.points.length)
+  })
+
+  test('«ТЕ ЖЕ ТОЧКИ»: значения совпадают буква в букву, а идентичность — нет', () => {
+    const m = new GTrackModel(serialVoiceData(), [], createGTrackHistory())
+    m.edit(() => m.duplicateVoice(0, 'первый (копия)'), 'voice-add')
+    const src = m.schedule.voices[0]!
+    const copy = m.schedule.voices[1]!
+
+    const values = (v: GTrackVoice): number[][] =>
+      v.points.map((p) => [p.timeSec, p.baseFreq, p.beatFreqHalf, p.volL, p.volR])
+    expect(values(copy)).toEqual(values(src))
+    // Идентичность (BM-D2) — своя: ни одного общего id точки.
+    expect(copy.points.filter((p) => src.points.some((q) => q.id === p.id))).toEqual([])
+    // И у КАЖДОЙ точки копии серийник вправду есть: «нет номера» — это тоже расхождение.
+    expect(copy.points.every((p) => typeof p.serial === 'number')).toBe(true)
+  })
+
+  test('счётчик копии — её собственный: следующая точка продолжает ЕЁ ряд, а не ряд оригинала', () => {
+    // Перечеканка обязана быть не только начальной: счётчик нового голоса тоже свой, иначе первая
+    // же добавленная в копию точка получила бы 44 — номер из чужой истории.
+    const m = new GTrackModel(serialVoiceData(), [], createGTrackHistory())
+    let copyId = -1
+    m.edit(() => { copyId = m.duplicateVoice(0, 'копия') }, 'voice-add')
+    m.edit(() => m.appendPoint(copyId, 30, { baseFreq: 210, beatFreqHalf: 6, volL: 1, volR: 1 }), 'append-point')
+    expect(m.schedule.voices[1]!.points.map((p) => p.serial)).toEqual([1, 2, 3, 4])
+    // Оригинал при этом не сдвинулся ни на номер.
+    expect(m.schedule.voices[0]!.points.map((p) => p.serial)).toEqual([41, 42, 43])
+  })
+
+  test('undo УБИРАЕТ дубликат целиком — и расписание становится тем же, чем было', () => {
+    const m = new GTrackModel(serialVoiceData(), [], createGTrackHistory())
+    const sig0 = m.currentSignature
+    m.edit(() => m.duplicateVoice(0, 'первый (копия)'), 'voice-add')
+    expect(m.schedule.voices.map((v) => v.id)).toEqual([0, 1])
+    expect(m.historySteps[0]!.kind).toBe('voice-add') // NP-D6: voice-duplicate = voice-add с копией
+
+    expect(m.undo()).toBe(true)
+    expect(m.schedule.voices.map((v) => v.id)).toEqual([0])
+    expect(m.currentSignature).toBe(sig0)
+    // Серийники оригинала отмена не трогала: она уносила ДРУГОЙ голос.
+    expect(m.schedule.voices[0]!.points.map((p) => p.serial)).toEqual([41, 42, 43])
+  })
+})

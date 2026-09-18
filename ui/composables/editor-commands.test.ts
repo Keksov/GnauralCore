@@ -63,6 +63,7 @@ const makeDeps = (aState: HarnessState, aLog: CallLog): EditorCommandDeps => ({
   renameProject: () => { aLog.calls.push('renameProject') },
   addVoice: () => { aLog.calls.push('addVoice') },
   removeVoice: (aVoiceId) => { aLog.calls.push(`removeVoice:${aVoiceId}`) },
+  duplicateVoice: (aVoiceId) => { aLog.calls.push(`duplicateVoice:${aVoiceId}`) },
   openVoiceProps: (aLaneId) => { aLog.calls.push(`openVoiceProps:${aLaneId}`) },
   addLane: () => { aLog.calls.push('addLane') },
   openPointProps: (aPoint) => { aLog.calls.push(`openPointProps:${aPoint.voiceId}:${aPoint.pointIndex}`) },
@@ -208,14 +209,17 @@ describe('buildMenuModel — дерево из реестра (NP-D10)', () => {
     expect(grown.map((aNode) => aNode.id)).toEqual(['file', 'project', 'voice', 'point'])
     expect(childIds(grown.find((aNode) => aNode.id === 'project')))
       .toEqual(['project.new', 'project.saveAs', 'project.rename', 'project.props', 'project.addVoice'])
-    // NP5.2 привёл «Добавить голос…» по-настоящему, поэтому изобразить «ещё не приехавшую команду»
-    // берём следующую по решению — «Дублировать» (NP5.3), вторую в разделе «Голос» по NP-D10.
+    // NP5.3 привёл «Дублировать» по-настоящему, и раздел «Голос» закрыт целиком. Изобразить «ещё не
+    // приехавшую команду» берём следующую по решению — «Добавить после» (NP6.1) из раздела «Точка»
+    // (NP-D10: «Точка: №N {Свойства, Добавить после, Удалить}»). Замок НЕ снимается вместе с той
+    // командой, ради которой он писался: он про buildMenuModel, а не про состав реестра, и
+    // стоять ему ровно до тех пор, пока в дереве есть хоть один раздел, который может пополниться.
     const withMore: EditorCommand[] = [
       ...h.commands,
-      { id: 'voice.duplicate', labelKey: 'x', group: 'voice', enabled: () => true, run: () => undefined },
+      { id: 'point.addAfter', labelKey: 'x', group: 'point', enabled: () => true, run: () => undefined },
     ]
-    expect(childIds(buildMenuModel(withMore, GROUP_SPECS).find((aNode) => aNode.id === 'voice')))
-      .toEqual(['voice.props', 'voice.remove', 'voice.addLane', 'voice.duplicate'])
+    expect(childIds(buildMenuModel(withMore, GROUP_SPECS).find((aNode) => aNode.id === 'point')))
+      .toEqual(['point.props', 'point.remove', 'point.addAfter'])
   })
 
   test('id листьев совпадают с id команд — иначе MRU не сойдётся', () => {
@@ -225,7 +229,7 @@ describe('buildMenuModel — дерево из реестра (NP-D10)', () => {
     expect(childIds(model.find((aNode) => aNode.id === 'project')))
       .toEqual(['project.new', 'project.saveAs', 'project.rename', 'project.props', 'project.addVoice'])
     expect(childIds(model.find((aNode) => aNode.id === 'voice')))
-      .toEqual(['voice.props', 'voice.remove', 'voice.addLane'])
+      .toEqual(['voice.props', 'voice.duplicate', 'voice.remove', 'voice.addLane'])
     expect(childIds(model.find((aNode) => aNode.id === 'point'))).toEqual(['point.props', 'point.remove'])
   })
 
@@ -297,7 +301,7 @@ describe('MRU по id команд (MR3.1 + NP4.1)', () => {
       'exit', 'file.export', 'file.open',
       'point.props', 'point.remove',
       'project.addVoice', 'project.new', 'project.props', 'project.rename', 'project.saveAs',
-      'settings', 'voice.addLane', 'voice.props', 'voice.remove',
+      'settings', 'voice.addLane', 'voice.duplicate', 'voice.props', 'voice.remove',
     ])
     expect(byId.has('file')).toBe(false)
     expect(byId.has('voice')).toBe(false)
@@ -549,8 +553,10 @@ describe('NP5.2: «Добавить голос…» (раздел Проект) 
     const ids = groupIds('voice')
     expect(ids.indexOf('voice.props')).toBeLessThan(ids.indexOf('voice.remove'))
     expect(ids.indexOf('voice.remove')).toBeLessThan(ids.indexOf('voice.addLane'))
-    // Место «Дублировать» (NP5.3) остаётся пустым — команда без обработчика в реестр не заводится.
-    expect(ids.includes('voice.duplicate')).toBe(false)
+    // NP5.3 СОСТОЯЛСЯ: место «Дублировать» больше не пустое. Утверждение перевёрнуто, а не снято —
+    // это ровно тот замок, который обязан был покраснеть от приезда команды (полный порядок
+    // раздела стережёт соседний describe NP5.3).
+    expect(ids.includes('voice.duplicate')).toBe(true)
   })
 
   test('«Добавить голос…» годна по РАСПИСАНИЮ, а не по проекту на сервере', () => {
@@ -636,5 +642,100 @@ describe('NP5.2: «Добавить голос…» (раздел Проект) 
     expect(panel.includes(`'${command.id}'`)).toBe(true)
     const uses = new RegExp(`t\\('${command.labelKey.replaceAll('.', '\\.')}'\\)`, 'g')
     expect(panel.match(uses)).toHaveLength(3)
+  })
+})
+
+// ЗАМОК NP5.3 (NP-D10 — место и порядок; NP-D12 — адресат; NP-D6 — «voice-duplicate = voice-add с
+// копией»). Что здесь стережётся и почему именно здесь:
+//
+//   * МЕСТО В РАЗДЕЛЕ. NP-D10 задаёт его дословно — «Голос: <имя> {Свойства, Дублировать, Удалить…,
+//     Добавить дорожку}», — а выражено оно ПОРЯДКОМ МАССИВА в реестре, то есть ничем, что compiler
+//     мог бы проверить. NP5.2 оставил «Дублировать» пустое место между «Свойствами» и «Удалить…»;
+//     проверяется, что команда встала ИМЕННО туда, а не в конец раздела, куда её положила бы
+//     невнимательная врезка (раздел остался бы «рабочим», и промах увидел бы только глаз).
+//   * АДРЕСАТ. «Дублировать» обязана назвать ГОЛОС (`currentVoiceId`), а не дорожку текущего голоса
+//     (`currentVoiceLaneId`), которой адресуются «Свойства». Сегодня оба ответа появляются и
+//     исчезают вместе, так что перепутать их СОВЕРШЕННО НЕЗАМЕТНО: меню остаётся живым, а
+//     скопирован будет голос с номером чужой дорожки. Поэтому в харнессе они РАЗНЫЕ числа.
+//   * ИКОНКА. Пробы uitest адресуют пункт меню иконкой (подписи зависят от языка), поэтому в
+//     разделе «Голос» их теперь ЧЕТЫРЕ и все обязаны различаться.
+//   * СЛОВО НЕ ПРИНАДЛЕЖИТ РЕЕСТРУ. Суффикс имени копии — работа хозяина жеста, и реестр обязан
+//     оставаться от него свободным: проверяется, что команда несёт ТОЛЬКО адрес.
+describe('NP5.3: «Дублировать» (раздел Голос)', () => {
+  const groupIds = (aGroup: EditorCommandGroupId): string[] => makeHarness(liveState()).commands
+    .filter((aCommand) => aCommand.group === aGroup)
+    .map((aCommand) => aCommand.id)
+
+  test('порядок NP-D10: раздел «Голос» — Свойства, Дублировать, Удалить…, Добавить дорожку', () => {
+    // Раздел назван ЦЕЛИКОМ и по порядку: NP-D10 перечисляет все четыре, и «Дублировать» — вторая.
+    expect(groupIds('voice')).toEqual(['voice.props', 'voice.duplicate', 'voice.remove', 'voice.addLane'])
+  })
+
+  test('«Дублировать» несёт id ГОЛОСА, а не дорожки его «Свойств»', () => {
+    // В харнессе это РАЗНЫЕ числа нарочно: голос 5 живёт в дорожке 2.
+    const h = makeHarness(liveState())
+    expect(h.state.currentVoiceId).not.toBe(h.state.currentVoiceLaneId)
+    h.command('voice.duplicate').run()
+    expect(h.log.calls).toEqual(['duplicateVoice:5'])
+  })
+
+  test('без текущего голоса «Дублировать» серая, а её run() — тишина', () => {
+    const h = makeHarness(emptyState())
+    expect(h.command('voice.duplicate').enabled()).toBe(false)
+    h.command('voice.duplicate').run()
+    expect(h.log.calls).toEqual([])
+  })
+
+  test('годность держится ТОЛЬКО на текущем голосе — как у «Удалить…», и по той же причине', () => {
+    // Обе адресуют ГОЛОС целиком, а не дорожку, в которой он показан: голос без дорожки в модели
+    // представим, и дублировать такой законно. Проверяется следствие: всё остальное состояние
+    // редактора выключено, а команда жива.
+    const lonely = makeHarness({ ...emptyState(), currentVoiceId: 0 })
+    expect(lonely.command('voice.duplicate').enabled()).toBe(true)
+    // Голос с id 0 — настоящий адрес (первый голос корпуса), и он не должен читаться как «нет».
+    lonely.command('voice.duplicate').run()
+    expect(lonely.log.calls).toEqual(['duplicateVoice:0'])
+    // …и гаснет ровно от пропажи голоса, а не от чего-то ещё.
+    expect(makeHarness({ ...liveState(), currentVoiceId: null }).command('voice.duplicate').enabled()).toBe(false)
+  })
+
+  test('препарсный голос дублировать МОЖНО — замок GT3.7 стережёт правку точек, а не копирование', () => {
+    // Команды раздела «Точка» на сгенерированном голосе серые (isVoiceLocked), и соблазн повторить
+    // это условие здесь велик. Но копия генераторного голоса — обычный голос: его точки уже
+    // конкретны (GT-D9 развернул их при загрузке), и копирование ничего не правит.
+    const locked = makeHarness({ ...liveState(), lockedVoiceIds: [5] })
+    expect(locked.command('point.props').enabled()).toBe(false) // инструмент жив: голос ВПРАВДУ заперт
+    expect(locked.command('voice.duplicate').enabled()).toBe(true)
+  })
+
+  test('иконки раздела «Голос» уникальны — теперь их четыре (пробы адресуют пункт ИКОНКОЙ)', () => {
+    const icons = makeHarness(liveState()).commands
+      .filter((aCommand) => aCommand.group === 'voice')
+      .map((aCommand) => aCommand.icon)
+    expect(icons).toHaveLength(4)
+    expect(new Set(icons).size).toBe(icons.length)
+    expect(makeHarness(liveState()).command('voice.duplicate').icon).toBe('content_copy')
+  })
+
+  test('подпись живёт в обеих локалях и не спорит со словарём NP-D11', () => {
+    // Ключ берётся У КОМАНДЫ, а не повторяется здесь литералом.
+    const key = makeHarness(liveState()).command('voice.duplicate').labelKey
+    expect(key).toBe('audio.menuVoiceDuplicate')
+    expect(ru.audio.menuVoiceDuplicate).toBe('Дублировать')
+    expect(en.audio.menuVoiceDuplicate).toBe('Duplicate')
+    // NP-D11 / слово владельца 2026-09-17: словарь — проект, голос, дорожка, точка.
+    expect(ru.audio.menuVoiceDuplicate.toLowerCase()).not.toContain('трек')
+  })
+
+  test('реестр несёт ТОЛЬКО адрес: суффикса имени в нём нет ни в каком виде', () => {
+    // Слово принадлежит интерфейсу (NP-D6: модель слов не придумывает), и реестр — не интерфейс:
+    // он не умеет переводить. Проверяется по ИСХОДНИКУ, потому что нарушение выглядело бы рабочим.
+    const source = readFileSync(resolve(import.meta.dir, 'editor-commands.ts'), 'utf8')
+    expect(source.includes('voiceDuplicateSuffix')).toBe(false)
+    expect(source.toLowerCase().includes('(копия)')).toBe(false)
+    // …и обработчику передаётся РОВНО одно число — имени ему тоже неоткуда взять.
+    const h = makeHarness(liveState())
+    h.command('voice.duplicate').run()
+    expect(h.log.calls).toEqual(['duplicateVoice:5'])
   })
 })
