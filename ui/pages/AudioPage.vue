@@ -186,12 +186,19 @@
                      «Треки» is now the sole player view, promoted directly here. It already renders the
                      gnaural schedule as gtrack lanes for every file kind (GT2.4), and transport stays
                      in the TracksPanel #toolbar slot (same slot pattern as before). -->
+                <!-- new-project NP5.2 (NP-D10: «тулбар-кнопки новых команд читают реестр»):
+                     реестр уезжает вниз ОБЪЯВЛЕННЫМ пропом, и кнопка «Добавить голос…» в тулбаре
+                     панели зовёт ту же команду, что и пункт меню, — не копию обработчика.
+                     `@remove-voice` — обратный ход того же правила: выпадашка дорожки называет
+                     голос, а подтверждение и удаление ведёт ЭТА страница, одним жестом с меню. -->
                 <tracks-panel
                   :position-sec="displayedPositionSec"
+                  :commands="editorCommands"
                   @seek="handleSeek"
                   @toggle-play="handleTracksTogglePlay"
                   @patch-voice-state="handleScheduleVoiceStatePatch"
                   @patch-voice-state-batch="handleScheduleVoiceStateBatch"
+                  @remove-voice="handleVoiceRemove"
                   @transport-stop="handleTracksStop"
                   @transport-pause="handleTracksPause"
                   @play-region="handleTracksPlayRegion"
@@ -271,6 +278,19 @@
       @clear="handleProjectNewClear"
       @save-as="handleProjectNewSaveAs"
       @cancel="projectNewStore.cancel()"
+    />
+
+    <!-- NP5.2 (NP-D8): «Диалог создания голоса» (NP5.1). Монтируется по ЗАПРОСУ — тем же приёмом и
+         по той же причине, что обе формы выше: `open` панели ПЕРСИСТИТСЯ, а начатый разговор «какой
+         голос добавить» пережить перезапуск программы не должен (разбор — в шапке
+         stores/voice-create-panel.ts, которая прямо оставила это решение этому шагу). Запрос здесь
+         простой `ref`, а не стор: у него нет ни параметров, ни второго входа — команда реестра
+         открывает, `create`/`cancel` закрывают. Оба слушателя ОБЪЯВЛЕННЫЕ: корень формы —
+         PanelWindow, и fallthrough там теряется (F-0039/F-0051). -->
+    <VoiceCreateDialog
+      v-if="voiceCreateOpen"
+      @create="handleVoiceCreate"
+      @cancel="voiceCreateOpen = false"
     />
 
     <!-- SF7.1: small non-blocking load-progress dialog over the tracks screen. -->
@@ -363,6 +383,12 @@ import {
 import ProjectNewDialog from '../components/ProjectNewDialog.vue'
 import { useProjectNewPanelState } from '../stores/project-new-panel'
 import { useProjectNewStore } from '../stores/project-new'
+// new-project NP5.2 (NP-D8/NP-D9/NP-D13): «Добавить голос» и «Удалить голос». Форма создания
+// приехала на NP5.1 и ждала потребителя; правила жеста — чистый модуль с юнитом.
+import VoiceCreateDialog from '../components/VoiceCreateDialog.vue'
+import { useVoiceCreatePanelState } from '../stores/voice-create-panel'
+import { NEW_VOICE_LANE, planVoiceRemoval } from '../composables/voice-actions'
+import type { GTrackVoiceSpec } from '../composables/gtrack-model'
 import AppMenuList from '../components/app-menu/AppMenuList.vue'
 import type { MenuNode } from '../components/app-menu/menu-node'
 import { menuNodeDisabled } from '../components/app-menu/menu-node'
@@ -712,6 +738,9 @@ const projectNamePanel = useProjectNamePanelState()
 // NP3.3 (NP-D3): форма «Новый проект» — такая же панель дока и на тех же условиях, что соседняя
 // форма имени: `open` ею не правится, её монтирует `v-if="projectNewStore.request !== null"`.
 const projectNewPanel = useProjectNewPanelState()
+// NP5.2 (NP-D8): «Создание голоса» — такая же панель дока и на тех же условиях, что обе формы
+// выше: `open` ею не правится, её монтирует `v-if="voiceCreateOpen"`.
+const voiceCreatePanel = useVoiceCreatePanelState()
 
 // PL2.3 (panel-layout-tree): the dock is now the layout tree (PL-D1). init() migrates the legacy
 // per-panel '-mode'/'-dock-size' keys into the tree ONCE (PL-D4); the defaults mirror what the
@@ -737,12 +766,15 @@ layout.init([
   // NP3.3: место в дереве нужно ей по той же причине, что и форме имени, — иначе притащенная в док
   // панель оказалась бы без ячейки (PanelWindow чинит это сбросом в floating, и правка пропадала бы).
   { panelId: 'project-new' },
+  // NP5.2: место в дереве нужно форме создания голоса по той же причине — притащенная в док панель
+  // без ячейки сбрасывалась бы в floating каждый раз.
+  { panelId: 'voice-create' },
 ])
 
 const allDockablePanels = [
   filePanel, tracksListPanel, schedulePropsPanel, pointInspectorPanel, spectrumSettingsPanel,
   laneSpectrumPanel, trackEditorPanel, trackHistoryPanel, undoJournalPanel, lintProblemsPanel,
-  projectNamePanel, projectNewPanel,
+  projectNamePanel, projectNewPanel, voiceCreatePanel,
 ]
 
 // A docked panel that is closed or detached keeps its CELL in the tree but is not rendered —
@@ -870,12 +902,83 @@ function addLaneFromMenu(): void {
   })
 }
 
+// ── NP5.2 (NP-D8/NP-D9/NP-D13): «Добавить голос» и «Удалить голос» ─────────────────────────────
+//
+// Оба жеста ведёт СТРАНИЦА, и у обоих по два входа: тулбар панели дорожек и меню — у первого,
+// выпадашка дорожки и меню — у второго. Реализация при этом ОДНА на жест: реестр команд уезжает в
+// панель пропом, а её выпадашка адресует голос и отдаёт его сюда emit-ом. Две копии подтверждения
+// или два места, кладущих голос в модель, разошлись бы молча — и тише всего там, где цена выше
+// всего (перестал спрашивать перед удалением кривой).
+
+/** Открыт ли «Диалог создания голоса». Запрос, а не персистируемая открытость панели, — см. разметку. */
+const voiceCreateOpen = ref(false)
+
+/**
+ * NP5.2: положить набранный голос в модель.
+ *
+ * `NEW_VOICE_LANE` (NP-D9) приходит из чистого модуля, а не пишется здесь литералом: значение
+ * ждало этого шага именно затем, чтобы существовать в ОДНОМ месте и быть запертым юнитом —
+ * умолчание, придуманное композаблом дорожек, стало бы тем, которого никто не может поменять.
+ *
+ * ПОСЛЕ ДОБАВЛЕНИЯ ДОРОЖКА ПОЛУЧАЕТ ФОКУС. Это не украшение: фокус дорожки и есть правило «текущий
+ * голос» (NP-D12), то есть только так только что созданный голос становится адресатом раздела
+ * «Голос» — иначе владелец, добавив голос, обнаружил бы, что «Свойства»/«Удалить…» всё ещё
+ * относятся к прежнему. Прокрутка — как у «+ дорожка» (GT10.28): дорожка приписывается в КОНЕЦ
+ * стопки, и без неё в длинном документе жест неотличим от «ничего не произошло».
+ */
+function handleVoiceCreate(aSpec: GTrackVoiceSpec): void {
+  voiceCreateOpen.value = false
+  const voiceId = gtracks.addVoice(aSpec, NEW_VOICE_LANE)
+  if (voiceId === null) return
+  const laneId = gtracks.lanes.value.find((aLane) => aLane.voiceIds.includes(voiceId))?.id ?? null
+  if (laneId === null) return
+  gtracks.setFocusedLane(laneId)
+  void nextTick(() => {
+    document.querySelector(`[data-gtrack-lane-wrap="${laneId}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  })
+}
+
+/**
+ * NP-D13: удалить голос. ЕДИНСТВЕННОЕ место, где задаётся вопрос, — и у пункта меню «Удалить…», и
+ * у «Удалить голос» в выпадашке дорожки путь сюда.
+ *
+ * ГРАНИЦА ВОПРОСА — `planVoiceRemoval` (чистая, с юнитом): спрашиваем ТОЛЬКО при наличии точек. У
+ * голоса с нулём точек (NP5.1 создаёт и такой) терять нечего, и вопрос был бы обрядом.
+ *
+ * ТОСТА С «ОТМЕНИТЬ» ЗДЕСЬ НЕТ — в отличие от удаления ДОРОЖКИ (GT10.44), у которого пути назад
+ * больше нет нигде. Отмена удаления голоса живёт в журнале (шаг voice-remove, NP-D6), и решение
+ * называет её прямо: «отмена через журнал». Второй способ вернуть голос означал бы вторую
+ * реализацию возврата.
+ */
+function handleVoiceRemove(aVoiceId: number): void {
+  const plan = planVoiceRemoval(gtracks.getVoice(aVoiceId))
+  if (plan === null) return
+  if (!plan.needsConfirm) {
+    gtracks.removeVoice(plan.voiceId)
+    return
+  }
+  $q.dialog({
+    title: t('audio.voiceRemove'),
+    message: t('audio.voiceRemoveConfirm', { name: plan.name, count: plan.pointCount }),
+    ok: { label: t('audio.voiceRemove'), color: 'negative', noCaps: true },
+    cancel: { label: t('audio.cancel'), flat: true, noCaps: true },
+    persistent: true,
+  }).onOk(() => {
+    // Голос спрашивается у модели ЗАНОВО: между вопросом и ответом он мог уйти (отмена, чужая
+    // правка), и removeVoice на несуществующем id просто вернёт false — но и звать его незачем.
+    gtracks.removeVoice(plan.voiceId)
+  })
+}
+
 const editorCommands = useEditorCommands({
   hasSchedule: () => gtracks.liveSchedule.value !== null,
   // NP3.4: у обеих новых команд адресат — ПРОЕКТ (обе ручки берут его id), и без него они серые.
   hasProject: () => project.currentProject.value !== null,
   canExport: () => canExportCurrentFile.value,
   currentVoiceLaneId: () => currentVoiceLaneId.value,
+  // NP5.2 (NP-D12): сам текущий голос — адресат «Удалить…». Тот же computed, что и у заголовка
+  // раздела «Голос»; правило живёт в current-voice.ts и запирается юнитом.
+  currentVoiceId: () => gtracks.currentVoiceId.value,
   selectedPoint: () => {
     const selected = gtracks.selection.value
     if (selected === null) return null
@@ -898,6 +1001,10 @@ const editorCommands = useEditorCommands({
   // NP3.4: обе команды — один вход в стор, и он же вход для диалога NP3.3.
   saveProjectAs: openProjectSaveAs,
   renameProject: openProjectRename,
+  // NP5.2: «Добавить голос…» ОТКРЫВАЕТ форму — тот же вход, что у кнопки тулбара (она зовёт эту
+  // же команду реестра). «Удалить…» ведёт в общий жест, второй вход в который — выпадашка дорожки.
+  addVoice: () => { voiceCreateOpen.value = true },
+  removeVoice: handleVoiceRemove,
   openVoiceProps: openVoiceProperties,
   addLane: addLaneFromMenu,
   openPointProps: openPointProperties,
@@ -910,8 +1017,8 @@ const menuModel = computed<MenuNode[]>(() => buildMenuModel(
     file: { labelKey: 'audio.menuFile', icon: 'insert_drive_file' },
     // NP-D10: раздел «Проект». Команды приезжают в РЕЕСТР, а не сюда: заголовок раздела уже на
     // месте, и раздел рендерится, пока у него есть хоть один ребёнок (buildMenuModel). Сегодня их
-    // четыре — «Новый» (NP3.3), «Сохранить как…»/«Переименовать…» (NP3.4), «Свойства проекта»
-    // (NP3.5); ждёт своего шага «Добавить голос…» (NP5.2).
+    // пять — «Новый» (NP3.3), «Сохранить как…»/«Переименовать…» (NP3.4), «Свойства проекта»
+    // (NP3.5) и «Добавить голос…» (NP5.2).
     project: { labelKey: 'audio.menuProject', icon: 'folder_special' },
     // NP-D12: без текущего голоса/выбранной точки раздел серый целиком.
     voice: {

@@ -88,6 +88,29 @@
             </q-badge>
             <app-tooltip>{{ t('audio.gtrackProblems') }}</app-tooltip>
           </q-btn>
+          <!-- new-project NP5.2 (владелец п.11: «Кнопка "Добавить голос" в тулбаре»; NP-D10:
+               «тулбар-кнопки НОВЫХ команд читают реестр»). Стоит ЛЕВЕЕ «+ дорожка» — в том же
+               порядке, в каком идут разделы меню: сперва голос, потом его дорожка.
+               ЧИТАЕТ РЕЕСТР ПО-НАСТОЯЩЕМУ: и годность (`enabled()`), и действие (`run()`) берутся
+               у команды `project.addVoice`, которую страница подаёт сюда объявленным пропом
+               `commands`. Своего обработчика у кнопки нет — иначе «тот же пункт меню» держался бы
+               на совпадении двух реализаций (ровно то, за что заплатил VSF4.1).
+               ПОДПИСЬ — ТОТ ЖЕ КЛЮЧ, что у пункта меню (приём NP3.5): три надписи (label,
+               aria-label и подсказка) и все три из него, чтобы кнопка и меню не могли разойтись
+               в словах. Многоточие в подписи честное: кнопка открывает диалог, а не создаёт голос.
+               `v-if` по типу документа — как у соседей (у wav/flac расписания нет вовсе), а
+               `:disable` — слово самого реестра о том же. -->
+          <q-btn
+            v-if="audio.displayMode === 'gnaural' && addVoiceCommand !== null"
+            dense flat no-caps size="sm"
+            icon="person_add"
+            :label="t('audio.menuProjectAddVoice')"
+            :aria-label="t('audio.menuProjectAddVoice')"
+            :disable="!addVoiceCommand.enabled()"
+            @click="addVoiceCommand.run()"
+          >
+            <app-tooltip>{{ t('audio.menuProjectAddVoice') }}</app-tooltip>
+          </q-btn>
           <!-- GT2.2: add a gtrack editor lane (only for a gnaural file). -->
           <q-btn
             v-if="audio.displayMode === 'gnaural'"
@@ -353,7 +376,9 @@
                 :modes="block.lane.modes"
                 :beat-band="block.lane.beatBand"
                 :balance-band="block.lane.balanceBand"
+                :removable-voice-name="laneRemovableVoiceName(block.lane)"
                 @hide="gtracks.setLaneHidden(block.lane.id, true)"
+                @remove-voice="onRemoveVoiceOfLane(block.lane)"
                 @toggle-part="(p: SoloPart, on: boolean) => onLaneSoloPart(block.lane, p, on)"
                 @update:solo-inline="(v: boolean) => gtracks.setLaneSoloInline(block.lane.id, v)"
                 @update:graphs-shown="(v: boolean) => setLaneSoloGraphsShown(block.lane, v)"
@@ -1251,6 +1276,10 @@ import {
   resolveOrder,
   swapInOrder,
 } from '../composables/graph-order'
+// new-project NP5.2: реестр команд (NP-D10) приходит пропом — здесь нужен только ТИП; правила
+// жестов «добавить/удалить голос» (NP-D9/NP-D13) живут чистым модулем и запираются юнитом.
+import type { EditorCommand } from '../composables/editor-commands'
+import { laneRemovalVoiceId, planVoiceRemoval } from '../composables/voice-actions'
 import { useGraphLayout } from '../composables/use-graph-layout'
 import { useReorderDrag } from '../composables/use-reorder-drag'
 import { autoSpectrumRange, autoWindowSeed, resolveRangeFields, voicesFreqRange, type AutoSpectrumRange } from '../composables/schedule-freq-range'
@@ -1293,8 +1322,22 @@ import AppTooltip from '@tooltip/AppTooltip.vue'
 interface Props {
   /** Displayed playback position (drives the playheads). */
   positionSec: number | null
+  /**
+   * new-project NP5.2 (NP-D10: «тулбар-кнопки новых команд читают реестр»): РЕЕСТР КОМАНД
+   * редактора, собранный страницей.
+   *
+   * Объявленным пропом, а не через provide/inject и не второй сборкой на месте: реестру нужны
+   * предикаты и обработчики уровня СТРАНИЦЫ (openFile/canExport/selectedPoint/…), которых у панели
+   * нет и быть не должно, а вторая сборка была бы второй правдой о годности команд. NP3.5 назвал
+   * этот проп недостающим звеном — вот оно.
+   *
+   * Необязательный и с умолчанием `[]`: панель обязана рисоваться и без реестра (кнопки новых
+   * команд тогда просто нет). Умолчание НЕ `undefined` — иначе каждый потребитель ниже завёл бы
+   * свою ветку «а был ли реестр».
+   */
+  commands?: readonly EditorCommand[]
 }
-const props = defineProps<Props>()
+const props = withDefaults(defineProps<Props>(), { commands: () => [] })
 const emit = defineEmits<{
   (event: 'seek', sec: number): void
   /** Space hotkey — AudioPage owns the transport, so toggling play is delegated up. */
@@ -1309,6 +1352,13 @@ const emit = defineEmits<{
   (event: 'patch-voice-state', patch: { voiceId: number; muted?: boolean; hidden?: boolean; color?: string }): void
   /** BK8a: batch mute for a multi-voice lane — one server round-trip + reload. */
   (event: 'patch-voice-state-batch', patches: readonly { voiceId: number; muted?: boolean; hidden?: boolean; color?: string }[]): void
+  /**
+   * new-project NP5.2 (NP-D13): «Удалить голос» из выпадашки дорожки. Наверх, потому что ВОПРОС
+   * («точки есть — подтверди») и само удаление обязаны быть ОДНИМ жестом с пунктом меню «Удалить…»:
+   * две реализации подтверждения разошлись бы молча, и одна из них однажды перестала бы спрашивать.
+   * Панель отвечает только за адрес — какой голос этой дорожки (`laneRemovalVoiceId`).
+   */
+  (event: 'remove-voice', voiceId: number): void
 }>()
 
 // Aliases keep the moved template byte-identical to the frozen original.
@@ -1353,6 +1403,40 @@ function onRemoveLane(id: number): void {
     actions: [{ label: t('audio.gtrackUndo'), color: 'white', handler: () => gtracks.restoreLane(removed.lane, removed.index) }],
   })
 }
+
+// ── new-project NP5.2 (NP-D9/NP-D13): голос в тулбаре и в выпадашке дорожки ─────────────────────
+//
+// Здесь только проводка. Правила — в `composables/voice-actions.ts` (чистые, с юнитом), реестр
+// команд собирает страница, а подтверждение удаления ведёт она же: вопрос обязан быть ОДИН на оба
+// входа — пункт меню «Удалить…» и этот.
+
+/** NP-D10: команда «Добавить голос…» из реестра; `null` — реестра панели не дали (кнопки нет). */
+const addVoiceCommand = computed<EditorCommand | null>(
+  () => props.commands.find((aCommand) => aCommand.id === 'project.addVoice') ?? null,
+)
+
+/**
+ * NP-D13: какой голос уберёт «Удалить голос» ЭТОЙ дорожки, и как его зовут.
+ *
+ * Берутся РАЗРЕШЁННЫЕ голоса дорожки (`voices`), а не `voiceIds`: id, за которым в расписании
+ * голоса нет, — не голос, и предлагать удалить его значило бы обещать несбыточное (та же оговорка,
+ * с которой NP4.1 подаёт голоса в правило текущего голоса).
+ */
+function laneRemovableVoice(aLane: ResolvedGTrackLane): { voiceId: number; name: string } | null {
+  const voiceId = laneRemovalVoiceId(aLane.voices.map((v) => v.id), gtracks.selection.value?.voiceId ?? null)
+  if (voiceId === null) return null
+  const plan = planVoiceRemoval(gtracks.getVoice(voiceId))
+  return plan === null ? null : { voiceId: plan.voiceId, name: plan.name }
+}
+function laneRemovableVoiceName(aLane: ResolvedGTrackLane): string | null {
+  return laneRemovableVoice(aLane)?.name ?? null
+}
+function onRemoveVoiceOfLane(aLane: ResolvedGTrackLane): void {
+  const target = laneRemovableVoice(aLane)
+  if (target === null) return
+  emit('remove-voice', target.voiceId)
+}
+
 function handleSeek(aSec: number): void {
   localPlayheadSec.value = aSec // persistent local cursor (survives an idle transport)
   // GT10.32 (owner 2026-07-12) gated the REAL seek to a live session, because seeking an idle

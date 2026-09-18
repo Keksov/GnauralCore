@@ -41,6 +41,8 @@ interface HarnessState {
   hasProject: boolean
   canExport: boolean
   currentVoiceLaneId: number | null
+  /** NP5.2: ТЕКУЩИЙ голос — адресат «Удалить…». Отдельно от его дорожки: см. EditorCommandDeps. */
+  currentVoiceId: number | null
   selectedPoint: EditorPointRef | null
   lockedVoiceIds: readonly number[]
 }
@@ -50,6 +52,7 @@ const makeDeps = (aState: HarnessState, aLog: CallLog): EditorCommandDeps => ({
   hasProject: () => aState.hasProject,
   canExport: () => aState.canExport,
   currentVoiceLaneId: () => aState.currentVoiceLaneId,
+  currentVoiceId: () => aState.currentVoiceId,
   selectedPoint: () => aState.selectedPoint,
   isVoiceLocked: (aVoiceId) => aState.lockedVoiceIds.includes(aVoiceId),
   openFile: () => { aLog.calls.push('openFile') },
@@ -58,6 +61,8 @@ const makeDeps = (aState: HarnessState, aLog: CallLog): EditorCommandDeps => ({
   newProject: () => { aLog.calls.push('newProject') },
   saveProjectAs: () => { aLog.calls.push('saveProjectAs') },
   renameProject: () => { aLog.calls.push('renameProject') },
+  addVoice: () => { aLog.calls.push('addVoice') },
+  removeVoice: (aVoiceId) => { aLog.calls.push(`removeVoice:${aVoiceId}`) },
   openVoiceProps: (aLaneId) => { aLog.calls.push(`openVoiceProps:${aLaneId}`) },
   addLane: () => { aLog.calls.push('addLane') },
   openPointProps: (aPoint) => { aLog.calls.push(`openPointProps:${aPoint.voiceId}:${aPoint.pointIndex}`) },
@@ -70,6 +75,7 @@ const emptyState = (): HarnessState => ({
   hasProject: false,
   canExport: false,
   currentVoiceLaneId: null,
+  currentVoiceId: null,
   selectedPoint: null,
   lockedVoiceIds: [],
 })
@@ -80,6 +86,7 @@ const liveState = (): HarnessState => ({
   hasProject: true,
   canExport: true,
   currentVoiceLaneId: 2,
+  currentVoiceId: 5,
   selectedPoint: { laneId: 2, voiceId: 5, pointIndex: 3 },
   lockedVoiceIds: [],
 })
@@ -200,15 +207,15 @@ describe('buildMenuModel — дерево из реестра (NP-D10)', () => {
     const grown = buildMenuModel(h.commands, GROUP_SPECS)
     expect(grown.map((aNode) => aNode.id)).toEqual(['file', 'project', 'voice', 'point'])
     expect(childIds(grown.find((aNode) => aNode.id === 'project')))
-      .toEqual(['project.new', 'project.saveAs', 'project.rename', 'project.props'])
-    // NP3.3 привёл «Новый» по-настоящему, поэтому изобразить «ещё не приехавшую команду» берём
-    // следующую по решению — «Добавить голос…» (NP5.2), последнюю в разделе по NP-D10.
+      .toEqual(['project.new', 'project.saveAs', 'project.rename', 'project.props', 'project.addVoice'])
+    // NP5.2 привёл «Добавить голос…» по-настоящему, поэтому изобразить «ещё не приехавшую команду»
+    // берём следующую по решению — «Дублировать» (NP5.3), вторую в разделе «Голос» по NP-D10.
     const withMore: EditorCommand[] = [
       ...h.commands,
-      { id: 'project.addVoice', labelKey: 'x', group: 'project', enabled: () => true, run: () => undefined },
+      { id: 'voice.duplicate', labelKey: 'x', group: 'voice', enabled: () => true, run: () => undefined },
     ]
-    expect(childIds(buildMenuModel(withMore, GROUP_SPECS).find((aNode) => aNode.id === 'project')))
-      .toEqual(['project.new', 'project.saveAs', 'project.rename', 'project.props', 'project.addVoice'])
+    expect(childIds(buildMenuModel(withMore, GROUP_SPECS).find((aNode) => aNode.id === 'voice')))
+      .toEqual(['voice.props', 'voice.remove', 'voice.addLane', 'voice.duplicate'])
   })
 
   test('id листьев совпадают с id команд — иначе MRU не сойдётся', () => {
@@ -216,8 +223,9 @@ describe('buildMenuModel — дерево из реестра (NP-D10)', () => {
     const model = buildMenuModel(h.commands, GROUP_SPECS)
     expect(childIds(model.find((aNode) => aNode.id === 'file'))).toEqual(['file.open', 'file.export'])
     expect(childIds(model.find((aNode) => aNode.id === 'project')))
-      .toEqual(['project.new', 'project.saveAs', 'project.rename', 'project.props'])
-    expect(childIds(model.find((aNode) => aNode.id === 'voice'))).toEqual(['voice.props', 'voice.addLane'])
+      .toEqual(['project.new', 'project.saveAs', 'project.rename', 'project.props', 'project.addVoice'])
+    expect(childIds(model.find((aNode) => aNode.id === 'voice')))
+      .toEqual(['voice.props', 'voice.remove', 'voice.addLane'])
     expect(childIds(model.find((aNode) => aNode.id === 'point'))).toEqual(['point.props', 'point.remove'])
   })
 
@@ -238,12 +246,14 @@ describe('buildMenuModel — дерево из реестра (NP-D10)', () => {
       ['project.saveAs', true],
       ['project.rename', true],
       ['project.props', true],
+      // NP5.2: без расписания голос класть некуда — команда серая ровно по этой причине.
+      ['project.addVoice', true],
     ])
     const live = buildMenuModel(makeHarness(liveState()).commands, GROUP_SPECS)
     const liveFile = live.find((aNode) => aNode.id === 'file')?.children ?? []
     expect(liveFile.map((aNode) => aNode.disabled?.())).toEqual([false, false])
     const liveProject = live.find((aNode) => aNode.id === 'project')?.children ?? []
-    expect(liveProject.map((aNode) => aNode.disabled?.())).toEqual([false, false, false, false])
+    expect(liveProject.map((aNode) => aNode.disabled?.())).toEqual([false, false, false, false, false])
   })
 
   test('NP-D12: раздел серый целиком, когда его enabled() отказывает', () => {
@@ -285,8 +295,9 @@ describe('MRU по id команд (MR3.1 + NP4.1)', () => {
     const byId = collectMenuLeaves(model())
     expect([...byId.keys()].sort()).toEqual([
       'exit', 'file.export', 'file.open',
-      'point.props', 'point.remove', 'project.new', 'project.props', 'project.rename', 'project.saveAs',
-      'settings', 'voice.addLane', 'voice.props',
+      'point.props', 'point.remove',
+      'project.addVoice', 'project.new', 'project.props', 'project.rename', 'project.saveAs',
+      'settings', 'voice.addLane', 'voice.props', 'voice.remove',
     ])
     expect(byId.has('file')).toBe(false)
     expect(byId.has('voice')).toBe(false)
@@ -391,8 +402,9 @@ describe('раздел «Проект»: «Сохранить как…» и «�
       .filter((aCommand) => aCommand.group === 'project')
       .map((aCommand) => aCommand.id)
 
-    // NP3.3 врезал «Новый» первым — отношения ниже это пережили без правки, как и было задумано.
-    expect(ids).toEqual(['project.new', 'project.saveAs', 'project.rename', 'project.props'])
+    // NP3.3 врезал «Новый» первым, NP5.2 приписал «Добавить голос…» последней — отношения ниже
+    // пережили обе правки без единого касания, как и было задумано.
+    expect(ids).toEqual(['project.new', 'project.saveAs', 'project.rename', 'project.props', 'project.addVoice'])
     expect(ids.indexOf('project.saveAs')).toBeLessThan(ids.indexOf('project.props'))
     expect(ids.indexOf('project.rename')).toBeLessThan(ids.indexOf('project.props'))
     expect(ids.indexOf('project.saveAs')).toBeLessThan(ids.indexOf('project.rename'))
@@ -496,7 +508,133 @@ describe('раздел «Проект»: «Новый» (NP3.3)', () => {
     const commands = makeHarness(liveState()).commands.filter((aCommand) => aCommand.group === 'project')
     const icons = commands.map((aCommand) => aCommand.icon)
 
-    expect(icons).toEqual(['note_add', 'save_as', 'drive_file_rename_outline', 'tune'])
+    expect(icons).toEqual(['note_add', 'save_as', 'drive_file_rename_outline', 'tune', 'person_add'])
     expect(new Set(icons).size).toBe(icons.length)
+  })
+})
+
+// ЗАМОК NP5.2 (NP-D10 — место и порядок; NP-D12 — адресат; NP-D13 — «последний голос удалять
+// можно»). Что здесь стережётся и почему именно здесь:
+//
+//   * МЕСТО В РАЗДЕЛАХ. NP-D10 задаёт оба дословно — «Проект {…, Свойства проекта, Добавить
+//     голос…}» и «Голос: <имя> {Свойства, Дублировать, Удалить…, Добавить дорожку}», — а выражены
+//     они ПОРЯДКОМ МАССИВА в реестре, то есть ничем, что compiler мог бы проверить. Порядок
+//     проверяется ОТНОШЕНИЯМИ, поэтому приезд «Дублировать» (NP5.3) между «Свойствами» и
+//     «Удалить…» не потребует править эти строки.
+//   * АДРЕСАТ РАЗРУШАЮЩЕЙ КОМАНДЫ. «Удалить…» обязана назвать ГОЛОС (`currentVoiceId`), а не
+//     дорожку текущего голоса (`currentVoiceLaneId`), которой адресуются «Свойства». Сегодня оба
+//     ответа появляются и исчезают вместе, так что перепутать их СОВЕРШЕННО НЕЗАМЕТНО: меню
+//     остаётся живым, а удалён будет голос с номером чужой дорожки. Поэтому в харнессе они РАЗНЫЕ
+//     числа, и проверяется, какое из них доехало до обработчика.
+//   * ПОСЛЕДНИЙ ГОЛОС. NP-D13 разрешает удалить последний, и выражено это ОТСУТСТВИЕМ предиката:
+//     отсутствие проверить прямым утверждением нельзя, поэтому проверяется его следствие —
+//     годность «Удалить…» не зависит НИ ОТ ЧЕГО, кроме текущего голоса.
+//   * ГОДНОСТЬ «ДОБАВИТЬ ГОЛОС…». Она ОДИНАРНАЯ (`hasSchedule`), в отличие от соседей по разделу
+//     «Сохранить как…»/«Переименовать…», которым нужен ещё и проект на сервере: голос кладётся в
+//     расписание, живущее в клиенте. Разница на глаз не видна и легко теряется копированием.
+describe('NP5.2: «Добавить голос…» (раздел Проект) и «Удалить…» (раздел Голос)', () => {
+  const groupIds = (aGroup: EditorCommandGroupId): string[] => makeHarness(liveState()).commands
+    .filter((aCommand) => aCommand.group === aGroup)
+    .map((aCommand) => aCommand.id)
+
+  test('порядок NP-D10: «Добавить голос…» — ПОСЛЕ всех соседей раздела «Проект»', () => {
+    const ids = groupIds('project')
+    expect(ids.at(-1)).toBe('project.addVoice')
+    for (const neighbour of ['project.new', 'project.saveAs', 'project.rename', 'project.props']) {
+      expect(`${neighbour}: ${ids.indexOf(neighbour) < ids.indexOf('project.addVoice')}`).toBe(`${neighbour}: true`)
+    }
+  })
+
+  test('порядок NP-D10: «Удалить…» — между «Свойствами» и «Добавить дорожку»', () => {
+    const ids = groupIds('voice')
+    expect(ids.indexOf('voice.props')).toBeLessThan(ids.indexOf('voice.remove'))
+    expect(ids.indexOf('voice.remove')).toBeLessThan(ids.indexOf('voice.addLane'))
+    // Место «Дублировать» (NP5.3) остаётся пустым — команда без обработчика в реестр не заводится.
+    expect(ids.includes('voice.duplicate')).toBe(false)
+  })
+
+  test('«Добавить голос…» годна по РАСПИСАНИЮ, а не по проекту на сервере', () => {
+    expect(makeHarness(emptyState()).command('project.addVoice').enabled()).toBe(false)
+    // Проекта на сервере нет, расписание открыто — соседи по разделу серые, а эта команда жива.
+    const noProject = makeHarness({ ...liveState(), hasProject: false })
+    expect(noProject.command('project.addVoice').enabled()).toBe(true)
+    expect(noProject.command('project.saveAs').enabled()).toBe(false)
+    // …и обратно: проект есть, расписания нет — класть голос некуда.
+    expect(makeHarness({ ...emptyState(), hasProject: true }).command('project.addVoice').enabled()).toBe(false)
+  })
+
+  test('«Добавить голос…» зовёт СВОЙ обработчик — не «Новый» и не «Добавить дорожку»', () => {
+    const h = makeHarness(liveState())
+    h.command('project.addVoice').run()
+    expect(h.log.calls).toEqual(['addVoice'])
+  })
+
+  test('«Удалить…» несёт id ГОЛОСА, а не дорожки его «Свойств»', () => {
+    // В харнессе это РАЗНЫЕ числа нарочно: голос 5 живёт в дорожке 2.
+    const h = makeHarness(liveState())
+    expect(h.state.currentVoiceId).not.toBe(h.state.currentVoiceLaneId)
+    h.command('voice.remove').run()
+    expect(h.log.calls).toEqual(['removeVoice:5'])
+  })
+
+  test('без текущего голоса «Удалить…» серая, а её run() — тишина', () => {
+    const h = makeHarness(emptyState())
+    expect(h.command('voice.remove').enabled()).toBe(false)
+    h.command('voice.remove').run()
+    expect(h.log.calls).toEqual([])
+  })
+
+  test('NP-D13: годность «Удалить…» держится ТОЛЬКО на текущем голосе', () => {
+    // «Последний голос удалять можно» — предиката о числе голосов нет вовсе. Проверяется следствие:
+    // всё остальное состояние редактора выключено, а команда всё равно жива.
+    const lonely = makeHarness({ ...emptyState(), currentVoiceId: 0 })
+    expect(lonely.command('voice.remove').enabled()).toBe(true)
+    // …и гаснет ровно от пропажи голоса, а не от чего-то ещё.
+    expect(makeHarness({ ...liveState(), currentVoiceId: null }).command('voice.remove').enabled()).toBe(false)
+    // Голос с id 0 — настоящий адрес (первый голос корпуса), и он не должен читаться как «нет».
+    lonely.command('voice.remove').run()
+    expect(lonely.log.calls).toEqual(['removeVoice:0'])
+  })
+
+  test('иконки обеих команд уникальны внутри своих разделов (пробы адресуют пункт ИКОНКОЙ)', () => {
+    for (const group of ['project', 'voice'] as const) {
+      const icons = makeHarness(liveState()).commands
+        .filter((aCommand) => aCommand.group === group)
+        .map((aCommand) => aCommand.icon)
+      expect({ group, unique: new Set(icons).size === icons.length }).toEqual({ group, unique: true })
+    }
+    const h = makeHarness(liveState())
+    expect(h.command('project.addVoice').icon).toBe('person_add')
+    expect(h.command('voice.remove').icon).toBe('person_remove')
+  })
+
+  test('подписи живут в обеих локалях и не спорят со словарём NP-D11', () => {
+    const h = makeHarness(liveState())
+    // Ключи берутся У КОМАНД, а не повторяются здесь литералами.
+    const addKey = h.command('project.addVoice').labelKey
+    const removeKey = h.command('voice.remove').labelKey
+    expect([addKey, removeKey]).toEqual(['audio.menuProjectAddVoice', 'audio.menuVoiceRemove'])
+    expect(ru.audio.menuProjectAddVoice).toBe('Добавить голос…')
+    expect(en.audio.menuProjectAddVoice).toBe('Add voice…')
+    expect(ru.audio.menuVoiceRemove).toBe('Удалить…')
+    expect(en.audio.menuVoiceRemove).toBe('Delete…')
+    for (const value of [ru.audio.menuProjectAddVoice, ru.audio.menuVoiceRemove]) {
+      expect(value.toLowerCase()).not.toContain('трек')
+    }
+  })
+
+  // NP-D10: «тулбар-кнопки НОВЫХ команд читают реестр». У кнопки «Добавить голос…» это ДВЕ разные
+  // связи, и рвутся они по-разному:
+  //   * ПОВЕДЕНИЕ — кнопка зовёт `run()`/`enabled()` самой команды, которую страница подаёт панели
+  //     объявленным пропом `commands` (контракт объявленный, а не fallthrough: F-0039/F-0051).
+  //     Проверяется по ИСХОДНИКУ: панель обязана адресовать команду по её id.
+  //   * ПОДПИСЬ — тот же ключ i18n, что у пункта меню (приём NP3.5): у кнопки их три (label,
+  //     aria-label и подсказка), и все три обязаны быть ИМ.
+  test('кнопка тулбара адресует ту же команду и произносит ту же подпись', () => {
+    const command = makeHarness(liveState()).command('project.addVoice')
+    const panel = readFileSync(resolve(import.meta.dir, '..', 'components', 'TracksPanel.vue'), 'utf8')
+    expect(panel.includes(`'${command.id}'`)).toBe(true)
+    const uses = new RegExp(`t\\('${command.labelKey.replaceAll('.', '\\.')}'\\)`, 'g')
+    expect(panel.match(uses)).toHaveLength(3)
   })
 })

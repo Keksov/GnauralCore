@@ -100,6 +100,33 @@
               />
             </template>
           </div>
+
+          <!-- new-project NP5.2 (NP-D13; владелец п.11: «удаление — в заголовке дорожки и в
+               меню»): «Удалить голос» — ТРЕТИЙ блок этой формы, отделённый и красный.
+               ЭТО НЕ «УДАЛИТЬ ДОРОЖКУ». Дорожка — это вид (её удаление живёт в диалоге настроек
+               дорожки, `gtrackRemoveLane`, и голос при этом цел). Здесь уходит сам ГОЛОС: из
+               расписания, из файла и из всех дорожек сразу. Поэтому и значок другой
+               (`person_remove` — тот же, которым журнал помечает шаг voice-remove), и цвет
+               негативный, и подпись называет голос вслух.
+               КОГО именно — решает хозяин (`laneRemovalVoiceId`, NP-D12 применённое к ЭТОЙ
+               дорожке) и передаёт сюда ИМЕНЕМ. `null` = удалять нечего (дорожка пуста), и тогда
+               пункта нет вовсе: серая строка обещала бы действие, которого у неё не появится.
+               Слушатель ОБЪЯВЛЕН emit-ом: у этого компонента корень — `<span>`, но контракт
+               панели дорожек всё равно объявленный (F-0039/F-0051). -->
+          <div v-if="removableVoiceName !== null" class="lane-view__block lane-view__block--voice">
+            <q-btn
+              v-close-popup
+              dense flat no-caps size="sm"
+              class="lane-view__remove-voice"
+              color="negative"
+              icon="person_remove"
+              :label="t('audio.voiceRemove')"
+              :aria-label="t('audio.voiceRemove')"
+              @click="emit('remove-voice')"
+            >
+              <app-tooltip>{{ removableVoiceName }}</app-tooltip>
+            </q-btn>
+          </div>
         </div>
       </q-menu>
     </q-btn>
@@ -131,6 +158,16 @@ const props = defineProps<{
   /** The band overlays that live on their mode's row. */
   beatBand: boolean
   balanceBand: boolean
+  /**
+   * new-project NP5.2 (NP-D13): имя голоса, который уберёт «Удалить голос» этой дорожки; `null` —
+   * убирать нечего, и пункта нет.
+   *
+   * ОБЯЗАТЕЛЬНЫЙ, а не `?`: необязательный проп при отсутствии даёт `undefined`, а `undefined
+   * !== null` — истина, и пункт показался бы у дорожки, о которой хозяин не сказал ничего
+   * (родня памятки «отсутствующий Boolean-проп приводится к false»). Здесь цена такой ошибки —
+   * разрушающая команда без адресата.
+   */
+  removableVoiceName: string | null
 }>()
 
 const emit = defineEmits<{
@@ -143,6 +180,9 @@ const emit = defineEmits<{
   (event: 'toggle-mode', mode: GTrackMode, on: boolean): void
   (event: 'update:beatBand', value: boolean): void
   (event: 'update:balanceBand', value: boolean): void
+  /** NP5.2 (NP-D13): «Удалить голос» нажата. БЕЗ аргумента: кого удалять, знает хозяин — он же и
+   *  назвал имя в `removableVoiceName`, и второй экземпляр того же адреса тут разошёлся бы с ним. */
+  (event: 'remove-voice'): void
 }>()
 
 const { t } = useI18n()
@@ -297,5 +337,15 @@ const placementOptions = computed(() => [
   font-size: 10.5px;
   line-height: 1.2;
   padding: 4px;
+}
+
+/* NP5.2: третий блок формы — разрушающий, поэтому и обведён иначе: красной рамкой, а не серой,
+   чтобы его нельзя было принять за очередную галочку видимости. */
+.lane-view__block--voice {
+  border-color: rgba(244, 114, 114, 0.45);
+}
+.lane-view__remove-voice {
+  font-size: 12px;
+  width: 100%;
 }
 </style>
