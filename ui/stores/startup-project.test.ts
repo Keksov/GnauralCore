@@ -149,6 +149,11 @@ const { useStartupProjectStore } = await import('./startup-project')
 // NP5.4: НАСТОЯЩИЙ синглтон общих графиков — его состояние и есть наблюдаемое «заготовка поставлена».
 const { useOverallGraphs } = await import('../composables/use-overall-graphs')
 const overallGraphs = useOverallGraphs()
+// NP5.6: вторая половина того же вида — метка раскладки ДОРОЖЕК. Наблюдаема она тем же, чем её
+// читает слой дорожек: снятием. Раскладку берём из НАСТОЯЩЕГО значения NP-D9, а не из похожего
+// литерала (память «Call the real function in probes»).
+const { takeGtrackLanesTemplate } = await import('../composables/gtrack-lanes-template')
+const { NEW_VOICE_LANE } = await import('../composables/voice-actions')
 
 /** Развернуть оба общих блока — состояние, ОТЛИЧНОЕ от заготовки NP-D9 (волна свёрнута). Без явного
  *  сброса проверка «волна свёрнута» могла бы пройти сама собой: синглтон один на весь прогон. */
@@ -185,10 +190,14 @@ beforeEach(() => {
   gate = null
   releaseGate = null
   globalThis.fetch = okFetch()
+  // NP5.6: метка дорожек — переменная МОДУЛЯ на весь прогон `bun test`. Не снятая, она и проверку
+  // «метки нет» прошла бы сама собой, и уехала бы в соседний файл набора.
+  takeGtrackLanesTemplate(null)
 })
 
 afterAll(() => {
   globalThis.fetch = originalFetch
+  takeGtrackLanesTemplate(null) // прибирать за собой обязан тот, кто наследил
   if (hadLocalStorage) globals.localStorage = previousLocalStorage
   else delete globals.localStorage
 })
@@ -401,5 +410,47 @@ describe('NP5.4: раскладка общих блоков у заготовк�
 
     expect(outcome).toEqual({ kind: 'skipped', reason: 'selection-taken' })
     expect(overallGraphs.waveFolded.value).toBe(false)
+  })
+})
+
+// NP5.6 (NP-D9) — ВТОРАЯ ПОЛОВИНА ТОГО ЖЕ ВИДА: ДОРОЖКА ГОЛОСА ЗАГОТОВКИ.
+//
+// Ставится она ЗДЕСЬ и по той же причине, по которой здесь ставится свёрнутость общих блоков:
+// «документ родился из заготовки» — это СОБЫТИЕ, известное ровно тому, кто дёргал ручку. Разница
+// одна: раскладку дорожек нельзя наложить сразу (голосов нового документа ещё нет на экране), и
+// потому она уезжает МЕТКОЙ, которую снимет перестройка модели.
+//
+// Стеречь это надо отдельно от замка композабла (`composables/np56-noname-lanes.test.ts`): тот
+// зовёт точку входа сам, и пропавший отсюда вызов оставил бы его зелёным — а владелец получил бы
+// новый проект с умолчанием.
+describe('NP5.6: раскладка дорожек у заготовки (NP-D9)', () => {
+  test('created:true — метка поставлена на путь заготовки и несёт ЗНАЧЕНИЕ NP-D9', async () => {
+    created = true
+    const { startup, opened } = freshRun()
+
+    const outcome = await startup.openDefaultProjectAtStartup({ openPath: openPathSpy(opened) })
+
+    expect(outcome).toEqual({ kind: 'opened', path: NONAME_PATH, created: true })
+    // Тот же объект, а не похожий: правило NP-D9 существует одним экземпляром (voice-actions.ts).
+    expect(takeGtrackLanesTemplate(NONAME_PATH)).toBe(NEW_VOICE_LANE)
+  })
+
+  test('created:false — вчерашнюю работу владельца в noname не перекраивают', async () => {
+    created = false
+    const { startup, opened } = freshRun()
+
+    await startup.openDefaultProjectAtStartup({ openPath: openPathSpy(opened) })
+
+    expect(takeGtrackLanesTemplate(NONAME_PATH)).toBeNull()
+  })
+
+  test('старт пропущен — метки нет: на экране чужой документ владельца', async () => {
+    created = true
+    const { audio, startup, opened } = freshRun()
+    audio.selectExternalPath(OTHER_FILE, 'gnaural')
+
+    await startup.openDefaultProjectAtStartup({ openPath: openPathSpy(opened) })
+
+    expect(takeGtrackLanesTemplate(NONAME_PATH)).toBeNull()
   })
 })

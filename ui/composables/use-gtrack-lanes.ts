@@ -47,6 +47,11 @@ import {
 import { canMergeBranch, planBranchMerge, resolveBranchMerge, type MergeChoice, type PlannedBranchMerge } from './undo-branch-merge'
 import { perfLog, perfLogVerbose, perfNow, scheduleSize, visibilityInfo } from './perf-log'
 import { clampFocus, focusAfterRemoval } from './lane-focus'
+// NP5.6 (NP-D9): метка «этот путь родился из заготовки прямо сейчас». ОТДЕЛЬНЫМ модулем, а не
+// переменной здесь: ставят её сторы старта и «Очистить», а импортировать ради этого весь слой
+// дорожек (Vue, стор аудио, сеть, журнал) им было бы не за что. Значения раскладки тот модуль тоже
+// не знает — оно приходит в него параметром (см. `gtrack-lanes-template.ts`).
+import { takeGtrackLanesTemplate } from './gtrack-lanes-template'
 import { resolveCurrentVoiceId } from './current-voice'
 import { captureStepSelection, resolveStepSelection } from './step-selection'
 import {
@@ -167,7 +172,11 @@ export interface GTrackLane {
  *  голос. Композабл даёт общий параметр, конкретные значения (`modes: ['base','beat']`,
  *  `soloMode: 'off'`) передаёт шаг NP5.2 — умолчание, придуманное здесь, стало бы ровно тем
  *  значением, которого никто не может поменять (та же причина, по которой модель не изобретает
- *  умолчаний голоса, NP-D16). */
+ *  умолчаний голоса, NP-D16).
+ *
+ *  NP5.6: тем же параметром приезжает и раскладка голоса ЗАГОТОВКИ — NP-D9 называет оба случая
+ *  одной фразой, и значение у них одно (`NEW_VOICE_LANE`). Граница при этом не сдвинулась:
+ *  композабл по-прежнему не знает, ЧТО в этой конфигурации, и умолчания ей не выдумывает. */
 export interface GTrackNewLaneConfig {
   readonly modes: readonly GTrackMode[]
   readonly soloMode?: GTrackSoloMode
@@ -962,6 +971,38 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     return [{ id: nextLaneId++, voiceIds: cfg.voiceIds, modes: [cfg.mode], hidden: false }]
   }
 
+  /** Пустая дорожка по ЗАДАННОЙ конфигурации (`GTrackNewLaneConfig`). Канонический порядок
+   *  `GTRACK_MODES` — тот же, что у resolveLane: стек рисует режимы в нём, и список, пришедший
+   *  снаружи в другом порядке, нарисовался бы не так, как записан. Общая с `planNewLane`, чтобы
+   *  добавленный голос и голос заготовки получали дорожку ОДНОЙ сборкой. */
+  function laneFromConfig(aConfig: GTrackNewLaneConfig): GTrackLane {
+    return {
+      id: nextLaneId++,
+      voiceIds: [],
+      modes: GTRACK_MODES.filter((m) => aConfig.modes.includes(m)),
+      hidden: false,
+      soloMode: aConfig.soloMode ?? 'off',
+    }
+  }
+
+  /**
+   * NP5.6 (NP-D9): раскладка документа, который РОВНО СЕЙЧАС родился из заготовки, — дорожка на
+   * КАЖДЫЙ его голос по конфигурации, пришедшей ПАРАМЕТРОМ (`applyGtrackLanesTemplate`).
+   *
+   * СВОЕГО ЗНАЧЕНИЯ ЗДЕСЬ НЕТ И БЫТЬ НЕ МОЖЕТ — по той же причине, по которой его нет у
+   * `GTrackNewLaneConfig`: умолчание, придуманное этим композаблом, стало бы ровно тем
+   * значением, которого никто не может поменять. Правило NP-D9 живёт одним экземпляром в
+   * `voice-actions.ts` (`NEW_VOICE_LANE`), и сюда оно приезжает, а не копируется.
+   *
+   * ПОЧЕМУ ЗДЕСЬ НЕТ ОТБОРА ТОНАЛЬНЫХ (в отличие от `defaultLanes`). Отбор заведён GT-D13 ради
+   * ЧУЖОГО пресета на 31 шумовой голос, который иначе открылся бы стеной. У новорождённого
+   * документа голос один (`noname-template.ts`), и спрятать его значило бы открыть новый проект
+   * пустой стопкой — то есть без того, ради чего шаг и сделан.
+   */
+  function templateLanes(aConfig: GTrackNewLaneConfig): GTrackLane[] {
+    return voices.value.map((v) => ({ ...laneFromConfig(aConfig), voiceIds: [v.id] }))
+  }
+
   /** Sanitize a persisted lane list (project section or localStorage) into live lanes; null when
    *  the input holds nothing usable. Also advances nextLaneId past the restored ids. */
   function mapStoredLanes(stored: unknown): GTrackLane[] | null {
@@ -972,7 +1013,26 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     return restored
   }
 
-  function restoreOrDefault(): void {
+  /**
+   * Раскладка открывшегося документа ПЕРВОЙ КРАСКОЙ: заготовка → localStorage → умолчание. Секция
+   * проекта приезжает следом и перекрывает вторую и третью ветки (`restoreFromProject`).
+   *
+   * NP5.6 (NP-D9): ЗАГОТОВКА СТАРШЕ ОБОИХ ХРАНИЛИЩ, и здесь же она СРАЗУ ЗАПИСЫВАЕТСЯ. Документ,
+   * который сервер только что написал заново, не имеет прошлого, а per-path запись localStorage у
+   * него как раз есть: путь noname не меняется ни от «Очистить», ни от пересоздания файла (NP-D3 —
+   * «путь и id остаются прежними»), так что под тем же ключом лежит раскладка ВЧЕРАШНЕЙ работы.
+   * `persist()` перебивает её ровно по этому ключу (и кладёт раскладку в секцию): без него первая
+   * краска следующего открытия снова подняла бы вчерашнюю дорожку, а секция засеялась бы ею через
+   * ветку миграции ниже. Общего ключа у дорожек нет вовсе, так что чужим файлам эта запись
+   * недоступна по устройству — в отличие от `overallGraphs`, где ту же беду пришлось обходить
+   * запретом трогать localStorage.
+   */
+  function restoreOrDefault(aTemplate: GTrackNewLaneConfig | null): void {
+    if (aTemplate !== null) {
+      lanes.value = templateLanes(aTemplate)
+      persist()
+      return
+    }
     const key = filePath.value
     const restored = key === null ? null : mapStoredLanes(loadAllStored()[key])
     lanes.value = restored !== null ? restored : defaultLanes()
@@ -1038,7 +1098,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   // project has no section yet gets a one-time migration seeded from localStorage. Guarded by a
   // request id so a fast file switch never applies a stale response.
   let projectRestoreReqId = 0
-  async function restoreFromProject(reqId: number): Promise<void> {
+  async function restoreFromProject(reqId: number, aTemplate: GTrackNewLaneConfig | null): Promise<void> {
     const key = filePath.value
     if (key === null) return
     const [storedLanes, storedSpectrum, storedRange, storedWindow, storedMix, storedLintIgnores, undoChain, shadow] = await Promise.all([
@@ -1361,7 +1421,13 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       console.warn('[undo-diag] undo-log chain fetch failed; history sync stays off for this file until reopen')
     }
 
-    if (storedLanes === null) {
+    if (aTemplate !== null) {
+      // NP5.6 (NP-D9): документ родился из заготовки — её раскладка УЖЕ на экране и уже записана
+      // (restoreOrDefault выше). Ответ, который сейчас приехал, описывает ПРОШЛОЕ этого пути, и
+      // обе ветки ниже были бы про него: секция — вчерашняя работа владельца по тому же пути (а
+      // после «Очистить» её и вовсе нет: папка снесена), а засев из localStorage подставил бы ту же
+      // вчерашнюю дорожку в секцию нового документа. Молчание здесь — это и есть решение.
+    } else if (storedLanes === null) {
       // No section yet -> one-time migration seeded from localStorage (already applied on screen).
       const local = loadAllStored()[key]
       if (Array.isArray(local) && local.length > 0) writeProjectSectionFor(key, SECTION_LANES, local)
@@ -2431,9 +2497,22 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       lanes.value = []
       return
     }
-    restoreOrDefault()
+    // NP5.6 (NP-D9): метка «этот путь родился из заготовки прямо сейчас» снимается ЗДЕСЬ, и снимается
+    // БЕЗУСЛОВНО — чьим бы файлом эта перестройка ни была. Живёт она ровно одно восстановление
+    // (приём NP5.4, `use-overall-graphs.ts:73`): факт известен только тому, кто дёргал ручку, а на
+    // диске заготовка неотличима от файла, доведённого до того же содержимого, — значит метка,
+    // пережившая своё открытие, однажды подставила бы раскладку заготовки ЧУЖОМУ документу.
+    // Несовпадение пути гасит её здесь же: `takeGtrackLanesTemplate` отдаёт `null`.
+    //
+    // ПОСЛЕ выхода «модели нет», а не до него, и это условие работы метки. `schedule` — computed по
+    // кэшу стора аудио: между «путь сменился» и «дамп приехал» он законно бывает `null`, и такая
+    // перестройка НИЧЕГО не показывает (дорожек нет вовсе). Съев метку там, мы бы отдали
+    // новорождённому документу умолчание — то есть ровно тот дефект, ради которого шаг и делается,
+    // и притом в самом обычном порядке событий.
+    const template = takeGtrackLanesTemplate(filePath.value)
+    restoreOrDefault(template)
     // PR2.1: localStorage above gives the instant first paint; the project section then wins.
-    void restoreFromProject(reqId)
+    void restoreFromProject(reqId, template)
   }
 
   // Rebuild the model + lane config whenever the schedule (file) changes.
@@ -2893,14 +2972,10 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
    *  дорожки обязан быть лишь уникальным (как и id голоса, NP-D6), и дыра дешевле отката счётчика,
    *  который к тому времени мог уйти вперёд. */
   function planNewLane(aConfig: GTrackNewLaneConfig, aIndex: number): PlannedLane {
-    // Канонический порядок GTRACK_MODES — тот же, что у resolveLane: стек рисует режимы в нём.
-    const lane: GTrackLane = {
-      id: nextLaneId++,
-      voiceIds: [],
-      modes: GTRACK_MODES.filter((m) => aConfig.modes.includes(m)),
-      hidden: false,
-      soloMode: aConfig.soloMode ?? 'off',
-    }
+    // NP5.6: сборка дорожки по конфигурации — ОБЩАЯ с раскладкой заготовки (`laneFromConfig`), и
+    // общая нарочно: у добавленного голоса и у голоса заготовки одно и то же правило NP-D9, а две
+    // сборки одного значения разошлись бы на первом же поле (соло, порядок режимов).
+    const lane = laneFromConfig(aConfig)
     return {
       lane,
       index: aIndex,

@@ -107,6 +107,10 @@ const { nonameTemplateSignature } = await import('../composables/noname-template
 // NP5.4: НАСТОЯЩИЙ синглтон общих графиков — его состояние и есть наблюдаемое «заготовка поставлена».
 const { useOverallGraphs } = await import('../composables/use-overall-graphs')
 const overallGraphs = useOverallGraphs()
+// NP5.6: вторая половина того же вида — метка раскладки ДОРОЖЕК. Наблюдаема она тем же, чем её
+// читает слой дорожек: снятием. Значение берётся НАСТОЯЩЕЕ, а не похожий литерал.
+const { takeGtrackLanesTemplate } = await import('../composables/gtrack-lanes-template')
+const { NEW_VOICE_LANE } = await import('../composables/voice-actions')
 const TEMPLATE_SIGNATURE = nonameTemplateSignature({ ...DEFAULT_NEW_PROJECT_DEFAULTS })
 /** Содержимое, которого в заготовке быть не может, — «владелец поработал». */
 const EDITED_SIGNATURE = `${TEMPLATE_SIGNATURE} (правка владельца)`
@@ -189,6 +193,9 @@ beforeEach(() => {
   calls = []
   trace = []
   closeCurrentProject()
+  // NP5.6: метка дорожек — переменная МОДУЛЯ на весь прогон `bun test`. Не снятая, она и проверку
+  // «метки нет» прошла бы сама собой, и уехала бы в соседний файл набора.
+  takeGtrackLanesTemplate(null)
   responses = {
     [RESET_URL]: () => json({ path: NONAME_PATH, project: projectInfo('noname-1', NONAME_PATH) }),
     [COPY_URL]: () => json({
@@ -200,6 +207,7 @@ beforeEach(() => {
 
 afterAll(() => {
   globalThis.fetch = originalFetch
+  takeGtrackLanesTemplate(null) // прибирать за собой обязан тот, кто наследил
   if (hadLocalStorage) globals.localStorage = previousLocalStorage
   else delete globals.localStorage
 })
@@ -314,6 +322,38 @@ describe('NP3.3: непустой noname — диалог и его три ис�
 
     expect(overallGraphs.waveFolded.value).toBe(true)
     expect(overallGraphs.spectrumFolded.value).toBe(false)
+  })
+
+  // NP5.6 (NP-D9) — ВТОРАЯ ПОЛОВИНА ТОГО ЖЕ ВИДА, И СТАВИТСЯ ОНА ТУТ ЖЕ. Разница одна: раскладку
+  // дорожек нельзя наложить сразу (голосов нового содержимого ещё нет — файл только что переписан,
+  // а дамп приедет перечитыванием), поэтому она уезжает МЕТКОЙ. Стеречь это надо отдельно от замка
+  // композабла: тот зовёт точку входа сам, и пропавший отсюда вызов оставил бы его зелёным.
+  test('«ОЧИСТИТЬ» ставит метку раскладки дорожек — на тот же путь и со значением NP-D9', async () => {
+    const h = freshRun()
+    await openCurrent(NONAME_PATH)
+    tellNonamePath(NONAME_PATH)
+    h.journalSteps = 4
+
+    const promise = h.store.start(h.ports)
+    await h.store.clear(h.ports)
+    await promise
+
+    // Тот же объект, а не похожий: правило NP-D9 существует одним экземпляром (voice-actions.ts).
+    expect(takeGtrackLanesTemplate(NONAME_PATH)).toBe(NEW_VOICE_LANE)
+  })
+
+  test('отказ «Очистить» метку дорожек НЕ ставит: файл на диске остался прежним', async () => {
+    const h = freshRun()
+    await openCurrent(NONAME_PATH)
+    tellNonamePath(NONAME_PATH)
+    h.journalSteps = 4
+    responses[RESET_URL] = () => json({ error: 'Cannot write noname.gnaural' }, 409)
+
+    h.store.start(h.ports)
+    const now = await h.store.clear(h.ports)
+
+    expect(now.kind).toBe('clear-failed')
+    expect(takeGtrackLanesTemplate(NONAME_PATH)).toBeNull()
   })
 
   test('отказ «Очистить» раскладку НЕ трогает: файл на диске остался прежним', async () => {
