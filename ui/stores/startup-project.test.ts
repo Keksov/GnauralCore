@@ -29,6 +29,7 @@ import { nextTick } from 'vue'
 
 const RECENT_FILES_KEY = 'mindwave-audio-recent-files'
 const CREATE_DEFAULT_URL = '/api/projects/create-default'
+const OPEN_URL = '/api/projects/open'
 /** Путь, который сервер отдаёт по NP-D1: `<userDataRoot>/documents/noname.gnaural`. */
 const NONAME_PATH = 'C:/Users/1/AppData/Local/KKSoundCore/documents/noname.gnaural'
 /** «Другой файл» — тот, который владелец открыл в ПРОШЛОМ запуске программы. */
@@ -65,13 +66,39 @@ let releaseGate: (() => void) | null = null
 /** Только наши запросы попадают в `calls`; чужие (PUT умолчаний NP3.1) отвечаются пустотой. */
 const createDefaultCalls = (): RecordedCall[] => calls.filter((aCall) => aCall.url === CREATE_DEFAULT_URL)
 
+/**
+ * `POST /api/projects/open` отвечается ПРАВДОПОДОБНЫМ проектом, а не пустым объектом.
+ *
+ * Пустышка не безобидна: `use-project` кладёт ответ в свой кэш текущего проекта и потом читает у
+ * него `source.path`. Проекта без `source` не бывает ни на сервере, ни в протоколе, и стоял такой
+ * ответ здесь только потому, что до NP5.4 его никто не разворачивал. Подставной сервер, который
+ * врёт про форму, рано или поздно ловит не ту беду (память «Call the real function in probes»).
+ */
+const projectInfoFor = (aPath: string): unknown => ({
+  id: `${aPath.split(/[\\/]/).pop()?.replace(/\.gnaural$/i, '').toLowerCase() ?? 'x'}-deadbeef`,
+  dir: 'C:\\projects\\stub',
+  source: { path: aPath, size: 1, mtimeMs: 1, hash: 'h' },
+  sourceStatus: 'ok',
+  createdAt: '2026-09-18T00:00:00.000Z',
+  updatedAt: '2026-09-18T00:00:00.000Z',
+  sections: [],
+  undoJournalBytes: null,
+  projectBytes: 0,
+})
+
+const foreignResponse = (aUrl: string, aBody: unknown): Response =>
+  new Response(
+    JSON.stringify(aUrl === OPEN_URL ? projectInfoFor((aBody as { path?: string })?.path ?? '') : {}),
+    { status: 200, headers: { 'content-type': 'application/json' } },
+  )
+
 const recordingFetch = (aRespond: (aBody: unknown) => Response) =>
   (async (aInput: unknown, aInit?: RequestInit): Promise<Response> => {
     const url = String(aInput)
     const body = typeof aInit?.body === 'string' ? (JSON.parse(aInit.body) as unknown) : null
     calls.push({ url, method: aInit?.method ?? 'GET', body })
     if (url !== CREATE_DEFAULT_URL) {
-      return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
+      return foreignResponse(url, body)
     }
     if (gate !== null) await gate
 
@@ -106,9 +133,10 @@ const routeMissingFetch = () =>
 const deadFetch = () =>
   (async (aInput: unknown, aInit?: RequestInit): Promise<Response> => {
     const url = String(aInput)
+    const body = typeof aInit?.body === 'string' ? (JSON.parse(aInit.body) as unknown) : null
     calls.push({ url, method: aInit?.method ?? 'GET', body: null })
     if (url !== CREATE_DEFAULT_URL) {
-      return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
+      return foreignResponse(url, body)
     }
     throw new TypeError('Unable to connect')
   }) as unknown as typeof fetch
@@ -118,6 +146,16 @@ globalThis.fetch = okFetch()
 const { useAudioStore } = await import('./audio')
 const { DEFAULT_NEW_PROJECT_DEFAULTS } = await import('./new-project-defaults')
 const { useStartupProjectStore } = await import('./startup-project')
+// NP5.4: НАСТОЯЩИЙ синглтон общих графиков — его состояние и есть наблюдаемое «заготовка поставлена».
+const { useOverallGraphs } = await import('../composables/use-overall-graphs')
+const overallGraphs = useOverallGraphs()
+
+/** Развернуть оба общих блока — состояние, ОТЛИЧНОЕ от заготовки NP-D9 (волна свёрнута). Без явного
+ *  сброса проверка «волна свёрнута» могла бы пройти сама собой: синглтон один на весь прогон. */
+function unfoldOverallGraphs(): void {
+  overallGraphs.waveFolded.value = false
+  overallGraphs.spectrumFolded.value = false
+}
 
 type AudioStore = ReturnType<typeof useAudioStore>
 type StartupStore = ReturnType<typeof useStartupProjectStore>
@@ -319,5 +357,49 @@ describe('NP3.2: отказ ручки не рвёт инициализацию'
     expect(second).toEqual({ kind: 'skipped', reason: 'already-attempted' })
     expect(createDefaultCalls()).toHaveLength(1)
     expect(startup.state).toBe('failed')
+  })
+})
+
+// NP5.4 (NP-D9) — КТО СТАВИТ РАСКЛАДКУ ЗАГОТОВКИ. Ответ выведен из кода, а не назначен: раскладка
+// общих блоков принадлежит проекту, поставить её может только тот, кто ЗНАЕТ, что документ родился
+// из заготовки, а знает это ровно тот, кто дёргал ручку. У старта признак один и он уже есть —
+// `created`. Сервер сюда не годится по устройству: он о раскладке интерфейса не знает и не должен,
+// а секции пишет клиент.
+describe('NP5.4: раскладка общих блоков у заготовки (NP-D9)', () => {
+  test('created:true — волна свёрнута, спектр открыт', async () => {
+    unfoldOverallGraphs()
+    created = true
+    const { startup, opened } = freshRun()
+
+    await startup.openDefaultProjectAtStartup({ openPath: openPathSpy(opened) })
+
+    expect(overallGraphs.waveFolded.value).toBe(true)
+    expect(overallGraphs.spectrumFolded.value).toBe(false)
+  })
+
+  test('created:false — вчерашнюю работу владельца в noname не трогают', async () => {
+    // «Файл уже лежал, и его НЕ тронули»: раскладка заготовки этому документу не принадлежит, и
+    // подменять ею то, что владелец наладил вчера, — та же беда, только внутри одного файла.
+    unfoldOverallGraphs()
+    created = false
+    const { startup, opened } = freshRun()
+
+    await startup.openDefaultProjectAtStartup({ openPath: openPathSpy(opened) })
+
+    expect(overallGraphs.waveFolded.value).toBe(false)
+  })
+
+  test('старт пропущен (владелец успел открыть свой файл) — на экране ничего не меняется', async () => {
+    // Вторая сверка сказала «не открываем». Менять при этом раскладку значило бы свернуть волну в
+    // ЧУЖОМ документе, который сейчас на экране.
+    unfoldOverallGraphs()
+    created = true
+    const { audio, startup, opened } = freshRun()
+    audio.selectExternalPath(OTHER_FILE, 'gnaural')
+
+    const outcome = await startup.openDefaultProjectAtStartup({ openPath: openPathSpy(opened) })
+
+    expect(outcome).toEqual({ kind: 'skipped', reason: 'selection-taken' })
+    expect(overallGraphs.waveFolded.value).toBe(false)
   })
 })

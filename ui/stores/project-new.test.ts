@@ -104,6 +104,9 @@ const { DEFAULT_NEW_PROJECT_DEFAULTS, useNewProjectDefaultsStore } = await impor
 // НАСТОЯЩАЯ подпись заготовки, а не правдоподобная строка: критерий сравнивает именно её, и
 // подставная «похожая» строка проверяла бы собственную выдумку (память «Call the real function»).
 const { nonameTemplateSignature } = await import('../composables/noname-template')
+// NP5.4: НАСТОЯЩИЙ синглтон общих графиков — его состояние и есть наблюдаемое «заготовка поставлена».
+const { useOverallGraphs } = await import('../composables/use-overall-graphs')
+const overallGraphs = useOverallGraphs()
 const TEMPLATE_SIGNATURE = nonameTemplateSignature({ ...DEFAULT_NEW_PROJECT_DEFAULTS })
 /** Содержимое, которого в заготовке быть не может, — «владелец поработал». */
 const EDITED_SIGNATURE = `${TEMPLATE_SIGNATURE} (правка владельца)`
@@ -289,6 +292,45 @@ describe('NP3.3: непустой noname — диалог и его три ис�
     // Перечитывается ТОТ ЖЕ путь, который вернул сервер (NP-D3: «путь и id остаются прежними»).
     expect(h.reloaded).toEqual([NONAME_PATH])
     expect(h.store.request).toBeNull()
+  })
+
+  // NP5.4 (NP-D9) — «ОЧИСТИТЬ» СТАВИТ РАСКЛАДКУ ЗАГОТОВКИ, И СТАВИТ ЕЁ ЗДЕСЬ.
+  //
+  // Почему не слой восстановления: путь документа при «Очистить» НЕ МЕНЯЕТСЯ, наблюдатель смены
+  // файла не сработает, и заготовка не доехала бы до экрана вовсе. Почему не сервер: папка проекта
+  // снесена вместе с секциями, а секции пишет клиент — сервер о раскладке интерфейса не знает.
+  test('«ОЧИСТИТЬ» сворачивает общую волну и оставляет общий спектр открытым', async () => {
+    const h = freshRun()
+    await openCurrent(NONAME_PATH)
+    tellNonamePath(NONAME_PATH)
+    h.journalSteps = 4
+    // Состояние ДО — заведомо не заготовка: иначе проверка прошла бы сама собой.
+    overallGraphs.waveFolded.value = false
+    overallGraphs.spectrumFolded.value = true
+
+    const promise = h.store.start(h.ports)
+    await h.store.clear(h.ports)
+    await promise
+
+    expect(overallGraphs.waveFolded.value).toBe(true)
+    expect(overallGraphs.spectrumFolded.value).toBe(false)
+  })
+
+  test('отказ «Очистить» раскладку НЕ трогает: файл на диске остался прежним', async () => {
+    const h = freshRun()
+    await openCurrent(NONAME_PATH)
+    tellNonamePath(NONAME_PATH)
+    h.journalSteps = 4
+    responses[RESET_URL] = () => json({ error: 'Cannot write noname.gnaural' }, 409)
+    overallGraphs.waveFolded.value = false
+    overallGraphs.spectrumFolded.value = true
+
+    h.store.start(h.ports)
+    const now = await h.store.clear(h.ports)
+
+    expect(now.kind).toBe('clear-failed')
+    expect(overallGraphs.waveFolded.value).toBe(false)
+    expect(overallGraphs.spectrumFolded.value).toBe(true)
   })
 
   test('«СОХРАНИТЬ КАК» — точка входа NP3.4, своего сброса этот стор НЕ шлёт', async () => {

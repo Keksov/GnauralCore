@@ -2,11 +2,34 @@
 // tab (which renders the stacks) and the AudioPage-hosted «Список треков» panel (which lists them as
 // rows) toggle ONE reactive source. Two independent states per graph: FOLDED (collapse to the header
 // bar) and HIDDEN (fully removed, incl. the header — restored from the hidden-tracks dropdown, like a
-// gtrack lane). Persisted to 'mindwave-tracks-overall-folded' (back-compatible: old data has only
-// wave/spectrum).
-import { effectScope, ref, watch, type Ref } from 'vue'
+// gtrack lane).
+//
+// new-project NP5.4 (NP-D9): ЭТО СОСТОЯНИЕ ТЕПЕРЬ ПРИНАДЛЕЖИТ ПРОЕКТУ. Источник правды — секция
+// `overallGraphs` открытого файла; общий ключ localStorage остался тем, чем он стал у `gtrackLanes`
+// (PR-D11/PR-D13): УМОЛЧАНИЕМ РЕДАКТОРА — сидом одноразовой миграции и страховкой. Само правило
+// «какое из трёх значений показать» живёт чистым модулем `overall-graphs-state.ts` и заперто юнитом;
+// здесь только ввод-вывод: чтение секции, запись секции, запись localStorage.
+//
+// ЧТО ЗДЕСЬ НЕ ПОМЕНЯЛОСЬ НАРОЧНО — ДОГОВОР С ЧЕТЫРЬМЯ ПОТРЕБИТЕЛЯМИ. `TracksPanel`,
+// `TrackListPanel`, `TrackListDialog` и снимок `use-track-list-snapshot` берут те же четыре `ref` и
+// те же четыре действия. Переезд целиком внутри композабла: ни один из них не должен знать ни про
+// секцию, ни про файл — иначе правило «что показать» размазалось бы по четырём местам.
+import { effectScope, ref, watch, type EffectScope, type Ref } from 'vue'
+import { isSameProjectPath } from './project-name-rules'
+import { readProjectSectionFor, writeProjectSectionFor } from './use-project'
+import {
+  OVERALL_GRAPHS_TEMPLATE,
+  decideOverallGraphs,
+  parseOverallGraphsJson,
+  type OverallGraphsSnapshot,
+} from './overall-graphs-state'
 
-const STORAGE_KEY = 'mindwave-tracks-overall-folded'
+/** Общий (НЕ per-path) ключ умолчания редактора. Пути в нём нет и до NP5.4 не было — именно поэтому
+ *  свёрнутость и была одна на все файлы. Экспортирован ради юнита: замок обязан читать ту же
+ *  строку, что и код, а не свою копию. */
+export const OVERALL_GRAPHS_STORAGE_KEY = 'mindwave-tracks-overall-folded'
+/** NP-D9: имя секции проекта. */
+export const OVERALL_GRAPHS_SECTION = 'overallGraphs'
 
 export interface OverallGraphsState {
   readonly waveFolded: Ref<boolean>
@@ -20,6 +43,61 @@ export interface OverallGraphsState {
 }
 
 let shared: OverallGraphsState | null = null
+/** Область синглтона: в ней живут ОБА наблюдателя (запись и восстановление). Отдельная и
+ *  отцепленная — как у `useSharedGtrackLanes`: наблюдатель per-file состояния обязан пережить
+ *  размонтирование AudioPage (вкладки хоста рендерятся без `<keep-alive>`). */
+let sharedScope: EffectScope | null = null
+
+/** Внутренняя половина синглтона: снять состояние и наложить его, не разбудив запись. */
+interface OverallGraphsCore {
+  readonly snapshot: () => OverallGraphsSnapshot
+  readonly apply: (aSnapshot: OverallGraphsSnapshot) => void
+}
+let core: OverallGraphsCore | null = null
+
+/** Путь открытого документа. Приходит ГЕТТЕРОМ от страницы (`bindOverallGraphsToProject`), а не
+ *  чтением стора аудио здесь: этот модуль не знает ни Pinia, ни стора — тем же устройством, что
+ *  `bindProjectPanelLayout`/`bindProjectViewState`, и по той же причине (правило запирается юнитом
+ *  без Pinia). Геттер обновляется на каждом монтировании страницы, наблюдатели — нет. */
+let filePathGetter: (() => string | null) | null = null
+let watchersBound = false
+
+/** Наложение значения (восстановление/заготовка) — НЕ правка владельца: писать в ответ нельзя. */
+let applying = false
+/** Окно между сменой файла и приехавшей секцией. В нём на экране состояние ПРЕДЫДУЩЕГО документа, и
+ *  запись означала бы «положить чужое состояние в секцию нового файла». Та же страховка и по той же
+ *  причине, что `restorePending` в `use-project-view-state.ts`. */
+let restorePending = false
+let restoreReqId = 0
+/**
+ * Путь документа, который РОВНО СЕЙЧАС родился из заготовки (NP-D9). Метка живёт РОВНО ОДНО
+ * восстановление — её снимает первое же следующее восстановление, чьим бы файлом оно ни было.
+ *
+ * Почему метка вообще нужна, хотя `applyOverallGraphsTemplate` секцию уже записал: запись идёт через
+ * `writeProjectSectionFor`, а он сперва ждёт `getProjectForPath`. Открытие файла заводит СВОЙ такой
+ * же запрос, и какой из двух вернётся первым — не определено. Проиграв гонку, восстановление
+ * прочитало бы с сервера пустоту и уехало бы по ветке миграции, то есть подставило бы владельцу его
+ * ГЛОБАЛЬНОЕ предпочтение вместо заготовки — ровно та беда, ради которой шаг и делается.
+ */
+let pendingTemplatePath: string | null = null
+
+function readStored(): OverallGraphsSnapshot | null {
+  try {
+    return parseOverallGraphsJson(localStorage.getItem(OVERALL_GRAPHS_STORAGE_KEY))
+  } catch {
+    // Хранилища может не быть вовсе (юниты, приватный режим): обращение к необъявленному
+    // глобальному имени — ReferenceError, а не `null`.
+    return null
+  }
+}
+
+function writeStored(aSnapshot: OverallGraphsSnapshot): void {
+  try {
+    localStorage.setItem(OVERALL_GRAPHS_STORAGE_KEY, JSON.stringify(aSnapshot))
+  } catch {
+    /* ignore */
+  }
+}
 
 export function useOverallGraphs(): OverallGraphsState {
   if (shared === null) {
@@ -29,26 +107,50 @@ export function useOverallGraphs(): OverallGraphsState {
       const spectrumFolded = ref(false)
       const waveHidden = ref(false)
       const spectrumHidden = ref(false)
-      try {
-        const raw = localStorage.getItem(STORAGE_KEY)
-        if (raw !== null) {
-          const p = JSON.parse(raw) as { wave?: boolean; spectrum?: boolean; waveHidden?: boolean; spectrumHidden?: boolean }
-          waveFolded.value = p.wave === true
-          spectrumFolded.value = p.spectrum === true
-          waveHidden.value = p.waveHidden === true
-          spectrumHidden.value = p.spectrumHidden === true
-        }
-      } catch { /* ignore */ }
-      watch([waveFolded, spectrumFolded, waveHidden, spectrumHidden], () => {
-        try {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify({
-            wave: waveFolded.value,
-            spectrum: spectrumFolded.value,
-            waveHidden: waveHidden.value,
-            spectrumHidden: spectrumHidden.value,
-          }))
-        } catch { /* ignore */ }
+
+      const snapshot = (): OverallGraphsSnapshot => ({
+        wave: waveFolded.value,
+        spectrum: spectrumFolded.value,
+        waveHidden: waveHidden.value,
+        spectrumHidden: spectrumHidden.value,
       })
+      const apply = (s: OverallGraphsSnapshot): void => {
+        applying = true
+        try {
+          waveFolded.value = s.wave
+          spectrumFolded.value = s.spectrum
+          waveHidden.value = s.waveHidden
+          spectrumHidden.value = s.spectrumHidden
+        } finally {
+          applying = false
+        }
+      }
+      core = { snapshot, apply }
+
+      // Первая отрисовка до всякого файла — общее умолчание редактора. Это и есть прежнее поведение
+      // композабла; секция открытого документа перекроет его восстановлением.
+      const stored = readStored()
+      if (stored !== null) apply(stored)
+
+      // ЕДИНСТВЕННЫЙ ПИСАТЕЛЬ, и пишет он ТОЛЬКО правку владельца. Оба адреса сразу — как у
+      // `gtrackLanes.persist()` и у секции `waveform` (PR2.3): localStorage остаётся умолчанием
+      // редактора для файлов без своей секции, секция — состоянием этого документа.
+      //
+      // `flush: 'sync'` — НЕ УКРАШЕНИЕ, А УСЛОВИЕ РАБОТЫ ФЛАЖКА `applying`. При умолчательном
+      // `flush: 'pre'` обработчик выполняется в СЛЕДУЮЩЕМ такте, когда `applying` уже снят, — то
+      // есть флажок не задерживает ничего. У соседних привязок (`use-project-view-state.ts`,
+      // `use-project-panel-layout.ts`) это безобидно: там обратная запись уходит в ТУ ЖЕ секцию ТОГО
+      // ЖЕ файла и лишь повторяет только что прочитанное. Здесь второй адрес — ОБЩИЙ ключ
+      // localStorage, и та же обратная запись сделала бы умолчанием редактора состояние
+      // последнего открытого документа. Это и есть отменяемая шагом беда, только с другого конца.
+      watch([waveFolded, spectrumFolded, waveHidden, spectrumHidden], () => {
+        if (applying || restorePending) return
+        const s = snapshot()
+        writeStored(s)
+        const path = filePathGetter?.() ?? null
+        if (path !== null) writeProjectSectionFor(path, OVERALL_GRAPHS_SECTION, s)
+      }, { flush: 'sync' })
+
       return {
         waveFolded,
         spectrumFolded,
@@ -61,6 +163,101 @@ export function useOverallGraphs(): OverallGraphsState {
       }
     }) ?? null
     if (shared === null) throw new Error('useOverallGraphs: initialisation failed')
+    sharedScope = scope
   }
   return shared
+}
+
+/**
+ * Восстановление для пути: секция → localStorage → умолчание, и заготовка старше всех трёх.
+ *
+ * Значение накладывается ВСЕГДА, включая ветку умолчания, и это отличие от
+ * `bindProjectPanelLayout` намеренное: там файл без своей раскладки НАСЛЕДУЕТ текущую, здесь
+ * наследовать нечего — состояние предыдущего документа обязано уйти с экрана вместе с ним.
+ */
+async function restoreForPath(aPath: string | null): Promise<void> {
+  const reqId = ++restoreReqId
+  // Метку снимаем СРАЗУ и безусловно: она живёт одно восстановление, чьим бы файлом оно ни было.
+  const template = isSameProjectPath(pendingTemplatePath, aPath) ? OVERALL_GRAPHS_TEMPLATE : null
+  pendingTemplatePath = null
+  if (aPath === null) {
+    restorePending = false
+    return
+  }
+
+  restorePending = true
+  try {
+    const section = await readProjectSectionFor<unknown>(aPath, OVERALL_GRAPHS_SECTION)
+    // ОБГОН: пока летел ответ, файл сменился. Накладывать нечего — состояние принадлежит уже
+    // другому документу, и флажком с этой секунды распоряжается ТО восстановление (см. finally).
+    if (reqId !== restoreReqId || aPath !== (filePathGetter?.() ?? null)) return
+    const decision = decideOverallGraphs({ section, stored: readStored(), template })
+    core?.apply(decision.state)
+    // Одноразовая миграция (и засев заготовки): экран уже показывает это значение — запись лишь
+    // делает его принадлежностью проекта. Порядок тот же, что у `gtrackLanes` (:1360).
+    if (decision.persist !== null) writeProjectSectionFor(aPath, OVERALL_GRAPHS_SECTION, decision.persist)
+  } catch (error) {
+    console.warn('[overall-graphs] секция проекта не прочитана:', error)
+  } finally {
+    // ЕДИНСТВЕННОЕ МЕСТО, ГДЕ ФЛАЖОК СНИМАЕТСЯ, и оно одно на ВСЕ исходы: значение наложено, ответ
+    // опоздал, чтение отказало. Пока флажок поднят, писать запрещено, поэтому выходов должно быть
+    // не два и не три: забытый выход останавливает сохранение свёрнутости до конца сеанса — молча,
+    // потому что на экране всё выглядит рабочим.
+    //
+    // Условие — «я ещё последний»: у обогнанного восстановления флажком распоряжается обогнавшее,
+    // и снять его здесь значило бы открыть запись в окне, где на экране состояние ПРЕЖНЕГО файла.
+    if (reqId === restoreReqId) restorePending = false
+  }
+}
+
+/**
+ * Привязать синглтон к открытому документу. Зовётся из `AudioPage` рядом с
+ * `bindProjectViewState`/`bindProjectPanelLayout`.
+ *
+ * Наблюдатель заводится ОДИН РАЗ и в области синглтона, а не в области страницы: страница
+ * монтируется заново на каждый заход на вкладку «Аудио», и наблюдатель, заведённый в её области,
+ * умирал бы вместе с ней (а второе монтирование заводило бы второго писателя). Геттер при этом
+ * обновляется каждым вызовом — он замыкается на стор аудио того монтирования, которое живо сейчас.
+ */
+export function bindOverallGraphsToProject(aOptions: { readonly filePath: () => string | null }): void {
+  useOverallGraphs()
+  filePathGetter = aOptions.filePath
+  if (watchersBound) return
+  watchersBound = true
+  sharedScope?.run(() => {
+    // `void`: восстановление не бросает никогда (единственный выход — `finally` выше), и ждать его
+    // наблюдателю нечего.
+    watch(() => filePathGetter?.() ?? null, (path) => { void restoreForPath(path) })
+  })
+}
+
+/**
+ * NP-D9: документ РОВНО СЕЙЧАС записан из заготовки — показать её раскладку общих блоков и сделать
+ * её значением проекта.
+ *
+ * Зовут это ДВОЕ, и оба — те, кто дёргал ручку и потому единственные, кто знает факт: старт
+ * программы при `created === true` (`stores/startup-project.ts`) и «Очистить»
+ * (`stores/project-new.ts`). Ни сервер, ни слой восстановления этого знать не могут: сервер о
+ * раскладке интерфейса не знает и не должен, а на диске заготовка неотличима от файла, который
+ * владелец случайно довёл до того же содержимого.
+ *
+ * localStorage НЕ ТРОГАЕТСЯ — в этом весь шаг: свёрнутая волна заготовки не имеет права стать
+ * свёрнутой волной во всех остальных файлах владельца.
+ */
+export function applyOverallGraphsTemplate(aPath: string): void {
+  // НАРУЖУ НЕ ЛЕТИТ НИЧЕГО, и это условие, а не вежливость. Зовут отсюда СТАРТ ПРОГРАММЫ и кнопку
+  // «Очистить»: у первого бросок оборвал бы инициализацию страницы (память «Новая ручка ломает
+  // mounted» — владелец увидел это как «не работает мышка»), у второй — оставил бы владельца с уже
+  // переписанным файлом и незакрытой формой. Раскладка двух блоков не стоит ни того, ни другого.
+  try {
+    useOverallGraphs()
+    // Восстановление, летящее сейчас (для любого файла), заготовку перебить не должно.
+    restoreReqId++
+    restorePending = false
+    pendingTemplatePath = aPath
+    core?.apply(OVERALL_GRAPHS_TEMPLATE)
+    writeProjectSectionFor(aPath, OVERALL_GRAPHS_SECTION, OVERALL_GRAPHS_TEMPLATE)
+  } catch (error) {
+    console.warn('[overall-graphs] раскладка заготовки не поставлена:', error)
+  }
 }

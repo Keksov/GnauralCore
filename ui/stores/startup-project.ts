@@ -31,6 +31,7 @@ import {
   decideStartupDefaultProject,
   type StartupDefaultProjectSkipReason,
 } from '../composables/startup-default-project'
+import { applyOverallGraphsTemplate } from '../composables/use-overall-graphs'
 import { useAudioStore } from './audio'
 import { useNewProjectDefaultsStore } from './new-project-defaults'
 
@@ -121,6 +122,22 @@ export const useStartupProjectStore = defineStore('startup-project', () => {
       state.value = 'skipped'
 
       return { kind: 'skipped', reason: vacancy.reason }
+    }
+
+    // NP5.4 (NP-D9): ЗАГОТОВКА ТОЛЬКО ЧТО ЗАПИСАНА — у её общих блоков своя раскладка (волна
+    // свёрнута, спектр открыт), и поставить её может ТОЛЬКО тот, кто дёргал ручку. `created` — это
+    // и есть тот единственный признак: `false` означает «файл уже лежал, и его НЕ тронули», то есть
+    // вчерашнюю работу владельца, которой раскладка заготовки не принадлежит.
+    //
+    // Ставится ДО открытия и НЕ ПОРТИТ ГЛОБАЛЬНОЕ ПРЕДПОЧТЕНИЕ: значение уходит в секцию проекта, а
+    // общий ключ localStorage не трогается вовсе — иначе свёрнутая волна заготовки свернула бы
+    // волну и во всех остальных файлах владельца (ровно то, что NP-D9 запрещает оговоркой «чтобы
+    // это не ломало глобальное предпочтение пользователя»).
+    //
+    // ПОСЛЕ второй сверки, а не до неё: пока летел запрос, владелец мог открыть свой файл — и тогда
+    // мы не открываем noname, а значит не имеем права менять то, что у него сейчас на экране.
+    if (result.created) {
+      applyOverallGraphsTemplate(result.path)
     }
 
     try {

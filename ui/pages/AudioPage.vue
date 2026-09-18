@@ -332,6 +332,7 @@ import GnauralTransportControls from '../components/GnauralTransportControls.vue
 import FileOpenDialog from '../components/FileOpenDialog.vue'
 import { bindProjectViewState } from '../composables/use-project-view-state'
 import { bindProjectPanelLayout } from '../composables/use-project-panel-layout'
+import { bindOverallGraphsToProject } from '../composables/use-overall-graphs'
 import { flushPendingProjectWrites, useProject } from '../composables/use-project'
 import { writeVoiceStatePatches } from '../composables/use-voice-state'
 import { liveVoiceMuteItems } from '../composables/voice-state-model'
@@ -1233,6 +1234,11 @@ bindProjectViewState({
 // PL6.1 (PL-D6, owner: «Автоматически»): раскладка панелей — тоже per-file секция проекта;
 // файл без своей раскладки наследует текущую (глобальную).
 bindProjectPanelLayout({ filePath: () => audio.displayFilePath })
+// new-project NP5.4 (NP-D9): свёрнутость общих блоков — тоже per-file секция проекта
+// (`overallGraphs`), а общий ключ localStorage остался умолчанием редактора. Правило «какое из
+// трёх значений показать» живёт в `composables/overall-graphs-state.ts`; сюда приходит только
+// путь — тем же геттером и рядом с теми же двумя привязками, чтобы источник пути был один.
+bindOverallGraphsToProject({ filePath: () => audio.displayFilePath })
 
 function pageStyle(offset: number, height: number) {
   const pageHeight = Math.max(0, height - offset)

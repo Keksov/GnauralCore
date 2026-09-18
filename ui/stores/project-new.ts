@@ -31,6 +31,7 @@ import { defineStore } from 'pinia'
 import type { AudioFileKind } from '@protocol'
 import { describeProjectApiFailure, projectApi, type ProjectApiFailure } from '../project-api'
 import { useProject } from '../composables/use-project'
+import { applyOverallGraphsTemplate } from '../composables/use-overall-graphs'
 import { planProjectNewAction } from '../composables/project-new-rules'
 import { nonameTemplateSignature } from '../composables/noname-template'
 import { useNewProjectDefaultsStore } from './new-project-defaults'
@@ -232,6 +233,17 @@ export const useProjectNewStore = defineStore('project-new', () => {
 
       return { kind: 'clear-failed', failure: parsed }
     }
+
+    // NP5.4 (NP-D9): файл только что переписан заготовкой, а папка проекта снесена вместе с её
+    // секциями — значит у общих блоков нет ни своего значения, ни того, кто о нём расскажет.
+    // Ставим раскладку заготовки (волна свёрнута, спектр открыт) ЗДЕСЬ, потому что путь документа
+    // при «Очистить» НЕ МЕНЯЕТСЯ: наблюдатель смены файла не сработает, и без этого вызова экран
+    // остался бы с прежней свёрнутостью, а следующее открытие этого файла засеяло бы в его секцию
+    // ГЛОБАЛЬНОЕ предпочтение владельца (ветка миграции) вместо заготовки.
+    //
+    // Общий ключ localStorage при этом не трогается: раскладка заготовки принадлежит ЭТОМУ проекту
+    // и не имеет права стать умолчанием для остальных файлов владельца.
+    applyOverallGraphsTemplate(path)
 
     // ПОРЯДОК: сначала забыть журнал, потом перечитать файл. Наоборот было бы окном, в котором
     // модель уже перестроилась на заготовку, а зеркало серверного лога всё ещё указывает на
