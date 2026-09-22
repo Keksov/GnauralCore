@@ -1,9 +1,11 @@
 // new-project NP3.3 (NP-D3 «Проект→Новый») — ЧИСТЫЕ ПРАВИЛА ПУНКТА «НОВЫЙ».
 //
-// ЧТО ЗДЕСЬ ЖИВЁТ. Два решения, которые можно принять БЕЗ окна, без сети и без Vue:
+// ЧТО ЗДЕСЬ ЖИВЁТ. Три решения, которые можно принять БЕЗ окна, без сети и без Vue:
 //   1. КРИТЕРИЙ «НЕПУСТ» — есть ли в noname данные, которыми владелец дорожит (nonameHasOwnData);
 //   2. ЧТО ДЕЛАЕТ ПУНКТ МЕНЮ — переключиться, спросить, промолчать или сказать, что не может
-//      (planProjectNewAction).
+//      (planProjectNewAction);
+//   3. ЧТО ФОРМА ГОВОРИТ, когда спрашивает, — какие строки обоснования показать
+//      (projectNewDialogLines; находка приёмки NP7.1).
 //
 // Модуль не знает ни Vue, ни Quasar, ни панелей — по той же причине и тем же способом, что
 // `project-name-rules.ts` (NP3.4) и `startup-default-project.ts` (NP3.2): правило, запертое юнитом,
@@ -97,8 +99,9 @@ export type ProjectNewPlan =
     readonly kind: 'ask'
     readonly nonamePath: string
     readonly journalStepCount: number
-    /** Какая половина критерия сказала «непусто» — форма говорит об этом владельцу прямо: «шагов
-     *  в журнале: N» и «содержимое отличается от заготовки» — разные новости. */
+    /** Сказала ли «непусто» СОДЕРЖАТЕЛЬНАЯ половина критерия — свидетельство, а не текст формы:
+     *  после правки срабатывают обе половины, и что из этого произнести, решает
+     *  `projectNewDialogLines` (находка приёмки NP7.1). */
     readonly contentDiffers: boolean
   }
   /** Текущий документ — noname и он пуст: новый проект уже открыт, делать и спрашивать нечего. */
@@ -144,5 +147,43 @@ export function planProjectNewAction(aInput: ProjectNewInput): ProjectNewPlan {
     nonamePath,
     journalStepCount: evidence.journalStepCount,
     contentDiffers: evidence.contentSignature !== null && evidence.contentSignature !== evidence.templateSignature,
+  }
+}
+
+/** Обоснование вопроса — то, с чем ветка `ask` приходит в форму (`stores/project-new.request`). */
+export interface ProjectNewReasons {
+  readonly journalStepCount: number
+  readonly contentDiffers: boolean
+}
+
+/** Какие строки обоснования форма «Новый» показывает над кнопками. */
+export interface ProjectNewDialogLines {
+  /** «Шагов в журнале: N» — число, когда строка есть; `null` — строки нет. */
+  readonly journalSteps: number | null
+  /** «Журнала нет, но содержимое файла отличается от заготовки» — ТОЛЬКО когда журнала правда нет. */
+  readonly noJournalButContentDiffers: boolean
+}
+
+/**
+ * ЧТО ФОРМА ГОВОРИТ ВЛАДЕЛЬЦУ (находка приёмки NP7.1). Показ — отдельное правило, а не пересказ
+ * полей запроса, потому что `contentDiffers` отвечает на ДРУГОЙ вопрос: «сработала ли содержательная
+ * половина критерия», а после первой же правки срабатывают ОБЕ половины сразу. Прежняя разметка
+ * ставила вторую строку под голый `contentDiffers`, и форма говорила «Шагов в журнале: 1» и тут же
+ * «Журнала нет…» — строка утверждает ОТСУТСТВИЕ журнала и потому законна только при нуле шагов.
+ *
+ * Поля запроса при этом не меняются нарочно: `contentDiffers` — свидетельство критерия, и живая проба
+ * (`MindWaveCore/uitest/src/scenario-np33-project-new.ts`, фаза 3) сверяет его как свидетельство.
+ *
+ * Когда журнал есть, отдельной новости о содержимом форма не даёт: «Очистить» снесёт журнал вместе с
+ * файлом, и строка о шагах уже называет то, что пропадёт. `null` (запроса нет) — строк нет.
+ */
+export function projectNewDialogLines(aReasons: ProjectNewReasons | null): ProjectNewDialogLines {
+  if (aReasons === null) return { journalSteps: null, noJournalButContentDiffers: false }
+
+  const hasJournal = aReasons.journalStepCount > 0
+
+  return {
+    journalSteps: hasJournal ? aReasons.journalStepCount : null,
+    noJournalButContentDiffers: !hasJournal && aReasons.contentDiffers,
   }
 }

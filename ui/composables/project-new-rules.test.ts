@@ -13,11 +13,15 @@
 //     они обязаны на живом движке — это `MindWaveCore/server/noname-template.test.ts`. Подменять
 //     тот замок правдоподобной строкой здесь было бы проверкой собственной выдумки.
 import { describe, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 
 import {
   nonameHasOwnData,
   planProjectNewAction,
+  projectNewDialogLines,
   type NonameEmptinessEvidence,
+  type ProjectNewDialogLines,
   type ProjectNewInput,
 } from './project-new-rules'
 
@@ -149,5 +153,66 @@ describe('NP-D3: что делает «Проект→Новый»', () => {
     const neighbour = 'C:\\Users\\1\\AppData\\Local\\KKSoundCore\\documents\\noname-2.gnaural'
     expect(plan({ currentPath: neighbour, evidence: evidence({ journalStepCount: 5 }) }))
       .toEqual({ kind: 'switch', nonamePath: NONAME })
+  })
+})
+
+// ЗАМОК НАХОДКИ ПРИЁМКИ NP7.1 — ЧТО ФОРМА ГОВОРИТ, КОГДА СПРАШИВАЕТ.
+//
+// Владелец: noname с ОДНОЙ правкой, «Новый» → «Шагов в журнале: 1» и тут же «Журнала нет, но
+// содержимое файла отличается от заготовки». Критерий был верен (после правки срабатывают обе его
+// половины), лгал ПОКАЗ: строка «журнала нет» стояла под голым `contentDiffers`.
+//
+// Строки считаются ЦЕПОЧКОЙ, как в приложении: свидетельства → критерий → план → строки. Руками
+// выписанный запрос проверял бы выдумку о том, что план отдаёт форме.
+describe('NP7.1: строки обоснования в форме «Новый»', () => {
+  /** `null` — формы нет вовсе (план не `ask`). */
+  const dialogLinesFor = (aEvidence: NonameEmptinessEvidence): ProjectNewDialogLines | null => {
+    const decided = plan({ evidence: aEvidence })
+    return decided.kind === 'ask' ? projectNewDialogLines(decided) : null
+  }
+
+  // Случай владельца. Предпосылка проверяется ОТДЕЛЬНО: обе половины критерия правда сработали —
+  // иначе «строки нет» было бы верно само собой (память «Assertions that pass by themselves»).
+  test('шаги есть И содержимое отличается — только строка шагов, «журнала нет» НЕ говорим', () => {
+    const edited = evidence({ journalStepCount: 1, contentSignature: EDITED_SIG })
+    expect(plan({ evidence: edited })).toMatchObject({ kind: 'ask', journalStepCount: 1, contentDiffers: true })
+    expect(dialogLinesFor(edited)).toEqual({ journalSteps: 1, noJournalButContentDiffers: false })
+  })
+
+  test('шаги есть, содержимое равно заготовке (правки отменены) — только строка шагов', () => {
+    expect(dialogLinesFor(evidence({ journalStepCount: 4, contentSignature: TEMPLATE_SIG })))
+      .toEqual({ journalSteps: 4, noJournalButContentDiffers: false })
+  })
+
+  test('шагов нет, содержимое отличается — только строка «журнала нет»', () => {
+    expect(dialogLinesFor(evidence({ journalStepCount: 0, contentSignature: EDITED_SIG })))
+      .toEqual({ journalSteps: null, noJournalButContentDiffers: true })
+  })
+
+  test('ни шагов, ни отличий — не спрашиваем вовсе, строк нет', () => {
+    expect(dialogLinesFor(evidence())).toBeNull()
+    // Запроса нет — сказать нечего: тот же ответ, что давали прежние `?? 0` и `=== true` формы.
+    expect(projectNewDialogLines(null)).toEqual({ journalSteps: null, noJournalButContentDiffers: false })
+  })
+
+  // Правило, которым форма не пользуется, не запирает ничего. Компонентов `bun test` не монтирует,
+  // поэтому связь проверяется по ИСХОДНИКУ: обе строки стоят под полями правила, и каждая одна.
+  test('ProjectNewDialog.vue показывает обе строки ЭТИМ правилом, а не полями запроса', () => {
+    const dialog = readFileSync(resolve(import.meta.dir, '..', 'components', 'ProjectNewDialog.vue'), 'utf8')
+      .replace(/\r\n/gu, '\n')
+      .replace(/<!--[\s\S]*?-->/gu, ' ')
+    /** `v-if` элемента, внутри которого произносится ключ: от его `<` до самого ключа. */
+    const guardOf = (aKey: string): string | null => {
+      const at = dialog.indexOf(`t('${aKey}'`)
+      if (at < 0) return null
+      return /\sv-if="([^"]*)"/u.exec(dialog.slice(dialog.lastIndexOf('<', at), at))?.[1] ?? null
+    }
+    const uses = (aKey: string): number => dialog.split(`t('${aKey}'`).length - 1
+
+    expect([uses('audio.projectNewJournalSteps'), uses('audio.projectNewContentDiffers')]).toEqual([1, 1])
+    expect(guardOf('audio.projectNewJournalSteps')).toBe('lines.journalSteps !== null')
+    expect(dialog.includes(`t('audio.projectNewJournalSteps', { count: lines.journalSteps })`)).toBe(true)
+    expect(guardOf('audio.projectNewContentDiffers')).toBe('lines.noJournalButContentDiffers')
+    expect(dialog.includes('projectNewDialogLines(request.value)')).toBe(true)
   })
 })

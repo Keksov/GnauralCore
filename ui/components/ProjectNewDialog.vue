@@ -24,11 +24,14 @@
       <!-- ПОЧЕМУ МЫ СЧИТАЕМ noname НЕПУСТЫМ — обеими половинами критерия NP-D3 и по отдельности.
            Владелец имеет право знать, что именно пропадёт, до нажатия, а не после; «шагов: 7» и
            «журнала нет, но файл не совпадает с заготовкой» — разные новости, и вторая важнее:
-           её нечем отменить. -->
-      <div v-if="journalStepCount > 0" class="project-new__hint text-caption text-grey-7">
-        {{ t('audio.projectNewJournalSteps', { count: journalStepCount }) }}
+           её нечем отменить.
+           КАКУЮ строку показать, решает чистое правило `projectNewDialogLines`, а не голые поля
+           запроса: после правки срабатывают ОБЕ половины критерия, и строка «журнала нет» под
+           одним `contentDiffers` спорила со строкой о шагах (находка приёмки NP7.1). -->
+      <div v-if="lines.journalSteps !== null" class="project-new__hint text-caption text-grey-7">
+        {{ t('audio.projectNewJournalSteps', { count: lines.journalSteps }) }}
       </div>
-      <div v-if="contentDiffers" class="project-new__hint text-caption text-grey-7">
+      <div v-if="lines.noJournalButContentDiffers" class="project-new__hint text-caption text-grey-7">
         {{ t('audio.projectNewContentDiffers') }}
       </div>
       <div class="project-new__hint text-caption text-grey-7">
@@ -90,6 +93,7 @@ import {
   describeProjectApiFailureReason,
   type ProjectApiFailureReason,
 } from '../composables/project-name-rules'
+import { projectNewDialogLines, type ProjectNewDialogLines } from '../composables/project-new-rules'
 import { useProjectNewStore } from '../stores/project-new'
 import { useProjectNewPanelState } from '../stores/project-new-panel'
 
@@ -109,9 +113,8 @@ const store = useProjectNewStore()
 const request = computed(() => store.request)
 const failure = computed(() => store.failure)
 const nonamePath = computed<string>(() => request.value?.nonamePath ?? '')
-const journalStepCount = computed<number>(() => request.value?.journalStepCount ?? 0)
-/** NP-D3, вторая половина критерия: содержимое файла разошлось с заготовкой. */
-const contentDiffers = computed<boolean>(() => request.value?.contentDiffers === true)
+/** Строки обоснования — правилом рядом с критерием NP-D3, где их запирает юнит. */
+const lines = computed<ProjectNewDialogLines>(() => projectNewDialogLines(request.value))
 
 /**
  * Причина отказа берётся ОБЩИМ разбором (NP3.4 `describeProjectApiFailureReason`): вид отказа у
