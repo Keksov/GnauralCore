@@ -83,6 +83,8 @@ export function usePointInspectorSnapshot(): ComputedRef<PointInspectorSnapshot>
       pointNumber,
       pointSerial,
       pointCount,
+      // NP7.9: у живого редактора одна форма и выбор, который по номеру и переезжает (PN1.1).
+      canNavigate: true,
       // VF1.1: ref настройки читается ВНУТРИ computed — только тогда он от неё зависит и пуш
       // моста срабатывает на переключение; заполнение поля в обход computed молча протушило бы
       // чекбокс отсоединённого окна (класс F-0039/F-0051).

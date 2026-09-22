@@ -51,12 +51,17 @@ export type VoiceCreatePoint = Omit<GTrackPoint, 'id' | 'serial'>
 /**
  * Состояние диалога. Мутируемое: диалог держит его в `reactive`, а мутаторы ниже — тот же приём,
  * что `markRowBufCommitted` у табличного буфера.
+ *
+ * NP7.9 (NP-D36): поля «активная точка» здесь больше нет. Владелец потребовал показывать ОБА
+ * редактора сразу, и редактор теперь не курсор над набором, а место: редактор k всегда правит
+ * `points[k]` — k-ю по времени точку (`voiceCreateSnapshots`, `applyVoiceCreateAction`).
  */
 export interface VoiceCreateState {
   /** Номер типа из таблицы движка (VOICE_TYPES, NP-D8), а не порядок в выпадашке. */
   typeIndex: number
   /** Имя голоса — `<description>`. Для PCM в файл НЕ уходит, см. `voiceCreateDescription`. */
   name: string
+  /** NP-D35: переключатель «Моно / Стерео» — это ОДНО поле; `false` = стерео, оно же умолчание. */
   mono: boolean
   /** null = «цвет по палитре» (`voiceDotColor` выберет его по индексу голоса). */
   color: string | null
@@ -65,10 +70,12 @@ export interface VoiceCreateState {
    * ВСЕГДА ДВЕ. Хранятся обе и при `pointCount` 0 или 1: переключатель «две/одну/ноль» — это вопрос
    * владельцу, а не команда стереть набранное. Переключив 2→1→2, он обязан увидеть свои числа, а не
    * пересеянные умолчания. В голос уходят только первые `pointCount` (`buildVoiceCreateSpec`).
+   *
+   * Первые `pointCount` всегда упорядочены по времени (стабильно): это держат оба мутатора набора
+   * (`applyVoiceCreateForm` и `setVoiceCreatePointCount`, через одно `sortActivePoints`), и на этом
+   * стоит позиционная привязка редакторов.
    */
   points: VoiceCreatePoint[]
-  /** Какую из точек показывает форма. 0-based, всегда < max(1, pointCount). */
-  activePointIndex: number
 }
 
 /** Та же разрядность, с какой живой снимок отдаёт форму (`use-point-inspector-snapshot.ts:13`).
@@ -109,23 +116,60 @@ export function createVoiceCreateState(aDefaults: NewProjectDefaults): VoiceCrea
     color: null,
     pointCount: 2,
     points: [seedPoint(aDefaults, 0), seedPoint(aDefaults, aDefaults.durationSec)],
-    activePointIndex: 0,
   }
 }
 
-/** Переключатель «две/одну/ноль». Набранное сохраняется (см. `points`), съезжает только курсор. */
+/**
+ * Переключатель «две/одну/ноль». Набранное сохраняется (см. `points`): меняется только то, сколько
+ * редакторов на экране и сколько точек уйдёт в голос.
+ *
+ * NP7.9: новый активный префикс ПЕРЕСОРТИРОВЫВАЕТСЯ. Пока на экране одна точка, её время можно
+ * увести за хранимую вторую (пересортировка правки охватывает только активный префикс — см.
+ * `applyVoiceCreateForm`), и переход 1→2 открыл бы точки в обратном порядке: вторая раньше
+ * первой, то есть сегмент отрицательной длительности в готовом голосе. До NP7.9 такой голос
+ * вправду собирался — до первой правки его ничто не упорядочивало. Сортировка та же, стабильная:
+ * набранные числа не теряются, меняется только то, какая из двух точек первая.
+ */
 export function setVoiceCreatePointCount(aState: VoiceCreateState, aCount: VoiceCreatePointCount): void {
   aState.pointCount = aCount
-  aState.activePointIndex = Math.max(0, Math.min(aCount - 1, aState.activePointIndex))
+  sortActivePoints(aState)
 }
 
 /**
- * СНИМОК ДЛЯ ПАНЕЛИ ТОЧКИ — первая половина «единого механизма».
+ * Упорядочить активный префикс по времени — ОДНО правило на все мутаторы. Сортировка стабильна,
+ * как в `movePointCrossing` (`gtrack-model.ts`): равные времена сохраняют порядок, поэтому время,
+ * поставленное РАВНЫМ соседу, точки местами не меняет.
  *
- * `null`, когда показывать нечего (ноль точек): диалог тогда формы точки не монтирует вовсе. Это
- * не мелочь. Режим `'none'` у панели занят приглашением «Выберите точку на дорожке» — честным в
- * редакторе и ЛЖИВЫМ в диалоге создания, где нет ни дорожки, ни выбора. Отсутствующая форма лучше
+ * Точка за пределами `pointCount` не сортируется: в голос она не уходит и частью кривой не является —
+ * двигать её чужой правкой не за что.
+ */
+function sortActivePoints(aState: VoiceCreateState): void {
+  const active = aState.points.slice(0, aState.pointCount)
+  active.sort((aLeft, aRight) => aLeft.timeSec - aRight.timeSec)
+  for (const [at, point] of active.entries()) aState.points[at] = point
+}
+
+/**
+ * СНИМКИ ДЛЯ ПАНЕЛЕЙ ТОЧКИ — первая половина «единого механизма».
+ *
+ * NP7.9 (NP-D36; владелец дословно: «Если выбрать "две точки", то нужно отобразить два редактора
+ * одновременно - для первой и второй точки»): снимков ровно столько, сколько выбрано точек, и
+ * снимок k питает редактор k. Ноль точек — пустой список, и редакторов нет вовсе. Это не мелочь:
+ * режим `'none'` у панели занят приглашением «Выберите точку на дорожке» — честным в редакторе и
+ * ЛЖИВЫМ в диалоге создания, где нет ни дорожки, ни выбора. Отсутствующая форма лучше
  * присутствующей, зовущей никуда.
+ *
+ * РЕДАКТОР ПРИВЯЗАН К ПОЗИЦИИ, А НЕ К ЛИЧНОСТИ ТОЧКИ. Редактор k всегда правит k-ю по времени точку,
+ * и шапка его всегда говорит «Точка k/N». Правка времени, уводящая точку за соседа, меняет их
+ * местами (`applyVoiceCreateForm`) — и её значения переезжают в соседний редактор. Почему так:
+ *   * владелец назвал редакторы ПОЗИЦИЯМИ — «для первой и второй точки», — и нумерация точек во всей
+ *     программе позиционная (PTI-D4: «Точка n/N» перенумеровывается при перестановке). Привязка к
+ *     личности поставила бы на экране «Точку 2/2» левее «Точки 1/2»;
+ *   * личности, за которой редактору ехать, у черновика нет (id и серийник чеканит модель), а
+ *     уехавшая точка из виду не пропадает: она в соседнем редакторе, под своим новым номером. С ней
+ *     сделано ровно то же, что делает живой редактор (`movePointCrossing`), только видно обе.
+ * Отвергать правку, переставляющую точки, нельзя по той же причине, по какой её нельзя зажимать:
+ * один и тот же жест дал бы в диалоге и в панели разный результат.
  *
  * ЧЕМ ЗАПОЛНЕНЫ ПОЛЯ, КОТОРЫХ У ЧЕРНОВИКА НЕТ (бриф требует назвать честно):
  *   * `editorOps: false` — и это НЕ «выдуманное значение», а точное утверждение: у черновика нет
@@ -135,27 +179,35 @@ export function setVoiceCreatePointCount(aState: VoiceCreateState, aCount: Voice
  *     `followViewport` до разметки не доходят НИ ПРИ КАКОМ значении; `false` у них стоит как
  *     утверждение «ничего этого хост не даёт», а не как заглушка на месте неизвестного.
  *     (NP6.1 снял с контракта и `hasNext`: кнопка «Добавить точку →» соседа больше не спрашивает.)
+ *   * `canNavigate: false` — редактор приколот к своей позиции, переводить его некуда: номер в
+ *     шапке называет точку, но не редактируется (NP7.9). До NP7.9 форма была одна, и номер
+ *     переключал её между точками; при двух редакторах на экране этому действию делать нечего.
  *   * `pointSerial: null` — серийники чеканит модель (PS-D2), у черновика их НЕ СУЩЕСТВУЕТ.
  *     Панель это умеет: строка личности вырождается в «Точка n/N» (`identityPrefix`).
  *   * `multiCount: 0`, `groups: []`, `mode` никогда не `'table'` — множественного выбора у
  *     черновика тоже нет, и табличный режим здесь недостижим.
  *
- * А ВОТ ЧТО У ЧЕРНОВИКА ЕСТЬ И РАБОТАЕТ КАК В РЕДАКТОРЕ: поля значений, `mono` (его переключатель
- * стоит в том же диалоге — слайдер баланса появляется и исчезает на глазах) и НОМЕР ТОЧКИ: при двух
- * стартовых точках это и есть переход между «первой» и «второй» формой, и отдельного переключателя
- * для него заводить не пришлось.
+ * А ВОТ ЧТО У ЧЕРНОВИКА ЕСТЬ И РАБОТАЕТ КАК В РЕДАКТОРЕ: поля значений и `mono` (его переключатель
+ * «Моно / Стерео» стоит в том же диалоге — слайдер баланса появляется и исчезает на глазах, и в
+ * обоих редакторах сразу: поле одно на голос).
  */
-export function voiceCreateSnapshot(aState: VoiceCreateState): PointInspectorSnapshot | null {
-  if (aState.pointCount === 0) return null
-  const point = aState.points[aState.activePointIndex]
-  if (point === undefined) return null
+export function voiceCreateSnapshots(aState: VoiceCreateState): PointInspectorSnapshot[] {
+  const out: PointInspectorSnapshot[] = []
+  for (let index = 0; index < aState.pointCount; index += 1) {
+    const point = aState.points[index]
+    if (point === undefined) break
+    out.push(voicePointSnapshot(aState, point, index))
+  }
+  return out
+}
 
+function voicePointSnapshot(aState: VoiceCreateState, aPoint: VoiceCreatePoint, aIndex: number): PointInspectorSnapshot {
   const form: PointFormValues = {
-    timeSec: round3(point.timeSec),
-    baseFreq: round3(point.baseFreq),
-    beatFreq: round3(beatFromHalf(point.beatFreqHalf)), // показ = полная частота (GT-D6)
-    volL: round3(point.volL),
-    volR: round3(point.volR),
+    timeSec: round3(aPoint.timeSec),
+    baseFreq: round3(aPoint.baseFreq),
+    beatFreq: round3(beatFromHalf(aPoint.beatFreqHalf)), // показ = полная частота (GT-D6)
+    volL: round3(aPoint.volL),
+    volR: round3(aPoint.volR),
   }
 
   return {
@@ -168,9 +220,10 @@ export function voiceCreateSnapshot(aState: VoiceCreateState): PointInspectorSna
     canRedo: false,
     mono: aState.mono,
     form,
-    pointNumber: aState.activePointIndex + 1,
+    pointNumber: aIndex + 1,
     pointSerial: null,
     pointCount: aState.pointCount,
+    canNavigate: false,
     followViewport: false,
     groups: [],
     editorOps: false,
@@ -179,37 +232,38 @@ export function voiceCreateSnapshot(aState: VoiceCreateState): PointInspectorSna
 
 /**
  * Подмножество контракта, которое ЭТОТ хост вправду предлагает. Объявлено тем же приёмом, каким
- * `PointTableAction` объявляет подмножество таблицы (`point-inspector-model.ts:134`): не новый
- * союз, а срез существующего, — иначе два описания одного контракта разъехались бы.
+ * `PointTableAction` объявляет подмножество таблицы (`point-inspector-model.ts`): не новый союз, а
+ * срез существующего, — иначе два описания одного контракта разъехались бы.
  *
- * Почему именно эти два: при `editorOps: false` панель не рисует ни панель журнала, ни кнопки над
- * набором точек, ни чекбокс настройки, а режим `'table'` черновику недостижим, — значит из всего
- * союза до хоста могут долететь только правка формы и переход по номеру.
+ * Почему только одно: при `editorOps: false` панель не рисует ни панель журнала, ни кнопки над
+ * набором точек, ни чекбокс настройки; при `canNavigate: false` номер в шапке не редактируется
+ * (NP7.9 — до него здесь стоял и `select-point-number`); а режим `'table'` черновику недостижим.
+ * Из всего союза до хоста долетает только правка формы.
  */
-export type VoiceCreateAction = Extract<PointInspectorAction, { kind: 'apply' | 'select-point-number' }>
+export type VoiceCreateAction = Extract<PointInspectorAction, { kind: 'apply' }>
 
 /**
  * ОБРАБОТЧИК ДЕЙСТВИЙ — вторая половина «единого механизма».
  *
+ * `aPointIndex` — КАКОЙ РЕДАКТОР прислал действие (0-based, он же позиция его точки). Контракт
+ * панели об этом не знает и знать не должен: панель одна и та же в редакторе и здесь, а номер ей
+ * нужен только для шапки. Адрес добавляет хост — так же, как живой хост читает свою цель сам.
+ *
  * Тотальная функция над ВСЕМ союзом, как и канонический `applyPointInspectorAction`: принимает
  * любое действие и возвращает, взялся ли за него хост. `false` — это «такой ручки черновик не
- * предлагает», и проверяется он замком: ни одно из остальных двенадцати действий не меняет
- * черновик ни на байт. Бросок вместо `false` был бы хуже — завтрашнее пополнение контракта роняло
- * бы диалог, а не оставалось незамеченным.
+ * предлагает» (или «такого редактора нет»), и проверяется он замком: ни одно из остальных
+ * тринадцати действий не меняет черновик ни на байт. Бросок вместо `false` был бы хуже —
+ * завтрашнее пополнение контракта роняло бы диалог, а не оставалось незамеченным.
  *
  * Почему НЕ через `applyPointInspectorAction` с самодельным `PointInspectorApi`: этот интерфейс
- * требует все четырнадцать операций, и двенадцать из них черновику пришлось бы объявить пустышками.
- * Двенадцать пустых обещаний в реализации — это и есть тот адаптер, в котором прячется расхождение;
- * срез союза говорит ту же правду типом.
+ * требует все четырнадцать операций, и тринадцать из них черновику пришлось бы объявить пустышками.
+ * Пустые обещания в реализации — это и есть тот адаптер, в котором прячется расхождение; срез союза
+ * говорит ту же правду типом.
  */
-export function applyVoiceCreateAction(aState: VoiceCreateState, aAction: PointInspectorAction): boolean {
+export function applyVoiceCreateAction(aState: VoiceCreateState, aPointIndex: number, aAction: PointInspectorAction): boolean {
   switch (aAction.kind) {
     case 'apply':
-      applyVoiceCreateForm(aState, aAction.values)
-      return true
-    case 'select-point-number':
-      selectVoiceCreatePointNumber(aState, aAction.pointNumber)
-      return true
+      return applyVoiceCreateForm(aState, aPointIndex, aAction.values)
     default:
       return false
   }
@@ -219,45 +273,34 @@ export function applyVoiceCreateAction(aState: VoiceCreateState, aAction: PointI
  * Правка формы — ТЕ ЖЕ ПРЕОБРАЗОВАНИЯ, что делает живой редактор, и это проверено по коду, а не по
  * сходству:
  *   * `Math.max(0, Number(t) || 0)` над временем и `tableValuesToPointPatch` над значениями — из
- *     `use-point-inspector.ts:253-260` (`commitForm`), буква в букву;
- *   * ПЕРЕСОРТИРОВКА С ПЕРЕХОДОМ — из `gtrack-model.ts:1743-1757` (`movePointCrossing`): точка,
- *     которую увели за соседа, не зажимается, а МЕНЯЕТСЯ С НИМ МЕСТАМИ, сортировка стабильна
- *     (равные времена порядок сохраняют), и форма переезжает за уехавшей точкой — ровно как живая
- *     цель следует за новым индексом (`use-gtrack-lanes.ts:3524-3527`).
+ *     `use-point-inspector.ts` (`commitForm`), буква в букву;
+ *   * ПЕРЕСОРТИРОВКА С ПЕРЕХОДОМ — из `gtrack-model.ts` (`movePointCrossing`, его зовёт
+ *     `applyPointEdit` живой формы): точка, которую увели за соседа, не зажимается, а МЕНЯЕТСЯ С НИМ
+ *     МЕСТАМИ, сортировка стабильна (равные времена порядок сохраняют).
  *
  * Без этого расхождение было бы ровно там, где его труднее всего заметить: один и тот же жест в
  * диалоге и в панели давал бы разный результат — в диалоге вторая точка оказалась бы РАНЬШЕ первой,
  * а это отрицательная длительность сегмента в готовом голосе.
  *
- * Сортируется только АКТИВНЫЙ префикс: точка за пределами `pointCount` в голос не уходит и частью
- * кривой не является — двигать её чужой правкой не за что.
+ * NP7.9: курсора, который ехал бы за уехавшей точкой, больше нет — редакторы привязаны к позициям
+ * (см. `voiceCreateSnapshots`). Заодно ушёл и поиск точки по ссылке (`indexOf`), который в живом
+ * диалоге не находил её НИКОГДА: состояние там `reactive`, `slice()` отдаёт прокси, а сравнивался
+ * с ними сырой объект, — и после первой же правки форма точки исчезала (NP7.9, найдено пробой).
  */
-function applyVoiceCreateForm(aState: VoiceCreateState, aValues: PointFormValues): void {
-  const index = aState.activePointIndex
-  if (aState.points[index] === undefined) return
+function applyVoiceCreateForm(aState: VoiceCreateState, aPointIndex: number, aValues: PointFormValues): boolean {
+  if (!Number.isInteger(aPointIndex) || aPointIndex < 0 || aPointIndex >= aState.pointCount) return false
+  if (aState.points[aPointIndex] === undefined) return false
 
   const patch = tableValuesToPointPatch(aValues)
-  const moved: VoiceCreatePoint = {
+  aState.points[aPointIndex] = {
     timeSec: Math.max(0, Number(aValues.timeSec) || 0),
     baseFreq: patch.baseFreq,
     beatFreqHalf: patch.beatFreqHalf,
     volL: patch.volL,
     volR: patch.volR,
   }
-  aState.points[index] = moved
-
-  const active = aState.points.slice(0, aState.pointCount)
-  active.sort((aLeft, aRight) => aLeft.timeSec - aRight.timeSec) // стабильная — как в movePointCrossing
-  for (const [at, point] of active.entries()) aState.points[at] = point
-  aState.activePointIndex = active.indexOf(moved)
-}
-
-/** Переход по номеру. Зажим повторяет живой (`use-point-inspector.ts:240-241`): номер приходит
- *  абсолютным (PN-D10), негодный не отвергается, а приводится к ближайшему существующему. */
-function selectVoiceCreatePointNumber(aState: VoiceCreateState, aPointNumber: number): void {
-  if (aState.pointCount === 0) return
-  const index = Math.round(Number(aPointNumber) || 1) - 1
-  aState.activePointIndex = Math.max(0, Math.min(aState.pointCount - 1, index))
+  sortActivePoints(aState)
+  return true
 }
 
 /**

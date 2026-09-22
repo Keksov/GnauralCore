@@ -19,6 +19,7 @@
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { reactive } from 'vue'
 
 import type { GnauralScheduleData, GnauralScheduleEntry } from '@protocol'
 
@@ -32,7 +33,7 @@ import {
   isPcmVoiceType,
   setVoiceCreatePointCount,
   voiceCreateDescription,
-  voiceCreateSnapshot,
+  voiceCreateSnapshots,
   type VoiceCreateAction,
   type VoiceCreateState,
 } from './voice-create-model'
@@ -68,9 +69,18 @@ describe('NP5.1: сборка голоса из формы — 0/1/2 точки'
     setVoiceCreatePointCount(state, 0)
 
     expect(buildVoiceCreateSpec(state).points.length).toBe(0)
-    // Формы точки при нуле нет вовсе: показывать нечего, а пустой режим панели зовёт «выберите
+    // Форм точки при нуле нет вовсе: показывать нечего, а пустой режим панели зовёт «выберите
     // точку на дорожке» — в диалоге создания ни дорожки, ни выбора не существует.
-    expect(voiceCreateSnapshot(state)).toBeNull()
+    expect(voiceCreateSnapshots(state)).toEqual([])
+  })
+
+  test('умолчание — СТЕРЕО, и в голос уходит оно же (NP-D35)', () => {
+    // Владелец: «нужно сделать переключаель Моно-Стерео, по умолчанию Стерео». Контрол сменился,
+    // поле — нет: `mono === false` и есть стерео, и в спецификацию голоса оно едет тем же полем.
+    const state = draft()
+
+    expect(state.mono).toBe(false)
+    expect(buildVoiceCreateSpec(state).mono).toBe(false)
   })
 
   test('значения точек — из умолчаний, биения пополам (GT-D6)', () => {
@@ -146,7 +156,7 @@ describe('NP5.1: PCM-голос не получает выдуманного а�
 
 describe('NP5.1: снимок для PointInspectorView', () => {
   test('поля, которых у черновика нет, названы честно', () => {
-    const snapshot = voiceCreateSnapshot(draft())!
+    const snapshot = voiceCreateSnapshots(draft())[0]!
 
     expect(snapshot.mode).toBe('single')
     // Объявленное поле контракта: журнал, кнопки над набором точек и настройка вьюпорта — не про
@@ -160,42 +170,69 @@ describe('NP5.1: снимок для PointInspectorView', () => {
   })
 
   test('форма показывает ПОЛНУЮ частоту биений — как живая панель', () => {
-    const snapshot = voiceCreateSnapshot(draft())!
+    const snapshot = voiceCreateSnapshots(draft())[0]!
 
     expect(snapshot.form!.beatFreq).toBe(DEFAULTS.beatFreq)
     expect(snapshot.form!.timeSec).toBe(0)
   })
 
-  test('номер и счёт точек — как в шапке живой панели', () => {
-    const state = draft()
-
-    expect(voiceCreateSnapshot(state)!.pointNumber).toBe(1)
-    expect(voiceCreateSnapshot(state)!.pointCount).toBe(2)
-
-    setVoiceCreatePointCount(state, 1)
-    expect(voiceCreateSnapshot(state)!.pointCount).toBe(1)
-  })
-
-  test('mono и имя — зеркала полей диалога: слайдер баланса ходит за галочкой', () => {
+  test('mono и имя — зеркала полей диалога, в КАЖДОМ редакторе: слайдер баланса ходит за переключателем', () => {
     const state = draft()
     state.mono = true
     state.name = '  Бриз  '
 
-    expect(voiceCreateSnapshot(state)!.mono).toBe(true)
-    expect(voiceCreateSnapshot(state)!.voiceName).toBe('Бриз')
+    expect(voiceCreateSnapshots(state).map((aSnapshot) => aSnapshot.mono)).toEqual([true, true])
+    expect(voiceCreateSnapshots(state).map((aSnapshot) => aSnapshot.voiceName)).toEqual(['Бриз', 'Бриз'])
 
     // …а у PCM шапка формы имени НЕ показывает: голос его не получит, обещать нечего.
     state.typeIndex = PCM_TYPE_INDEX
-    expect(voiceCreateSnapshot(state)!.voiceName).toBe('')
+    expect(voiceCreateSnapshots(state).map((aSnapshot) => aSnapshot.voiceName)).toEqual(['', ''])
   })
 
   test('показ округляется до трёх знаков — той же разрядностью, что у живого снимка', () => {
     const state = draft()
     state.points[0]!.baseFreq = 1 / 3
 
-    expect(voiceCreateSnapshot(state)!.form!.baseFreq).toBe(0.333)
+    expect(voiceCreateSnapshots(state)[0]!.form!.baseFreq).toBe(0.333)
     // Округляется ПОКАЗ, а не хранимое: точка цела, как и в живой модели.
     expect(state.points[0]!.baseFreq).toBe(1 / 3)
+  })
+})
+
+// ---- блок 3а: ДВА РЕДАКТОРА СРАЗУ (NP7.9, NP-D36) ----------------------------------------------
+
+/** Что показывает каждый редактор: номер в шапке, время и база — по порядку редакторов на экране. */
+const editors = (aState: VoiceCreateState): string[] =>
+  voiceCreateSnapshots(aState).map((aSnapshot) =>
+    `${String(aSnapshot.pointNumber)}/${String(aSnapshot.pointCount)} t=${String(aSnapshot.form!.timeSec)} base=${String(aSnapshot.form!.baseFreq)}`)
+
+describe('NP7.9: редакторов столько, сколько точек, и каждый говорит, какую точку правит', () => {
+  test('две точки — два снимка: «Точка 1/2» над первой, «Точка 2/2» над второй', () => {
+    // Владелец дословно: «Если выбрать "две точки", то нужно отобразить два редактора одновременно
+    // - для первой и второй точки».
+    expect(editors(draft())).toEqual([
+      `1/2 t=0 base=${DEFAULTS.baseFreq}`,
+      `2/2 t=${DEFAULTS.durationSec} base=${DEFAULTS.baseFreq}`,
+    ])
+  })
+
+  test('одна точка — один снимок «1/1»; ноль — ни одного', () => {
+    const state = draft()
+
+    setVoiceCreatePointCount(state, 1)
+    expect(editors(state)).toEqual([`1/1 t=0 base=${DEFAULTS.baseFreq}`])
+    setVoiceCreatePointCount(state, 0)
+    expect(editors(state)).toEqual([])
+  })
+
+  test('номер в шапке НЕ редактируется: редактор приколот к своей точке (canNavigate)', () => {
+    // Иначе панель пересеяла бы буфер номера сразу после эмита (PN-D3), и над формой первой точки
+    // стояло бы «2/2» — шапка солгала бы о том, что правит.
+    const state = draft()
+
+    expect(voiceCreateSnapshots(state).map((aSnapshot) => aSnapshot.canNavigate)).toEqual([false, false])
+    setVoiceCreatePointCount(state, 1)
+    expect(voiceCreateSnapshots(state).map((aSnapshot) => aSnapshot.canNavigate)).toEqual([false])
   })
 })
 
@@ -204,7 +241,7 @@ describe('NP5.1: снимок для PointInspectorView', () => {
 describe('NP5.1: действия панели над черновиком', () => {
   test('apply повторяет преобразования живого commitForm', () => {
     const state = draft()
-    const handled = applyVoiceCreateAction(state, {
+    const handled = applyVoiceCreateAction(state, 0, {
       kind: 'apply',
       // Отрицательное время, отрицательная база, громкость выше единицы — всё, что живой редактор
       // зажимает (use-point-inspector.ts:253-260 + tableValuesToPointPatch).
@@ -219,64 +256,159 @@ describe('NP5.1: действия панели над черновиком', () 
     expect(state.points[0]!.volR).toBe(0)
   })
 
-  test('точка, уведённая за соседа, МЕНЯЕТСЯ С НЕЙ МЕСТАМИ, и форма едет за ней', () => {
-    // Живой редактор не зажимает время соседом, а пересортировывает
-    // (gtrack-model.ts:1743-1757, movePointCrossing) и переставляет цель на новый индекс. Зажим
-    // вместо перехода дал бы РАЗНЫЙ результат одного жеста в диалоге и в панели — а при обратном
-    // порядке точек голос получил бы сегмент отрицательной длительности.
+  test('правка приходит В СВОЙ редактор: второй редактор правит вторую точку, первая цела', () => {
     const state = draft()
-    const far = DEFAULTS.durationSec + 10
-    applyVoiceCreateAction(state, {
-      kind: 'apply',
-      values: { timeSec: far, baseFreq: 111, beatFreq: 2, volL: 0.25, volR: 0.25 },
-    })
+    const first = { ...state.points[0]! }
 
-    expect(state.points.map((aPoint) => aPoint.timeSec)).toEqual([DEFAULTS.durationSec, far])
-    // Форма показывает ТУ ЖЕ точку, которую правили, — теперь она вторая.
-    expect(state.activePointIndex).toBe(1)
-    expect(voiceCreateSnapshot(state)!.pointNumber).toBe(2)
-    expect(voiceCreateSnapshot(state)!.form!.baseFreq).toBe(111)
+    expect(applyVoiceCreateAction(state, 1, {
+      kind: 'apply',
+      values: { timeSec: 30, baseFreq: 432, beatFreq: 7, volL: 0.4, volR: 0.6 },
+    })).toBe(true)
+
+    expect(state.points[0]).toEqual(first)
+    expect(editors(state)).toEqual([`1/2 t=0 base=${DEFAULTS.baseFreq}`, '2/2 t=30 base=432'])
   })
 
   test('пересортировка не трогает точку за пределами выбранного числа', () => {
     const state = draft()
     setVoiceCreatePointCount(state, 1)
     const remembered = { ...state.points[1]! }
-    applyVoiceCreateAction(state, {
+    applyVoiceCreateAction(state, 0, {
       kind: 'apply',
       values: { timeSec: DEFAULTS.durationSec + 100, baseFreq: 50, beatFreq: 2, volL: 0.5, volR: 0.5 },
     })
 
     expect(state.points[1]).toEqual(remembered)
-    expect(state.activePointIndex).toBe(0)
+    expect(editors(state)).toEqual([`1/1 t=${DEFAULTS.durationSec + 100} base=50`])
   })
 
-  test('select-point-number переключает форму и зажимает номер, как живой', () => {
+  test('редактора, которого нет на экране, нет и для обработчика: false, черновик цел', () => {
+    // Второй точки при «Одна» на экране нет — значит и правка «от второго редактора» не может
+    // тихо переписать хранимую точку, которую владелец велел не отдавать в голос.
     const state = draft()
+    setVoiceCreatePointCount(state, 1)
+    const before = JSON.stringify(state)
+    const values = { timeSec: 5, baseFreq: 5, beatFreq: 5, volL: 0.5, volR: 0.5 }
 
-    expect(applyVoiceCreateAction(state, { kind: 'select-point-number', pointNumber: 2 })).toBe(true)
-    expect(state.activePointIndex).toBe(1)
-    applyVoiceCreateAction(state, { kind: 'select-point-number', pointNumber: 99 })
-    expect(state.activePointIndex).toBe(1)
-    applyVoiceCreateAction(state, { kind: 'select-point-number', pointNumber: -3 })
-    expect(state.activePointIndex).toBe(0)
+    for (const index of [1, 2, -1, 0.5, Number.NaN]) {
+      expect(`${String(index)}: ${String(applyVoiceCreateAction(state, index, { kind: 'apply', values }))}`)
+        .toBe(`${String(index)}: false`)
+    }
+    expect(JSON.stringify(state)).toBe(before)
   })
 
   test('переключатель «две/одну/ноль» набранного не теряет', () => {
     const state = draft()
-    applyVoiceCreateAction(state, { kind: 'select-point-number', pointNumber: 2 })
-    applyVoiceCreateAction(state, {
+    applyVoiceCreateAction(state, 1, {
       kind: 'apply',
       values: { timeSec: 30, baseFreq: 432, beatFreq: 7, volL: 0.4, volR: 0.6 },
     })
 
     setVoiceCreatePointCount(state, 1)
-    expect(state.activePointIndex).toBe(0) // курсор съехал — второй точки сейчас нет
+    setVoiceCreatePointCount(state, 0)
     setVoiceCreatePointCount(state, 2)
 
     // …а числа второй точки на месте: переключатель — это вопрос владельцу, а не команда стереть.
     expect(state.points[1]!.baseFreq).toBe(432)
     expect(state.points[1]!.timeSec).toBe(30)
+  })
+})
+
+// ---- блок 4а: ПРАВИЛО ПЕРЕСТАНОВКИ ПРИ ДВУХ РЕДАКТОРАХ (NP7.9) ----------------------------------
+//
+// ВЫБОР: редактор привязан к ПОЗИЦИИ. Редактор k всегда правит k-ю по времени точку, его шапка
+// всегда «Точка k/2»; правка времени, уводящая точку за соседа, меняет точки местами (как живой
+// movePointCrossing), и её значения переезжают в соседний редактор. Довод — у voiceCreateSnapshots.
+
+describe('NP7.9: перестановка точек при двух редакторах — редактор привязан к позиции', () => {
+  test('первую точку увели ПОЗЖЕ второй: точки поменялись местами, значения переехали во второй редактор', () => {
+    // Живой редактор не зажимает время соседом, а пересортировывает (movePointCrossing). Зажим
+    // вместо перехода дал бы РАЗНЫЙ результат одного жеста в диалоге и в панели, а обратный порядок
+    // точек — сегмент отрицательной длительности в готовом голосе.
+    const state = draft()
+    const far = DEFAULTS.durationSec + 10
+    applyVoiceCreateAction(state, 0, {
+      kind: 'apply',
+      values: { timeSec: far, baseFreq: 111, beatFreq: 2, volL: 0.25, volR: 0.25 },
+    })
+
+    expect(editors(state)).toEqual([
+      // Первый редактор по-прежнему «1/2» и по-прежнему первая по времени точка — бывшая вторая.
+      `1/2 t=${DEFAULTS.durationSec} base=${DEFAULTS.baseFreq}`,
+      // Правленая точка — во втором редакторе, под своим новым номером, со всеми своими числами.
+      `2/2 t=${far} base=111`,
+    ])
+    // И голос из этого — упорядоченный: отрицательного сегмента нет.
+    expect(buildVoiceCreateSpec(state).points.map((aPoint) => aPoint.timeSec)).toEqual([DEFAULTS.durationSec, far])
+  })
+
+  test('вторую увели РАНЬШЕ первой: то же правило в обратную сторону', () => {
+    const state = draft()
+    applyVoiceCreateAction(state, 0, { kind: 'apply', values: { timeSec: 20, baseFreq: 200, beatFreq: 10, volL: 0.5, volR: 0.5 } })
+    applyVoiceCreateAction(state, 1, { kind: 'apply', values: { timeSec: 5, baseFreq: 500, beatFreq: 10, volL: 0.5, volR: 0.5 } })
+
+    expect(editors(state)).toEqual(['1/2 t=5 base=500', '2/2 t=20 base=200'])
+  })
+
+  test('время, РАВНОЕ соседнему, точки местами не меняет — сортировка стабильна, как у живого', () => {
+    const state = draft()
+    applyVoiceCreateAction(state, 0, {
+      kind: 'apply',
+      values: { timeSec: DEFAULTS.durationSec, baseFreq: 111, beatFreq: 10, volL: 0.5, volR: 0.5 },
+    })
+
+    expect(editors(state)).toEqual([
+      `1/2 t=${DEFAULTS.durationSec} base=111`,
+      `2/2 t=${DEFAULTS.durationSec} base=${DEFAULTS.baseFreq}`,
+    ])
+  })
+
+  test('шапки редакторов — всегда «1/2» и «2/2» по порядку экрана, что бы ни правили', () => {
+    // Привязка к ЛИЧНОСТИ точки поставила бы после перестановки «2/2» левее «1/2».
+    const state = draft()
+    const values = (aTimeSec: number): { timeSec: number; baseFreq: number; beatFreq: number; volL: number; volR: number } =>
+      ({ timeSec: aTimeSec, baseFreq: 100, beatFreq: 10, volL: 0.5, volR: 0.5 })
+    for (const [index, timeSec] of [[0, 90], [1, 0], [0, 45], [1, 200], [0, 300]] as const) {
+      applyVoiceCreateAction(state, index, { kind: 'apply', values: values(timeSec) })
+      const snapshots = voiceCreateSnapshots(state)
+      expect(snapshots.map((aSnapshot) => aSnapshot.pointNumber)).toEqual([1, 2])
+      expect(snapshots[0]!.form!.timeSec).toBeLessThanOrEqual(snapshots[1]!.form!.timeSec)
+    }
+  })
+
+  test('«Одна» → «Две» после ухода первой точки за хранимую вторую: порядок восстановлен', () => {
+    // Пока на экране одна точка, её время можно увести за хранимую вторую (сортируется только
+    // активный префикс). До NP7.9 переход 1→2 открывал точки в обратном порядке, и голос из них
+    // собирался с отрицательным сегментом — до первой правки их ничто не упорядочивало.
+    const state = draft()
+    setVoiceCreatePointCount(state, 1)
+    const late = DEFAULTS.durationSec + 100
+    applyVoiceCreateAction(state, 0, { kind: 'apply', values: { timeSec: late, baseFreq: 300, beatFreq: 10, volL: 0.5, volR: 0.5 } })
+    setVoiceCreatePointCount(state, 2)
+
+    expect(editors(state)).toEqual([
+      `1/2 t=${DEFAULTS.durationSec} base=${DEFAULTS.baseFreq}`,
+      `2/2 t=${late} base=300`,
+    ])
+    expect(buildVoiceCreateSpec(state).points.map((aPoint) => aPoint.timeSec)).toEqual([DEFAULTS.durationSec, late])
+  })
+
+  test('на РЕАКТИВНОМ черновике — как в диалоге — оба редактора живы после правки', () => {
+    // Диалог держит черновик в `reactive`, а юниты выше — в простом объекте. До NP7.9 обработчик
+    // искал правленую точку по ссылке (`indexOf`) среди прокси, которые отдаёт `slice()`
+    // реактивного массива, не находил её никогда, и после ПЕРВОЙ ЖЕ правки форма точки в живом
+    // диалоге исчезала (курсор -1, снимок null) — при зелёных юнитах. Здесь тот же путь, что в
+    // диалоге: `reactive` над черновиком, правка с перестановкой, снимки.
+    const state = reactive(draft())
+    const far = DEFAULTS.durationSec + 10
+    applyVoiceCreateAction(state, 0, { kind: 'apply', values: { timeSec: far, baseFreq: 111, beatFreq: 2, volL: 0.25, volR: 0.25 } })
+
+    expect(editors(state)).toEqual([
+      `1/2 t=${DEFAULTS.durationSec} base=${DEFAULTS.baseFreq}`,
+      `2/2 t=${far} base=111`,
+    ])
+    applyVoiceCreateAction(state, 1, { kind: 'apply', values: { timeSec: 1, baseFreq: 7, beatFreq: 2, volL: 0.25, volR: 0.25 } })
+    expect(editors(state)).toEqual(['1/2 t=1 base=7', `2/2 t=${DEFAULTS.durationSec} base=${DEFAULTS.baseFreq}`])
   })
 })
 
@@ -304,41 +436,49 @@ const EVERY_ACTION: readonly PointInspectorAction[] = [
  * Какие из них черновик обслуживает. Аннотация `VoiceCreateAction` здесь ДОКУМЕНТИРУЕТ связь с
  * объявленным в продакшене срезом союза, но НЕ стережёт её: тестовые файлы исключены из
  * typecheck хоста (`MindWaveCore/ui/tsconfig.json`, в exclude стоит маска тестовых файлов), и
- * компилятор этот массив не смотрит вовсе. Стерегут связь два теста ниже — поведением: две ручки
- * обязаны ответить true и изменить черновик, остальные двенадцать — false и не изменить ничего.
+ * компилятор этот массив не смотрит вовсе. Стерегут связь два теста ниже — поведением: обслуживаемая
+ * ручка обязана ответить true и изменить черновик, остальные тринадцать — false и не изменить ничего.
+ *
+ * NP7.9: `select-point-number` отсюда ушёл. Он переводил ОДНУ форму между точками; при двух
+ * редакторах, приколотых к позициям, переводить некуда, и снимок гасит номер (`canNavigate: false`).
+ * Действие, если всё же долетит, — одно из тринадцати: false и ни байта перемен.
  */
 const OFFERED_SAMPLES: readonly VoiceCreateAction[] = [
   { kind: 'apply', values: { timeSec: 1, baseFreq: 2, beatFreq: 3, volL: 0.4, volR: 0.5 } },
-  { kind: 'select-point-number', pointNumber: 2 },
 ]
 const OFFERED = new Set<string>(OFFERED_SAMPLES.map((aAction) => aAction.kind))
 
-describe('NP5.1: черновик обслуживает ровно две ручки контракта', () => {
+describe('NP5.1 / NP7.9: черновик обслуживает ровно одну ручку контракта', () => {
   test('перечень образцов покрывает союз целиком — иначе замок стерёг бы воздух', () => {
     expect(new Set(EVERY_ACTION.map((aAction) => aAction.kind)).size).toBe(EVERY_ACTION.length)
     expect(EVERY_ACTION.length).toBe(14)
   })
 
-  test('остальные двенадцать возвращают false и не меняют черновик НИ НА БАЙТ', () => {
+  test('остальные тринадцать возвращают false и не меняют черновик НИ НА БАЙТ — от любого редактора', () => {
     for (const action of EVERY_ACTION.filter((aAction) => !OFFERED.has(aAction.kind))) {
-      const state = draft()
-      const before = JSON.stringify(state)
-      const handled = applyVoiceCreateAction(state, action)
+      for (const index of [0, 1]) {
+        const state = draft()
+        const before = JSON.stringify(state)
+        const handled = applyVoiceCreateAction(state, index, action)
 
-      expect(`${action.kind}: handled=${String(handled)}`).toBe(`${action.kind}: handled=false`)
-      expect(`${action.kind}: ${JSON.stringify(state)}`).toBe(`${action.kind}: ${before}`)
+        expect(`${action.kind}@${index}: handled=${String(handled)}`).toBe(`${action.kind}@${index}: handled=false`)
+        expect(`${action.kind}@${index}: ${JSON.stringify(state)}`).toBe(`${action.kind}@${index}: ${before}`)
+      }
     }
   })
 
-  test('а две обслуживаемые — возвращают true и черновик МЕНЯЮТ', () => {
+  test('а обслуживаемая — возвращает true и черновик МЕНЯЕТ, от любого редактора', () => {
     // Без этого предыдущий тест был бы зелен и у функции, которая всегда отвечает false.
     for (const action of EVERY_ACTION.filter((aAction) => OFFERED.has(aAction.kind))) {
-      const state = draft()
-      const before = JSON.stringify(state)
+      for (const index of [0, 1]) {
+        const state = draft()
+        const before = JSON.stringify(state)
 
-      expect(`${action.kind}: handled=${String(applyVoiceCreateAction(state, action))}`)
-        .toBe(`${action.kind}: handled=true`)
-      expect(`${action.kind}: изменился`).toBe(`${action.kind}: ${JSON.stringify(state) === before ? 'не изменился' : 'изменился'}`)
+        expect(`${action.kind}@${index}: handled=${String(applyVoiceCreateAction(state, index, action))}`)
+          .toBe(`${action.kind}@${index}: handled=true`)
+        expect(`${action.kind}@${index}: изменился`)
+          .toBe(`${action.kind}@${index}: ${JSON.stringify(state) === before ? 'не изменился' : 'изменился'}`)
+      }
     }
   })
 })
@@ -397,9 +537,12 @@ describe('NP5.1: режим draft НЕ ПИШЕТ В МОДЕЛЬ — повед
     const scheduleBefore = JSON.stringify(model.schedule)
 
     const state = draft()
-    for (const action of EVERY_ACTION) applyVoiceCreateAction(state, action)
+    // От обоих редакторов — их теперь два на экране (NP7.9).
+    for (const index of [0, 1]) {
+      for (const action of EVERY_ACTION) applyVoiceCreateAction(state, index, action)
+    }
     // …и весь остальной обиход диалога заодно.
-    voiceCreateSnapshot(state)
+    voiceCreateSnapshots(state)
     setVoiceCreatePointCount(state, 1)
     setVoiceCreatePointCount(state, 0)
     setVoiceCreatePointCount(state, 2)
@@ -494,6 +637,36 @@ describe('NP5.1: режим draft НЕ ПИШЕТ В МОДЕЛЬ — струк
     // потребителя — проверить можно и нужно: поле контракта, на которое никто не смотрит, это
     // поле, которого нет, и три блока панели снова полезут в диалог создания.
     expect(readUi('components/PointInspectorView.vue')).toContain('snapshot.editorOps')
+  })
+
+  test('панель вправду СМОТРИТ на canNavigate — и именно у редактора номера (NP7.9)', () => {
+    // Поле без потребителя — поле, которого нет: номер снова стал бы редактируемым, и шапка
+    // приколотого редактора показала бы «2/2» над первой точкой.
+    const view = readUi('components/PointInspectorView.vue')
+    const numberEditor = /<q-input[^>]*?data-point-number-editor[^>]*>/u.exec(view)?.[0] ?? ''
+
+    expect(numberEditor).toContain('!snapshot.canNavigate')
+  })
+
+  test('диалог: по экземпляру ТОЙ ЖЕ панели на каждый снимок, адрес — позиция редактора (NP7.9)', () => {
+    // Компоненты здесь не монтируются, поэтому форма разметки сверяется текстом: один тег панели
+    // (не второй «редактор второй точки» рядом — NP-D8, без форка), размноженный по снимкам,
+    // ключ и адрес действия — позиция, из которой снимок взят.
+    const dialog = readUi('components/VoiceCreateDialog.vue')
+
+    expect(dialog.match(/<PointInspectorView\b/gu)?.length ?? 0).toBe(1)
+    expect(dialog).toMatch(/v-for="\(snapshot, index\) in pointSnapshots"\s+:key="index"[\s\S]*?<PointInspectorView :snapshot="snapshot" @action="\(aAction\) => onPointAction\(index, aAction\)"/u)
+    expect(dialog).toContain('voiceCreateSnapshots(state)')
+  })
+
+  test('диалог: «Моно» — это mono=true, «Стерео» — mono=false; смысл поля не перевёрнут (NP-D35)', () => {
+    // Смена контрола (галочка → переключатель из двух вариантов) — ровно то место, где подпись и
+    // значение легко перепутать местами, и тогда «Стерео» по умолчанию молча стало бы моно.
+    const dialog = readUi('components/VoiceCreateDialog.vue')
+
+    expect(dialog).toContain("{ value: true, label: t('audio.voiceCreateMono') }")
+    expect(dialog).toContain("{ value: false, label: t('audio.voiceCreateStereo') }")
+    expect(dialog).toMatch(/<q-btn-toggle\s+v-model="state\.mono"[^>]*:options="channelOptions"/u)
   })
 
   test('замок не проходит сам по себе: сканер вправду находит импорты, в том числе запретные', () => {

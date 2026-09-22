@@ -55,7 +55,10 @@
            текстовой меткой личности, редактируется только ПОЗИЦИОННЫЙ номер. Ключ
            audio.gtrackPointNumber прежний (PN-D7), но {n} теперь несёт только серийную часть («#7»);
            позиция и счёт верстаются вокруг редактора, читается строка по-прежнему. data-point-number
-           на корне сохранён, у редактора свой стабильный хук data-point-number-editor (проба PN1.4). -->
+           на корне сохранён, у редактора свой стабильный хук data-point-number-editor (проба PN1.4).
+           NP7.9 (NP-D36): номер гаснет и там, где хост форму НЕ ПЕРЕВОДИТ (`canNavigate`, объявленное
+           поле снимка): в «Диалоге создания голоса» два редактора приколоты к своим позициям, и живой
+           номер показал бы в шапке точку, которую форма не правит. -->
       <div
         v-if="snapshot.pointNumber != null"
         class="point-inspector-panel__identity text-caption text-grey"
@@ -71,7 +74,7 @@
             data-point-number-editor
             dense borderless hide-bottom-space type="number"
             min="1" :max="snapshot.pointCount ?? undefined" step="1"
-            :disable="snapshot.pointCount === 1"
+            :disable="!snapshot.canNavigate || snapshot.pointCount === 1"
             :aria-label="t('audio.gtrackPointNumberEditor')"
             @update:model-value="(v) => { numberBuf = v ?? '' }"
             @change="commitPointNumber"

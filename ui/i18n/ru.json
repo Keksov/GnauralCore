@@ -428,6 +428,7 @@
     "voiceCreateName": "Название голоса",
     "voiceCreatePcmHint": "Имя PCM-голоса — это ссылка на файл, а не подпись. Здесь оно не задаётся: голос создастся без ссылки, а аудиофайл назначается ему отдельно, как и любому другому PCM-голосу.",
     "voiceCreateMono": "Моно",
+    "voiceCreateStereo": "Стерео",
     "voiceCreateColor": "Цвет",
     "voiceCreateColorAuto": "По палитре",
     "voiceCreatePoints": "Стартовые точки",

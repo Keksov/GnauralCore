@@ -59,13 +59,20 @@
       </div>
 
       <div class="voice-create__row">
-        <!-- MONO. Не украшение диалога: форма точки ниже читает его из ТОГО ЖЕ снимка, и слайдер
-             баланса появляется и исчезает вместе с галочкой — как в живой панели. -->
-        <q-toggle
+        <!-- МОНО / СТЕРЕО (NP-D35, владелец дословно: «Сейчас есть тоггл "Моно" (off) нужно сделать
+             переключаель Моно-Стерео, по умолчанию Стерео»). Переключатель из двух названных
+             вариантов, а не галочка: у галочки «Моно» выключенное состояние не названо вовсе, и
+             стерео приходилось вычитывать из отсутствия отметки. Поле за ним ПРЕЖНЕЕ — `state.mono`,
+             и его смысл не тронут: `false` = стерео, это умолчание черновика
+             (`createVoiceCreateState`), в голос уходит то же `mono`.
+             Не украшение диалога: формы точек ниже читают его из ТОГО ЖЕ снимка, и слайдер баланса
+             появляется и исчезает вместе с переключателем — как в живой панели. -->
+        <q-btn-toggle
           v-model="state.mono"
-          dense
+          dense unelevated no-caps
+          toggle-color="primary"
           data-testid="voice-create-mono"
-          :label="t('audio.voiceCreateMono')"
+          :options="channelOptions"
         />
 
         <q-space />
@@ -134,16 +141,37 @@
       </div>
       <div class="voice-create__hint text-caption text-grey-7">{{ t('audio.voiceCreatePointsHint') }}</div>
 
-      <!-- ФОРМА ТОЧКИ — ТА САМАЯ ПАНЕЛЬ. Монтируется только когда есть что показывать: при нуле
-           точек снимка нет (`voiceCreateSnapshot` отдаёт null), и формы нет тоже. Пустой режим
-           панели сюда не годится — он зовёт «Выберите точку на дорожке», а ни дорожки, ни выбора
-           в диалоге создания не существует.
-           При ДВУХ точках переход между ними делает штатный редактор номера в шапке панели
-           («Точка [1]/2») — своего переключателя заводить не пришлось. -->
-      <template v-if="pointSnapshot !== null">
+      <!-- ФОРМЫ ТОЧЕК — ТА САМАЯ ПАНЕЛЬ, по экземпляру на точку (NP7.9, NP-D36; владелец
+           дословно: «Если выбрать "две точки", то нужно отобразить два редактора одновременно - для
+           первой и второй точки. Положи поля для каждой точки на общий бекграунд чтобы визуально
+           было понятно»). Два экземпляра `PointInspectorView` без форка (NP-D8): снимков столько,
+           сколько выбрано точек (`voiceCreateSnapshots`); при нуле список пуст, и форм нет вовсе —
+           пустой режим панели зовёт «Выберите точку на дорожке», а ни дорожки, ни выбора в диалоге
+           создания не существует.
+
+           РЕДАКТОР k ПРИВЯЗАН К ПОЗИЦИИ: он всегда правит k-ю по времени точку, и его шапка всегда
+           говорит «Точка k/N» (довод — у `voiceCreateSnapshots`). Поэтому ключ `v-for` — позиция:
+           когда правка времени меняет точки местами, экземпляры остаются на своих местах, а
+           значения переезжают снимком. Номер в шапке погашен (`canNavigate: false`) — переводить
+           приколотый редактор некуда.
+
+           ОБЩИЙ ФОН — карточка на каждую точку: все поля одной точки лежат на одной подложке.
+           Раскладка — `measureEditors` ниже. -->
+      <template v-if="pointSnapshots.length > 0">
         <q-separator />
-        <div class="voice-create__point">
-          <PointInspectorView :snapshot="pointSnapshot" @action="onPointAction" />
+        <div
+          ref="editorsEl"
+          class="voice-create__points"
+          :style="editorMinWidthPx === null ? undefined : { '--vc-editor-min': `${editorMinWidthPx}px` }"
+        >
+          <div
+            v-for="(snapshot, index) in pointSnapshots"
+            :key="index"
+            class="voice-create__point"
+            :data-point-editor="index + 1"
+          >
+            <PointInspectorView :snapshot="snapshot" @action="(aAction) => onPointAction(index, aAction)" />
+          </div>
         </div>
       </template>
     </div>
@@ -171,7 +199,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppTooltip from '@tooltip/AppTooltip.vue'
 import PanelWindow from '@panel/PanelWindow.vue'
@@ -183,7 +211,7 @@ import {
   createVoiceCreateState,
   isPcmVoiceType,
   setVoiceCreatePointCount,
-  voiceCreateSnapshot,
+  voiceCreateSnapshots,
   type VoiceCreatePointCount,
   type VoiceCreateState,
 } from '../composables/voice-create-model'
@@ -219,16 +247,57 @@ const pointCountOptions = computed(() => [
   { value: 2, label: t('audio.voiceCreatePoints2') },
 ])
 
-/** Снимок для панели точки. `null` = показывать нечего (ноль точек). */
-const pointSnapshot = computed(() => voiceCreateSnapshot(state))
+/** NP-D35: «Моно / Стерео» — в порядке слов владельца; значение — то же поле `mono`. */
+const channelOptions = computed(() => [
+  { value: true, label: t('audio.voiceCreateMono') },
+  { value: false, label: t('audio.voiceCreateStereo') },
+])
+
+/** Снимки для форм точек: снимок k — редактору k. Пустой список = форм нет (ноль точек). */
+const pointSnapshots = computed(() => voiceCreateSnapshots(state))
 
 /**
- * ДЕЙСТВИЕ ПАНЕЛИ — наружу, как у всякого её хоста. Черновик берёт из контракта ровно две ручки
- * («правка формы» и «переход по номеру»); остальные панель в этом режиме не рисует (снимок несёт
- * `editorOps: false`), и обработчик о них честно говорит `false`, а не делает вид, что исполнил.
+ * ДЕЙСТВИЕ ПАНЕЛИ — наружу, как у всякого её хоста, и с АДРЕСОМ: какой из редакторов его прислал.
+ * Черновик берёт из контракта одну ручку — «правка формы»; остальные панель в этом режиме не рисует
+ * (снимок несёт `editorOps: false` и `canNavigate: false`), и обработчик о них честно говорит
+ * `false`, а не делает вид, что исполнил.
  */
-function onPointAction(aAction: PointInspectorAction): void {
-  applyVoiceCreateAction(state, aAction)
+function onPointAction(aPointIndex: number, aAction: PointInspectorAction): void {
+  applyVoiceCreateAction(state, aPointIndex, aAction)
+}
+
+/**
+ * РАСКЛАДКА ДВУХ РЕДАКТОРОВ: бок о бок, пока каждому хватает ширины, иначе — друг под другом.
+ *
+ * Правило раскладки владельца («не влезло по высоте → вторая колонка; строка только когда совсем
+ * нет места», PL-D11) здесь применяется к ТОЧКАМ, а не к полям: две формы друг под другом в окно
+ * диалога по высоте не входят, и вторая форма встаёт второй колонкой. Но только пока колонка
+ * остаётся формой: владелец запретил ужимать поле уже `--pi-field-min-w` (ниже него пара полей
+ * разъезжается в столбик, 2026-08-14), и узкая колонка, в которой пары рассыпались, хуже
+ * вертикальной прокрутки. Порог — ширина, при которой в редакторе ещё стоит пара полей
+ * минимальной ширины, — ровно та граница, по которой сама форма решает, ставить ли пару в ряд
+ * (`fieldWidthPx` в PointInspectorView).
+ *
+ * ЧИСЛА ЗДЕСЬ НЕТ: минимальная ширина поля и зазор пары читаются из объявленных переменных самой
+ * формы, а всё, что карточка кладёт вокруг полей (её рамка и отступы, отступы тела формы), —
+ * замером. Раскладку же делает CSS (`flex-wrap` с основой `--vc-editor-min`): порог не зависит от
+ * ширины окна, поэтому считается один раз, а ресайз окна перекладывает редакторы сам.
+ */
+const editorsEl = ref<HTMLElement | null>(null)
+const editorMinWidthPx = ref<number | null>(null)
+
+function measureEditors(): void {
+  const card = editorsEl.value?.querySelector<HTMLElement>('.voice-create__point') ?? null
+  const form = card?.querySelector<HTMLElement>('.point-inspector-panel') ?? null
+  const body = form?.querySelector<HTMLElement>('.point-inspector-panel__body') ?? null
+  if (card === null || form === null || body === null) return
+  const formStyle = getComputedStyle(form)
+  const fieldMinPx = Number.parseFloat(formStyle.getPropertyValue('--pi-field-min-w'))
+  const pairGapPx = Number.parseFloat(formStyle.getPropertyValue('--pi-pair-gap'))
+  if (!Number.isFinite(fieldMinPx) || !Number.isFinite(pairGapPx)) return
+  const bodyStyle = getComputedStyle(body)
+  const fieldsW = body.clientWidth - (Number.parseFloat(bodyStyle.paddingLeft) || 0) - (Number.parseFloat(bodyStyle.paddingRight) || 0)
+  editorMinWidthPx.value = Math.ceil(fieldMinPx * 2 + pairGapPx + (card.offsetWidth - fieldsW))
 }
 
 function onPointCount(aValue: VoiceCreatePointCount): void {
@@ -250,14 +319,26 @@ function onConfirm(): void {
 // размонтировании, чтобы персистированное значение не всплыло на старте.
 onMounted(() => { panel.open = true })
 onBeforeUnmount(() => { panel.open = false })
+
+// Замер — когда контейнер форм появился в DOM, а не в onMounted: PanelWindow рисует содержимое
+// только открытым, а `open` ставится в том же onMounted, выше, — к этому моменту разметки ещё нет.
+// Контейнер появляется и заново после «Ноль → Одна/Две». Наблюдатель — последним (память
+// «Setup-order TDZ in composables»).
+watch(editorsEl, (aEl) => { if (aEl !== null) measureEditors() }, { flush: 'post' })
 </script>
 
 <style scoped lang="scss">
+/* Тело — прокручиваемая середина окна: всё, что не влезло по высоте, уходит в прокрутку ЗДЕСЬ, а
+   подвал с «Создать» / «Отмена» остаётся на месте. Без этого окно (у плавающего PanelWindow
+   overflow: hidden) молча срезало бы низ содержимого вместе с подвалом. */
 .voice-create__body {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
   gap: 8px;
+  min-height: 0;
   min-width: 320px;
+  overflow: auto;
   padding: 12px;
 }
 
@@ -272,13 +353,26 @@ onBeforeUnmount(() => { panel.open = false })
   overflow-wrap: anywhere;
 }
 
-/* Форма точки — flex-ребёнок с собственной прокруткой: её раскладка (PL7.4) меряет СВОЙ бокс и
-   сама решает, встать ей в столбик, в две колонки или в строку. Высоту ей надо дать, а не
-   навязать: min-height 0 — чтобы flex не растянул её сверх окна. */
-.voice-create__point {
+/* Редакторы точек: бок о бок, пока каждому достаётся `--vc-editor-min` (его считает
+   measureEditors), иначе перенос — друг под другом. До замера основа нулевая: две колонки. */
+.voice-create__points {
   display: flex;
-  flex: 1 1 auto;
-  min-height: 220px;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* ОБЩИЙ ФОН ТОЧКИ (NP-D36): все поля одной точки — на одной подложке. Цвет подмешан к currentColor,
+   как у заголовков панелей (PL7.3): светлее тёмной темы и темнее светлой, без своей палитры.
+   Высота — по содержимому: форма (PL7.4) меряет СВОЙ бокс, и бокс по содержимому оставляет её
+   одной колонкой; прокрутку при нехватке высоты держит тело диалога. `min-width: 0` — чтобы
+   карточка не распирала окно минимальной шириной своих полей: сужаясь, форма ужимает их сама. */
+.voice-create__point {
+  background: color-mix(in srgb, currentColor 6%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 16%, transparent);
+  border-radius: 6px;
+  display: flex;
+  flex: 1 1 var(--vc-editor-min, 0px);
+  min-width: 0;
 }
 
 .voice-create__swatch {

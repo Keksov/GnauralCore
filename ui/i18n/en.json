@@ -428,6 +428,7 @@
     "voiceCreateName": "Voice name",
     "voiceCreatePcmHint": "A PCM voice's name is a file reference, not a caption. It is not set here: the voice is created without one, and its audio file is assigned separately, just like for any other PCM voice.",
     "voiceCreateMono": "Mono",
+    "voiceCreateStereo": "Stereo",
     "voiceCreateColor": "Color",
     "voiceCreateColorAuto": "From the palette",
     "voiceCreatePoints": "Starting points",
