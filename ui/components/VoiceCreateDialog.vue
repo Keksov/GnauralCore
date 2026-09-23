@@ -18,11 +18,21 @@
 
        СЛУШАТЕЛИ — ТОЛЬКО ОБЪЯВЛЕННЫМИ emit-ами. Корень этого компонента — PanelWindow, а его
        собственный корень — `<Teleport>`: атрибут или слушатель, попавший во fallthrough, молча
-       теряется (F-0039, F-0051). Поэтому контракт объявлен: `create(spec)` и `cancel`. -->
+       теряется (F-0039, F-0051). Поэтому контракт объявлен: `create(spec)`, `duplicate(spec)` и
+       `cancel`.
+
+       NP7.10 (NP-D37) — РЕЖИМ ДУБЛИРОВАНИЯ. Владелец дословно: «При дублировании нужно показать
+       диалог со свойствами голоса чтобы пользователь мог выбрать цвет, название и все остальные
+       свойства, если потребуется»; из вариантов выбраны «Диалог создания голоса» и «Тип как у
+       оригинала». Это ТОТ ЖЕ диалог, а режим — ОБЪЯВЛЕННЫЙ: хозяин отдаёт засеянный оригиналом
+       черновик пропом `seed` (`createVoiceDuplicateState`), и режим читается из его поля
+       `duplicateOf`, а не угадывается разметкой. В этом режиме тип показан и погашен, блока точек
+       нет (точки копируются целиком), подписи — свои, а подтверждение уходит `duplicate`, не
+       `create`: копию кладёт модель, а не `addVoice`. -->
   <PanelWindow
     :state="panel"
-    :title="t('audio.voiceCreateTitle')"
-    icon="playlist_add"
+    :title="isDuplicate ? t('audio.voiceDuplicateTitle') : t('audio.voiceCreateTitle')"
+    :icon="isDuplicate ? 'content_copy' : 'playlist_add'"
     :allow-detach="false"
     @close="emit('cancel')"
   >
@@ -30,7 +40,8 @@
       <!-- ТИП ГОЛОСА. Подписи взяты у Настроек нового проекта (NP3.1) и не заведены заново:
            типов семь, они ОДНИ И ТЕ ЖЕ (таблица движка VOICE_TYPES, NP-D8), и ключи там названы
            ИМЕНАМИ типов движка. Вторая подпись того же типа разошлась бы с первой ровно так, как
-           расходится вторая копия самой таблицы (см. PCM_TYPE_INDEX в voice-types.ts). -->
+           расходится вторая копия самой таблицы (см. PCM_TYPE_INDEX в voice-types.ts).
+           NP7.10: у дубля тип оригинала, показан, но не меняется («Тип как у оригинала»). -->
       <q-select
         v-model="state.typeIndex"
         dense
@@ -38,6 +49,7 @@
         emit-value
         map-options
         data-testid="voice-create-type"
+        :disable="isDuplicate"
         :options="voiceTypeOptions"
         :label="t('audio.voiceCreateType')"
       />
@@ -54,8 +66,9 @@
         :disable="isPcm"
         :label="t('audio.voiceCreateName')"
       />
+      <!-- У дубля PCM причина другая: поле хранит ссылку оригинала, и копия играет тот же файл. -->
       <div v-if="isPcm" class="voice-create__hint text-caption text-grey-7">
-        {{ t('audio.voiceCreatePcmHint') }}
+        {{ isDuplicate ? t('audio.voiceDuplicatePcmHint') : t('audio.voiceCreatePcmHint') }}
       </div>
 
       <div class="voice-create__row">
@@ -82,7 +95,8 @@
              повесить закрытие. Умолчание — `null`, «по палитре»: цвет тогда назначит voiceDotColor
              по порядковому номеру голоса, как у всех остальных. Именно `null`, а не подобранный
              здесь hex: индекс будущего голоса диалогу неизвестен, и выдуманный цвет разошёлся бы
-             с кривой его дорожки. -->
+             с кривой его дорожки. У дубля (NP7.10) начальное значение — поле оригинала как есть,
+             `null` включительно; довод — у `createVoiceDuplicateState`. -->
         <span class="text-body2">{{ t('audio.voiceCreateColor') }}</span>
         <div
           class="voice-create__swatch"
@@ -122,57 +136,61 @@
         </q-btn>
       </div>
 
-      <q-separator />
-
       <!-- СТАРТОВЫЕ ТОЧКИ — сам вопрос владельца, «две/одну/ноль». Порядок в переключателе прямой
            (0/1/2), а умолчание — две: это единственный выбор, при котором голос звучит переходом,
-           и он же — форма голоса заготовки noname. -->
-      <div class="voice-create__row">
-        <span class="text-body2">{{ t('audio.voiceCreatePoints') }}</span>
-        <q-space />
-        <q-btn-toggle
-          :model-value="state.pointCount"
-          dense unelevated no-caps
-          toggle-color="primary"
-          data-testid="voice-create-points"
-          :options="pointCountOptions"
-          @update:model-value="onPointCount"
-        />
-      </div>
-      <div class="voice-create__hint text-caption text-grey-7">{{ t('audio.voiceCreatePointsHint') }}</div>
-
-      <!-- ФОРМЫ ТОЧЕК — ТА САМАЯ ПАНЕЛЬ, по экземпляру на точку (NP7.9, NP-D36; владелец
-           дословно: «Если выбрать "две точки", то нужно отобразить два редактора одновременно - для
-           первой и второй точки. Положи поля для каждой точки на общий бекграунд чтобы визуально
-           было понятно»). Два экземпляра `PointInspectorView` без форка (NP-D8): снимков столько,
-           сколько выбрано точек (`voiceCreateSnapshots`); при нуле список пуст, и форм нет вовсе —
-           пустой режим панели зовёт «Выберите точку на дорожке», а ни дорожки, ни выбора в диалоге
-           создания не существует.
-
-           РЕДАКТОР k ПРИВЯЗАН К ПОЗИЦИИ: он всегда правит k-ю по времени точку, и его шапка всегда
-           говорит «Точка k/N» (довод — у `voiceCreateSnapshots`). Поэтому ключ `v-for` — позиция:
-           когда правка времени меняет точки местами, экземпляры остаются на своих местах, а
-           значения переезжают снимком. Номер в шапке погашен (`canNavigate: false`) — переводить
-           приколотый редактор некуда.
-
-           ОБЩИЙ ФОН — карточка на каждую точку: все поля одной точки лежат на одной подложке.
-           Раскладка — `measureEditors` ниже. -->
-      <template v-if="pointSnapshots.length > 0">
+           и он же — форма голоса заготовки noname.
+           NP7.10: у дубля этого блока нет целиком — точки копируются из оригинала все, и вопроса
+           «сколько» не существует. -->
+      <template v-if="!isDuplicate">
         <q-separator />
-        <div
-          ref="editorsEl"
-          class="voice-create__points"
-          :style="editorMinWidthPx === null ? undefined : { '--vc-editor-min': `${editorMinWidthPx}px` }"
-        >
-          <div
-            v-for="(snapshot, index) in pointSnapshots"
-            :key="index"
-            class="voice-create__point"
-            :data-point-editor="index + 1"
-          >
-            <PointInspectorView :snapshot="snapshot" @action="(aAction) => onPointAction(index, aAction)" />
-          </div>
+
+        <div class="voice-create__row">
+          <span class="text-body2">{{ t('audio.voiceCreatePoints') }}</span>
+          <q-space />
+          <q-btn-toggle
+            :model-value="state.pointCount"
+            dense unelevated no-caps
+            toggle-color="primary"
+            data-testid="voice-create-points"
+            :options="pointCountOptions"
+            @update:model-value="onPointCount"
+          />
         </div>
+        <div class="voice-create__hint text-caption text-grey-7">{{ t('audio.voiceCreatePointsHint') }}</div>
+
+        <!-- ФОРМЫ ТОЧЕК — ТА САМАЯ ПАНЕЛЬ, по экземпляру на точку (NP7.9, NP-D36; владелец
+             дословно: «Если выбрать "две точки", то нужно отобразить два редактора одновременно - для
+             первой и второй точки. Положи поля для каждой точки на общий бекграунд чтобы визуально
+             было понятно»). Два экземпляра `PointInspectorView` без форка (NP-D8): снимков столько,
+             сколько выбрано точек (`voiceCreateSnapshots`); при нуле список пуст, и форм нет вовсе —
+             пустой режим панели зовёт «Выберите точку на дорожке», а ни дорожки, ни выбора в диалоге
+             создания не существует.
+
+             РЕДАКТОР k ПРИВЯЗАН К ПОЗИЦИИ: он всегда правит k-ю по времени точку, и его шапка всегда
+             говорит «Точка k/N» (довод — у `voiceCreateSnapshots`). Поэтому ключ `v-for` — позиция:
+             когда правка времени меняет точки местами, экземпляры остаются на своих местах, а
+             значения переезжают снимком. Номер в шапке погашен (`canNavigate: false`) — переводить
+             приколотый редактор некуда.
+
+             ОБЩИЙ ФОН — карточка на каждую точку: все поля одной точки лежат на одной подложке.
+             Раскладка — `measureEditors` ниже. -->
+        <template v-if="pointSnapshots.length > 0">
+          <q-separator />
+          <div
+            ref="editorsEl"
+            class="voice-create__points"
+            :style="editorMinWidthPx === null ? undefined : { '--vc-editor-min': `${editorMinWidthPx}px` }"
+          >
+            <div
+              v-for="(snapshot, index) in pointSnapshots"
+              :key="index"
+              class="voice-create__point"
+              :data-point-editor="index + 1"
+            >
+              <PointInspectorView :snapshot="snapshot" @action="(aAction) => onPointAction(index, aAction)" />
+            </div>
+          </div>
+        </template>
       </template>
     </div>
 
@@ -190,7 +208,7 @@
           no-caps
           color="primary"
           data-testid="voice-create-confirm"
-          :label="t('audio.voiceCreateConfirm')"
+          :label="isDuplicate ? t('audio.voiceDuplicateConfirm') : t('audio.voiceCreateConfirm')"
           @click="onConfirm"
         />
       </div>
@@ -208,12 +226,14 @@ import PointInspectorView from './PointInspectorView.vue'
 import {
   applyVoiceCreateAction,
   buildVoiceCreateSpec,
+  buildVoiceDuplicateSpec,
   createVoiceCreateState,
   isPcmVoiceType,
   setVoiceCreatePointCount,
   voiceCreateSnapshots,
   type VoiceCreatePointCount,
   type VoiceCreateState,
+  type VoiceDuplicateSpec,
 } from '../composables/voice-create-model'
 import { VOICE_TYPES } from '../composables/voice-types'
 import type { PointInspectorAction } from '../composables/point-inspector-model'
@@ -221,7 +241,13 @@ import type { GTrackVoiceSpec } from '../composables/gtrack-model'
 import { useNewProjectDefaultsStore } from '../stores/new-project-defaults'
 import { useVoiceCreatePanelState } from '../stores/voice-create-panel'
 
-const emit = defineEmits<{ create: [spec: GTrackVoiceSpec]; cancel: [] }>()
+/**
+ * NP7.10: `seed` — готовый начальный черновик от хозяина; `null` (умолчание) — создание, черновик
+ * сеется умолчаниями Настроек. Режим несёт само состояние (`duplicateOf`), проп только доставляет его.
+ */
+const props = withDefaults(defineProps<{ seed?: VoiceCreateState | null }>(), { seed: null })
+
+const emit = defineEmits<{ create: [spec: GTrackVoiceSpec]; duplicate: [spec: VoiceDuplicateSpec]; cancel: [] }>()
 
 const { t } = useI18n()
 const panel = useVoiceCreatePanelState()
@@ -232,9 +258,16 @@ const defaultsStore = useNewProjectDefaultsStore()
 // ЧЕРНОВИК СЕЕТСЯ ОДИН РАЗ, ПРИ ОТКРЫТИИ. Умолчания Настроек — это начальные значения разговора, а
 // не живая привязка: если владелец правит Настройки, пока диалог открыт, набранные им здесь числа
 // перетирать нельзя. `{ ...defaults }` снимает копию с реактивного стора по той же причине.
-const state = reactive<VoiceCreateState>(createVoiceCreateState({ ...defaultsStore.defaults }))
+// Засев хозяина (NP7.10) копируется по той же причине: правки в диалоге — его, а не хозяина.
+const state = reactive<VoiceCreateState>(
+  props.seed !== null
+    ? { ...props.seed, points: props.seed.points.map((aPoint) => ({ ...aPoint })) }
+    : createVoiceCreateState({ ...defaultsStore.defaults }),
+)
 
 const isPcm = computed<boolean>(() => isPcmVoiceType(state.typeIndex))
+/** NP7.10: режим — из объявленного поля черновика. */
+const isDuplicate = computed<boolean>(() => state.duplicateOf !== null)
 
 /** Те же подписи и тот же способ их собрать, что у вкладки Настроек (NewProjectSettingsTab.vue). */
 const voiceTypeOptions = computed(() =>
@@ -311,6 +344,12 @@ function onPickColor(aValue: string | null): void {
 /** Готовый голос уходит наружу СПЕЦИФИКАЦИЕЙ (`GTrackVoiceSpec`, NP-D6). В модель его положит
  *  обработчик команды — он приедет вместе со своим потребителем на NP5.2. */
 function onConfirm(): void {
+  // NP7.10: дубль уходит СВОИМ событием — копию кладёт модель (`GTrackModel.duplicateVoice`), а не
+  // `addVoice`: только так копия встаёт за оригиналом и получает дорожку его вида (NP1.4).
+  if (isDuplicate.value) {
+    emit('duplicate', buildVoiceDuplicateSpec(state))
+    return
+  }
   emit('create', buildVoiceCreateSpec(state))
 }
 

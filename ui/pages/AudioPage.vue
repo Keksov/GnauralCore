@@ -286,11 +286,19 @@
          stores/voice-create-panel.ts, которая прямо оставила это решение этому шагу). Запрос здесь
          простой `ref`, а не стор: у него нет ни параметров, ни второго входа — команда реестра
          открывает, `create`/`cancel` закрывают. Оба слушателя ОБЪЯВЛЕННЫЕ: корень формы —
-         PanelWindow, и fallthrough там теряется (F-0039/F-0051). -->
+         PanelWindow, и fallthrough там теряется (F-0039/F-0051).
+         NP7.10 (NP-D37): тот же диалог открывает и «Дублировать» — засеянным оригиналом черновиком
+         (`seed`). Ключ — РАЗГОВОР (создание / дубль такого-то голоса): новый запрос посреди открытого
+         диалога другого разговора обязан перемонтировать его, иначе черновик, засеянный один раз при
+         открытии, показал бы прежний разговор под новым заголовком. Третий слушатель — тоже
+         объявленный. -->
     <VoiceCreateDialog
       v-if="voiceCreateOpen"
+      :key="voiceCreateKey"
+      :seed="voiceCreateSeed"
       @create="handleVoiceCreate"
-      @cancel="voiceCreateOpen = false"
+      @duplicate="handleVoiceDuplicateConfirm"
+      @cancel="closeVoiceCreate"
     />
 
     <!-- SF7.1: small non-blocking load-progress dialog over the tracks screen. -->
@@ -307,7 +315,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, defineComponent, h, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, watch, type AsyncComponentLoader, type Component } from 'vue'
+import { computed, defineAsyncComponent, defineComponent, h, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, shallowRef, watch, type AsyncComponentLoader, type Component } from 'vue'
 import SpectrogramMinimap from '../components/SpectrogramMinimap.vue'
 // SK2.4 (seek-any-graph): SpectrogramView / WaveformView imports dropped — both stacks live in
 // TracksPanel, and nothing in this page's template mounts them (checked for the kebab form too).
@@ -388,8 +396,9 @@ import { useProjectNewStore } from '../stores/project-new'
 // приехала на NP5.1 и ждала потребителя; правила жеста — чистый модуль с юнитом.
 import VoiceCreateDialog from '../components/VoiceCreateDialog.vue'
 import { useVoiceCreatePanelState } from '../stores/voice-create-panel'
-import { NEW_VOICE_LANE, duplicateVoiceDescription, planVoiceRemoval } from '../composables/voice-actions'
+import { NEW_VOICE_LANE, planVoiceRemoval } from '../composables/voice-actions'
 import type { GTrackVoiceSpec } from '../composables/gtrack-model'
+import { createVoiceDuplicateState, type VoiceCreateState, type VoiceDuplicateSpec } from '../composables/voice-create-model'
 import AppMenuList from '../components/app-menu/AppMenuList.vue'
 import type { MenuNode } from '../components/app-menu/menu-node'
 import { menuNodeDisabled } from '../components/app-menu/menu-node'
@@ -913,6 +922,29 @@ function addLaneFromMenu(): void {
 
 /** Открыт ли «Диалог создания голоса». Запрос, а не персистируемая открытость панели, — см. разметку. */
 const voiceCreateOpen = ref(false)
+/**
+ * NP7.10 (NP-D37): засев диалога — `null` для создания, черновик из оригинала для дубля. `shallowRef`
+ * нарочно: это готовое значение, которое диалог копирует один раз при открытии, и глубокая
+ * реактивность здесь дала бы диалогу чужой прокси вместо данных.
+ */
+const voiceCreateSeed = shallowRef<VoiceCreateState | null>(null)
+/** Разговор, который ведёт диалог: сменился — диалог перемонтируется (см. разметку). */
+const voiceCreateKey = computed<string>(() => {
+  const origin = voiceCreateSeed.value?.duplicateOf ?? null
+  return origin === null ? 'create' : `duplicate-${origin}`
+})
+
+/** Открыть диалог: создание (`null`) или дубль (засеянный оригиналом черновик). */
+function openVoiceCreate(aSeed: VoiceCreateState | null): void {
+  voiceCreateSeed.value = aSeed
+  voiceCreateOpen.value = true
+}
+
+/** Закрыть — и «Отмена», и после подтверждения: засев уходит вместе с разговором. */
+function closeVoiceCreate(): void {
+  voiceCreateOpen.value = false
+  voiceCreateSeed.value = null
+}
 
 /**
  * NP5.2: положить набранный голос в модель.
@@ -928,7 +960,7 @@ const voiceCreateOpen = ref(false)
  * стопки, и без неё в длинном документе жест неотличим от «ничего не произошло».
  */
 function handleVoiceCreate(aSpec: GTrackVoiceSpec): void {
-  voiceCreateOpen.value = false
+  closeVoiceCreate()
   const voiceId = gtracks.addVoice(aSpec, NEW_VOICE_LANE)
   if (voiceId === null) return
   revealVoiceLane(voiceId)
@@ -970,25 +1002,43 @@ function revealVoiceLane(aVoiceId: number): void {
  * СТРАНИЦЕ ПРИНАДЛЕЖИТ ТОЛЬКО СЛОВО — имя копии: правило в `duplicateVoiceDescription` (чистое, с
  * юнитом), подпись в локалях. Модель слов не придумывает (NP-D6).
  *
+ * NP7.10 (NP-D37, владелец дословно: «При дублировании нужно показать диалог со свойствами голоса
+ * чтобы пользователь мог выбрать цвет, название и все остальные свойства, если потребуется»):
+ * жест больше не мгновенный. Он открывает ТОТ ЖЕ диалог создания, засеянный оригиналом
+ * (`createVoiceDuplicateState`: имя с пометкой по тому же правилу, цвет, Моно/Стерео, тип
+ * оригинала), а копию кладёт `handleVoiceDuplicateConfirm` — по «Дублировать» в диалоге. Слово
+ * пометки по-прежнему приходит отсюда, форматировщиком.
+ *
  * ДОРОЖКА КОПИИ НЕ ЗАДАЁТСЯ — и это НЕ забытый аргумент. Её выбрал ещё NP1.4: копия повторяет
  * дорожку оригинала (её режимы и соло) и встаёт сразу за ней, а голос, не показанный нигде,
  * копируется тоже никуда. Передать сюда `NEW_VOICE_LANE` (NP-D9) значило бы отнять у копии вид
  * оригинала: NP-D9 названо «раскладкой НОВОГО ПРОЕКТА» и ограничено собой же — «только шаблон
  * noname/„Очистить“ и „Добавить голос“», — а дубликат в этом списке не значится.
  *
- * ВОПРОСА ЗДЕСЬ НЕ ЗАДАЁТСЯ, в отличие от удаления (NP-D13): дублирование ничего не теряет, и
- * отмена у него есть — шаг `voice-add` в журнале (NP-D6).
+ * ПОДТВЕРЖДЕНИЯ УДАЛЕНИЯ ЗДЕСЬ НЕТ, в отличие от удаления (NP-D13): дублирование ничего не теряет,
+ * и отмена у него есть — шаг `voice-add` в журнале (NP-D6). Диалог NP7.10 — не вопрос «точно ли»,
+ * а форма свойств копии; его «Отмена» не делает ничего.
  */
 function handleVoiceDuplicate(aVoiceId: number): void {
   // Голос спрашивается у модели ЗАНОВО: id мог прийти из устаревшего снимка (отмена, чужая правка),
   // а имени несуществующего голоса взять неоткуда.
   const source = gtracks.getVoice(aVoiceId)
   if (source === undefined) return
-  const description = duplicateVoiceDescription(
-    source.description,
+  openVoiceCreate(createVoiceDuplicateState(
+    source,
     (aName) => t('audio.voiceDuplicateSuffix', { name: aName }),
-  )
-  const copyId = gtracks.duplicateVoice(aVoiceId, description)
+  ))
+}
+
+/**
+ * NP7.10: «Дублировать» в диалоге — сама копия. Оригинал модель берёт ЗАНОВО, в момент
+ * подтверждения: пока диалог был открыт, голос мог уйти (отмена, удаление) — тогда `duplicateVoice`
+ * вернёт null, и жест не состоится. Выбранное в диалоге (`aSpec.overrides`) едет в ТОТ ЖЕ единственный
+ * шаг `voice-add`: одна копия — один Ctrl+Z.
+ */
+function handleVoiceDuplicateConfirm(aSpec: VoiceDuplicateSpec): void {
+  closeVoiceCreate()
+  const copyId = gtracks.duplicateVoice(aSpec.voiceId, aSpec.overrides)
   if (copyId === null) return
   revealVoiceLane(copyId)
 }
@@ -1058,9 +1108,10 @@ const editorCommands = useEditorCommands({
   renameProject: openProjectRename,
   // NP5.2: «Добавить голос…» ОТКРЫВАЕТ форму — тот же вход, что у кнопки тулбара (она зовёт эту
   // же команду реестра). «Удалить…» ведёт в общий жест, второй вход в который — выпадашка дорожки.
-  addVoice: () => { voiceCreateOpen.value = true },
+  addVoice: () => { openVoiceCreate(null) },
   removeVoice: handleVoiceRemove,
-  // NP5.3: «Дублировать» — единственный вход в жест (NP-D10 называет его только в меню).
+  // NP5.3: «Дублировать» — единственный вход в жест (NP-D10 называет его только в меню). С NP7.10
+  // он открывает диалог, а копию кладёт `handleVoiceDuplicateConfirm`.
   duplicateVoice: handleVoiceDuplicate,
   openVoiceProps: openVoiceProperties,
   addLane: addLaneFromMenu,

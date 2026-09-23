@@ -331,7 +331,9 @@ describe('NP5.3: подписи и проводка «Дублировать» (
     //   gtrack-model.ts       — ЕДИНСТВЕННАЯ реализация (NP-D6: voice-duplicate = voice-add с копией);
     //   use-gtrack-lanes.ts   — транзакция, журнал и дорожка копии (NP1.4);
     //   editor-commands.ts    — пункт меню, несущий только АДРЕС;
-    //   pages/AudioPage.vue   — хозяин жеста: имя копии и показ её дорожки.
+    //   pages/AudioPage.vue   — хозяин жеста: имя копии, диалог дубля (NP7.10) и показ её дорожки.
+    // Диалог (VoiceCreateDialog.vue / voice-create-model.ts) в списке НЕ значится нарочно: он
+    // отдаёт адрес и выбранные поля, а копию кладёт модель по вызову страницы.
     const callers = uiSources53()
       .filter((aPath) => /\bduplicateVoice\s*\(/u.test(readFileSync(aPath, 'utf8')))
       .map(shortName53)
@@ -347,9 +349,10 @@ describe('NP5.3: подписи и проводка «Дублировать» (
   test('NP1.4: дорожка копии НЕ переопределяется страницей', () => {
     // Композабл сам решает раскладку копии (повторяет дорожку оригинала и встаёт сразу за ней).
     // Третий аргумент здесь означал бы «отнять у копии вид оригинала» — см. шапку замка.
+    // NP7.10: второй аргумент — выбранное в диалоге (имя, цвет, mono), третьего по-прежнему нет.
     const page = readUi53('pages', 'AudioPage.vue')
-    const call = page.match(/gtracks\.duplicateVoice\([^)]*\)/u)
-    expect(call === null ? 'вызова нет' : call[0]).toBe('gtracks.duplicateVoice(aVoiceId, description)')
+    const calls = [...page.matchAll(/gtracks\.duplicateVoice\([^)]*\)/gu)].map((aMatch) => aMatch[0])
+    expect(calls).toEqual(['gtracks.duplicateVoice(aSpec.voiceId, aSpec.overrides)'])
   })
 
   test('у скана есть зубы: он вправду читает исходники модуля', () => {

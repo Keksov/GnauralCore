@@ -24,7 +24,12 @@
 // в собранном модуле их нет вовсе. Это не стиль, а половина доказательства «режим draft не пишет в
 // модель»: писать нечем — ни одного значения, у которого есть метод записи, сюда не приходит
 // (вторая половина — поведенческая, см. voice-create-model.test.ts).
-import type { GTrackPoint, GTrackVoiceSpec } from './gtrack-model'
+//
+// NP7.10 (NP-D37) добавил третий чистый импорт — `voice-actions`, ради ОДНОГО правила: имени копии
+// (`duplicateVoiceDescription`). Модуль тоже чистый (в рантайме тянет только `current-voice` и
+// `track-editor-model`, а те — ничего), и второй копии правила «пустое имя остаётся пустым» здесь
+// заводить нельзя: диалог и меню назвали бы копию по-разному.
+import type { GTrackPoint, GTrackVoice, GTrackVoiceDuplicateOverrides, GTrackVoiceSpec } from './gtrack-model'
 import type { NewProjectDefaults } from './noname-template'
 import {
   beatFromHalf,
@@ -33,6 +38,7 @@ import {
   type PointInspectorAction,
   type PointInspectorSnapshot,
 } from './point-inspector-model'
+import { duplicateVoiceDescription } from './voice-actions'
 import { PCM_TYPE_INDEX, VOICE_TYPES } from './voice-types'
 
 /**
@@ -57,7 +63,15 @@ export type VoiceCreatePoint = Omit<GTrackPoint, 'id' | 'serial'>
  * `points[k]` — k-ю по времени точку (`voiceCreateSnapshots`, `applyVoiceCreateAction`).
  */
 export interface VoiceCreateState {
-  /** Номер типа из таблицы движка (VOICE_TYPES, NP-D8), а не порядок в выпадашке. */
+  /**
+   * РЕЖИМ ДИАЛОГА — объявленным полем, а не догадкой разметки (NP7.10, NP-D37). `null` — создание
+   * нового голоса; число — ДУБЛИРОВАНИЕ, и это id голоса-оригинала. Режим задаётся один раз, при
+   * рождении состояния (`createVoiceCreateState` / `createVoiceDuplicateState`), и больше не
+   * меняется: ни один мутатор ниже его не трогает.
+   */
+  readonly duplicateOf: number | null
+  /** Номер типа из таблицы движка (VOICE_TYPES, NP-D8), а не порядок в выпадашке. В режиме
+   *  дублирования — тип оригинала, и он не меняется (владелец: «Тип как у оригинала»). */
   typeIndex: number
   /** Имя голоса — `<description>`. Для PCM в файл НЕ уходит, см. `voiceCreateDescription`. */
   name: string
@@ -74,6 +88,10 @@ export interface VoiceCreateState {
    * Первые `pointCount` всегда упорядочены по времени (стабильно): это держат оба мутатора набора
    * (`applyVoiceCreateForm` и `setVoiceCreatePointCount`, через одно `sortActivePoints`), и на этом
    * стоит позиционная привязка редакторов.
+   *
+   * NP7.10: в режиме ДУБЛИРОВАНИЯ точек здесь нет вовсе (`[]`, `pointCount: 0`) — это не «пустой
+   * голос», а «точки не выбираются»: копия получает точки оригинала ЦЕЛИКОМ, и берёт их модель в
+   * момент подтверждения (`GTrackModel.duplicateVoice`), а не черновик в момент открытия.
    */
   points: VoiceCreatePoint[]
 }
@@ -110,12 +128,64 @@ function seedPoint(aDefaults: NewProjectDefaults, aTimeSec: number): VoiceCreate
  */
 export function createVoiceCreateState(aDefaults: NewProjectDefaults): VoiceCreateState {
   return {
+    duplicateOf: null,
     typeIndex: aDefaults.voiceTypeIndex,
     name: '',
     mono: false,
     color: null,
     pointCount: 2,
     points: [seedPoint(aDefaults, 0), seedPoint(aDefaults, aDefaults.durationSec)],
+  }
+}
+
+/**
+ * Что диалогу дублирования нужно знать об оригинале — ровно те поля, из которых выводится его
+ * начальное состояние. Точек здесь нет нарочно: их копирует модель при подтверждении (см. `points`).
+ */
+export type VoiceDuplicateOrigin = Pick<GTrackVoice, 'id' | 'typeIndex' | 'description' | 'mono' | 'color'>
+
+/**
+ * NP7.10 (NP-D37) — НАЧАЛЬНОЕ СОСТОЯНИЕ ДИАЛОГА ИЗ ГОЛОСА-ОРИГИНАЛА.
+ *
+ * Владелец дословно: «При дублировании нужно показать диалог со свойствами голоса чтобы
+ * пользователь мог выбрать цвет, название и все остальные свойства, если потребуется»; из вариантов
+ * он выбрал «Диалог создания голоса» и «Тип как у оригинала». Поэтому это ТОТ ЖЕ черновик, что у
+ * создания, только засеянный оригиналом, а не умолчаниями Настроек:
+ *
+ *   * ИМЯ — с пометкой копии по ТОМУ ЖЕ правилу, что и раньше у мгновенного дубля
+ *     (`duplicateVoiceDescription`: пустое имя остаётся пустым). Слово пометки приходит
+ *     форматировщиком `aSuffix`: локаль — дело страницы, а не чистого модуля;
+ *   * ТИП — оригинала, и в этом режиме он не меняется (диалог гасит выбор, а спецификация копии
+ *     поля типа не несёт вовсе — `GTrackVoiceDuplicateOverrides`);
+ *   * МОНО/СТЕРЕО — оригинала;
+ *   * ЦВЕТ — поле оригинала КАК ЕСТЬ, включая `null`. Почему не «видимый» цвет оригинала из палитры:
+ *     (1) `null` — это не «цвета нет», а выбор «по палитре», и копия поля — это копия выбора; так же
+ *     делал и мгновенный дубль, и так же ведёт себя сама модель (`duplicateVoice`); (2) палитровый
+ *     цвет определяется МЕСТОМ голоса в расписании, и копия, вставшая сразу за оригиналом, получает
+ *     из палитры СВОЙ цвет — то есть различима с оригиналом, а два голоса одинакового вида и есть
+ *     главная опасность дубля (см. `revealVoiceLane` в AudioPage); (3) подставить сюда hex из
+ *     палитры значило бы молча записать в файл цвет (`<mindwave_color>`), которого владелец не
+ *     выбирал. Хочет тот же цвет, что у оригинала, — выберет его в пикере; диалог для того и открыт;
+ *   * ТОЧЕК НЕТ — см. `points`: они копируются целиком, переключатель «две/одну/ноль» здесь не
+ *     задаётся.
+ *
+ * PCM: у этого типа `<description>` — адрес wav-файла, а не подпись (PVF2.1 / F-0036), и пометка
+ * «(копия)», приклеенная к адресу, превратила бы его в путь к несуществующему файлу. Поэтому у PCM
+ * имя — ссылка оригинала без пометки, поле в диалоге погашено, и в спецификацию копии имя не
+ * уходит вовсе (`buildVoiceDuplicateSpec`): копия играет тот же файл, что и оригинал.
+ */
+export function createVoiceDuplicateState(
+  aOrigin: VoiceDuplicateOrigin,
+  aSuffix: (aName: string) => string,
+): VoiceCreateState {
+  return {
+    duplicateOf: aOrigin.id,
+    typeIndex: aOrigin.typeIndex,
+    name: isPcmVoiceType(aOrigin.typeIndex) ? aOrigin.description : duplicateVoiceDescription(aOrigin.description, aSuffix),
+    mono: aOrigin.mono,
+    color: aOrigin.color,
+    pointCount: 0,
+    points: [],
   }
 }
 
@@ -131,6 +201,8 @@ export function createVoiceCreateState(aDefaults: NewProjectDefaults): VoiceCrea
  * набранные числа не теряются, меняется только то, какая из двух точек первая.
  */
 export function setVoiceCreatePointCount(aState: VoiceCreateState, aCount: VoiceCreatePointCount): void {
+  // NP7.10: у дубля точки — оригинала целиком; выбирать их число здесь не из чего (см. `points`).
+  if (aState.duplicateOf !== null) return
   aState.pointCount = aCount
   sortActivePoints(aState)
 }
@@ -339,6 +411,12 @@ export function isPcmVoiceType(aTypeIndex: number): boolean {
  * binaural (GnauralSchedule.pas:765-769), и такой документ лучше не уметь построить вовсе.
  */
 export function buildVoiceCreateSpec(aState: VoiceCreateState): GTrackVoiceSpec {
+  // NP7.10: черновик дубля НОВЫМ голосом не собирается — у него нет точек (они оригинала), и
+  // собранный из него голос был бы пустым голосом с чужим именем, а не копией. Путаница проводки
+  // обязана быть громкой.
+  if (aState.duplicateOf !== null) {
+    throw new Error(`voice-create: a duplicate draft (of voice ${aState.duplicateOf}) is not a new voice`)
+  }
   const voiceType = VOICE_TYPES.find((aType) => aType.index === aState.typeIndex)
   if (voiceType === undefined) {
     throw new Error(`voice-create: unknown voiceTypeIndex ${String(aState.typeIndex)}`)
@@ -354,4 +432,34 @@ export function buildVoiceCreateSpec(aState: VoiceCreateState): GTrackVoiceSpec 
     audioFilePath: '',
     points: aState.points.slice(0, aState.pointCount).map((aPoint) => ({ ...aPoint })),
   }
+}
+
+/** Что уходит из диалога при подтверждении дубля: КОГО копировать и ЧТО в копии выбрал владелец. */
+export interface VoiceDuplicateSpec {
+  readonly voiceId: number
+  readonly overrides: GTrackVoiceDuplicateOverrides
+}
+
+/**
+ * NP7.10 (NP-D37) — СБОРКА ДУБЛЯ: вторая половина режима дублирования.
+ *
+ * Это НЕ `GTrackVoiceSpec`, и нарочно. Копию делает модель (`GTrackModel.duplicateVoice`, NP-D6):
+ * она одна знает, что у копии обязана быть новая идентичность точек (BM-D2/PS-D2), и только через
+ * неё копия встаёт сразу за оригиналом и получает дорожку его вида (NP1.4). Черновик поэтому
+ * отдаёт не голос, а АДРЕС оригинала и три выбранных поля — всё, что в диалоге можно поменять.
+ * Типа, точек и ссылки на аудиофайл в спецификации нет: у них нет поля, через которое копия могла
+ * бы разойтись с оригиналом.
+ *
+ * Имя — тем же правилом, что у создания (`voiceCreateDescription`: обрезанное), кроме PCM: там имя —
+ * это адрес wav-файла, в диалоге оно погашено, и спецификация его не несёт вовсе — копия получает
+ * ссылку оригинала из модели, то есть играет тот же файл.
+ */
+export function buildVoiceDuplicateSpec(aState: VoiceCreateState): VoiceDuplicateSpec {
+  if (aState.duplicateOf === null) {
+    throw new Error('voice-create: a new-voice draft has no original to duplicate')
+  }
+  const overrides: GTrackVoiceDuplicateOverrides = isPcmVoiceType(aState.typeIndex)
+    ? { mono: aState.mono, color: aState.color }
+    : { description: voiceCreateDescription(aState), mono: aState.mono, color: aState.color }
+  return { voiceId: aState.duplicateOf, overrides }
 }

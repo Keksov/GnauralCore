@@ -84,6 +84,17 @@ export interface GTrackVoiceSpec {
   readonly points: readonly Omit<GTrackPoint, 'id' | 'serial'>[]
 }
 
+/** new-project NP7.10 (NP-D37): what the «Дублировать» dialog may change in the copy — the three
+ *  fields the owner picks there (name, colour, Моно/Стерео). Everything else is the original's BY
+ *  CONSTRUCTION, because there is no field to say otherwise: the type (the owner chose «Тип как у
+ *  оригинала»), the points (copied whole) and the audio reference. An ABSENT field means «as the
+ *  original»; `color: null` is a VALUE — «по палитре» — and must not fall back to the original's. */
+export interface GTrackVoiceDuplicateOverrides {
+  readonly description?: string
+  readonly mono?: boolean
+  readonly color?: string | null
+}
+
 export interface GTrackSchedule {
   title: string
   author: string
@@ -2044,22 +2055,32 @@ export class GTrackModel {
 
   /**
    * NP-D6: «дублировать голос» IS addVoice with a copy — same content, fresh identity, placed right
-   * after the original (where the user is looking). `description` defaults to the source's: a
+   * after the original (where the user is looking). The description defaults to the source's: a
    * suffix like «(копия)» would be a word the model invented, and words belong to the UI layer.
+   *
+   * NP7.10 (NP-D37): the owner picks name, colour and Моно/Стерео in the dialog, so those three
+   * arrive as `overrides` and ride into the SAME single addVoice — one voice-add step, one Ctrl+Z,
+   * not a copy followed by edits. An absent field keeps the original's. `color` is tested against
+   * `undefined`, not with `??`: `null` («по палитре») is a choice, and `??` would silently replace
+   * it with the original's colour.
    *
    * A duplicate of a generator voice is an ordinary voice: its points are already concrete (GT-D9
    * expanded them at load), and nothing links the copy to the generator node in the file.
    */
-  public duplicateVoice(voiceId: number, description?: string, lanes: readonly GTrackVoiceLaneRef[] = []): number {
+  public duplicateVoice(
+    voiceId: number,
+    overrides: GTrackVoiceDuplicateOverrides = {},
+    lanes: readonly GTrackVoiceLaneRef[] = [],
+  ): number {
     this.ensureOpen()
     const src = this.findVoice(voiceId)
     const at = this.current.voices.findIndex((v) => v.id === voiceId)
     return this.addVoice({
       type: src.type,
       typeIndex: src.typeIndex,
-      description: description ?? src.description,
-      mono: src.mono,
-      color: src.color,
+      description: overrides.description ?? src.description,
+      mono: overrides.mono ?? src.mono,
+      color: overrides.color === undefined ? src.color : overrides.color,
       audioFilePath: src.audioFilePath,
       points: src.points,
     }, at + 1, lanes)

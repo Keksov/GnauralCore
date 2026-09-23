@@ -363,11 +363,40 @@ describe('NP5.5: секция voiceState следует за ЖИЗНЬЮ гол
     const g = h.gtracks
 
     expect(g.removeVoice(1)).toBe(true)
-    const copyId = g.duplicateVoice(0, 'копия')
+    const copyId = g.duplicateVoice(0, { description: 'копия' })
     expect(copyId).toBe(1)
     await until(() => !hasState(1), 'запись про переиспользованный id вычищена и у дубликата')
     // Цвет копия берёт у ОРИГИНАЛА через модель, а не у покойника через секцию.
     expect(g.voices.value.find((v) => v.id === 1)!.color).toBe('#00ff00')
+  })
+
+  test('NP7.10: ЦВЕТ, ВЫБРАННЫЙ В ДИАЛОГЕ ДУБЛЯ, доезжает до копии и правилом NP5.5 не стирается', async () => {
+    // NP-D37: цвет копии выбирает владелец. Правило NP5.5 чистит ЗАПИСЬ СЕКЦИИ у появляющегося
+    // голоса, а не цвет голоса в модели: выбранное едет в дельте добавления самим голосом. Id взят
+    // тот, что занимал покойник с КРАСНЫМ цветом, — иначе «не стёрло» было бы проверено на пустоте.
+    const h = await makeHarness()
+    const g = h.gtracks
+    const cursorBefore = g.model.value!.historyCursor
+
+    expect(g.removeVoice(1)).toBe(true)
+    const stepsAfterRemove = g.model.value!.historyCursor
+    const copyId = g.duplicateVoice(0, { description: 'voice 0 (копия)', color: '#123456', mono: true })
+    expect(copyId).toBe(1)
+    await until(() => !hasState(1), 'запись покойника вычищена и у дубля с выбранным цветом')
+
+    const copy = g.voices.value.find((v) => v.id === 1)!
+    expect([copy.color, copy.mono, copy.description]).toEqual(['#123456', true, 'voice 0 (копия)'])
+    // Ни красного покойника, ни зелёного оригинала — выбранный.
+    expect(copy.color).not.toBe(RED_MUTED.color)
+    expect(copy.color).not.toBe(VOICE0_STATE.color)
+    // Один жест — ОДИН шаг журнала, и он того же вида, что у мгновенного дубля.
+    expect(g.model.value!.historyCursor).toBe(stepsAfterRemove + 1)
+    expect(g.model.value!.historySteps[stepsAfterRemove]!.kind).toBe('voice-add')
+
+    // Одна отмена уносит копию целиком.
+    g.undoEdit()
+    expect(h.voiceIds()).toEqual([0])
+    expect(g.model.value!.historyCursor).toBe(cursorBefore + 1)
   })
 
   test('голос, у которого записи не было, её и не заводит', async () => {

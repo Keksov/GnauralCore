@@ -9,7 +9,7 @@ import type { GnauralScheduleData, ProjectUndoLogBranch, ProjectUndoLogChainResp
 
 import { audioApi } from '../audio-api'
 import { useAudioStore } from '../stores/audio'
-import { GTrackModel, SCHEDULE_META_FIELDS, clampPointTime, createGTrackHistory, normalizeScheduleData, scheduleContentSignature, trimUndoJournal, type GTrackPoint, type GTrackRebaseReport, type GTrackSchedule, type GTrackScheduleMeta, type GTrackUndoJournal, type GTrackUndoStep, type GTrackVoice, type GTrackVoiceLaneRef, type GTrackVoiceLaneSnapshot, type GTrackVoiceSpec } from './gtrack-model'
+import { GTrackModel, SCHEDULE_META_FIELDS, clampPointTime, createGTrackHistory, normalizeScheduleData, scheduleContentSignature, trimUndoJournal, type GTrackPoint, type GTrackRebaseReport, type GTrackSchedule, type GTrackScheduleMeta, type GTrackUndoJournal, type GTrackUndoStep, type GTrackVoice, type GTrackVoiceDuplicateOverrides, type GTrackVoiceLaneRef,type GTrackVoiceLaneSnapshot, type GTrackVoiceSpec } from './gtrack-model'
 import { useUndoJournalSettings } from './use-undo-journal-settings'
 import { GTRACK_MODES, pointValue, valuePatchForMode, type GTrackBaseScale, type GTrackMode } from './gtrack-render'
 import { findPreparseVoiceIds, patchGnauralXml } from './gtrack-xml'
@@ -3106,8 +3106,15 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
    * (модель, NP-D6), а дорожка, оказавшаяся где-то ещё, читалась бы как чужая. Оригинал не показан
    * ни в одной дорожке — копия своей тоже не заводит: сделать её виднее оригинала значило бы решить
    * за владельца. `null` — не заводить дорожку явно.
+   *
+   * NP7.10 (NP-D37): `overrides` — то, что владелец выбрал в диалоге дублирования (имя, цвет,
+   * Моно/Стерео). К дорожке копии они отношения не имеют: её вид по-прежнему решает оригинал.
    */
-  function duplicateVoice(voiceId: number, description?: string, lane?: GTrackNewLaneConfig | null): number | null {
+  function duplicateVoice(
+    voiceId: number,
+    overrides?: GTrackVoiceDuplicateOverrides,
+    lane?: GTrackNewLaneConfig | null,
+  ): number | null {
     if (model.value === null || !voices.value.some((v) => v.id === voiceId)) return null
     const ownIndex = lanes.value.findIndex((l) => l.voiceIds.includes(voiceId))
     const own = ownIndex < 0 ? null : lanes.value[ownIndex]!
@@ -3117,7 +3124,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     const plan = config === null ? null : planNewLane(config, own === null ? lanes.value.length : ownIndex + 1)
     let newId: number | null = null
     const ok = applyEditTransaction((m) => {
-      newId = (m as unknown as GTrackModel).duplicateVoice(voiceId, description, plan?.refs ?? [])
+      newId = (m as unknown as GTrackModel).duplicateVoice(voiceId, overrides, plan?.refs ?? [])
     }, 'voice-add')
     if (!ok || newId === null) return null
     // NP5.5: копия — это тоже ПОЯВЛЕНИЕ голоса (NP-D6: «voice-duplicate = voice-add с копией»), и

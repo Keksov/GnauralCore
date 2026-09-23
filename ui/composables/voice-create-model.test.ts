@@ -23,19 +23,24 @@ import { reactive } from 'vue'
 
 import type { GnauralScheduleData, GnauralScheduleEntry } from '@protocol'
 
+import en from '../i18n/en.json'
+import ru from '../i18n/ru.json'
 import { GTrackModel } from './gtrack-model'
 import type { PointInspectorAction } from './point-inspector-model'
 import { DEFAULT_NEW_PROJECT_DEFAULTS } from '../stores/new-project-defaults'
 import {
   applyVoiceCreateAction,
   buildVoiceCreateSpec,
+  buildVoiceDuplicateSpec,
   createVoiceCreateState,
+  createVoiceDuplicateState,
   isPcmVoiceType,
   setVoiceCreatePointCount,
   voiceCreateDescription,
   voiceCreateSnapshots,
   type VoiceCreateAction,
   type VoiceCreateState,
+  type VoiceDuplicateOrigin,
 } from './voice-create-model'
 import { PCM_TYPE_INDEX, VOICE_TYPES, voiceTypeIndexByName } from './voice-types'
 
@@ -483,6 +488,150 @@ describe('NP5.1 / NP7.9: черновик обслуживает ровно од
   })
 })
 
+// ---- блок 5½: РЕЖИМ ДУБЛИРОВАНИЯ (NP7.10, NP-D37) ------------------------------------------------
+//
+// Владелец дословно: «При дублировании нужно показать диалог со свойствами голоса чтобы
+// пользователь мог выбрать цвет, название и все остальные свойства, если потребуется»; выбраны
+// «Диалог создания голоса» и «Тип как у оригинала». Стерегутся: начальное состояние из оригинала,
+// спецификация копии несёт выбранное (и ТОЛЬКО выбранное), режимы не путаются.
+
+/** Подставной форматировщик пометки: правило обязано звать ЕГО, а не знать слово само. */
+const COPY = (aName: string): string => `${aName} (копия)`
+const origin = (aOver: Partial<VoiceDuplicateOrigin> = {}): VoiceDuplicateOrigin => ({
+  id: 7, typeIndex: 0, description: 'бас', mono: true, color: '#123456', ...aOver,
+})
+
+describe('NP7.10: начальное состояние дубля — из оригинала', () => {
+  test('имя с пометкой, цвет, mono и тип — оригинала; режим объявлен полем', () => {
+    const state = createVoiceDuplicateState(origin(), COPY)
+    expect(state.duplicateOf).toBe(7)
+    expect(state.name).toBe('бас (копия)')
+    expect([state.color, state.mono, state.typeIndex]).toEqual(['#123456', true, 0])
+  })
+
+  test('пустое имя остаётся пустым — то же правило, что было у мгновенного дубля', () => {
+    let calls = 0
+    const counted = (aName: string): string => { calls += 1; return COPY(aName) }
+    expect(createVoiceDuplicateState(origin({ description: '' }), counted).name).toBe('')
+    expect(createVoiceDuplicateState(origin({ description: '   ' }), counted).name).toBe('   ')
+    expect(calls).toBe(0)
+  })
+
+  test('цвет `null` (по палитре) остаётся `null`, а не подменяется hex-ом', () => {
+    expect(createVoiceDuplicateState(origin({ color: null }), COPY).color).toBeNull()
+  })
+
+  test('стерео оригинала остаётся стерео', () => {
+    expect(createVoiceDuplicateState(origin({ mono: false }), COPY).mono).toBe(false)
+  })
+
+  test('точек у дубля нет: форм нет, переключатель «две/одну/ноль» ничего не меняет', () => {
+    const state = createVoiceDuplicateState(origin(), COPY)
+    expect(voiceCreateSnapshots(state)).toEqual([])
+    const before = JSON.stringify(state)
+    setVoiceCreatePointCount(state, 2)
+    expect(JSON.stringify(state)).toBe(before)
+    for (const index of [0, 1]) {
+      expect(applyVoiceCreateAction(state, index, OFFERED_SAMPLES[0]!)).toBe(false)
+    }
+    expect(JSON.stringify(state)).toBe(before)
+  })
+
+  test('создание — НЕ дубль: у черновика умолчаний режим `null`', () => {
+    expect(draft().duplicateOf).toBeNull()
+  })
+
+  test('PCM: имя — ссылка оригинала БЕЗ пометки (пометка сделала бы путь к несуществующему файлу)', () => {
+    let calls = 0
+    const counted = (aName: string): string => { calls += 1; return COPY(aName) }
+    const state = createVoiceDuplicateState(origin({ typeIndex: PCM_TYPE_INDEX, description: 'rain.wav' }), counted)
+    expect(state.name).toBe('rain.wav')
+    expect(calls).toBe(0)
+  })
+})
+
+describe('NP7.10: спецификация копии несёт выбранное', () => {
+  test('выбранные имя, цвет и mono — в overrides; адрес — оригинал', () => {
+    const state = createVoiceDuplicateState(origin(), COPY)
+    state.name = '  мой бас  '
+    state.color = '#abcdef'
+    state.mono = false
+    expect(buildVoiceDuplicateSpec(state)).toEqual({
+      voiceId: 7,
+      overrides: { description: 'мой бас', mono: false, color: '#abcdef' },
+    })
+  })
+
+  test('«По палитре» в диалоге — это `color: null` В overrides, а не отсутствие поля', () => {
+    const state = createVoiceDuplicateState(origin(), COPY)
+    state.color = null
+    const { overrides } = buildVoiceDuplicateSpec(state)
+    expect('color' in overrides).toBe(true)
+    expect(overrides.color).toBeNull()
+  })
+
+  test('ни типа, ни точек, ни аудиоссылки в спецификации нет — их нечем разойтись с оригиналом', () => {
+    const state = createVoiceDuplicateState(origin(), COPY)
+    state.typeIndex = 3 // даже если бы разметка дала сменить тип — в копию он не уходит
+    expect(Object.keys(buildVoiceDuplicateSpec(state).overrides).sort()).toEqual(['color', 'description', 'mono'])
+  })
+
+  test('PCM: имени в спецификации нет — копия получает ссылку оригинала из модели', () => {
+    const state = createVoiceDuplicateState(origin({ typeIndex: PCM_TYPE_INDEX, description: 'rain.wav' }), COPY)
+    expect(buildVoiceDuplicateSpec(state).overrides).toEqual({ mono: true, color: '#123456' })
+  })
+
+  test('режимы не путаются: дубль не собирается новым голосом, новый голос — дублем', () => {
+    expect(() => buildVoiceCreateSpec(createVoiceDuplicateState(origin(), COPY))).toThrow(/duplicate draft/)
+    expect(() => buildVoiceDuplicateSpec(draft())).toThrow(/no original/)
+  })
+
+  test('сквозь настоящую модель: копия с выбранным, тип и точки — оригинала, один шаг, одна отмена', () => {
+    const model = liveModel()
+    const source = model.schedule.voices[0]!
+    const state = createVoiceDuplicateState(source, COPY)
+    state.color = '#abcdef'
+    state.mono = true
+    const spec = buildVoiceDuplicateSpec(state)
+    let copyId = -1
+    model.edit(() => { copyId = model.duplicateVoice(spec.voiceId, spec.overrides) }, 'voice-add')
+
+    const copy = model.schedule.voices.find((v) => v.id === copyId)!
+    expect([copy.description, copy.color, copy.mono]).toEqual(['живой голос (копия)', '#abcdef', true])
+    expect([copy.type, copy.typeIndex]).toEqual([source.type, source.typeIndex])
+    // Точки — ровно те, что дал бы дубль БЕЗ диалога: выбор в диалоге их не касается. Сверка идёт
+    // с таким дублем, а не с оригиналом напрямую: у фикстуры `liveModel` хвост цикла (конец
+    // последнего сегмента) не равен первой точке, а коммит правки зеркалит хвост у ИЗМЕНЁННЫХ
+    // голосов (`mirrorCyclicTail`) — оригинал такой фикстуры и любой его дубль расходятся в
+    // последней точке и до NP7.10 (замерено на HEAD). В живом дампе хвост цикла уже равен первой точке.
+    const plain = liveModel()
+    let plainId = -1
+    plain.edit(() => { plainId = plain.duplicateVoice(3) }, 'voice-add')
+    const values = (aPoints: readonly { timeSec: number; baseFreq: number; beatFreqHalf: number; volL: number; volR: number }[]) =>
+      aPoints.map((p) => [p.timeSec, p.baseFreq, p.beatFreqHalf, p.volL, p.volR])
+    expect(values(copy.points)).toEqual(values(plain.schedule.voices.find((v) => v.id === plainId)!.points))
+    expect(copy.points.length).toBe(source.points.length)
+    expect(model.historySteps.map((s) => s.kind)).toEqual(['voice-add'])
+    expect(model.undo()).toBe(true)
+    expect(model.schedule.voices.map((v) => v.id)).toEqual([3])
+  })
+
+  test('«Отмена» ничего не меняет: засев и правки черновика дубля модель не трогают', () => {
+    const model = liveModel()
+    const signatureBefore = model.currentSignature
+    const scheduleBefore = JSON.stringify(model.schedule)
+    const state = createVoiceDuplicateState(model.schedule.voices[0]!, COPY)
+    state.name = 'другое'
+    state.color = '#000000'
+    state.mono = true
+    setVoiceCreatePointCount(state, 1)
+    buildVoiceDuplicateSpec(state) // собрать — ещё не применить: применяет только страница
+    expect(model.currentSignature).toBe(signatureBefore)
+    expect(JSON.stringify(model.schedule)).toBe(scheduleBefore)
+    expect(model.historySteps.length).toBe(0)
+  })
+})
+
 // ---- блок 6: РЕЖИМ DRAFT НЕ ПИШЕТ В МОДЕЛЬ (вторая половина verify) ----------------------------
 
 function entry(startSec: number, endSec: number): GnauralScheduleEntry {
@@ -605,10 +754,19 @@ describe('NP5.1: режим draft НЕ ПИШЕТ В МОДЕЛЬ — струк
   test('у чистой модели черновика значимых импортов ровно два, и оба чистые', () => {
     // Список исчерпывающий намеренно: добавить черновику значимую зависимость — это ровно тот
     // момент, когда снова надо спросить «а она в модель не пишет?». Молча такое пройти не должно.
+    // NP7.10: третий — `./voice-actions`, ради правила имени копии; он тоже чистый, и это
+    // проверяется здесь же, а не заявляется (его значимые импорты — только чистые соседи).
     expect(runtimeImports('composables/voice-create-model.ts').sort()).toEqual([
       './point-inspector-model',
+      './voice-actions',
       './voice-types',
     ])
+    expect(runtimeImports('composables/voice-actions.ts').sort()).toEqual([
+      './current-voice',
+      './track-editor-model',
+    ])
+    expect(runtimeImports('composables/current-voice.ts')).toEqual([])
+    expect(runtimeImports('composables/track-editor-model.ts')).toEqual([])
   })
 
   test('ни модель черновика, ни диалог не тянут значением ничего, что дотягивается до модели', () => {
@@ -667,6 +825,48 @@ describe('NP5.1: режим draft НЕ ПИШЕТ В МОДЕЛЬ — струк
     expect(dialog).toContain("{ value: true, label: t('audio.voiceCreateMono') }")
     expect(dialog).toContain("{ value: false, label: t('audio.voiceCreateStereo') }")
     expect(dialog).toMatch(/<q-btn-toggle\s+v-model="state\.mono"[^>]*:options="channelOptions"/u)
+  })
+
+  test('NP7.10: режим дубля в диалоге — объявленный: проп `seed`, поле `duplicateOf`, своё событие', () => {
+    // Компоненты здесь не монтируются, поэтому проводка сверяется текстом. Каждое утверждение —
+    // решение владельца или контракт: тип погашен («Тип как у оригинала»), блока точек нет (точки
+    // копируются целиком), подтверждение уходит СВОИМ событием (копию кладёт модель, не addVoice).
+    const dialog = readUi('components/VoiceCreateDialog.vue')
+
+    expect(dialog).toContain("defineProps<{ seed?: VoiceCreateState | null }>()")
+    expect(dialog).toContain('const isDuplicate = computed<boolean>(() => state.duplicateOf !== null)')
+    expect(dialog).toMatch(/data-testid="voice-create-type"\s+:disable="isDuplicate"/u)
+    // Переключатель точек и формы точек — ВНУТРИ ворот `!isDuplicate`, и ворота закрываются после форм.
+    const gate = dialog.indexOf('<template v-if="!isDuplicate">')
+    expect(gate).toBeGreaterThan(0)
+    expect(dialog.indexOf('data-testid="voice-create-points"')).toBeGreaterThan(gate)
+    expect(dialog.indexOf('<PointInspectorView')).toBeGreaterThan(gate)
+    expect(dialog).toContain("emit('duplicate', buildVoiceDuplicateSpec(state))")
+    expect(dialog).toMatch(/duplicate: \[spec: VoiceDuplicateSpec\]/u)
+    expect(dialog).toContain("isDuplicate ? t('audio.voiceDuplicateTitle') : t('audio.voiceCreateTitle')")
+    expect(dialog).toContain("isDuplicate ? t('audio.voiceDuplicateConfirm') : t('audio.voiceCreateConfirm')")
+  })
+
+  test('NP7.10: страница — «Дублировать» ОТКРЫВАЕТ диалог, копию кладёт только подтверждение', () => {
+    const page = readUi('pages/AudioPage.vue')
+    const handler = /function handleVoiceDuplicate\(aVoiceId: number\): void \{[\s\S]*?\n\}/u.exec(page)?.[0] ?? ''
+    expect(handler).toContain('openVoiceCreate(createVoiceDuplicateState(')
+    // Мгновенной копии в меню больше нет: сам пункт модель не трогает.
+    expect(handler).not.toContain('gtracks.duplicateVoice')
+    // Все три слушателя диалога объявлены и проведены (F-0039/F-0051).
+    expect(page).toMatch(/<VoiceCreateDialog[\s\S]*?:seed="voiceCreateSeed"[\s\S]*?@create="handleVoiceCreate"[\s\S]*?@duplicate="handleVoiceDuplicateConfirm"[\s\S]*?@cancel="closeVoiceCreate"/u)
+    // «Отмена» ничего не кладёт: закрывает разговор, и только.
+    const close = /function closeVoiceCreate\(\): void \{[\s\S]*?\n\}/u.exec(page)?.[0] ?? ''
+    expect(close.replace(/\r/gu, '')).toBe('function closeVoiceCreate(): void {\n  voiceCreateOpen.value = false\n  voiceCreateSeed.value = null\n}')
+  })
+
+  test('NP7.10: подписи дубля — в обеих локалях, и кнопка называет жест так же, как меню', () => {
+    expect([ru.audio.voiceDuplicateTitle, en.audio.voiceDuplicateTitle]).toEqual(['Дублирование голоса', 'Duplicate voice'])
+    expect(ru.audio.voiceDuplicateConfirm).toBe(ru.audio.menuVoiceDuplicate)
+    expect(en.audio.voiceDuplicateConfirm).toBe(en.audio.menuVoiceDuplicate)
+    for (const hint of [ru.audio.voiceDuplicatePcmHint, en.audio.voiceDuplicatePcmHint]) {
+      expect(hint.length).toBeGreaterThan(20)
+    }
   })
 
   test('замок не проходит сам по себе: сканер вправду находит импорты, в том числе запретные', () => {

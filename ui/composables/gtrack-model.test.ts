@@ -1751,7 +1751,7 @@ describe('addVoice / removeVoice / duplicateVoice (NP-D6)', () => {
       [], createGTrackHistory(),
     )
     let copyId = -1
-    m.edit(() => { copyId = m.duplicateVoice(0, 'первый (копия)') }, 'voice-add')
+    m.edit(() => { copyId = m.duplicateVoice(0, { description: 'первый (копия)' }) }, 'voice-add')
 
     expect(voiceIds(m)).toEqual([0, 2, 1]) // сразу ЗА оригиналом, а не в конце
     const src = m.schedule.voices[0]!
@@ -1773,6 +1773,39 @@ describe('addVoice / removeVoice / duplicateVoice (NP-D6)', () => {
     const m = new GTrackModel(multiVoiceData(voiceData(0, 'первый')), [], createGTrackHistory())
     m.edit(() => m.duplicateVoice(0), 'voice-add')
     expect(m.schedule.voices[1]!.description).toBe('первый')
+  })
+
+  // NP7.10 (NP-D37): имя, цвет и Моно/Стерео копии выбирает владелец в диалоге. Поля едут в ТОТ ЖЕ
+  // единственный addVoice — не копия плюс правки, а один шаг voice-add.
+  test('NP7.10: выбранные имя, цвет и mono доезжают до копии одним шагом; тип и точки — оригинала', () => {
+    const src = { ...voiceData(0, 'первый'), mono: false, color: '#112233' }
+    const m = new GTrackModel(multiVoiceData(src, voiceData(1, 'второй')), [], createGTrackHistory())
+    let copyId = -1
+    m.edit(() => { copyId = m.duplicateVoice(0, { description: 'имя из диалога', color: '#abcdef', mono: true }) }, 'voice-add')
+
+    const copy = m.schedule.voices.find((v) => v.id === copyId)!
+    expect([copy.description, copy.color, copy.mono]).toEqual(['имя из диалога', '#abcdef', true])
+    expect([copy.type, copy.typeIndex]).toEqual([m.schedule.voices[0]!.type, m.schedule.voices[0]!.typeIndex])
+    expect(copy.points.map((p) => [p.timeSec, p.baseFreq, p.beatFreqHalf, p.volL, p.volR]))
+      .toEqual(m.schedule.voices[0]!.points.map((p) => [p.timeSec, p.baseFreq, p.beatFreqHalf, p.volL, p.volR]))
+    // Оригинал выбором в диалоге не тронут.
+    expect([m.schedule.voices[0]!.color, m.schedule.voices[0]!.mono]).toEqual(['#112233', false])
+    // Один шаг — одна отмена, и она уносит копию целиком.
+    expect(m.historySteps.map((s) => s.kind)).toEqual(['voice-add'])
+    expect(m.undo()).toBe(true)
+    expect(voiceIds(m)).toEqual([0, 1])
+  })
+
+  test('NP7.10: `color: null` — ВЫБОР «по палитре», а не «как у оригинала»', () => {
+    // Ловушка `??`: он превратил бы null в цвет оригинала, и «По палитре» в диалоге молча не работало.
+    const src = { ...voiceData(0, 'первый'), color: '#112233', mono: true }
+    const m = new GTrackModel(multiVoiceData(src), [], createGTrackHistory())
+    let copyId = -1
+    m.edit(() => { copyId = m.duplicateVoice(0, { color: null }) }, 'voice-add')
+    const copy = m.schedule.voices.find((v) => v.id === copyId)!
+    expect(copy.color).toBeNull()
+    // Поле, которого нет в overrides, — оригинала.
+    expect([copy.description, copy.mono]).toEqual(['первый', true])
   })
 
   test('отказы: вне транзакции, неизвестный голос, нечисловое значение точки', () => {
@@ -2034,7 +2067,7 @@ describe('NP5.3 (NP-D6): серийники дубликата перечека�
   test('копия получает СВОИ серийники 1..N, а не номера оригинала', () => {
     const m = new GTrackModel(serialVoiceData(), [], createGTrackHistory())
     let copyId = -1
-    m.edit(() => { copyId = m.duplicateVoice(0, 'первый (копия)') }, 'voice-add')
+    m.edit(() => { copyId = m.duplicateVoice(0, { description: 'первый (копия)' }) }, 'voice-add')
 
     const src = m.schedule.voices[0]!
     const copy = m.schedule.voices[1]!
@@ -2054,7 +2087,7 @@ describe('NP5.3 (NP-D6): серийники дубликата перечека�
 
   test('«ТЕ ЖЕ ТОЧКИ»: значения совпадают буква в букву, а идентичность — нет', () => {
     const m = new GTrackModel(serialVoiceData(), [], createGTrackHistory())
-    m.edit(() => m.duplicateVoice(0, 'первый (копия)'), 'voice-add')
+    m.edit(() => m.duplicateVoice(0, { description: 'первый (копия)' }), 'voice-add')
     const src = m.schedule.voices[0]!
     const copy = m.schedule.voices[1]!
 
@@ -2072,7 +2105,7 @@ describe('NP5.3 (NP-D6): серийники дубликата перечека�
     // же добавленная в копию точка получила бы 44 — номер из чужой истории.
     const m = new GTrackModel(serialVoiceData(), [], createGTrackHistory())
     let copyId = -1
-    m.edit(() => { copyId = m.duplicateVoice(0, 'копия') }, 'voice-add')
+    m.edit(() => { copyId = m.duplicateVoice(0, { description: 'копия' }) }, 'voice-add')
     m.edit(() => m.appendPoint(copyId, 30, { baseFreq: 210, beatFreqHalf: 6, volL: 1, volR: 1 }), 'append-point')
     expect(m.schedule.voices[1]!.points.map((p) => p.serial)).toEqual([1, 2, 3, 4])
     // Оригинал при этом не сдвинулся ни на номер.
@@ -2082,7 +2115,7 @@ describe('NP5.3 (NP-D6): серийники дубликата перечека�
   test('undo УБИРАЕТ дубликат целиком — и расписание становится тем же, чем было', () => {
     const m = new GTrackModel(serialVoiceData(), [], createGTrackHistory())
     const sig0 = m.currentSignature
-    m.edit(() => m.duplicateVoice(0, 'первый (копия)'), 'voice-add')
+    m.edit(() => m.duplicateVoice(0, { description: 'первый (копия)' }), 'voice-add')
     expect(m.schedule.voices.map((v) => v.id)).toEqual([0, 1])
     expect(m.historySteps[0]!.kind).toBe('voice-add') // NP-D6: voice-duplicate = voice-add с копией
 

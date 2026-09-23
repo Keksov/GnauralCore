@@ -303,7 +303,7 @@ describe('NP1.4: удаление и возврат голоса ведут за
     const [first, second, third] = h.laneIds() as [number, number, number]
     g.setLaneSolo(second, 'spectrum')
 
-    const copyId = g.duplicateVoice(1, 'копия')
+    const copyId = g.duplicateVoice(1, { description: 'копия' })
     expect(copyId).not.toBeNull()
     // Копия встаёт сразу за оригиналом и в расписании (модель, NP-D6), и в списке дорожек.
     expect(h.voiceIds()).toEqual([0, 1, copyId!, 2])
@@ -319,6 +319,25 @@ describe('NP1.4: удаление и возврат голоса ведут за
     g.undoEdit()
     expect(h.voiceIds()).toEqual([0, 1, 2])
     expect(h.laneIds()).toEqual([first, second, third])
+  })
+
+  test('NP7.10: выбор в диалоге дубля (имя, цвет, mono) вид дорожки копии НЕ меняет', async () => {
+    // Диалог выбирает свойства ГОЛОСА; дорожку копии по-прежнему решает оригинал (NP1.4).
+    const h = await makeHarness()
+    const g = h.gtracks
+    const [, second] = h.laneIds() as [number, number, number]
+    g.setLaneSolo(second, 'spectrum')
+    const own = g.lanes.value[1]!
+
+    const copyId = g.duplicateVoice(1, { description: 'копия', color: '#123456', mono: true })
+    expect(copyId).not.toBeNull()
+    expect(h.voiceIds()).toEqual([0, 1, copyId!, 2])
+    const copyLane = g.lanes.value[2]!
+    expect(copyLane.voiceIds).toEqual([copyId!])
+    expect([copyLane.soloMode, [...copyLane.modes]]).toEqual([own.soloMode, [...own.modes]])
+    // …а выбранное доехало до голоса.
+    const copy = g.voices.value.find((v) => v.id === copyId)!
+    expect([copy.color, copy.mono]).toEqual(['#123456', true])
   })
 
   test('голос в ДВУХ дорожках возвращается в обе, каждая на свою позицию', async () => {
