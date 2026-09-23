@@ -185,6 +185,47 @@ export function fractionToTime(aFraction: number, aWindow: TimeWindow): number {
 }
 
 /**
+ * new-project NP7.11 (NP-D39): the part of a view window that has AUDIO under it, and where in the
+ * window it sits (`offset`/`fraction` — fractions of the window width).
+ *
+ * The waveform peaks query clamps its range to the decoded samples and spreads ALL the requested
+ * buckets over what is left (TFftwAnalysis.ComputePeaks, SpectrumCore). A window reaching past the
+ * end of the audio — Free Hand's margin on the time axis — therefore came back as a wave STRETCHED
+ * across the whole plot, out of step in time with the curves, the spectrum tiles and the playhead
+ * drawn over the same window. So ask for the covered part only, with the columns it really takes,
+ * and draw it there.
+ *
+ * A window wholly inside the audio yields ITSELF with every column (offset 0, fraction 1): the query
+ * is then exactly the one made before this existed. null — no audio anywhere in the window.
+ */
+export interface AudioSpan {
+  readonly startSec: number
+  readonly endSec: number
+  readonly columns: number
+  readonly offset: number
+  readonly fraction: number
+}
+
+export function audioSpanInWindow(aWindow: TimeWindow, aAudioSec: number, aColumns: number): AudioSpan | null {
+  const width = aWindow.endSec - aWindow.startSec
+  if (!(width > 0) || !(aAudioSec > 0) || !(aColumns >= 1)) return null
+  const startSec = Math.max(0, aWindow.startSec)
+  const endSec = Math.min(aAudioSec, aWindow.endSec)
+  if (!(endSec > startSec)) return null
+  if (startSec === aWindow.startSec && endSec === aWindow.endSec) {
+    return { startSec, endSec, columns: aColumns, offset: 0, fraction: 1 }
+  }
+  const fraction = (endSec - startSec) / width
+  return {
+    startSec,
+    endSec,
+    columns: Math.max(1, Math.round(aColumns * fraction)),
+    offset: (startSec - aWindow.startSec) / width,
+    fraction,
+  }
+}
+
+/**
  * Overview-pyramid tier for a visible window: maps the visible full-resolution
  * frame span to ~`columns` pixels (reuses chooseZoom).
  */

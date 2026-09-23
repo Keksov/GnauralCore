@@ -393,13 +393,23 @@ describe('NP6.2: модификаторные ветки не изменилис
     expect(countOf(VIEW, 'function freeHandTargetVoice(')).toBe(1)
   })
 
-  test('в onClick ветка режима стоит ПОСЛЕ модификаторов и ПЕРЕД вершиной и seek', () => {
+  // NP7.11 (NP-D38, владелец: «клик по существующей точке должен быть таким же как и в обычном
+  // режиме») ПЕРЕСТАВИЛ этот замок. NP6.2 запирал режим ПЕРЕД вершиной — и клик по подсвеченной
+  // вершине в режиме уходил в добавление нового узла. Теперь маршрут клика: модификаторы → вершина
+  // (выделение и «Свойства точки», как вне режима) → пустое место в режиме (Free Hand) → seek.
+  test('в onClick: модификаторы, затем ВЕРШИНА, затем ветка режима, затем seek (NP-D38)', () => {
     const body = bodyFrom(VIEW, 'function onClick(', '\nfunction voiceCurveAtPixel(')
     const modifiers = body.indexOf('if (aEvent.ctrlKey || aEvent.metaKey || aEvent.shiftKey) return')
-    const mode = body.indexOf('if (props.freeHand) {')
     const vertex = body.indexOf('pointAtPixel(')
+    const editPoint = body.indexOf("emit('edit-point', hit)")
+    const mode = body.indexOf('if (props.freeHand) {')
     const seek = body.indexOf("emit('seek'")
-    expect([modifiers > 0, mode > modifiers, vertex > mode, seek > mode]).toEqual([true, true, true, true])
+    expect({ modifiers: modifiers > 0, vertex: vertex > modifiers, editPoint: editPoint > vertex, mode: mode > editPoint, seek: seek > mode })
+      .toEqual({ modifiers: true, vertex: true, editPoint: true, mode: true, seek: true })
+    // Ветка вершины о режиме не знает ничего: одна и та же в обоих режимах, а не «своя» для режима.
+    expect(body.slice(modifiers, mode)).not.toContain('freeHand')
+    // И в ветке режима попадания в вершину больше нет — она его не перехватывает и не дублирует.
+    expect(bodyFrom(body, 'if (props.freeHand) {', '\n    return\n  }')).not.toContain('pointAtPixel(')
   })
 })
 

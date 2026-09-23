@@ -168,6 +168,7 @@ import {
   timeAxisTicksWithMinor,
 } from '../composables/spectrogram-axes'
 import {
+  audioSpanInWindow,
   fractionToTime,
   fullWindow,
   MIN_WINDOW_SEC,
@@ -178,6 +179,7 @@ import {
   viewportZoomTier,
   zoomUnitWindow,
   zoomWindow,
+  type AudioSpan,
   type SpectrogramSelection,
   type TimeWindow,
 } from '../composables/spectrogram-viewport'
@@ -264,6 +266,9 @@ interface SpectrogramSharedState {
   readonly freqView?: import('vue').Ref<FreqWindow | null>
   /** IR7.4: the stretches the last Save touched, as the panel's optimistic estimate. */
   readonly editWindows?: import('vue').Ref<readonly { startSec: number; endSec: number }[]>
+  /** new-project NP7.11 (NP-D39): the time axis length while Free Hand continues it past the end of
+   *  the schedule; null/absent = bound the view by this graph's own duration (see GTrackView). */
+  readonly axisSec?: { readonly value: number | null }
 }
 const shared = inject<SpectrogramSharedState | null>('spectrogramShared', null)
 const { t } = useI18n()
@@ -284,6 +289,8 @@ const spec = useSpectrogram({ refetchDebounceMs: 200, diagLabel: 'spectrum' })
 let wfCacheSig = ''
 let wfCacheColumns = peaksToColumns([], 'linear')
 let wfCacheRaw: AudioPeak[] = []
+// NP7.11 (NP-D39): where in the window the cached overlay peaks sit — see audioSpanInWindow.
+let wfCacheSpan: AudioSpan | null = null
 let wfFetchTimer: ReturnType<typeof setTimeout> | null = null
 function overlayPlotWidthNow(): number {
   const canvas = canvasEl.value
@@ -294,17 +301,21 @@ async function fetchWaveformOverlay(): Promise<void> {
   if (props.waveformOverlay !== true || spec.analysis.value === null) {
     wfCacheRaw = []
     wfCacheColumns = peaksToColumns([], 'linear')
+    wfCacheSpan = null
     return
   }
   const win = view.value
   const plotW = overlayPlotWidthNow()
   const scale: WaveformScale = props.waveformScale ?? 'linear'
-  const sig = `${win.startSec}|${win.endSec}|${plotW}`
+  const audioSec = spec.analysis.value.durationSec
+  const sig = `${win.startSec}|${win.endSec}|${plotW}|${audioSec}`
   if (sig !== wfCacheSig || wfCacheRaw.length === 0) {
-    const peaks = await spec.getPeaks(win.startSec, win.endSec, plotW)
+    const span = audioSpanInWindow(win, audioSec, plotW)
+    const peaks = span === null ? [] : await spec.getPeaks(span.startSec, span.endSec, span.columns)
     // Drop a stale response (the view moved / resized while awaiting).
-    if (`${view.value.startSec}|${view.value.endSec}|${overlayPlotWidthNow()}` !== sig) return
+    if (`${view.value.startSec}|${view.value.endSec}|${overlayPlotWidthNow()}|${spec.analysis.value?.durationSec}` !== sig) return
     wfCacheRaw = peaks
+    wfCacheSpan = span
     wfCacheSig = sig
   }
   wfCacheColumns = peaksToColumns(wfCacheRaw, scale)
@@ -326,7 +337,12 @@ function drawWaveformOverlay(
   if (props.waveformOverlay !== true) return
   const cols = wfCacheColumns
   const n = cols.length
-  if (n === 0) return
+  const span = wfCacheSpan
+  if (n === 0 || span === null) return
+  // NP7.11 (NP-D39): the columns cover only the audio part of the window (all of it, unless the
+  // window reaches into Free Hand's margin past the end).
+  const spanX = plotX + span.offset * plotW
+  const spanW = span.fraction * plotW
   const centerY = plotY + plotH / 2
   const halfH = (plotH / 2) * 0.92
   ctx.save()
@@ -339,7 +355,7 @@ function drawWaveformOverlay(
   ctx.beginPath()
   for (let i = 0; i < n; i++) {
     const c = cols[i]!
-    const x = plotX + (i / n) * plotW + 0.5
+    const x = spanX + (i / n) * spanW + 0.5
     ctx.moveTo(x, centerY - c.maxU * halfH)
     ctx.lineTo(x, centerY - c.minU * halfH)
   }
@@ -415,6 +431,11 @@ const rootStyle = computed(() =>
     : {},
 )
 const duration = computed(() => spec.analysis.value?.durationSec ?? 0)
+/** NP7.11 (NP-D39): the bound for moving the VIEW (wheel, fit, zoom presets, Alt-pan, reveal);
+ *  seeking stays bounded by the audio itself. */
+function viewAxisSec(): number {
+  return shared?.axisSec?.value ?? duration.value
+}
 
 function plotColumns(canvas: HTMLCanvasElement): number {
   return Math.max(1, Math.floor(canvas.clientWidth) - AXIS_MARGIN.left - AXIS_MARGIN.right)
@@ -749,17 +770,17 @@ function onWheel(aEvent: WheelEvent): void {
   } else if (aEvent.shiftKey) {
     // time pan: scroll down -> later.
     const winWidth = view.value.endSec - view.value.startSec
-    view.value = panWindow(view.value, (zoomIn ? -1 : 1) * 0.15 * winWidth, duration.value)
+    view.value = panWindow(view.value, (zoomIn ? -1 : 1) * 0.15 * winWidth, viewAxisSec())
   } else {
     // time zoom about the pointer (plain wheel or Ctrl+wheel).
-    view.value = zoomWindow(view.value, zoomFactor, xAnchor, duration.value)
+    view.value = zoomWindow(view.value, zoomFactor, xAnchor, viewAxisSec())
   }
 }
 
 // SF15.1: double-click resets both time and frequency zoom to the full view.
 function onDoubleClick(): void {
   suppressClick = true
-  view.value = fullWindow(duration.value)
+  view.value = fullWindow(viewAxisSec())
   freqView.value = FULL_FREQ
 }
 
@@ -777,7 +798,7 @@ const SEEK_STEP_SEC = 1
 // Keep the playhead visible: if a seek moves it outside the current window, pan the view
 // so it sits just inside the nearer edge (Audacity-style follow).
 function followPlayhead(aSec: number): void {
-  view.value = revealSec(view.value, aSec, duration.value)
+  view.value = revealSec(view.value, aSec, viewAxisSec())
 }
 
 function seekBy(aDeltaSec: number): void {
@@ -791,20 +812,20 @@ function seekBy(aDeltaSec: number): void {
 function onKeyDown(aEvent: KeyboardEvent): void {
   if (!hasAnalysis.value) return
   const span = view.value.endSec - view.value.startSec
-  const dur = duration.value
+  const axis = viewAxisSec()
   switch (aEvent.key) {
     case 'Home':
-      view.value = panWindow(view.value, -dur - span, dur)
+      view.value = panWindow(view.value, -axis - span, axis)
       break
     case 'End':
-      view.value = panWindow(view.value, dur + span, dur)
+      view.value = panWindow(view.value, axis + span, axis)
       break
     case 'ArrowLeft':
-      if (aEvent.altKey) view.value = panWindow(view.value, -0.15 * span, dur)
+      if (aEvent.altKey) view.value = panWindow(view.value, -0.15 * span, axis)
       else seekBy(-SEEK_STEP_SEC)
       break
     case 'ArrowRight':
-      if (aEvent.altKey) view.value = panWindow(view.value, 0.15 * span, dur)
+      if (aEvent.altKey) view.value = panWindow(view.value, 0.15 * span, axis)
       else seekBy(SEEK_STEP_SEC)
       break
     default:
@@ -822,14 +843,17 @@ const ZOOM_PRESETS = [1, 2, 3, 4, 8, 16] as const
 const zoomMenuOpen = ref(false)
 const zoomPercentInput = ref(100)
 
+// NP7.11: ×1 is the whole AXIS — the same window the double-click fit gives (in Free Hand that
+// includes the margin past the end, see viewAxisSec).
 const currentZoomPercent = computed(() => {
   const span = view.value.endSec - view.value.startSec
-  if (duration.value <= 0 || span <= 0) return 100
-  return Math.round((duration.value / span) * 100)
+  const axis = viewAxisSec()
+  if (axis <= 0 || span <= 0) return 100
+  return Math.round((axis / span) * 100)
 })
 
 function applyZoomFactor(aFactor: number): void {
-  const dur = duration.value
+  const dur = viewAxisSec()
   if (dur <= 0 || aFactor <= 0) return
   const span = Math.min(dur, Math.max(MIN_WINDOW_SEC, dur / aFactor))
   const center = (view.value.startSec + view.value.endSec) / 2

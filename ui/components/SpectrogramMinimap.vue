@@ -28,6 +28,7 @@ import { peaksToColumns } from '../composables/waveform-render'
 import type { AudioPeak } from '../composables/audio-model'
 import { formatTimeSec, timeAxisTicks } from '../composables/spectrogram-axes'
 import {
+  audioSpanInWindow,
   clampWindow,
   MIN_WINDOW_SEC,
   viewportZoomTier,
@@ -158,10 +159,16 @@ function draw(): void {
   }
 
   // SF26: waveform envelope over the thumbnail (waveform-only or overlay modes).
-  if (showWave && minimapPeaks.length > 0) {
+  // NP7.11 (NP-D39): the peaks are the whole AUDIO, the minimap's width is the whole AXIS — in Free
+  // Hand the axis runs past the end, and the envelope must stop where the audio does (the tiles above
+  // are placed by time already), else it would be stretched out of step with the thumbnail.
+  const waveSpan = analysis === null
+    ? null
+    : audioSpanInWindow({ startSec: 0, endSec: Math.max(MIN_WINDOW_SEC, props.durationSec) }, analysis.durationSec, 1)
+  if (showWave && minimapPeaks.length > 0 && waveSpan !== null) {
     const cols = peaksToColumns(minimapPeaks, 'linear')
     const n = cols.length
-    const plotW = plotWidth(canvas)
+    const waveW = plotWidth(canvas) * waveSpan.fraction
     const centerY = thumbTop + thumbH / 2
     const halfH = (thumbH / 2) * 0.92
     ctx.save()
@@ -174,7 +181,7 @@ function draw(): void {
     ctx.beginPath()
     for (let i = 0; i < n; i++) {
       const c = cols[i]!
-      const x = PAD + (i / n) * plotW + 0.5
+      const x = PAD + (i / n) * waveW + 0.5
       ctx.moveTo(x, centerY - c.maxU * halfH)
       ctx.lineTo(x, centerY - c.minU * halfH)
     }

@@ -154,7 +154,8 @@ interface BalanceEdgeRef {
 interface Props {
   voices: readonly GTrackVoice[]
   mode: GTrackMode
-  /** Schedule total time — used for the standalone full window + nav bounds. */
+  /** Schedule total time — used for the standalone full window + nav bounds. NP7.11: the VIEW's
+   *  bounds come from the shared `axisSec` when the host provides one (see viewAxisSec). */
   durationSec: number
   label?: string
   height?: number
@@ -245,9 +246,19 @@ interface SpectrogramSharedState {
   readonly view: import('vue').Ref<TimeWindow | null>
   readonly selection: import('vue').Ref<SpectrogramSelection | null>
   readonly commitSeq: import('vue').Ref<number>
+  /** new-project NP7.11 (NP-D39): the length of the time axis while it differs from the graphs' own
+   *  durations — Free Hand continues it past the end of the schedule. null (or absent) = every graph
+   *  bounds its view by its own duration, as it always has. */
+  readonly axisSec?: { readonly value: number | null }
 }
 const shared = inject<SpectrogramSharedState | null>('spectrogramShared', null)
 const { t } = useI18n()
+
+/** NP7.11 (NP-D39): the bound for everything that MOVES THE VIEW (wheel zoom/pan, Alt-pan, reveal).
+ *  Seeking stays bounded by `durationSec`: the margin is room to draw in, not playback time. */
+function viewAxisSec(): number {
+  return shared?.axisSec?.value ?? props.durationSec
+}
 
 const canvasEl = ref<HTMLCanvasElement | null>(null)
 const overlayEl = ref<HTMLCanvasElement | null>(null)
@@ -773,9 +784,9 @@ function onWheel(aEvent: WheelEvent): void {
   const anchor = f ?? 0.5
   if (aEvent.shiftKey) {
     const width = view.value.endSec - view.value.startSec
-    view.value = panWindow(view.value, (zoomIn ? -1 : 1) * 0.15 * width, props.durationSec)
+    view.value = panWindow(view.value, (zoomIn ? -1 : 1) * 0.15 * width, viewAxisSec())
   } else {
-    view.value = zoomWindow(view.value, zoomIn ? 0.8 : 1.25, anchor, props.durationSec)
+    view.value = zoomWindow(view.value, zoomIn ? 0.8 : 1.25, anchor, viewAxisSec())
   }
 }
 
@@ -1219,13 +1230,30 @@ function onClick(aEvent: MouseEvent): void {
   // multi-selection on pointerup, and the browser's trailing click must neither open the inspector on
   // top of it nor (when a Shift-drag was released over empty space) jump the playhead there.
   if (aEvent.ctrlKey || aEvent.metaKey || aEvent.shiftKey) return
-  // new-project NP6.2 (NP-D14, владелец п.4/п.12: «одиночный клик = новая точка»). Ветка стоит
-  // ПОСЛЕ проверки модификаторов и ПЕРЕД всем остальным, и оба места выбраны, а не достались:
+  // GT10.25 (owner req. 74): a single click on a vertex opens its dialog.
+  // SK2.3 (seek-any-graph, SK-D4): `hasData` gates ONLY this hit-test now. It used to return from
+  // the whole handler, so a click on an EMPTY lane (just added, no voices yet) was silently dead —
+  // the same hole as the overall graphs' seekable gate, seen from the other side: there is no vertex
+  // to hit there, but the time axis is the very same one, and the owner's rule is «a click on ANY
+  // graph moves the playhead». Seeking needs a time axis, not data: `durationSec > 0` below.
+  // new-project NP7.11 (NP-D38, владелец: «клик по существующей точке должен быть таким же как и в
+  // обычном режиме»): попадание в вершину проверяется ДО ветки Free Hand и режима не спрашивает —
+  // вершина выделяется и открывает «Свойства точки» в любом режиме. NP6.2 ставил режим выше этой
+  // проверки, и клик по подсвеченной вершине уходил в добавление нового узла.
+  const hit = hasData.value ? pointAtPixel(aEvent.offsetX, aEvent.offsetY) : null
+  if (hit !== null) {
+    emit('edit-point', hit)
+    return
+  }
+  // new-project NP6.2 (NP-D14, владелец п.4/п.12: «одиночный клик = новая точка») — клик по
+  // ПУСТОМУ месту графика. Ветка стоит ПОСЛЕ модификаторов и вершины и ПЕРЕД seek:
   //  * после модификаторов — Ctrl/Shift-жесты режимом не меняются вовсе (их ветки в onPointerDown
   //    не тронуты, а здесь они как и прежде уходят возвратом выше);
-  //  * перед попаданием в вершину и перед seek — NP-D14 требует, чтобы в режиме панель точки не
-  //    открывалась, а seek по пустому месту был подавлен. Поэтому возврат здесь БЕЗУСЛОВНЫЙ: даже
-  //    когда цели не нашлось, клик в режиме не должен «провалиться» в перемещение позиции.
+  //  * после вершины — NP-D38 (см. выше): «панель точки не открывается» из NP-D14 относится к
+  //    пустому месту, а не к клику по точке;
+  //  * перед seek — NP-D14 требует, чтобы seek по пустому месту в режиме был подавлен. Поэтому
+  //    возврат здесь БЕЗУСЛОВНЫЙ: даже когда цели не нашлось, клик в режиме не должен
+  //    «провалиться» в перемещение позиции.
   if (props.freeHand) {
     // Годность абсциссы спрашивается тем же `xFraction`, каким её спрашивает seek ниже: клик по полю
     // осей жестом не является, а `cursorToTimeValue` сам по себе этого не скажет — он ЗАЖИМАЕТ долю
@@ -1235,17 +1263,6 @@ function onClick(aEvent: MouseEvent): void {
       const voiceId = tv === null ? null : freeHandTargetVoice(aEvent.offsetY, tv.timeSec)
       if (tv !== null && voiceId !== null) emit('free-hand-point', { voiceId, timeSec: tv.timeSec, value: tv.value })
     }
-    return
-  }
-  // GT10.25 (owner req. 74): in NORMAL mode a single click on a vertex opens its dialog.
-  // SK2.3 (seek-any-graph, SK-D4): `hasData` gates ONLY this hit-test now. It used to return from
-  // the whole handler, so a click on an EMPTY lane (just added, no voices yet) was silently dead —
-  // the same hole as the overall graphs' seekable gate, seen from the other side: there is no vertex
-  // to hit there, but the time axis is the very same one, and the owner's rule is «a click on ANY
-  // graph moves the playhead». Seeking needs a time axis, not data: `durationSec > 0` below.
-  const hit = hasData.value ? pointAtPixel(aEvent.offsetX, aEvent.offsetY) : null
-  if (hit !== null) {
-    emit('edit-point', hit)
     return
   }
   // GT10.32 (revised 2026-07-12): a click on EMPTY space DOES move the playhead (owner wants the
@@ -1327,7 +1344,7 @@ function freeHandTargetVoice(offsetY: number, timeSec: number): number | null {
 // Audacity-style keyboard nav (parity with the waveform lane), exposed for AudioPage delegation.
 const SEEK_STEP_SEC = 1
 function followPlayhead(aSec: number): void {
-  view.value = revealSec(view.value, aSec, props.durationSec)
+  view.value = revealSec(view.value, aSec, viewAxisSec())
 }
 function seekBy(aDeltaSec: number): void {
   const from = props.playheadSec ?? view.value.startSec
@@ -1338,20 +1355,20 @@ function seekBy(aDeltaSec: number): void {
 function handleNavKey(aEvent: KeyboardEvent): void {
   if (!hasData.value) return
   const span = view.value.endSec - view.value.startSec
-  const dur = props.durationSec
+  const axis = viewAxisSec()
   switch (aEvent.key) {
     case 'Home':
-      view.value = panWindow(view.value, -dur - span, dur)
+      view.value = panWindow(view.value, -axis - span, axis)
       break
     case 'End':
-      view.value = panWindow(view.value, dur + span, dur)
+      view.value = panWindow(view.value, axis + span, axis)
       break
     case 'ArrowLeft':
-      if (aEvent.altKey) view.value = panWindow(view.value, -0.15 * span, dur)
+      if (aEvent.altKey) view.value = panWindow(view.value, -0.15 * span, axis)
       else seekBy(-SEEK_STEP_SEC)
       break
     case 'ArrowRight':
-      if (aEvent.altKey) view.value = panWindow(view.value, 0.15 * span, dur)
+      if (aEvent.altKey) view.value = panWindow(view.value, 0.15 * span, axis)
       else seekBy(SEEK_STEP_SEC)
       break
     default:

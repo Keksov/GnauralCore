@@ -1196,7 +1196,7 @@
         <div v-if="hasSpectrogramData" class="tracks-panel__statusbar-minimap">
           <div class="audio-page__minimap-wrap">
             <spectrogram-minimap
-              :duration-sec="spectrogramDuration"
+              :duration-sec="viewAxisSec"
               :file-path="audio.displayFilePath"
               :reload-key="reloadKeyFor()"
               :analysis="spectrogramTracks[0]?.analysis"
@@ -1291,6 +1291,8 @@ import { audiblyChanged, scheduleAudibleParts } from '../composables/schedule-au
 import { bindProjectViewState } from '../composables/use-project-view-state'
 import { readProjectSectionFor, writeProjectSectionFor } from '../composables/use-project'
 import { isLaneSpectrumAutoRangeOn, laneFocusStop, useSharedGtrackLanes, type GTrackAddPoint, type GTrackBalanceDragMove, type GTrackBeatDragMove, type GTrackDragMove, type GTrackFreeHandPoint, type GTrackPointDragMode, type GTrackPointRef, type GTrackSoloMode, type ResolvedGTrackLane } from '../composables/use-gtrack-lanes'
+// new-project NP7.11 (NP-D39): Free Hand's time axis and what the view does when it changes length.
+import { freeHandAxisSec, freeHandToggleView } from '../composables/free-hand-point'
 import {
   LANE_GRAPH_SPECTRUM,
   LANE_GRAPH_WAVE,
@@ -1668,8 +1670,24 @@ function showFreeHandNotice(aMessage: string): void {
 /** ЕДИНСТВЕННЫЙ вход в переключение режима: кнопка тулбара, хоткей `A` и Escape зовут его, а не
  *  трогают `freeHand` каждый по-своему — иначе «гасить отказ при выходе» пришлось бы помнить трижды. */
 function setFreeHand(aOn: boolean): void {
+  // NP7.11 (NP-D39): with the mode the time axis changes length (spectrogramShared.axisSec), and the
+  // view moves onto the new one by freeHandToggleView — the whole view stays whole, anything else is
+  // clamped. What counted as «the whole» of the OLD axis is read before the switch: on the way in it
+  // is the shorter of the schedule and its audio (a whole view set by either counts — the rule's
+  // header says why), on the way out it is the mode's own axis. The way out lands on everything
+  // drawn (drawnEndSec) — the curves' own full window when the file opens is the schedule's — and
+  // not on the panel's audio-length axis: where the audio stops short of the schedule, that one
+  // would crop curves that were on screen before the mode was entered.
+  const switches = freeHand.value !== aOn
+  const wholeSec = aOn
+    ? Math.min(spectrogramDuration.value, gtracks.durationSec.value || spectrogramDuration.value)
+    : viewAxisSec.value
   freeHand.value = aOn
   clearFreeHandNotice()
+  if (switches) {
+    const toSec = aOn ? viewAxisSec.value : drawnEndSec.value
+    spectrogramShared.view.value = freeHandToggleView(spectrogramShared.view.value, wholeSec, toSec)
+  }
 }
 
 // Режим живёт только у расписания: у wav/flac кривых нет, кнопка тулбара и хоткей там выключены
@@ -1885,10 +1903,42 @@ watch(renderPending, (pending) => {
 // SF9.2: independent per-track heights; length is kept in sync with the track count
 // (1 mono / 2 stereo) by a watch below. Resized by the divider + bottom handle.
 const spectrogramTrackHeights = ref<number[]>(loadStoredSpectrogramTrackHeights())
+// SF10.1: the shared time window (provide/inject) is driven from the common header above
+// the stack. Duration comes from the decoded buffer (~ worker durationSec); good enough
+// for zoom/fit view math (SpectrogramView clamps to the analysis anyway).
+// Effective time span for the header zoom/fit math: the decoded WAV duration, or (when there is no
+// WAV yet, e.g. gtracks-only) the schedule's single-loop duration so the shared view still works.
+// GT7.2/GT7.4: duration from the backend analysis, then the gnaural schedule length (gtracks-only).
+// NP7.11: declared HERE, above spectrogramShared, because the shared state derives Free Hand's axis
+// from it — a computed reading a `const` declared further down is a setup-order trap.
+const spectrogramDuration = computed(
+  () => backendAnalysis.value?.durationSec || gtracks.durationSec.value,
+)
+/**
+ * new-project NP7.11 (NP-D39): where everything DRAWN on the time axis ends — the schedule (its
+ * longest voice, NP-D25) or its audio, whichever is longer. Usually the audio runs a fraction of a
+ * second longer (measured on NP7.11: 60.09 s of audio for the 60-s points.gnaural); it falls short
+ * where the engine's render stops early (a 60-s schedule with a 24-s voice renders 24.056 s — the
+ * engine ends the loop when ANY voice runs out), and a schedule with no duration at all is rendered
+ * for the Settings' fallback length (NP-D20).
+ * Free Hand's axis continues from HERE: NP-D39 asks for room past the end of the SCHEDULE, and the
+ * audio alone would put the «margin» in the middle of the curves.
+ */
+const drawnEndSec = computed(() => Math.max(spectrogramDuration.value, gtracks.durationSec.value))
 // SF8.1: stacked spectrogram tracks (stereo L/R) share one time window + area
 // selection so they zoom/pan/select together; reset per file so a new file starts full.
 // GT-D10: this is the Tracks tab's OWN shared state (provided to ITS subtree only).
 const spectrogramShared = {
+  /**
+   * new-project NP7.11 (NP-D39): the length of the time axis while it DIFFERS from the graphs' own
+   * durations — in Free Hand it continues past `drawnEndSec` by the rule in `freeHandAxisSec`.
+   * null outside the mode: every graph then bounds its view by its own duration,
+   * exactly as before. It lives HERE, in the one state all graphs of the stack share, so the curves,
+   * the overall wave and spectrum, the solo sub-lanes and the minimap all move over one and the same
+   * axis — a per-graph copy is how their pictures would drift apart in time.
+   */
+  axisSec: computed<number | null>(() =>
+    freeHand.value && drawnEndSec.value > 0 ? freeHandAxisSec(drawnEndSec.value) : null),
   view: ref<TimeWindow | null>(null),
   selection: ref<SpectrogramSelection | null>(null),
   commitSeq: ref(0),
@@ -1903,6 +1953,11 @@ const spectrogramShared = {
   freqView: ref<{ lo: number; hi: number } | null>(null),
 }
 provide('spectrogramShared', spectrogramShared)
+/** NP7.11 (NP-D39): the axis the panel's OWN view commands work on (zoom buttons, fit, Zoom
+ *  Normal/Toggle/to-selection, reveal, the minimap) — Free Hand's axis in the mode, the usual one
+ *  outside it. Seeking, the selection commands and the status bar keep `spectrogramDuration`: the
+ *  margin is room to draw in, not playback time. */
+const viewAxisSec = computed(() => spectrogramShared.axisSec.value ?? spectrogramDuration.value)
 
 watch(spectrogramTrackHeights, (value) => {
   persistSpectrogramTrackHeights(value)
@@ -3000,16 +3055,6 @@ bindProjectViewState({
   freqView: spectrogramShared.freqView,
 })
 
-// SF10.1: the shared time window (provide/inject) is driven from the common header above
-// the stack. Duration comes from the decoded buffer (~ worker durationSec); good enough
-// for zoom/fit view math (SpectrogramView clamps to the analysis anyway).
-// Effective time span for the header zoom/fit math: the decoded WAV duration, or (when there is no
-// WAV yet, e.g. gtracks-only) the schedule's single-loop duration so the shared view still works.
-// GT7.2/GT7.4: duration from the backend analysis, then the gnaural schedule length (gtracks-only).
-const spectrogramDuration = computed(
-  () => backendAnalysis.value?.durationSec || gtracks.durationSec.value,
-)
-
 // VF1.2 (viewport-follow-point, VF-D5): «Показывать выбранную точку». Здесь — ЕДИНСТВЕННОЕ место,
 // где сходятся селекция (gtracks) и временнóе окно (spectrogramShared, свой у этой панели по
 // GT-D10): из инспектора точки до окна не дотянуться. Поэтому охват получается сам собой —
@@ -3035,7 +3080,7 @@ watch(gtracks.selection, (sel, prevSel) => {
     pointSec: sel === null ? null : gtracks.getVoice(sel.voiceId)?.points[sel.pointIndex]?.timeSec ?? null,
     lanes: gtracks.lanes.value,
     view: spectrogramShared.view.value,
-    durationSec: spectrogramDuration.value,
+    durationSec: viewAxisSec.value,
     // Читается В МОМЕНТ срабатывания: в дефолтном crossover селекция меняется ПОСРЕДИ жеста.
     suppressed: gtracks.isPointDragOpen(),
     enabled: followViewport.value,
@@ -3248,20 +3293,20 @@ const spectrogramView = computed<TimeWindow | null>({
 })
 const spectrogramIsFull = computed(() =>
   spectrogramShared.view.value !== null &&
-  isFullWindow(spectrogramShared.view.value, spectrogramDuration.value),
+  isFullWindow(spectrogramShared.view.value, viewAxisSec.value),
 )
 function spectrogramZoomIn(): void {
   const v = spectrogramShared.view.value
   if (v === null) return
-  spectrogramShared.view.value = zoomWindow(v, 0.5, 0.5, spectrogramDuration.value)
+  spectrogramShared.view.value = zoomWindow(v, 0.5, 0.5, viewAxisSec.value)
 }
 function spectrogramZoomOut(): void {
   const v = spectrogramShared.view.value
   if (v === null) return
-  spectrogramShared.view.value = zoomWindow(v, 2, 0.5, spectrogramDuration.value)
+  spectrogramShared.view.value = zoomWindow(v, 2, 0.5, viewAxisSec.value)
 }
 function spectrogramFit(): void {
-  spectrogramShared.view.value = fullWindow(spectrogramDuration.value)
+  spectrogramShared.view.value = fullWindow(viewAxisSec.value)
 }
 
 // AH3.1 (audacity-hotkeys, AH-D10): the zoom commands. Ctrl+1/Ctrl+3/Ctrl+F reuse the toolbar's own
@@ -3275,7 +3320,7 @@ function spectrogramZoomNormal(): void {
   spectrogramShared.view.value = windowAroundSec(
     gtrackPlayheadSec.value ?? 0,
     ZOOM_NORMAL_SPAN_SEC,
-    spectrogramDuration.value,
+    viewAxisSec.value,
   )
 }
 function spectrogramZoomToSelection(): void {
@@ -3283,13 +3328,13 @@ function spectrogramZoomToSelection(): void {
   if (sel === null) return
   spectrogramShared.view.value = clampWindow(
     { startSec: sel.timeStartSec, endSec: sel.timeEndSec },
-    spectrogramDuration.value,
+    viewAxisSec.value,
   )
 }
 function spectrogramZoomToggle(): void {
   const view = spectrogramShared.view.value
   if (view === null) return
-  const plan = zoomTogglePlan(view, zoomToggleMemory.value, spectrogramDuration.value)
+  const plan = zoomTogglePlan(view, zoomToggleMemory.value, viewAxisSec.value)
   spectrogramShared.view.value = plan.view
   zoomToggleMemory.value = plan.remember
 }

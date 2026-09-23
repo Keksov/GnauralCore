@@ -85,11 +85,13 @@ import {
   timeAxisTicksWithMinor,
 } from '../composables/spectrogram-axes'
 import {
+  audioSpanInWindow,
   fractionToTime,
   fullWindow,
   panWindow,
   timeToFraction,
   zoomWindow,
+  type AudioSpan,
   type SpectrogramSelection,
   type TimeWindow,
 } from '../composables/spectrogram-viewport'
@@ -156,6 +158,9 @@ interface SpectrogramSharedState {
   readonly commitSeq: import('vue').Ref<number>
   /** IR7.4: the stretches the last Save touched, as the panel's optimistic estimate. */
   readonly editWindows?: import('vue').Ref<readonly { startSec: number; endSec: number }[]>
+  /** new-project NP7.11 (NP-D39): the time axis length while Free Hand continues it past the end of
+   *  the schedule; null/absent = bound the view by this graph's own duration (see GTrackView). */
+  readonly axisSec?: { readonly value: number | null }
 }
 const shared = inject<SpectrogramSharedState | null>('spectrogramShared', null)
 const { t } = useI18n()
@@ -174,6 +179,10 @@ const marginBottom = (): number => (props.showTimeAxisBottom ? AXIS_TIME_MARGIN 
 
 const durationSec = computed(() => spec.analysis.value?.durationSec ?? 0)
 const hasAudio = computed(() => durationSec.value > 0)
+/** NP7.11 (NP-D39): the bound for moving the VIEW; seeking stays bounded by the audio itself. */
+function viewAxisSec(): number {
+  return shared?.axisSec?.value ?? durationSec.value
+}
 
 const internalView = ref<TimeWindow>({ startSec: 0, endSec: 0 })
 const view = computed<TimeWindow>({
@@ -212,6 +221,9 @@ function plotWidthPx(canvas: HTMLCanvasElement): number {
 let cacheSig = ''
 let cacheRaw: AudioPeak[] = []
 let cacheColumns = peaksToColumns([], 'linear')
+// NP7.11 (NP-D39): WHERE in the window the cached peaks sit. A window reaching past the end of the
+// audio (Free Hand's margin) has audio under only part of it — see audioSpanInWindow.
+let cacheSpan: AudioSpan | null = null
 let fetchTimer: ReturnType<typeof setTimeout> | null = null
 
 function plotWidthNow(): number {
@@ -223,20 +235,23 @@ async function fetchColumns(): Promise<void> {
   if (!hasAudio.value) {
     cacheRaw = []
     cacheColumns = []
+    cacheSpan = null
     return
   }
   const win = view.value
   const plotW = plotWidthNow()
-  const sig = `${win.startSec}|${win.endSec}|${plotW}|${props.channel}`
+  const sig = `${win.startSec}|${win.endSec}|${plotW}|${props.channel}|${durationSec.value}`
   if (sig === cacheSig && cacheRaw.length > 0) {
     cacheColumns = peaksToColumns(cacheRaw, props.scale) // scale-only change: reuse raw peaks
     return
   }
-  const peaks = await spec.getPeaks(win.startSec, win.endSec, plotW)
+  const span = audioSpanInWindow(win, durationSec.value, plotW)
+  const peaks = span === null ? [] : await spec.getPeaks(span.startSec, span.endSec, span.columns)
   // Ignore a stale response (the view moved on while we awaited).
-  if (`${view.value.startSec}|${view.value.endSec}|${plotWidthNow()}|${props.channel}` !== sig) return
+  if (`${view.value.startSec}|${view.value.endSec}|${plotWidthNow()}|${props.channel}|${durationSec.value}` !== sig) return
   cacheRaw = peaks
   cacheColumns = peaksToColumns(peaks, props.scale)
+  cacheSpan = span
   cacheSig = sig
   scheduleDraw()
 }
@@ -296,23 +311,27 @@ function draw(): void {
   ctx.stroke()
 
   // RMS band (lighter) then the min/max envelope (brighter), one column per pixel.
+  // NP7.11 (NP-D39): the columns cover only the part of the window that has audio under it (the
+  // whole plot unless the window reaches past the end — Free Hand's margin).
   const n = cacheColumns.length
-  if (n > 0) {
+  if (n > 0 && cacheSpan !== null) {
+    const spanX = plotX + cacheSpan.offset * plotW
+    const spanW = cacheSpan.fraction * plotW
     ctx.fillStyle = props.color
     ctx.globalAlpha = 0.35
     for (let i = 0; i < n; i++) {
       const col = cacheColumns[i]!
-      const x = plotX + (i / n) * plotW
+      const x = spanX + (i / n) * spanW
       const top = centerY - col.rmsU * halfH
       const bottom = centerY + col.rmsU * halfH
-      ctx.fillRect(x, top, Math.max(1, plotW / n), Math.max(1, bottom - top))
+      ctx.fillRect(x, top, Math.max(1, spanW / n), Math.max(1, bottom - top))
     }
     ctx.globalAlpha = 1
     ctx.strokeStyle = props.color
     ctx.beginPath()
     for (let i = 0; i < n; i++) {
       const col = cacheColumns[i]!
-      const x = plotX + (i / n) * plotW + 0.5
+      const x = spanX + (i / n) * spanW + 0.5
       ctx.moveTo(x, centerY - col.maxU * halfH)
       ctx.lineTo(x, centerY - col.minU * halfH)
     }
@@ -462,9 +481,9 @@ function onWheel(aEvent: WheelEvent): void {
   const zoomIn = aEvent.deltaY < 0
   if (aEvent.shiftKey) {
     const width = view.value.endSec - view.value.startSec
-    view.value = panWindow(view.value, (zoomIn ? -1 : 1) * 0.15 * width, durationSec.value)
+    view.value = panWindow(view.value, (zoomIn ? -1 : 1) * 0.15 * width, viewAxisSec())
   } else {
-    view.value = zoomWindow(view.value, zoomIn ? 0.8 : 1.25, anchor, durationSec.value)
+    view.value = zoomWindow(view.value, zoomIn ? 0.8 : 1.25, anchor, viewAxisSec())
   }
 }
 
@@ -483,8 +502,8 @@ const SEEK_STEP_SEC = 1
 function followPlayhead(aSec: number): void {
   const win = view.value
   const margin = (win.endSec - win.startSec) * 0.1
-  if (aSec < win.startSec) view.value = panWindow(win, aSec - margin - win.startSec, durationSec.value)
-  else if (aSec > win.endSec) view.value = panWindow(win, aSec + margin - win.endSec, durationSec.value)
+  if (aSec < win.startSec) view.value = panWindow(win, aSec - margin - win.startSec, viewAxisSec())
+  else if (aSec > win.endSec) view.value = panWindow(win, aSec + margin - win.endSec, viewAxisSec())
 }
 function seekBy(aDeltaSec: number): void {
   const from = props.playheadSec ?? view.value.startSec
@@ -495,20 +514,20 @@ function seekBy(aDeltaSec: number): void {
 function handleNavKey(aEvent: KeyboardEvent): void {
   if (!hasAudio.value) return
   const span = view.value.endSec - view.value.startSec
-  const dur = durationSec.value
+  const axis = viewAxisSec()
   switch (aEvent.key) {
     case 'Home':
-      view.value = panWindow(view.value, -dur - span, dur)
+      view.value = panWindow(view.value, -axis - span, axis)
       break
     case 'End':
-      view.value = panWindow(view.value, dur + span, dur)
+      view.value = panWindow(view.value, axis + span, axis)
       break
     case 'ArrowLeft':
-      if (aEvent.altKey) view.value = panWindow(view.value, -0.15 * span, dur)
+      if (aEvent.altKey) view.value = panWindow(view.value, -0.15 * span, axis)
       else seekBy(-SEEK_STEP_SEC)
       break
     case 'ArrowRight':
-      if (aEvent.altKey) view.value = panWindow(view.value, 0.15 * span, dur)
+      if (aEvent.altKey) view.value = panWindow(view.value, 0.15 * span, axis)
       else seekBy(SEEK_STEP_SEC)
       break
     default:
@@ -535,10 +554,15 @@ const hoverText = computed(() => {
 const hoverAnchor = computed(() => (hover.value !== null ? hoverPos.value : null))
 
 // Amplitude at the cursor = the max magnitude of the hovered backend peak column.
+// NP7.11: the fraction is of the WINDOW; the columns cover only its audio span (cacheSpan), and
+// past the end of the audio there is no amplitude to report.
 function ampAtFraction(aFraction: number): number {
   const n = cacheRaw.length
-  if (n === 0) return 0
-  const idx = Math.min(n - 1, Math.max(0, Math.floor(aFraction * n)))
+  const span = cacheSpan
+  if (n === 0 || span === null) return 0
+  const local = (aFraction - span.offset) / span.fraction
+  if (local < 0 || local > 1) return 0
+  const idx = Math.min(n - 1, Math.max(0, Math.floor(local * n)))
   const p = cacheRaw[idx]
   if (p === undefined) return 0
   return Math.abs(p.max) >= Math.abs(p.min) ? p.max : p.min
