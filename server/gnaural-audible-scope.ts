@@ -23,6 +23,8 @@
 
 import { createHash } from "node:crypto"
 
+import { endRuleDiscriminator } from "./gnaural-fallback-duration"
+
 const VOICE_BLOCK = /<voice\b[^>]*>[\s\S]*?<\/voice>/g
 const VOICE_ID = /<id>\s*(-?\d+)\s*<\/id>/
 const VOICE_TYPE = /<type>\s*(-?\d+)\s*<\/type>/
@@ -157,5 +159,18 @@ export function gnauralAudibleFingerprint(aXml: string): string {
   // Two independent reductions, both narrowing the key to what the synth can actually hear:
   // inaudible VOICES (IR-D2) and inaudible TAGS (F-0009). audibleScopeXml stays untouched so its
   // own contract — "the reduction of muted voices" — remains testable on its own.
-  return createHash("sha1").update(canonicalizeInaudible(audibleScopeXml(aXml))).digest("hex")
+  //
+  // NP-D40 (new-project, owner 2026-09-24): the engine now ends a loop on the LONGEST timed voice
+  // and silences the shorter ones, instead of stopping at the first one to end. The same text
+  // therefore sounds different for exactly the schedules endRuleDiscriminator flags, and for those the
+  // key must move or the disk cache would hand back the old audio, cut at the short voice. Every
+  // other schedule renders byte for byte as before, and an empty update() leaves the digest exactly
+  // as it was — so their WAVs and tiles stay valid. It is judged on the FULL text (before the muted
+  // voices are reduced), because a muted voice still takes part in "which voice is longest".
+  // The NUL cannot occur in an XML document, so the marker cannot collide with any file's own text.
+  const endRule = endRuleDiscriminator(aXml)
+  return createHash("sha1")
+    .update(canonicalizeInaudible(audibleScopeXml(aXml)))
+    .update(endRule === "" ? "" : `\u0000${endRule}`)
+    .digest("hex")
 }

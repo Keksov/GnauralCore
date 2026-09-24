@@ -92,8 +92,13 @@ const isValue = (aRaw: string | null, aExpected: string): boolean => {
   return aRaw !== null && aRaw.trim().toLowerCase() === aExpected
 }
 
-/** TVoice.hasDuration по одному блоку `<voice>`. */
-const voiceHasDuration = (aVoiceBlock: string): boolean => {
+/**
+ * Как голос владеет временем, по одному блоку `<voice>`:
+ *  * `null` — не владеет (TVoice.hasDuration = false: пустой, одноточечный, external-stdin);
+ *  * число — владеет, и это сумма его длительностей в секундах (в порядке файла, как calibrateVoice);
+ *  * `"unknown"` — владеет, но длину из XML не узнать (`<entry type="preparse">`, см. шапку).
+ */
+const voiceTiming = (aVoiceBlock: string): number | "unknown" | null => {
   let entryCount = 0
   let totalDuration = 0
 
@@ -103,13 +108,13 @@ const voiceHasDuration = (aVoiceBlock: string): boolean => {
 
       // Генератор выдаст настоящие entry при разборе — из файла их не видно (см. шапку).
       if (isValue(type, "preparse")) {
-        return true
+        return "unknown"
       }
 
       if (isValue(type, "external") && isValue(tagAttribute(entryTag, "input"), "stdin")) {
         // Голос external целиком: движок не признаёт его ни одним из трёх предикатов, сколько бы
         // обычных entry рядом ни стояло.
-        return false
+        return null
       }
 
       entryCount += 1
@@ -117,8 +122,11 @@ const voiceHasDuration = (aVoiceBlock: string): boolean => {
     }
   }
 
-  return entryCount > 0 && totalDuration > 0
+  return entryCount > 0 && totalDuration > 0 ? totalDuration : null
 }
+
+/** TVoice.hasDuration по одному блоку `<voice>`. */
+const voiceHasDuration = (aVoiceBlock: string): boolean => voiceTiming(aVoiceBlock) !== null
 
 /**
  * NP-D20: есть ли у расписания конец. False — ни один голос не владеет временем (все пустые, все
@@ -157,3 +165,56 @@ export const fallbackDurationDiscriminator = (
 
   return `fb:${aFallbackDurationSec}`
 }
+
+// --- NP-D40: конец расписания по САМОМУ ДЛИННОМУ голосу -------------------------------------------
+//
+// Движок до NP-D40 кончал петлю на ПЕРВОМ кончившемся голосе с длительностью (расписание 60 с с
+// голосом на 24 с давало 24 с звука); с NP-D40 — на самом длинном, а голос короче молчит от своей
+// последней точки до конца петли (GnauralSynth.pas: FloopEndFrame, Fended). Звук меняется ровно у тех
+// расписаний, где голосов с длительностью хотя бы два и кончаются они не одновременно; у всех прочих
+// (один такой голос, все равной длины, ни одного) рендер прежний байт в байт — это часть правки
+// движка и запирается замком на золотой sha256 (gnaural-longest-voice-end.test.ts).
+//
+// Ключи кэша рендера и тайлов о версии движка не знают, так что у затронутых расписаний они обязаны
+// сдвинуться — иначе диск отдаст прежний, обрезанный по короткому голосу звук. У остальных — нет:
+// тот же принцип, что у `fallbackDurationDiscriminator` выше (кусок ключа только там, где он влияет
+// на звук), иначе первая же сборка с NP-D40 обнулила бы весь дисковый кэш владельца.
+
+/**
+ * NP-D40: у расписания есть голос с длительностью, который кончается РАНЬШЕ самого длинного, — его
+ * звук после NP-D40 не тот, что был до неё. Консервативно: сравниваются точные суммы длительностей
+ * (разные суммы, дающие один и тот же кадр конца, — лишний промах кэша, не устаревший звук), а голос
+ * с preparse-генератором, чью длину из XML не узнать, считается возможно другим, если рядом есть ещё
+ * хоть один голос с длительностью.
+ *
+ * `<voice_mute>` не участвует — как и в движке: замьюченный голос по-прежнему считается при выборе
+ * самого длинного (FloopEndFrame берёт все hasDuration). Считать по ЭФФЕКТИВНОМУ тексту рендера или по
+ * исходнику — всё равно: мьют и соло меняют только `<voice_mute>`.
+ */
+export const scheduleHasShorterTimedVoice = (aXml: string): boolean => {
+  const totals: (number | "unknown")[] = []
+  for (const voiceMatch of aXml.matchAll(VOICE_BLOCK)) {
+    const timing = voiceTiming(voiceMatch[0])
+    if (timing !== null) {
+      totals.push(timing)
+    }
+  }
+
+  if (totals.length < 2) {
+    return false
+  }
+
+  return totals.includes("unknown") || new Set(totals).size > 1
+}
+
+/**
+ * NP-D40: кусок ключа кэша от правила конца расписания — `"end:longest"` у затронутых расписаний
+ * (scheduleHasShorterTimedVoice), пустая строка у всех прочих (ключ байт в байт прежний).
+ *
+ * В контентные ключи (единый WAV проигрывателя и спектрограммы, тайлы, рецепт сборки, тёплый анализ)
+ * его подмешивает сам `gnauralAudibleFingerprint` — одно место на оба репозитория. Отдельной функцией
+ * он нужен ключу, который отпечатком НЕ адресуется: полный экспорт MindWaveCore (`renderGnauralAudioFile`,
+ * size+mtime исходника).
+ */
+export const endRuleDiscriminator = (aXml: string): string =>
+  scheduleHasShorterTimedVoice(aXml) ? "end:longest" : ""

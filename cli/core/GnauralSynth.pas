@@ -35,6 +35,17 @@ private
     FrenderLimitFrames      : Int64;
     // Immutable after Create (from schedule):
     FstereoSwap             : Boolean;
+    // NP-D40 (new-project, владелец 2026-09-24: «Короткий замолкает»). Петля расписания кончается,
+    // когда кончился САМЫЙ ДЛИННЫЙ голос с длительностью: FloopEndFrame — максимум absoluteEnd
+    // последних entries по голосам hasDuration (ровно Round(TotalTime * 44100), то есть
+    // FtotalSamples). Голос короче молчит от своей последней точки до конца петли (Fended).
+    // FfirstTimedVoice — первый по порядку голос hasDuration, -1 если таких нет (NP-D20: конца нет).
+    // Решение «петля кончилась» принимается на ЕГО периодическом апдейте — ровно там, где до NP-D40
+    // его принимал первый же кончившийся голос у расписания из голосов равной длины; так рендер
+    // такого расписания остаётся прежним байт в байт (голоса ДО него — одноточечные/пустые/external
+    // — видят старый счётчик на тике перехода, как и видели).
+    FloopEndFrame           : Cardinal;
+    FfirstTimedVoice        : Integer;
     // Real-time control fields (lock-free on x86-64 via alignment):
     Fpaused                 : LongBool;
     FseekTarget             : Int64;
@@ -118,6 +129,17 @@ implementation
 
 {$inline on}
 
+{*******************************************************************************
+* voiceEndFrame (NP-D40) — кадр конца голоса с длительностью: absoluteEnd его последнего entry.
+* Голос «кончился» на тике, где счётчик кадров СТРОГО больше этого числа, — то же сравнение, каким
+* обход entries до NP-D40 объявлял конец расписания. Одно определение на последовательный рендер,
+* параллельный и оба посева состояния, чтобы они не разошлись. Звать только для hasDuration.
+*******************************************************************************}
+function voiceEndFrame(aVoice: TVoice): Cardinal; inline;
+begin
+    Result := aVoice.getEntry(aVoice.EntryCount - 1).absoluteEnd;
+end;
+
 { TGnauralSynth }
 
 constructor TGnauralSynth.Create(aSchedule: TGnauralSchedule);
@@ -138,6 +160,17 @@ begin
     FmasterVolLeft := aSchedule.OverallVolLeft;
     FmasterVolRight := aSchedule.OverallVolRight;
     FstereoSwap := aSchedule.StereoSwap;
+    // NP-D40: конец петли — по самому длинному голосу с длительностью (см. объявление).
+    FloopEndFrame := 0;
+    FfirstTimedVoice := -1;
+    for v := 0 to FvoiceCount - 1 do
+        if aSchedule.getVoice(v).hasDuration then
+        begin
+            if FfirstTimedVoice < 0 then
+                FfirstTimedVoice := v;
+            if voiceEndFrame(aSchedule.getVoice(v)) > FloopEndFrame then
+                FloopEndFrame := voiceEndFrame(aSchedule.getVoice(v));
+        end;
     SetLength(FvoiceStates, FvoiceCount);
     initVoiceStates;
 end;
@@ -312,6 +345,11 @@ begin
         for tick := 0 to ticks - 1 do
         begin
             csc := Cardinal(tick * BB_UPDATE_PERIOD);
+            // NP-D40: с тика, где голос прошёл свою последнюю точку, fillBuffer его больше не
+            // синтезирует — фаза замирает. Перехода петли до aStartFrame нет (ranged-путь только
+            // для одной петли, и окно лежит внутри неё), так что замершая фаза уже не оживёт.
+            if (not isStaticVoice) and (csc > voiceEndFrame(voice)) then
+                Break;
             if not isStaticVoice then
             begin
                 while (ce > 0) and (csc < voice.getEntry(ce).absoluteStart) do Dec(ce);
@@ -365,10 +403,13 @@ const
 var
     v, s: Integer;
     pink: array of Integer;
+    silentFrom: array of Int64;
     pinkCount: Integer;
-    warmup, jumpFrames: Int64;
+    warmup, jumpFrames, frame, draws: Int64;
+    voice: TVoice;
 begin
     SetLength(pink, FvoiceCount);
+    SetLength(silentFrom, FvoiceCount);
     pinkCount := 0;
     for v := 0 to FvoiceCount - 1 do
     begin
@@ -379,9 +420,18 @@ begin
         // NP-D19: молчащий (без entries) голос fillBuffer не синтезирует, значит из общего
         // генератора он НЕ черпает — и в множитель «два draw на кадр на голос» входить не должен,
         // иначе позиция потока после прыжка разъедется с полным рендером.
-        if Fschedule.getVoice(v).isSilent then
+        voice := Fschedule.getVoice(v);
+        if voice.isSilent then
             Continue;
         pink[pinkCount] := v;
+        // NP-D40: голос с длительностью замолкает с тика, где счётчик впервые СТРОГО больше его
+        // конца, — это первый кратный BB_UPDATE_PERIOD кадр после конца. С этого кадра fillBuffer
+        // его не синтезирует и из общего генератора он больше не черпает. Одноточечный голос
+        // (isStatic) не кончается никогда.
+        if voice.hasDuration then
+            silentFrom[pinkCount] := (Int64(voiceEndFrame(voice)) div BB_UPDATE_PERIOD + 1) * BB_UPDATE_PERIOD
+        else
+            silentFrom[pinkCount] := High(Int64);
         Inc(pinkCount);
     end;
     if pinkCount = 0 then
@@ -392,15 +442,26 @@ begin
         warmup := aStartFrame;
     jumpFrames := aStartFrame - warmup;
 
-    { Two draws per sample per live pink voice, in voice order. }
-    bbRandJump(QWord(jumpFrames) * QWord(pinkCount) * 2);
+    { Two draws per sample per SOUNDING pink voice, in voice order. Позиция потока — это просто число
+      draw-ов до кадра: голос, замолкший на silentFrom (NP-D40), черпал только до него. }
+    draws := 0;
+    for v := 0 to pinkCount - 1 do
+        if silentFrom[v] < jumpFrames then
+            Inc(draws, silentFrom[v] * 2)
+        else
+            Inc(draws, jumpFrames * 2);
+    bbRandJump(QWord(draws));
 
     for s := 1 to warmup do
+    begin
+        frame := jumpFrames + s - 1;
         for v := 0 to pinkCount - 1 do
-        begin
-            bbLoPass(FvoiceStates[pink[v]].FnoiseL, SarLongInt(bbRand, 15));
-            bbLoPass(FvoiceStates[pink[v]].FnoiseR, SarLongInt(bbRand, 15));
-        end;
+            if frame < silentFrom[v] then
+            begin
+                bbLoPass(FvoiceStates[pink[v]].FnoiseL, SarLongInt(bbRand, 15));
+                bbLoPass(FvoiceStates[pink[v]].FnoiseR, SarLongInt(bbRand, 15));
+            end;
+    end;
 end;
 
 {*******************************************************************************
@@ -727,37 +788,47 @@ begin
                     end
                     else
                     begin
+                    // NP-D40 (владелец 2026-09-24): петля кончается, когда кончился САМЫЙ ДЛИННЫЙ
+                    // голос с длительностью, а не первый кончившийся. Решение принимается на апдейте
+                    // первого по порядку голоса hasDuration (см. FfirstTimedVoice): все голоса после
+                    // него видят уже обнулённый счётчик и начинают петлю вместе. NP-D20: голоса с
+                    // длительностью одни сюда и попадают; нет ни одного — FfirstTimedVoice = -1,
+                    // Fcompleted не выставляется никогда, расписание играет до остановки (офлайн-
+                    // рендеру конец задаёт --fallback-duration через FrenderLimitFrames).
+                    if (v = FfirstTimedVoice) and (FcurrentSampleCount > FloopEndFrame) then
+                    begin
+                        FcurrentSampleCount := 0;
+                        resetAllVoiceEntries;
+                        ce := 0;
+                        Dec(FcurrentLoop);
+                        if FcurrentLoop <= 0 then
+                            Fcompleted := True;
+                    end;
+
                     // Walk backward if sample count is before current entry
                     while (ce > 0) and (FcurrentSampleCount < voice.getEntry(ce).absoluteStart) do
                     begin
                         Dec(ce);
                     end;
 
-                    // Walk forward if sample count is past current entry
-                    // NP-D20: конец расписания считают ТОЛЬКО голоса с длительностью — они одни
-                    // сюда и попадают. Если таких нет ни одного, Fcompleted не выставляется
-                    // никогда: расписание играет до остановки (офлайн-рендеру конец задаёт
-                    // --fallback-duration через FrenderLimitFrames).
-                    while FcurrentSampleCount > voice.getEntry(ce).absoluteEnd do
+                    // Walk forward if sample count is past current entry. Обход останавливается на
+                    // последнем entry: сойти с него — значит голос кончился (NP-D40), а не петля.
+                    while (ce < voice.EntryCount - 1) and
+                          (FcurrentSampleCount > voice.getEntry(ce).absoluteEnd) do
                     begin
                         Inc(ce);
-                        if ce >= voice.EntryCount then
-                        begin
-                            FcurrentSampleCount := 0;
-                            resetAllVoiceEntries;
-                            ce := 0;
-                            Dec(FcurrentLoop);
-                            if FcurrentLoop <= 0 then
-                                Fcompleted := True;
-                            Break;
-                        end;
                     end;
+
+                    // NP-D40: «Короткий замолкает». Голос, прошедший свою последнюю точку, молчит
+                    // до конца петли: ни апдейта ниже, ни синтеза, ни вклада в сумму — как
+                    // замьюченный. На следующей петле счётчик снова 0, и он играет с начала.
+                    FvoiceStates[v].Fended := FcurrentSampleCount > voiceEndFrame(voice);
                     end;
 
                     FvoiceStates[v].FcurEntry := ce;
 
-                    // Signal processing only for unmuted voices
-                    if not FvoiceStates[v].Fmuted then
+                    // Signal processing only for unmuted voices (NP-D40: и не кончившихся)
+                    if (not FvoiceStates[v].Fmuted) and (not FvoiceStates[v].Fended) then
                     begin
                         entry := voice.getEntry(ce);
 
@@ -858,7 +929,10 @@ begin
                 // NP-D19: молчащий (без entries) голос пропускается так же, как замьюченный. Не
                 // «с громкостью 0», а именно пропускается: pink noise черпает из ОБЩЕГО генератора,
                 // и холостой draw сдвинул бы поток остальным шумовым голосам.
-                if (not FvoiceStates[v].Fmuted) and (not voice.isSilent) then
+                // NP-D40: кончившийся голос с длительностью (Fended) — тот же пропуск: pink noise
+                // замолкшего голоса не черпает из общего генератора (seedNoiseStateAt это учитывает).
+                if (not FvoiceStates[v].Fmuted) and (not voice.isSilent) and
+                   (not FvoiceStates[v].Fended) then
                 begin
                     // PS1.1: per-sample synthesis extracted to synthVoiceSample (reused by the
                     // future parallel renderer); mono mix + volume + accumulation stay below.
@@ -954,6 +1028,9 @@ type
     TVoiceCtrl = record
         LfacL, LfacR, volL, volR: Double;
         pcmPos: Cardinal;
+        // NP-D40: голос с длительностью уже прошёл свою последнюю точку — на этом тике он молчит,
+        // как в fillBuffer (Fended): синтеза нет, состояние заморожено, вклад в сумму ноль.
+        ended: Boolean;
     end;
 
     TParPhase = (ppSynthVoices, ppSumFrames);
@@ -1003,7 +1080,7 @@ var
     entry: TScheduleEntry;
     ce, tick, k, i: Integer;
     csc: Cardinal;
-    isStaticVoice: Boolean;
+    isStaticVoice, ended: Boolean;
     factor, bfreq, bhalf: Double;
     sL, sR: Double;
 begin
@@ -1020,6 +1097,7 @@ begin
     ce := s.FvoiceStates[aV].FcurEntry;
     if isStaticVoice then
         ce := 0;
+    ended := False;
     for tick := 0 to aCtx^.ticks - 1 do
     begin
         csc := Cardinal(aCtx^.blockStart + Int64(tick) * BB_UPDATE_PERIOD);
@@ -1027,7 +1105,13 @@ begin
         begin
             while (ce > 0) and (csc < voice.getEntry(ce).absoluteStart) do Dec(ce);
             while (ce < voice.EntryCount - 1) and (csc > voice.getEntry(ce).absoluteEnd) do Inc(ce);
+            // NP-D40: то же условие, что Fended в fillBuffer. Перехода петли в балке нет (все его
+            // кадры строго до завершения), так что кончившийся голос здесь уже не оживает.
+            ended := csc > voiceEndFrame(voice);
         end;
+        aCtx^.ctrl[aV][tick].ended := ended;
+        if ended then
+            Continue;
         entry := voice.getEntry(ce);
         if entry.duration > 0 then
             factor := (csc - entry.absoluteStart) / (entry.duration * BB_AUDIOSAMPLERATE)
@@ -1054,11 +1138,22 @@ begin
         end;
     end;
     s.FvoiceStates[aV].FcurEntry := ce;
+    s.FvoiceStates[aV].Fended := ended;
 
     // Per-sample synth into the private accumulator row.
     for k := 0 to aCtx^.frames - 1 do
     begin
         i := k div BB_UPDATE_PERIOD;
+        // NP-D40: молчащий голос не синтезируется (фаза и позиция PCM заморожены, как в fillBuffer)
+        // и кладёт в сумму +0.0. Прибавление +0.0 не меняет ни одного конечного числа, а -0.0
+        // превращает в +0.0 — Round от обоих ноль, так что кадр вывода тот же, что у fillBuffer,
+        // где этого слагаемого нет вовсе.
+        if aCtx^.ctrl[aV][i].ended then
+        begin
+            aCtx^.accL[aV][k] := 0;
+            aCtx^.accR[aV][k] := 0;
+            Continue;
+        end;
         if (k mod BB_UPDATE_PERIOD) = 0 then
         begin
             s.FvoiceStates[aV].FcurBeatfreqLfactor := aCtx^.ctrl[aV][i].LfacL;
@@ -1344,9 +1439,8 @@ var
     tailBuf: array of SmallInt;
     needTail: Boolean;
     v, w, chunk, bulkBlocks: Integer;
-    Emin, completionFrame, bulkFrames: Int64;
+    Emax, completionFrame, bulkFrames: Int64;
     pos, winStart, winEnd, bulkEnd: Int64;
-    voice: TVoice;
 begin
     Result := False;
     aFirstFrame := 0;
@@ -1354,22 +1448,16 @@ begin
     if not canRenderParallel then Exit;
     if aThreads <= 1 then Exit;
 
-    // Single-loop completion tick: first update tick where currentSampleCount > min last-entry end.
-    // NP-D19/NP-D20: считают его ТОЛЬКО голоса с длительностью — те же, что заканчивают расписание
-    // в fillBuffer. Пустой голос читать нечем, а одноточечный дал бы Emin = 0 и «завершение» на
-    // первом же тике. Если таких голосов нет вовсе, конца у расписания нет: параллельный путь
-    // честно отказывается (Exit False), и писатель уходит на последовательный, где длину задаёт
-    // бюджет --fallback-duration.
-    Emin := High(Int64);
-    for v := 0 to FvoiceCount - 1 do
-    begin
-        voice := Fschedule.getVoice(v);
-        if voice.hasDuration then
-            if voice.getEntry(voice.EntryCount - 1).absoluteEnd < Emin then
-                Emin := voice.getEntry(voice.EntryCount - 1).absoluteEnd;
-    end;
-    if Emin = High(Int64) then Exit;
-    completionFrame := ((Emin div BB_UPDATE_PERIOD) + 1) * BB_UPDATE_PERIOD;
+    // Single-loop completion tick: first update tick where currentSampleCount > the loop end.
+    // NP-D40: конец петли — самый длинный голос с длительностью (FloopEndFrame, тот же, по которому
+    // завершает fillBuffer); до NP-D40 здесь был минимум — тогда расписание кончалось по самому
+    // короткому голосу. Голоса короче молчат с середины балка — это делает parRenderVoice (ended).
+    // NP-D19/NP-D20: считают его ТОЛЬКО голоса с длительностью. Если таких голосов нет вовсе, конца
+    // у расписания нет: параллельный путь честно отказывается (Exit False), и писатель уходит на
+    // последовательный, где длину задаёт бюджет --fallback-duration.
+    if FfirstTimedVoice < 0 then Exit;
+    Emax := FloopEndFrame;
+    completionFrame := ((Emax div BB_UPDATE_PERIOD) + 1) * BB_UPDATE_PERIOD;
     bulkBlocks := (completionFrame div BLK) - 1;   // conservative: a full block before completion
     if bulkBlocks < 1 then Exit;                   // too short to bother -> caller renders sequentially
     bulkFrames := Int64(bulkBlocks) * BLK;

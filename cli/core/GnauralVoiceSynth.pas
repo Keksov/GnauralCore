@@ -48,6 +48,10 @@ type
         FoverrideBasefreq   : Double;
         FoverrideBeatfreq   : Double;
         Fmuted              : LongBool;
+        // NP-D40: голос с длительностью прошёл свою последнюю точку, а расписание (его ведёт самый
+        // длинный голос) ещё идёт. Такой голос молчит до конца петли так же, как замьюченный:
+        // ни апдейта, ни синтеза, ни вклада в сумму. Пишется на каждом тике (fillBuffer).
+        Fended              : LongBool;
         // PCM playback
         FpcmData            : array of Integer;
         FpcmPos             : Cardinal;
@@ -351,6 +355,7 @@ begin
     aState.FoverrideBasefreq := -1;
     aState.FoverrideBeatfreq := -1;
     aState.Fmuted := False;
+    aState.Fended := False;
     SetLength(aState.FpcmData, 0);
     aState.FpcmPos := 0;
     SetLength(aState.Fdrops, 0);
