@@ -140,7 +140,8 @@ describe('NP7.11: окно при входе в режим и выходе из 
     expect(freeHandToggleView(there, E, D)).toEqual(fullWindow(D))
   })
 
-  // Живой случай пробы NP7.11: звук оборван движком на 24,056 с при расписании в 60 с, окно на
+  // Живой случай пробы NP7.11 (до NP7.12 движок обрывал звук на самом коротком голосе: 24,056 с при
+  // расписании в 60 с; звук отстаёт от расписания и сейчас — до перерисовки после правки). Окно на
   // открытии поставили кривые — по расписанию. Вход и выход обязаны вернуть ровно его, а не обрезать
   // до звука (так панель и зовёт правило: вход — «всё» по меньшей, выход — на конец нарисованного).
   test('звук короче расписания: вход и выход возвращают окно кривых, а не обрезают его до звука', () => {
@@ -156,6 +157,53 @@ describe('NP7.11: окно при входе в режим и выходе из 
     expect(freeHandToggleView(null, D, E)).toBeNull()
     const win = { startSec: 1, endSec: 2 }
     expect(freeHandToggleView(win, D, 0)).toBe(win)
+  })
+})
+
+// NP7.13 (NP-D41, владелец: «если поставь новую точку в крайнее правое положение, то новое место не
+// появляется, график продлить невозможно. При добавлении очередной точки правее от текущей последней
+// нужно автоматически добавлять новое пустое место справа»). Ось режима растёт вместе с расписанием
+// сама (`freeHandAxisSec` от нового конца), а окно переезжает на неё ТЕМ ЖЕ правилом, что при входе.
+describe('NP7.13: окно при росте оси в режиме (freeHandToggleView, NP-D41)', () => {
+  const D = 60
+  const E = freeHandAxisSec(D)
+
+  // Сценарий владельца дословно: раз за разом клик в самый правый пиксель. Удлинённое расписание
+  // кончается там, где кончалось окно, — и правее места нет, пока окно не переедет. Эта ветка правила
+  // («полный остаётся полным») была и в NP7.11; дефект был в том, что при росте оси её никто не
+  // звал, — вызов заперт по исходнику ниже («окно переезжает на выросшую ось…»).
+  test('клики подряд в крайнее правое положение: после каждого справа снова запас на отступе показа', () => {
+    let axis = E
+    let view = fullWindow(axis)
+    for (let click = 1; click <= 5; click += 1) {
+      const end = view.endSec // крайний правый пиксель — это конец окна
+      const grown = freeHandAxisSec(end)
+      view = freeHandToggleView(view, axis, grown)!
+      axis = grown
+      expect([click, view]).toEqual([click, fullWindow(grown)])
+      expect([click, timeToFraction(end, view)]).toEqual([click, expect.closeTo(1 - REVEAL_MARGIN_FRACTION, 12)])
+    }
+  })
+
+  // Два предложения решения — в шапке правила: окно у конца оси показывает запас и продолжает его
+  // показывать; окно, до конца не достающее, выбрано владельцем и под рукой не двигается.
+  test('увеличенное окно, достающее до конца оси, сдвигается вслед за концом, масштаб прежний', () => {
+    const grown = freeHandAxisSec(64)
+    expect(freeHandToggleView({ startSec: 50, endSec: E }, E, grown)).toEqual({ startSec: grown - (E - 50), endSec: grown })
+  })
+
+  test('увеличенное окно, не достающее до конца оси, остаётся тем же объектом', () => {
+    const zoomed = { startSec: 10, endSec: 20 }
+    expect(freeHandToggleView(zoomed, E, freeHandAxisSec(64))).toBe(zoomed)
+  })
+
+  test('отмена удлинения сжимает полный вид назад на всю прежнюю ось', () => {
+    const grown = freeHandAxisSec(64)
+    expect(freeHandToggleView(fullWindow(grown), grown, E)).toEqual(fullWindow(E))
+  })
+
+  test('вход: увеличенное окно у конца расписания показывает запас в том же масштабе', () => {
+    expect(freeHandToggleView({ startSec: 50, endSec: D }, D, E)).toEqual({ startSec: E - 10, endSec: E })
   })
 })
 
@@ -238,11 +286,16 @@ describe('NP7.11: ось режима — одна, в общем состоян
     expect(PANEL).toContain("provide('spectrogramShared', spectrogramShared)")
   })
 
-  // NP-D39 просит запас правее конца РАСПИСАНИЯ. Ось панели — длина звука, а движок обрывает звук,
-  // как только кончится ЛЮБОЙ голос (замер NP7.11: расписание 60 с с голосом 24 с даёт 24,056 с
-  // звука), и от звука «запас» пришёлся бы на середину кривых. Поэтому — большее из двух.
-  test('ось режима продолжает большее из расписания и звука, а не один звук', () => {
-    expect(PANEL).toContain('const drawnEndSec = computed(() => Math.max(spectrogramDuration.value, gtracks.durationSec.value))')
+  // NP-D39 просит запас правее конца РАСПИСАНИЯ. Ось панели — длина звука, а она бывает короче
+  // расписания (до NP7.12 движок обрывал звук на самом коротком голосе — замер NP7.11: 24,056 с при
+  // 60 с; и сейчас звук отстаёт до перерисовки после правки), и от звука «запас» пришёлся бы на
+  // середину кривых. Поэтому — большее из двух.
+  //
+  // NP7.13 (NP-D41): расписание — ЖИВОЕ, из модели (liveSchedule), а не дамп сервера
+  // (gtracks.durationSec): дамп догоняет правку только после записи и передампа, и ось вырастала
+  // на клик позже — после клика в крайний правый пиксель запас возвращался вполовину.
+  test('ось режима продолжает большее из ЖИВОГО расписания и звука, а не один звук и не дамп', () => {
+    expect(PANEL).toContain('const drawnEndSec = computed(() => Math.max(spectrogramDuration.value, gtracks.liveSchedule.value?.totalTimeSec ?? 0))')
   })
 
   // Ловушка порядка setup (память setup-order-tdz-in-composables): computed в литерале общего
@@ -273,6 +326,19 @@ describe('NP7.11: ось режима — одна, в общем состоян
     expect(minimap).toContain(':duration-sec="viewAxisSec"')
     const statusBar = bodyFrom(PANEL, '<track-status-bar', '>')
     expect(statusBar).toContain(':duration-sec="spectrogramDuration"')
+  })
+
+  // NP7.13 (NP-D41): ось режима растёт вместе с расписанием, и окно обязано переезжать на неё — ТЕМ ЖЕ
+  // правилом, без второй формулы запаса. До NP7.13 этого вызова не было: окно стояло на старой
+  // правой границе, и после клика в крайнее правое положение места правее не оставалось.
+  test('окно переезжает на выросшую ось режима тем же правилом — кроме входа, выхода и драга', () => {
+    const body = bodyFrom(PANEL, 'watch(() => spectrogramShared.axisSec.value, (aNext, aPrev) => {', '\n})\n')
+    expect(body).toContain('if (aNext === null || aPrev === null || aNext === aPrev || gtracks.isPointDragOpen()) return')
+    expect(body).toContain('spectrogramShared.view.value = freeHandToggleView(spectrogramShared.view.value, aPrev, aNext)')
+    // Правило одно: в панели два его вызова (переключение и рост) и ни одной своей арифметики запаса.
+    expect(PANEL.split('freeHandToggleView(').length - 1).toBe(2) // импорт не в счёт: там без скобки
+    expect(PANEL).not.toContain('REVEAL_MARGIN_FRACTION')
+    expect(PANEL.indexOf('watch(() => spectrogramShared.axisSec.value')).toBeGreaterThan(PANEL.indexOf('const spectrogramShared = {'))
   })
 
   // Второй вопрос брифа — выход из режима с окном в запасе — решает правило, а не место вызова.

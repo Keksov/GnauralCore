@@ -1917,14 +1917,20 @@ const spectrogramDuration = computed(
 /**
  * new-project NP7.11 (NP-D39): where everything DRAWN on the time axis ends — the schedule (its
  * longest voice, NP-D25) or its audio, whichever is longer. Usually the audio runs a fraction of a
- * second longer (measured on NP7.11: 60.09 s of audio for the 60-s points.gnaural); it falls short
- * where the engine's render stops early (a 60-s schedule with a 24-s voice renders 24.056 s — the
- * engine ends the loop when ANY voice runs out), and a schedule with no duration at all is rendered
- * for the Settings' fallback length (NP-D20).
+ * second longer (measured on NP7.11: 60.09 s of audio for the 60-s points.gnaural); it fell short
+ * while the engine ended the loop on the SHORTEST voice (24.056 s for a 60-s schedule with a 24-s
+ * voice — fixed by NP7.12), it lags the schedule until the server re-renders after an edit, and a
+ * schedule with no duration at all is rendered for the Settings' fallback length (NP-D20).
  * Free Hand's axis continues from HERE: NP-D39 asks for room past the end of the SCHEDULE, and the
  * audio alone would put the «margin» in the middle of the curves.
+ *
+ * NP7.13 (NP-D41): the schedule's end is read from the LIVE model (liveSchedule — its totalTimeSec is
+ * derived from the points on every commit, NP-D25/syncDerivedDuration), not from gtracks.durationSec:
+ * that one is the server's dump and catches up only after write-through + re-dump — measured on the
+ * first NP7.13 probe run, where the axis grew a click late and the margin after a click into the
+ * rightmost pixel came back at half its width. The curves themselves are drawn from the live model.
  */
-const drawnEndSec = computed(() => Math.max(spectrogramDuration.value, gtracks.durationSec.value))
+const drawnEndSec = computed(() => Math.max(spectrogramDuration.value, gtracks.liveSchedule.value?.totalTimeSec ?? 0))
 // SF8.1: stacked spectrogram tracks (stereo L/R) share one time window + area
 // selection so they zoom/pan/select together; reset per file so a new file starts full.
 // GT-D10: this is the Tracks tab's OWN shared state (provided to ITS subtree only).
@@ -1958,6 +1964,26 @@ provide('spectrogramShared', spectrogramShared)
  *  outside it. Seeking, the selection commands and the status bar keep `spectrogramDuration`: the
  *  margin is room to draw in, not playback time. */
 const viewAxisSec = computed(() => spectrogramShared.axisSec.value ?? spectrogramDuration.value)
+/**
+ * new-project NP7.13 (NP-D41, владелец: «При добавлении очередной точки правее от текущей последней
+ * нужно автоматически добавлять новое пустое место справа»). Клик в запасе удлиняет расписание, и
+ * ось режима вырастает вслед (drawnEndSec → freeHandAxisSec) — но окно до NP7.13 оставалось на
+ * старой правой границе, и после клика в крайнее правое положение места правее не было.
+ *
+ * Окно переезжает на выросшую ось ТЕМ ЖЕ правилом, что при входе и выходе (freeHandToggleView), —
+ * второй формулы запаса здесь нет. Вход и выход (одна из сторон null) делает setFreeHand сам и
+ * раньше: этот watch срабатывает только на изменение длины оси ВНУТРИ режима — удлинение, отмену
+ * удлинения, перерисовку звука сервером.
+ *
+ * Во время перетаскивания вершины — не трогать (тот же запрет, что у «Показывать выбранную точку»,
+ * VF1.2): Ctrl-драг последней точки вправо удлиняет расписание на каждом движении, и окно,
+ * растущее следом, переводило бы тот же пиксель курсора во всё большее время — точка убегала бы
+ * из-под руки.
+ */
+watch(() => spectrogramShared.axisSec.value, (aNext, aPrev) => {
+  if (aNext === null || aPrev === null || aNext === aPrev || gtracks.isPointDragOpen()) return
+  spectrogramShared.view.value = freeHandToggleView(spectrogramShared.view.value, aPrev, aNext)
+})
 
 watch(spectrogramTrackHeights, (value) => {
   persistSpectrogramTrackHeights(value)
