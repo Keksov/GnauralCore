@@ -7,39 +7,42 @@
       <div class="text-caption text-grey-7">{{ $t('settings.newProjectSubtitle') }}</div>
     </div>
 
-    <!-- Столбиком, полями по ширине панели: два поля в ряд помещаются, остальное переносится.
-         Числовые поля — ШТАТНАЯ форма настроек (SpectrogramSettingsFields.vue:29-51): значение
-         показывается из локальной копии, ввод пишется в неё сырым, а зажим в границы делает @blur. -->
+    <!-- NP-D42: две колонки, три строки — порядок задаёт FORM_ROWS в скрипте, ячейки идут в сетку
+         построчно. Числовые поля — ШТАТНАЯ форма настроек (SpectrogramSettingsFields.vue:29-51):
+         значение показывается из локальной копии, ввод пишется в неё сырым, а зажим в границы
+         делает @blur. -->
     <div class="new-project-settings-tab__grid">
-      <q-input
-        v-for="field in numberFields"
-        :key="field.key"
-        :model-value="local[field.key]"
-        type="number"
-        :min="field.min"
-        :max="field.max"
-        :step="field.step"
-        dense
-        outlined
-        :label="$t(`settings.${field.labelKey}`)"
-        :hint="$t(`settings.${field.hintKey}`)"
-        @update:model-value="(v: string | number | null) => onInput(field.key, v)"
-        @blur="onBlur(field.key)"
-      />
-      <!-- Список типов — из таблицы движка (VOICE_TYPES, NP-D8); подписи по ИМЕНИ типа, поэтому
-           восьмой тип движка потребует здесь только нового ключа i18n. Выбор из списка негодным
-           быть не может, поэтому локальная копия и @blur ему не нужны. -->
-      <q-select
-        :model-value="store.defaults.voiceTypeIndex"
-        :options="voiceTypeOptions"
-        dense
-        outlined
-        emit-value
-        map-options
-        :label="$t('settings.newProjectVoiceType')"
-        :hint="$t('settings.newProjectVoiceTypeHint')"
-        @update:model-value="(v: number) => store.setFieldFromInput('voiceTypeIndex', v)"
-      />
+      <!-- Тип голоса — список выбора: типы из таблицы движка (VOICE_TYPES, NP-D8), подписи по ИМЕНИ
+           типа, поэтому восьмой тип движка потребует здесь только нового ключа i18n. Выбор из
+           списка негодным быть не может, поэтому локальная копия и @blur ему не нужны. -->
+      <template v-for="cell in formCells" :key="cell.key">
+        <q-select
+          v-if="cell.key === 'voiceTypeIndex'"
+          :model-value="store.defaults.voiceTypeIndex"
+          :options="voiceTypeOptions"
+          dense
+          outlined
+          emit-value
+          map-options
+          :label="$t('settings.newProjectVoiceType')"
+          :hint="$t('settings.newProjectVoiceTypeHint')"
+          @update:model-value="(v: number) => store.setFieldFromInput('voiceTypeIndex', v)"
+        />
+        <q-input
+          v-else
+          :model-value="local[cell.key]"
+          type="number"
+          :min="cell.min"
+          :max="cell.max"
+          :step="cell.step"
+          dense
+          outlined
+          :label="$t(`settings.${cell.labelKey}`)"
+          :hint="$t(`settings.${cell.hintKey}`)"
+          @update:model-value="(v: string | number | null) => onInput(cell.key, v)"
+          @blur="onBlur(cell.key)"
+        />
+      </template>
     </div>
 
     <!-- NP-D20: сервер ХРАНИТ умолчания и подставляет длительность в рендер расписания без своего
@@ -104,6 +107,30 @@ const numberFields: readonly NumberField[] = [
 
 type NumberFieldKey = NumberField['key']
 
+// NP-D42 (владелец, приёмка NP7.1, пункт 9): «Поле Тип голоса долно быть сразу справа от поля
+// Длительность. На второй строке формы: Базовая частоата (слева) Частота Биения (справа), третья
+// строка форсы: Громкость слева, Громкость справа». Строки — ровно как сказано, слева направо;
+// сетка в две колонки кладёт ячейки построчно, поэтому этот список и есть раскладка. Список полей
+// выше остаётся списком СВОЙСТВ полей (границы, подписи), а не порядком их показа.
+const FORM_ROWS = [
+  ['durationSec', 'voiceTypeIndex'],
+  ['baseFreq', 'beatFreq'],
+  ['volL', 'volR'],
+] as const satisfies readonly (readonly [NewProjectDefaultsField, NewProjectDefaultsField])[]
+
+/** Ячейка сетки: тип голоса — список выбора, остальные пять — числовые поля со своими свойствами. */
+type FormCell = { readonly key: 'voiceTypeIndex' } | NumberField
+
+function numberFieldOf(aKey: NumberFieldKey): NumberField {
+  const field = numberFields.find((aField) => aField.key === aKey)
+  if (field === undefined) throw new Error(`NewProjectSettingsTab: у поля ${aKey} нет свойств в numberFields`)
+  return field
+}
+
+const formCells: readonly FormCell[] = FORM_ROWS.flat().map((aKey) =>
+  aKey === 'voiceTypeIndex' ? { key: aKey } : numberFieldOf(aKey),
+)
+
 function pickNumbers(): Record<NumberFieldKey, number> {
   return {
     durationSec: store.defaults.durationSec,
@@ -156,15 +183,28 @@ const voiceTypeOptions = computed(() =>
 
 <style scoped>
 .new-project-settings-tab {
+  /* Контейнер для запроса ширины ниже: сетка меряет доступную ей ширину, а не окно. */
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
 
+/* NP-D42: ровно две колонки. Нижняя граница дорожки — ноль, а не ширина содержимого: колонки
+   делят ширину панели поровну и никогда не толкают её в горизонтальную прокрутку. */
 .new-project-settings-tab__grid {
   display: grid;
   gap: 12px;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+/* Совсем нет места: поле уже 105px нечитаемо (правило владельца 2026-08-14, канон — --pi-field-min-w
+   в PointInspectorView.vue), и пара встаёт В СТОЛБИК, а не ужимается. Порог — две такие ширины и
+   зазор между ними: 2 × 105 + 12 = 222px. Порядок ячеек тот же, поэтому пары остаются соседями. */
+@container (width < 222px) {
+  .new-project-settings-tab__grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .new-project-settings-tab__actions {
