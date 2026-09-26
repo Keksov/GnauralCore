@@ -1597,11 +1597,35 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   const fileConflict = shallowRef<GTrackFileConflict | null>(null)
   let lastKnownFileMtime: number | null = null
   let adoptExternalReload = false
+  // NP7.13 (владелец: «Файл изменён снаружи … Хотя никто не трогал этот файл»). Оба детектора выше
+  // узнавали о НАШЕЙ записи только из ОТВЕТА на неё: saveEdits сдвигал базу mtime из ответа, а
+  // buildModel считал перезагрузку своей по флагу post-save, который взводится тоже после ответа.
+  // Запись, дошедшая до диска с потерянным ответом (обрыв после rename; повтор POST получает 409,
+  // потому что первый экземпляр уже сдвинул mtime), и уведомление сервера, обогнавшее ответ, обе
+  // выглядели внешней правкой. Теперь «своя» — это то, что ЛЕЖИТ НА ДИСКЕ: запись помнит своё
+  // содержимое, пока её судьба не выяснена, и сверяется с диском, когда ответ не пришёл или пришёл
+  // позже перезагрузки. Внешняя правка — всё ещё то, чего мы не писали: её ловят те же два детектора.
+  interface OwnWrite {
+    readonly path: string
+    /** Ровно то, что ушло в POST: сверка с диском — побайтная, без допусков. */
+    readonly content: string
+    /** Флаги post-save (JF7.4 / F-0004) для перезагрузки, которую эта запись вызвала. */
+    readonly stepId: string | null
+    readonly cursor: number
+    /** true — судьбу записи ещё выясняет сам saveEdits; false — ответ потерян и диск молчал:
+     *  выяснять будет следующий контакт (перезагрузка или запись). */
+    inFlight: boolean
+  }
+  let ownWrite: OwnWrite | null = null
+  /** Перезагрузка того же файла, пришедшая, пока своя запись не выяснена, — ждёт её исхода. */
+  let parkedReload: GnauralScheduleData | null = null
   function resolveFileConflict(choice: 'reload' | 'keepMine'): void {
     const conflict = fileConflict.value
     if (conflict === null) return
     fileConflict.value = null
     lastKnownFileMtime = null // both outcomes adopt a fresh baseline at the next contact
+    ownWrite = null // NP7.13: арбитраж решил судьбу файла — прежняя запись больше не «своя»
+    parkedReload = null
     if (choice === 'reload') {
       adoptExternalReload = true
       if (conflict.pendingData !== null) {
@@ -1646,6 +1670,9 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     } catch (error) {
       // JF1.2 adds the conflict dialog; until then a failed write retries on the next change.
       console.error('[gtrack] auto-write failed; will retry on the next change', error)
+      // NP7.13: до этой строки отказ записи уходил ТОЛЬКО в консоль, а у WebView2 консоли не видно:
+      // в следе владельца за «auto-write fires» не шло ничего, и почему — сказать было нельзя.
+      journalDiag('auto-write FAILED', { error: error instanceof Error ? error.message : String(error) })
     }
   }
 
@@ -2473,6 +2500,23 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       }
     }
 
+    // NP7.13: наша запись в этот файл ещё не выяснена (ответ в пути или потерян), а перезагрузка
+    // уже здесь — это почти наверняка уведомление о НАШЕЙ записи, обогнавшее ответ. Решать по ней
+    // «своя/чужая» сейчас нечем: флаг post-save взводит только ответ, а дамп с моделью, ушедшей
+    // вперёд, не совпадает ни с базой, ни с текущим — и уходил в HELD (ложный диалог), а без правок
+    // в полёте — в полную перестройку с потерей истории. Перезагрузка паркуется до исхода записи:
+    // дошёл ответ — её заменит перезагрузка post-save; ответа нет — решает сверка с диском.
+    if (data !== null && prev !== null && samePath && !adoptExternalReload && ownWrite !== null && ownWrite.path === path) {
+      parkedReload = data
+      journalDiag('buildModel: PARKED — своя запись в этот файл ещё не выяснена', {
+        inFlight: ownWrite.inFlight,
+        steps: prev.historySteps.length,
+        cursor: prev.historyCursor,
+      })
+      if (!ownWrite.inFlight) void settleUnansweredWrite()
+      return
+    }
+
     // JF1.2 (JF-D9): a same-path reload with EXTERNAL content while the model holds unwritten
     // edits — rebuilding would drop them, and the pending auto-write would then overwrite the
     // external version. Hold the reload (keep the model, stash the data) until the owner
@@ -2485,6 +2529,10 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     adoptExternalReload = false
     fileConflict.value = null // a rebuild supersedes any pending arbitration (file switch / clean adopt)
     lastKnownFileMtime = null
+    // NP7.13: перестройка (другой файл или принятая внешняя версия) — прежняя запись больше не
+    // «своя» для новой модели, и припаркованное относится к прошлой.
+    ownWrite = null
+    parkedReload = null
 
     // Genuine content change (file switch / external edit / preparse or voiceState overlay):
     // full rebuild. UG1.1: log what is lost; the disk journal may still be re-adopted below.
@@ -4086,23 +4134,88 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       // JF1.2 (JF-D9): the mtime moved outside our own writes — the file was changed externally.
       // Overwriting it silently is the one forbidden outcome; hold the write, raise the dialog.
       if (lastKnownFileMtime !== null && doc.modifiedAtMs !== lastKnownFileMtime) {
-        journalDiag('file NOT written: mtime разошёлся — поднят диалог конфликта', {
-          expected: lastKnownFileMtime,
-          actual: doc.modifiedAtMs,
-          cursor: m.historyCursor,
-        })
-        fileConflict.value = { path: fp, pendingData: null }
-        return 'conflict'
+        // NP7.13: …или его сдвинула НАША прошлая запись, чей ответ потерян. Своя она ровно тогда, когда
+        // на диске лежит байт в байт то, что мы отправили; всё остальное — по-прежнему внешняя правка.
+        const unanswered = ownWrite
+        if (unanswered !== null && unanswered.path === fp && doc.content === unanswered.content) {
+          journalDiag('own write FOUND on disk — its answer was lost; baseline moved', {
+            was: lastKnownFileMtime,
+            now: doc.modifiedAtMs,
+            atStep: String(unanswered.stepId),
+          })
+          ownWrite = null
+        } else {
+          journalDiag('file NOT written: mtime разошёлся — поднят диалог конфликта', {
+            expected: lastKnownFileMtime,
+            actual: doc.modifiedAtMs,
+            cursor: m.historyCursor,
+          })
+          ownWrite = null
+          parkedReload = null // «перечитать» диалога берёт свежий файл сам
+          fileConflict.value = { path: fp, pendingData: null }
+          return 'conflict'
+        }
       }
+      // NP7.13: документ, на котором строится эта запись, И ЕСТЬ известное состояние файла. До этой
+      // строки база бралась только из ответа, и первая запись после открытия с потерянным ответом
+      // оставляла её пустой: следующая запись затирала чужую правку, не сверяясь ни с чем.
+      lastKnownFileMtime = doc.modifiedAtMs
       const patched = patchGnauralXml(doc.content, m.schedule, { preserveVoiceIds: findPreparseVoiceIds(doc.content) })
       // JF7.4: the state the FILE will hold, named by the history step that produced it. Captured
       // here, before the request goes out — an edit made while it is in flight moves the model past
       // this id, and the reload must then keep the model instead of rebuilding on a stale document.
       const patchedAtStepId = m.historySteps[m.historySteps.length - 1]?.id ?? null
       const patchedAtCursor = m.historyCursor // F-0004: вторая половина теста «модель не двигалась»
-      const res = await audioApi.saveEditorDocument({ path: fp, content: patched, expectedModifiedAtMs: doc.modifiedAtMs })
+      const written: OwnWrite = { path: fp, content: patched, stepId: patchedAtStepId, cursor: patchedAtCursor, inFlight: true }
+      ownWrite = written
+      let res: { readonly changed: boolean; readonly modifiedAtMs: number }
+      try {
+        res = await audioApi.saveEditorDocument({ path: fp, content: patched, expectedModifiedAtMs: doc.modifiedAtMs })
+      } catch (error) {
+        // NP7.13: ответа нет — но запись могла ЛЕЧЬ (обрыв после rename, повтор POST получил 409 от
+        // своего же первого экземпляра). Правду знает только диск.
+        const onDisk = await ownWriteOnDisk(written)
+        journalDiag('file write: ответа нет — сверка с диском', {
+          error: error instanceof Error ? error.message : String(error),
+          onDisk: onDisk === null ? 'unknown' : onDisk === false ? 'other content' : 'OUR content',
+          atStep: String(patchedAtStepId),
+        })
+        if (onDisk === null) {
+          // Диск не ответил тоже: судьбу выяснит следующий контакт — перезагрузка (её припаркуют и
+          // сверят) или запись (её проверка mtime узнает своё содержимое).
+          written.inFlight = false
+          throw error
+        }
+        if (onDisk === false) {
+          // Не легла (или её уже перезаписали): запись больше не «своя». Припаркованная перезагрузка
+          // идёт штатными сторожами — если там чужая правка, её поймает HELD. База mtime осталась на
+          // документе, с которого запись строилась, — следующая запись сверится с ним.
+          if (ownWrite === written) ownWrite = null
+          if (parkedReload !== null) {
+            parkedReload = null
+            await useAudioStore().loadGnauralSchedule(fp, true, 'after-unanswered-write')
+          }
+          throw error
+        }
+        res = { changed: true, modifiedAtMs: onDisk }
+      }
       journalDiag('file written', { changed: res.changed, atStep: String(patchedAtStepId), mtime: res.modifiedAtMs, wasMtime: doc.modifiedAtMs })
       lastKnownFileMtime = res.modifiedAtMs // our own write moves the baseline (JF1.2)
+      // NP7.13: перезагрузка пришла РАНЬШЕ ответа и ждёт. Вероятнее всего, это наша запись; но поверх
+      // неё могла лечь чужая, и старый порядок (уведомление до ответа) такую ловил диалогом HELD —
+      // ослаблять это нельзя. Поэтому флаги post-save взводятся, только если диск всё ещё держит НАШЕ.
+      if (parkedReload !== null) {
+        const onDisk = await ownWriteOnDisk(written)
+        parkedReload = null
+        if (onDisk === false) {
+          journalDiag('file written, но поверх легла ЧУЖАЯ запись — перезагрузка пойдёт как внешняя', { atStep: String(patchedAtStepId) })
+          if (ownWrite === written) ownWrite = null
+          if (model.value === m && filePath.value === fp) await useAudioStore().loadGnauralSchedule(fp, true, 'after-own-write-overwritten')
+          return res.changed ? 'saved' : 'unchanged'
+        }
+        if (onDisk !== null) lastKnownFileMtime = onDisk
+      }
+      if (ownWrite === written) ownWrite = null
       // shadow-model SM2.1: тень пишется СРАЗУ ПОСЛЕ файла и до перезагрузки. Порядок здесь —
       // содержание, а не стиль: сервер штампует тень хешем файла В МОМЕНТ ЗАПИСИ, поэтому запись
       // раньше сохранения дала бы хеш прошлого содержимого, а тень на следующем открытии сошла бы
@@ -4118,6 +4231,56 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       postSaveCursor = patchedAtCursor // F-0004 (USR-D1)
       await audio.loadGnauralSchedule(fp, true, 'post-save')
       return res.changed ? 'saved' : 'unchanged'
+    } finally {
+      saving.value = false
+    }
+  }
+
+  /**
+   * NP7.13: лежит ли на диске ровно то, что унесла запись `aWrite`. Число — mtime файла (да, наша),
+   * `false` — там другое содержимое (не легла или уже перезаписана), `null` — диск не ответил.
+   * Сверка побайтная: запись помнит отправленный текст, и «похоже» здесь не бывает.
+   */
+  async function ownWriteOnDisk(aWrite: OwnWrite): Promise<number | false | null> {
+    try {
+      const doc = await audioApi.fetchEditorDocument(aWrite.path)
+      return doc.content === aWrite.content ? doc.modifiedAtMs : false
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * NP7.13: перезагрузка припаркована, а записи, которая её держит, уже никто не выясняет — ответ
+   * потерян, и в тот раз не ответил и диск. Сверяемся сейчас: наша — база mtime сдвигается, флаги
+   * post-save взводятся за неё, и припаркованное идёт в buildModel как перезагрузка своей записи;
+   * чужая — идёт штатными сторожами (HELD поймает внешнюю правку). Под `saving`: автозапись тем
+   * временем ждёт, иначе две сверки одного файла разошлись бы в выводах.
+   */
+  async function settleUnansweredWrite(): Promise<void> {
+    const write = ownWrite
+    if (write === null || write.inFlight || saving.value) return
+    saving.value = true
+    try {
+      const onDisk = await ownWriteOnDisk(write)
+      journalDiag('parked reload: сверка своей записи с диском', {
+        onDisk: onDisk === null ? 'unknown' : onDisk === false ? 'other content' : 'OUR content',
+        atStep: String(write.stepId),
+      })
+      if (ownWrite !== write || onDisk === null) return // перечитали/сменили файл — или диск молчит снова
+      ownWrite = null
+      if (onDisk !== false) lastKnownFileMtime = onDisk
+      const data = parkedReload
+      parkedReload = null
+      // Припаркованное — последнее, что приносил стор: каждая новая перезагрузка паркуется поверх.
+      // Иначе (файл сменили) оно устарело, и флаги взводить не за что.
+      if (data === null || data !== schedule.value) return
+      if (onDisk !== false) {
+        postSaveReloadPath = write.path
+        postSaveStepId = write.stepId
+        postSaveCursor = write.cursor
+      }
+      buildModel(data)
     } finally {
       saving.value = false
     }
