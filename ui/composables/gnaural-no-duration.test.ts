@@ -203,6 +203,14 @@ function normalOnly(): RunResult {
  *  срок bun test на замок с двумя такими рендерами не рассчитан. */
 const RENDER_TEST_TIMEOUT_MS = 120_000
 
+/** NP7.8: срок ОСТАЛЬНЫХ тестов с exe — у каждого теста файла он теперь явный. Работы в них на
+ *  десятки миллисекунд (замер 2026-09-27 на простой машине: 15–360 мс на тест), но каждый — это
+ *  запуск процессов, и 2026-09-26 в полном `bun test ui` тест «--fallback-duration отвергается…»
+ *  (четыре запуска exe) упал по умолчательным 5 с bun: время ушло не на работу, а на запуск
+ *  процессов под нагрузкой. Граница — та же, что у одного вызова exe (RENDER_TIMEOUT_MS): дольше
+ *  висит только дефект, а не медленная машина. */
+const EXE_TEST_TIMEOUT_MS = RENDER_TIMEOUT_MS
+
 /** Среднеквадратичная РАЗНИЦА двух рендеров на окне кадров. Разность и есть вклад голоса, которым
  *  расписания отличаются: до ограничителя сумма голосов линейна, а равномерность измеренных чисел
  *  ниже сама подтверждает, что ограничитель не сработал. */
@@ -273,7 +281,7 @@ describe.if(HAS_EXE)('NP-D19: голос без сегментов не конч
     const report = JSON.parse(result.stdout) as { ok: boolean; issues: { code: string }[] }
     expect(report.ok).toBe(true)
     expect(report.issues).toEqual([])
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 
   test('--dump-schedule отдаёт одноточечный голос как есть, и 0 у расписания без длительности', () => {
     const filePath = writeSchedule(schedule([FLAT_VOICE], 'NP15 no duration'))
@@ -288,7 +296,7 @@ describe.if(HAS_EXE)('NP-D19: голос без сегментов не конч
     expect(dump.voices[0]!.entries[0]!.durationSec).toBe(0)
     // 0 — честный ответ, а не пропуск: расписанию, у которого нет конца, дамп его не выдумывает.
     expect(dump.totalTimeSec).toBe(0)
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 })
 
 describe.if(HAS_EXE)('NP-D20: расписание без длительности — -o требует флаг (движок, Gnaural.exe)', () => {
@@ -306,7 +314,7 @@ describe.if(HAS_EXE)('NP-D20: расписание без длительност
       expect(result.exists).toBe(false)
       // В сообщении должно быть ИМЯ флага: оно и есть указание, что делать дальше.
       expect(result.stderr).toContain('--fallback-duration')
-    })
+    }, EXE_TEST_TIMEOUT_MS)
   }
 
   // Две разные длины — чтобы зелёное не могло объясняться константой в Pascal: число приходит
@@ -317,14 +325,14 @@ describe.if(HAS_EXE)('NP-D20: расписание без длительност
       expect(result.exitCode).toBe(0)
       expect(result.stderr).toBe('')
       expect(result.frames).toBe(seconds * SAMPLE_RATE)
-    })
+    }, EXE_TEST_TIMEOUT_MS)
   }
 
   test('расписание БЕЗ голосов с флагом рендерится ровно на заказанную длину', () => {
     const result = render(schedule([], 'noname'), ['--fallback-duration', '2'])
     expect(result.exitCode).toBe(0)
     expect(result.frames).toBe(2 * SAMPLE_RATE)
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 
   test('расписание С длительностью флаг ИГНОРИРУЕТ (предупреждая) — рендер не меняется ни на байт', () => {
     // Смысл игнорирования: сервер (NP2.5) сможет подставлять флаг во ВСЕ вызовы -o, не зная
@@ -347,7 +355,7 @@ describe.if(HAS_EXE)('NP-D20: расписание без длительност
     expect(result.exitCode).toBe(2)
     expect(result.exists).toBe(false)
     expect(result.stderr).toContain('--range')
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 
   test('--fallback-duration отвергается там, где рендера нет: --server / --dump-schedule / --validate-strict / без -o', () => {
     const filePath = writeSchedule(schedule([FLAT_VOICE]))
@@ -361,7 +369,7 @@ describe.if(HAS_EXE)('NP-D20: расписание без длительност
       expect(result.exitCode).toBe(1)
       expect(result.stderr).toContain('--fallback-duration')
     }
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 
   test('нечисло и неположительное значение флага отвергаются на разборе', () => {
     const filePath = writeSchedule(schedule([FLAT_VOICE]))
@@ -371,7 +379,7 @@ describe.if(HAS_EXE)('NP-D20: расписание без длительност
       expect(result.exitCode).toBe(1)
       expect(existsSync(outPath)).toBe(false)
     }
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 })
 
 describe.if(HAS_EXE)('NP1.5: обычное расписание рендерится как прежде', () => {

@@ -11,6 +11,14 @@ import { dirname, join, resolve } from 'node:path'
 const EXE = resolve(import.meta.dir, '..', '..', 'cli', 'build', 'x64', 'Gnaural.exe')
 const HAS_EXE = existsSync(EXE)
 
+/** NP7.8: явный срок каждого теста с exe — та же граница, что у соседних exe-наборов
+ *  (gnaural-no-duration, gnaural-cyclic, server/gnaural-rand-jump: 60 с на вызов движка). Работы
+ *  в этих тестах на десятки–сотни миллисекунд, но каждый — это запуск процессов, а под нагрузкой
+ *  полного прогона запуск стоит секунды: соседний тест того же рода (gnaural-no-duration, четыре
+ *  запуска) 2026-09-26 в полном `bun test ui` упал по умолчательным 5 с bun. Граница — отказ, а не
+ *  ожидание: дольше висит только дефект, а не медленная машина. */
+const EXE_TEST_TIMEOUT_MS = 60_000
+
 interface StrictIssue {
   readonly voiceId: number
   readonly entryIndex: number
@@ -60,7 +68,7 @@ describe.if(HAS_EXE)('gnaural --validate-strict (TE5.5)', () => {
     expect(result.exitCode).toBe(0)
     expect(result.ok).toBe(true)
     expect(result.issues).toEqual([])
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 
   // The owner's headline rule: «entrycount должен соответствовать реальному числу записей entry».
   test('entrycount that disagrees with the entries is reported with both numbers', () => {
@@ -71,17 +79,17 @@ describe.if(HAS_EXE)('gnaural --validate-strict (TE5.5)', () => {
     expect(issue!.declared).toBe(36)
     expect(issue!.actual).toBe(2)
     expect(issue!.voiceId).toBe(0)
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 
   test('an absent entrycount is fine — the editor generates it', () => {
     expect(validate(VOICE([ENTRY, ENTRY].join('\n'))).ok).toBe(true)
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 
   test('a value that is not a number is reported with the attribute and the text', () => {
     const result = validate(VOICE(ENTRY.replace('basefreq="220"', 'basefreq="abc"')))
     const issue = result.issues.find((i) => i.code === 'attr-not-a-number')
     expect(issue).toMatchObject({ voiceId: 0, entryIndex: 0, attr: 'basefreq', value: 'abc' })
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 
   test('values follow the range the editor uses for the same fields', () => {
     const codes = (xml: string): string[] => validate(xml).issues.map((i) => i.code)
@@ -89,18 +97,18 @@ describe.if(HAS_EXE)('gnaural --validate-strict (TE5.5)', () => {
     expect(codes(VOICE(ENTRY.replace('basefreq="220"', 'basefreq="-1"')))).toContain('below-minimum')
     expect(codes(VOICE(ENTRY.replace('volume_left="0.5"', 'volume_left="3"')))).toContain('above-maximum')
     expect(codes(VOICE(ENTRY.replace('volume_right="0.5"', 'volume_right="-0.1"')))).toContain('below-minimum')
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 
   test('a missing required attribute is reported — Gnaural would have read it as 0', () => {
     const result = validate(VOICE(ENTRY.replace(' basefreq="220"', '')))
     expect(result.issues.find((i) => i.code === 'attr-missing')?.attr).toBe('basefreq')
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 
   test('an entry index addresses the offending entry, and the caller maps it to a line', () => {
     const bad = ENTRY.replace('duration="1"', 'duration="-1"')
     const result = validate(VOICE([ENTRY, bad, ENTRY].join('\n')))
     expect(result.issues.find((i) => i.code === 'below-minimum')?.entryIndex).toBe(1)
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 
   // NP-D19 (new-project, owner 2026-09-16: «Пустой голос не должен ронять движок»): a voice with
   // no <entry> at all used to be the finding `no-entry`. It is a legitimate state now — the state a
@@ -112,7 +120,7 @@ describe.if(HAS_EXE)('gnaural --validate-strict (TE5.5)', () => {
     expect(result.exitCode).toBe(0)
     expect(result.ok).toBe(true)
     expect(result.issues).toEqual([])
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 
   test('a voice with no <entries> TAG is still reported — that is broken markup, not an empty voice', () => {
     const noEntriesTag = `<?xml version="1.0" encoding="UTF-8"?>
@@ -129,18 +137,18 @@ describe.if(HAS_EXE)('gnaural --validate-strict (TE5.5)', () => {
     const result = validate(noEntriesTag)
     expect(result.ok).toBe(false)
     expect(result.issues.map((i) => i.code)).toContain('no-entries')
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 
   // A generator entry carries entirely different attributes; its contents are the generator's business.
   test('a preparse entry is left alone', () => {
     const generator = '      <entry type="preparse" generator="circle.exe" steps="60" duration="60"/>'
     expect(validate(VOICE(generator)).ok).toBe(true)
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 
   test('malformed XML is NOT an issue list — it is the reader\'s own error, with a line', () => {
     const result = validate(VOICE([ENTRY, ENTRY].join('\n')).replace('</type>', '</typ'))
     expect(result.exitCode).toBe(1)
     expect(result.stderr).toContain('line')
     expect(result.issues).toEqual([])
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 })

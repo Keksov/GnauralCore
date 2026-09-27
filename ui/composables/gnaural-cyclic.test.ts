@@ -16,6 +16,14 @@ import { patchGnauralXml } from './gtrack-xml'
 const EXE = resolve(import.meta.dir, '..', '..', 'cli', 'build', 'x64', 'Gnaural.exe')
 const HAS_EXE = existsSync(EXE)
 
+/** NP7.8: явный срок каждого теста с exe — по образцу соседних exe-наборов (gnaural-no-duration,
+ *  server/gnaural-rand-jump: 60 с на вызов движка). Работы здесь на десятки миллисекунд (замер
+ *  2026-09-27 на простой машине: 15–140 мс на тест), но каждый тест — это запуск одного-двух
+ *  процессов, а под нагрузкой полного прогона запуск стоит секунды: соседний тест того же рода
+ *  (gnaural-no-duration, четыре запуска) 2026-09-26 в полном `bun test ui` упал по умолчательным
+ *  5 с bun. Граница — отказ, а не ожидание: дольше висит только дефект, а не медленная машина. */
+const EXE_TEST_TIMEOUT_MS = 60_000
+
 interface DumpEntry {
   readonly durationSec: number
   readonly baseFreqStart: number
@@ -69,14 +77,14 @@ describe.if(HAS_EXE)('gnaural <mindwave_cyclic> (JF6.1)', () => {
     expect(e[2]!.baseFreqEnd).toBe(100) // wrapped to entry 0 — the 300 Hz is nowhere in the audio
     expect(e[2]!.volLEnd).toBe(1)
     expect(e[1]!.baseFreqEnd).toBe(300) // the approach to the last point is stored, and always was
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 
   test('<mindwave_cyclic>1</> is the same as no tag at all', async () => {
     const on = await dump('\n  <mindwave_cyclic>1</mindwave_cyclic>', 'on')
     const plain = await dump('', 'plain2')
     expect(on.cyclic).toBeUndefined()
     expect(on).toEqual(plain)
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 
   test('<mindwave_cyclic>0</> makes the last point literal: the terminal entry is its own end', async () => {
     const d = await dump('\n  <mindwave_cyclic>0</mindwave_cyclic>', 'off')
@@ -87,14 +95,14 @@ describe.if(HAS_EXE)('gnaural <mindwave_cyclic> (JF6.1)', () => {
     // and the segment before it still fades INTO those values — the point of the whole flag
     expect(e[1]!.volLStart).toBe(1)
     expect(e[1]!.volLEnd).toBe(0)
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 
   test('the flag changes nothing else about the dump', async () => {
     const off = await dump('\n  <mindwave_cyclic>0</mindwave_cyclic>', 'off2')
     const on = await dump('', 'on2')
     expect(off.voices[0]!.entries[0]).toEqual(on.voices[0]!.entries[0]) // only the tail differs
     expect(off.voices[0]!.entries.length).toBe(on.voices[0]!.entries.length)
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 })
 
 // JF6.2: the TS half. The point of the whole flag is that with the wrap OFF an edit to the LAST
@@ -125,7 +133,7 @@ describe.if(HAS_EXE)('cyclic flag: model <-> file round trip (JF6.2)', () => {
     const back = await reload(patchGnauralXml(source, m.schedule), 'wrap-out')
     const lastPoint = back.schedule.voices[0]!.points
     expect(lastPoint[lastPoint.length - 1]!.volL).toBe(1) // mirrored back to the first point's value
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 
   test('with the wrap OFF the same edit survives the file', async () => {
     const source = FILE('\n  <mindwave_cyclic>0</mindwave_cyclic>')
@@ -143,7 +151,7 @@ describe.if(HAS_EXE)('cyclic flag: model <-> file round trip (JF6.2)', () => {
     expect(points.length).toBe(lastIndex + 1) // no ghost point appeared
     expect(points[lastIndex]!.volL).toBe(0.25)
     expect(back.currentSignature).toBe(m.currentSignature) // the round trip is exact
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 
   test('turning the wrap back ON removes the tag and re-mirrors the tail, in ONE undoable step', async () => {
     const m = await reload(FILE('\n  <mindwave_cyclic>0</mindwave_cyclic>'), 'flip-src')
@@ -157,14 +165,14 @@ describe.if(HAS_EXE)('cyclic flag: model <-> file round trip (JF6.2)', () => {
     expect(m.undo()).toBe(true)
     expect(m.schedule.cyclic).toBe(false)
     expect(m.currentSignature).toBe(before) // flag AND the values it overwrote come back together
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 
   test('the signature of a cyclic schedule does not move (compatibility)', async () => {
     const m = await reload(FILE(''), 'sig-cyclic')
     expect(m.currentSignature).not.toContain('"cyclic":') // as a KEY: the fixture's title is "cyclic"
     const off = await reload(FILE('\n  <mindwave_cyclic>0</mindwave_cyclic>'), 'sig-off')
     expect(off.currentSignature).toContain('"cyclic":false')
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 
   test('a file written with the wrap off and then flipped back on is vanilla again', async () => {
     const source = FILE('\n  <mindwave_cyclic>0</mindwave_cyclic>')
@@ -175,7 +183,7 @@ describe.if(HAS_EXE)('cyclic flag: model <-> file round trip (JF6.2)', () => {
     const back = await reload(patched, 'vanilla-out')
     expect(back.schedule.cyclic).toBe(true)
     expect(back.currentSignature).toBe(m.currentSignature)
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 })
 
 describe.if(HAS_EXE)('gnaural --validate-strict: cyclic rules (JF6.1)', () => {
@@ -198,23 +206,23 @@ describe.if(HAS_EXE)('gnaural --validate-strict: cyclic rules (JF6.1)', () => {
     const r = await validate(FILE('\n  <mindwave_cyclic>yes</mindwave_cyclic>'), 'bad-flag')
     expect(r.ok).toBe(false)
     expect(r.issues.some((i) => i.code === 'cyclic-flag-invalid')).toBe(true)
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 
   test('with the wrap off, a non-terminal tail entry is reported', async () => {
     const xml = FILE('\n  <mindwave_cyclic>0</mindwave_cyclic>').replace(
       '<entry duration="0" basefreq="300"', '<entry duration="5" basefreq="300"')
     const r = await validate(xml, 'fat-tail')
     expect(r.issues.some((i) => i.code === 'noncyclic-tail-not-terminal')).toBe(true)
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 
   test('the same non-terminal tail is fine while the schedule is cyclic', async () => {
     const xml = FILE('').replace('<entry duration="0" basefreq="300"', '<entry duration="5" basefreq="300"')
     const r = await validate(xml, 'fat-tail-cyclic')
     expect(r.issues.some((i) => i.code === 'noncyclic-tail-not-terminal')).toBe(false)
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 
   test('a correct non-cyclic file passes', async () => {
     const r = await validate(FILE('\n  <mindwave_cyclic>0</mindwave_cyclic>'), 'good-off')
     expect(r.ok).toBe(true)
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 })

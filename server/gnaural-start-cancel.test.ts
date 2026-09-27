@@ -116,16 +116,27 @@
 // Случаи 6–9 требуют звукового устройства, как и 1–5. Соседи по этому же движку: T-64 (пачка
 // целиком, QA-I45, БЕЗ устройства — поэтому случай 6 живёт здесь, а не там), T-105 (канарейка
 // транспорта Bun.spawn), T-106 (задержка ответа, p90 ≤ 25 мс).
+//
+// ЗВУК — ТОЛЬКО ПО ФЛАГУ (NP-D34, AGENTS.md п. 6b). Этот файл — единственный в `bun test ui
+// server`, который открывает устройство по умолчанию и ИГРАЕТ (сверено 2026-09-27 по всем
+// запускам Gnaural.exe в наборах; критерий — в шапке `./gnaural-audio-locks`). По счёту случаев
+// выше это 33 запуска звука за прогон: случаи 1, 2, 4, 5, 7 — по одному; 8 — четыре пары замера
+// окна (прогревочная и три контрольные); 9 — те же четыре и двадцать пар наружной стороны.
+// Поэтому весь describe идёт только при GNAURAL_AUDIO_TESTS=1; без флага все его тесты — `skip`.
+// Флаг ставят шаги, трогающие движок и воспроизведение, PAUSE-шаги и ночной прогон.
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
 import { existsSync } from "node:fs"
 import { resolve } from "node:path"
 import { afterEach, describe, expect, test } from "bun:test"
 
+import { audioLocksEnabled, audioLockTitle } from "./gnaural-audio-locks"
 import { resolveGnauralExecutablePath } from "./gnaural-path"
 
 const { gnauralExePath, gnauralCwd } = resolveGnauralExecutablePath()
 const FIXTURE = resolve(import.meta.dir, "../examples/circle/circle.gnaural")
 const canRun = existsSync(gnauralExePath) && existsSync(FIXTURE)
+/** NP-D34: без GNAURAL_AUDIO_TESTS=1 файл не открывает устройство ни разу (см. шапку). */
+const audible = audioLocksEnabled("gnaural-start-cancel.test.ts")
 
 /** Предохранитель ожидания: ждём УСЛОВИЯ, это лишь верхняя граница, а не барьер. */
 const WAIT_MS = 20_000
@@ -500,7 +511,7 @@ const runBandPair = async (aEngine: Engine, aOrderedGapMs: number, aIndex: numbe
   return { index: aIndex, gapMs: wroteStopAt - wroteStartAt, cancelled, played }
 }
 
-describe.if(canRun)("ESC1.1: отменяющая команда в буфере stdin отменяет старт в самом движке", () => {
+describe.if(canRun && audible)(audioLockTitle("ESC1.1: отменяющая команда в буфере stdin отменяет старт в самом движке"), () => {
   test("КОНТРОЛЬ: тот же load+start БЕЗ стопа доводит НАСТОЯЩИЙ движок до звука", async () => {
     const engine = startEngine()
     await awaitReady(engine)

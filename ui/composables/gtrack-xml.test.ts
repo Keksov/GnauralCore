@@ -498,6 +498,14 @@ describe('PCM-голос: <description> — путь к wav, переимено�
 const EXE = resolve(import.meta.dir, '..', '..', 'cli', 'build', 'x64', 'Gnaural.exe')
 const HAS_EXE = existsSync(EXE)
 
+/** NP7.8: явный срок каждого теста с exe — та же граница, что у соседних exe-наборов
+ *  (gnaural-no-duration, gnaural-cyclic, server/gnaural-rand-jump: 60 с на вызов движка). Работы
+ *  в этих тестах на десятки–сотни миллисекунд, но каждый — это запуск процессов, а под нагрузкой
+ *  полного прогона запуск стоит секунды: соседний тест того же рода (gnaural-no-duration, четыре
+ *  запуска) 2026-09-26 в полном `bun test ui` упал по умолчательным 5 с bun. Граница — отказ, а не
+ *  ожидание: дольше висит только дефект, а не медленная машина. */
+const EXE_TEST_TIMEOUT_MS = 60_000
+
 function dumpFile(filePath: string): GnauralScheduleData {
   const proc = Bun.spawnSync([EXE, '--dump-schedule', filePath], { cwd: dirname(EXE) })
   if (proc.exitCode !== 0) {
@@ -590,7 +598,7 @@ describe.if(HAS_EXE)('patchGnauralXml round-trip via Gnaural.exe (GT1.2 gate)', 
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 
   test('add/remove nodes survive the round-trip (GT1.3)', () => {
     const dir = mkdtempSync(join(tmpdir(), 'gtrack-rt2-'))
@@ -626,7 +634,7 @@ describe.if(HAS_EXE)('patchGnauralXml round-trip via Gnaural.exe (GT1.2 gate)', 
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 
   // -- new-project NP1.1/NP1.6 (NP-D7, NP-D21): what "round-trip" MEANS for 0 and 1 points --------
   //
@@ -667,7 +675,7 @@ describe.if(HAS_EXE)('patchGnauralXml round-trip via Gnaural.exe (GT1.2 gate)', 
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 
   test('NP-D19: an empty voice is VALID — the engine no longer calls it `no-entry`', () => {
     // NP1.1 wrote this lock the other way round: `<entries></entries>` was a finding (`no-entry`),
@@ -691,7 +699,7 @@ describe.if(HAS_EXE)('patchGnauralXml round-trip via Gnaural.exe (GT1.2 gate)', 
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 
   test('NP-D7 + JF-D16: ONE point round-trips with the wrap OFF — its own values, at t=0', () => {
     const dir = mkdtempSync(join(tmpdir(), 'gtrack-np11-one-'))
@@ -723,7 +731,7 @@ describe.if(HAS_EXE)('patchGnauralXml round-trip via Gnaural.exe (GT1.2 gate)', 
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 
   test('NP-D21: ONE point UNDER the wrap round-trips too — the same entry, the same values, t=0', () => {
     // The lock NP1.1 wrote here said the opposite: the patch produced `<entries></entries>` and the
@@ -764,7 +772,7 @@ describe.if(HAS_EXE)('patchGnauralXml round-trip via Gnaural.exe (GT1.2 gate)', 
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 
   test('NP-D21 end to end: appendPoint into an EMPTY voice under the wrap keeps its values', () => {
     // The gesture a new project starts from (NP-D7: `appendPoint(voiceId, 0, values)`), run in the
@@ -797,7 +805,7 @@ describe.if(HAS_EXE)('patchGnauralXml round-trip via Gnaural.exe (GT1.2 gate)', 
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 
   test('NP-D7 end to end: empty a voice, appendPoint it back, and the file agrees', () => {
     const dir = mkdtempSync(join(tmpdir(), 'gtrack-np11-append-'))
@@ -830,7 +838,7 @@ describe.if(HAS_EXE)('patchGnauralXml round-trip via Gnaural.exe (GT1.2 gate)', 
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 })
 
 // track-editor TE5.1 (TE-D12): the per-voice XML escape hatch. The rule the owner stated is that only
@@ -1342,7 +1350,7 @@ describe.if(HAS_EXE)('жизненный цикл голоса через нас
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 
   test('NP-D17: добавленные в начало и в середину голоса дампятся в порядке модели', () => {
     const dir = mkdtempSync(join(tmpdir(), 'gtrack-np13-order-'))
@@ -1362,7 +1370,7 @@ describe.if(HAS_EXE)('жизненный цикл голоса через нас
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 
   test('NP-D6: удалённого голоса в дампе нет, а сосед приходит точка в точку', () => {
     const dir = mkdtempSync(join(tmpdir(), 'gtrack-np13-remove-'))
@@ -1384,7 +1392,7 @@ describe.if(HAS_EXE)('жизненный цикл голоса через нас
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 
   test('голос, добавленный в документ БЕЗ голосов, читается движком', () => {
     const dir = mkdtempSync(join(tmpdir(), 'gtrack-np13-empty-doc-'))
@@ -1412,7 +1420,7 @@ describe.if(HAS_EXE)('жизненный цикл голоса через нас
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 
   test('файл с блоком без <id>: сохранение не заводит ему двойника', () => {
     // Здесь модель берётся из НАСТОЯЩЕГО дампа — именно он говорит, каким голосом движок считает
@@ -1432,5 +1440,5 @@ describe.if(HAS_EXE)('жизненный цикл голоса через нас
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
-  })
+  }, EXE_TEST_TIMEOUT_MS)
 })
