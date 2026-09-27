@@ -261,6 +261,7 @@
     "freeHandHint": "A single click on a graph adds a point; the position does not follow the click. Escape leaves.",
     "freeHandRefusedBeforeFirst": "A point cannot go before the first one: the voice starts there.",
     "freeHandRefusedOnPoint": "There is already a point here.",
+    "freeHandCyclicTail": "The schedule is cyclic: the last point always takes the first point's value — the click set only its time.",
     "gtrackSaveFailed": "Failed to save the schedule.",
     "gtrackGenerated": "generated",
     "gtrackFix": "Make editable",

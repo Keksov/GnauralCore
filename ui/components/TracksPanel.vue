@@ -3,11 +3,15 @@
        spectrogramShared (свой у этой панели, GT-D10), рисуется на канве и в DOM не
        отражается никак — иначе замок на «вьюпорт доехал / вьюпорт не дёрнулся» пришлось бы
        писать по пикселям канвы. Формат: «full» (окно не зумировано) либо «start:end» в
-       секундах с тремя знаками. -->
+       секундах с тремя знаками.
+       NP7.7: рядом — длина ЗВУКА, секунды с тремя знаками. До NP-D31 проба читала её из поля
+       длительности строки состояния, а теперь там длина расписания; окно после выхода из Free Hand
+       встаёт на большую из двух (drawnEndSec), и без этого хука её верхнюю границу мерить нечем. -->
   <div
     ref="rootEl"
     class="audio-page__output-section audio-page__output-section--spectrogram"
     :data-time-view="timeViewHook"
+    :data-audio-sec="spectrogramDuration.toFixed(3)"
   >
     <!-- GT2.6 fix: a spectrum error (e.g. a huge WAV that won't decode) is a non-blocking notice —
          the gtrack lanes still render from the schedule below it. -->
@@ -1177,7 +1181,7 @@
          data (see #minimap). -->
     <track-status-bar
       :position-sec="gtrackPlayheadSec ?? 0"
-      :duration-sec="spectrogramDuration"
+      :duration-sec="statusBarDurationSec"
       :format="timeFormat"
       :current-loop="audio.currentLoop"
       :loop-count="gtracks.loopCount.value"
@@ -1263,7 +1267,7 @@ import { voiceDotColor } from '../composables/gtrack-voice-color'
 import GTrackView from './GTrackView.vue'
 import GraphDragBar from './GraphDragBar.vue'
 import TrackStatusBar from './TrackStatusBar.vue'
-import { autoPickFormat, TIME_FORMATS, type TimeFormat } from '../composables/time-format'
+import { autoPickFormat, statusDurationSec, TIME_FORMATS, type TimeFormat } from '../composables/time-format'
 import { useTracksListPanelState } from '../stores/track-list-panel'
 import { useSchedulePropsPanelState } from '../stores/schedule-props-panel'
 import { useUndoJournalPanelState } from '../stores/undo-journal-panel'
@@ -1292,7 +1296,8 @@ import { bindProjectViewState } from '../composables/use-project-view-state'
 import { readProjectSectionFor, writeProjectSectionFor } from '../composables/use-project'
 import { isLaneSpectrumAutoRangeOn, laneFocusStop, useSharedGtrackLanes, type GTrackAddPoint, type GTrackBalanceDragMove, type GTrackBeatDragMove, type GTrackDragMove, type GTrackFreeHandPoint, type GTrackPointDragMode, type GTrackPointRef, type GTrackSoloMode, type ResolvedGTrackLane } from '../composables/use-gtrack-lanes'
 // new-project NP7.11 (NP-D39): Free Hand's time axis and what the view does when it changes length.
-import { freeHandAxisSec, freeHandToggleView } from '../composables/free-hand-point'
+// NP7.7 (NP-D32): whether a click's value is lost to the cyclic tail — the status bar says so.
+import { clickValueWrapsToFirst, freeHandAxisSec, freeHandToggleView } from '../composables/free-hand-point'
 import {
   LANE_GRAPH_SPECTRUM,
   LANE_GRAPH_WAVE,
@@ -1698,7 +1703,9 @@ watch(() => audio.displayMode, (aMode) => { if (aMode !== 'gnaural') setFreeHand
 
 /**
  * NP-D14: что показывает статус-строка. Отказ правила сильнее пояснения режима — он и новее, и
- * относится к только что сделанному жесту; вне режима строка пуста.
+ * относится к только что сделанному жесту; вне режима строка пуста. NP7.7 (NP-D32): тем же каналом
+ * идёт ответ на клик, чьё значение забрал цикличный хвост, — это тоже реплика про последний жест, и
+ * цветом отказа она выделена по праву: владелец просил одно значение, а получил другое.
  *
  * Пояснение про подавленный `seek` — ответ на открытый вопрос плана («клики по пустому месту
  * перестают двигать плейхед в режиме — уточнить в статус-баре и подсказке кнопки»), и подпись у
@@ -1720,8 +1727,12 @@ const statusHint = computed(() => {
  * нечего, а сообщение не по адресу хуже молчания.
  */
 function onFreeHandPoint(laneId: number, mode: GTrackMode, e: GTrackFreeHandPoint): void {
+  // NP7.7 (NP-D32): asked BEFORE the gesture — after it the new point is already the last one, and
+  // the set no longer tells an appended tail from one that was there.
+  const valueWrapsToFirst = clickValueWrapsToFirst(gtracks.getVoice(e.voiceId)?.points ?? [], e.timeSec, gtracks.cyclic.value)
   const outcome = gtracks.addFreeHandPoint(laneId, e.voiceId, e.timeSec, e.value, mode)
-  if (outcome === 'added') clearFreeHandNotice()
+  if (outcome === 'added' && valueWrapsToFirst) showFreeHandNotice(t('audio.freeHandCyclicTail'))
+  else if (outcome === 'added') clearFreeHandNotice()
   else if (outcome === 'before-first') showFreeHandNotice(t('audio.freeHandRefusedBeforeFirst'))
   else if (outcome === 'on-point') showFreeHandNotice(t('audio.freeHandRefusedOnPoint'))
 }
@@ -1931,6 +1942,23 @@ const spectrogramDuration = computed(
  * rightmost pixel came back at half its width. The curves themselves are drawn from the live model.
  */
 const drawnEndSec = computed(() => Math.max(spectrogramDuration.value, gtracks.liveSchedule.value?.totalTimeSec ?? 0))
+/**
+ * new-project NP7.7 (NP-D31: «Поле "длительность" в строке состояния показывает длину расписания, а
+ * не отрендеренного звука») — the status bar's one number for the end of the document: its read-only
+ * field, the clamp of the position typed or stepped into it, and its auto-picked format. The rule
+ * (and why the render is not it) is `statusDurationSec`; here only its inputs. The schedule is the
+ * LIVE model's, like `drawnEndSec` above (NP-D41): an edit that lengthens it shows at once, not after
+ * write-through and re-dump. `liveSchedule` is null exactly when the document has no schedule (the
+ * lanes rebuild their model from `audio.gnauralSchedule`, which is null outside .gnaural) — then the
+ * bar shows the sound.
+ *
+ * The clamp follows the SHOWN number, not the render: for a .gnaural what plays is the live engine
+ * running the schedule, the render only feeds the graphs and lags an edit — clamping by it would
+ * refuse a position in a stretch just added and already audible. What the engine itself can reach
+ * is clamped once more by the transport (`clampSeekValue`, by the length the engine reported).
+ */
+const statusBarDurationSec = computed(() =>
+  statusDurationSec(gtracks.liveSchedule.value?.totalTimeSec ?? null, spectrogramDuration.value))
 // SF8.1: stacked spectrogram tracks (stereo L/R) share one time window + area
 // selection so they zoom/pan/select together; reset per file so a new file starts full.
 // GT-D10: this is the Tracks tab's OWN shared state (provided to ITS subtree only).
@@ -1961,8 +1989,8 @@ const spectrogramShared = {
 provide('spectrogramShared', spectrogramShared)
 /** NP7.11 (NP-D39): the axis the panel's OWN view commands work on (zoom buttons, fit, Zoom
  *  Normal/Toggle/to-selection, reveal, the minimap) — Free Hand's axis in the mode, the usual one
- *  outside it. Seeking, the selection commands and the status bar keep `spectrogramDuration`: the
- *  margin is room to draw in, not playback time. */
+ *  outside it. Seeking and the selection commands keep `spectrogramDuration`, the status bar shows
+ *  `statusBarDurationSec` (NP7.7): the margin is room to draw in, not playback time. */
 const viewAxisSec = computed(() => spectrogramShared.axisSec.value ?? spectrogramDuration.value)
 /**
  * new-project NP7.13 (NP-D41, владелец: «При добавлении очередной точки правее от текущей последней
@@ -3146,7 +3174,9 @@ const timeFormatMap = ref<Record<string, TimeFormat>>(loadTimeFormatMap())
 const timeFormat = computed<TimeFormat>(() => {
   const path = audio.displayFilePath
   const saved = path !== null ? timeFormatMap.value[path] : undefined
-  return saved ?? autoPickFormat(spectrogramDuration.value)
+  // NP7.7: picked from the number the bar SHOWS — a format fitted to another length would print it
+  // with the wrong precision.
+  return saved ?? autoPickFormat(statusBarDurationSec.value)
 })
 function setTimeFormat(fmt: TimeFormat): void {
   const path = audio.displayFilePath

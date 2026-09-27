@@ -114,6 +114,34 @@ export function clampSec(sec: number, durationSec: number): number {
 }
 
 /**
+ * new-project NP7.7 (NP-D31; the owner's choice at the NP7.1 acceptance: «Поле "длительность" в
+ * строке состояния показывает длину расписания, а не отрендеренного звука») — WHICH duration the
+ * status bar shows. It is the bar's one number for the end of the document: the read-only field, the
+ * clamp of a typed or stepped position (a position past the number printed next to it would contradict
+ * it) and the auto-picked format (SB-D5) all read it, so they cannot disagree.
+ *
+ *  * `aScheduleSec` — the length of the LIVE schedule (one loop, `totalTimeSec`, derived from the
+ *    points on every commit — NP-D25), or `null` when the document has no schedule: a wav/flac, or a
+ *    .gnaural not parsed yet.
+ *  * `aAudioSec` — the length of the rendered sound the wave and the spectrum are drawn from.
+ *
+ * A schedule with a length shows it, even where its sound differs: the sound runs a block tail
+ * longer (60.09 s for a 60-s schedule, measured on NP7.11), it lags the schedule until the server
+ * re-renders after an edit, and before NP7.12 it even stopped at the SHORTEST voice (24 s shown for a
+ * 60-s schedule — the observation behind the decision). And what plays is the live engine running
+ * the schedule itself, not that render, so the render is not the length of anything the owner hears.
+ *
+ * Otherwise the sound: a wav/flac has nothing else, and a schedule WITHOUT a duration (NP-D20: no
+ * voice has a segment) plays until stopped and is rendered for the Settings' fallback length — it
+ * has no length of its own, and the one its graphs are drawn and its export written for says more
+ * than a zero would.
+ */
+export function statusDurationSec(aScheduleSec: number | null, aAudioSec: number): number {
+  if (aScheduleSec !== null && Number.isFinite(aScheduleSec) && aScheduleSec > 0) return aScheduleSec
+  return Number.isFinite(aAudioSec) && aAudioSec > 0 ? aAudioSec : 0
+}
+
+/**
  * Auto-pick a default format from the clip duration (SB-D5, thresholds confirmed by owner
  * 2026-07-14): sub-minute -> seconds+millis; sub-hour -> hh:mm:ss+hundredths; sub-day -> hh:mm:ss;
  * a day or more -> dd:hh:mm:ss.

@@ -325,7 +325,12 @@ describe('NP7.11: ось режима — одна, в общем состоян
     const minimap = bodyFrom(PANEL, '<spectrogram-minimap', '/>')
     expect(minimap).toContain(':duration-sec="viewAxisSec"')
     const statusBar = bodyFrom(PANEL, '<track-status-bar', '>')
-    expect(statusBar).toContain(':duration-sec="spectrogramDuration"')
+    // NP7.7 (NP-D31): поле показывает длину РАСПИСАНИЯ (statusBarDurationSec, заперто в
+    // np77-status-bar.test.ts), а не звука. Предмет этого замка прежний — запас режима в длительность
+    // не входит: ни оси режима, ни нарисованного конца со звуком там нет.
+    expect(statusBar).toContain(':duration-sec="statusBarDurationSec"')
+    expect(statusBar).not.toContain('viewAxisSec')
+    expect(statusBar).not.toContain('drawnEndSec')
   })
 
   // NP7.13 (NP-D41): ось режима растёт вместе с расписанием, и окно обязано переезжать на неё — ТЕМ ЖЕ
