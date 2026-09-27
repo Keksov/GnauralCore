@@ -24,8 +24,15 @@ import { ensureGnauralExtension, type ProjectApiFailure } from '../project-api'
 export type ProjectNameProblem =
   /** Пусто (или одни пробелы). */
   | 'empty'
-  /** Разделитель пути: это увело бы документ из его каталога — переезд делает «Сохранить как». */
+  /** Разделитель пути при ПЕРЕИМЕНОВАНИИ: это увело бы документ из его каталога — переезд делает
+   *  «Сохранить как». У копии разделитель не ошибка, а путь (NP7.3), и эта причина там не звучит. */
   | 'separator'
+  /** NP7.3: путь в поле копии не от корня тома — ни буквы диска, ни `\\сервер\ресурс`, или в нём
+   *  есть «.»/«..». Такой путь сервер разрешил бы от СВОЕГО текущего каталога, а не от того места,
+   *  которое владелец имел в виду. */
+  | 'relative-path'
+  /** NP7.3: имя ПАПКИ в пути негодно (кончается точкой или пробелом, зарезервировано). */
+  | 'folder-name'
   /** Символ, который Windows в имя файла не пускает. */
   | 'forbidden-char'
   /** Две точки подряд: сервер отвергает такое имя явной проверкой (project-store.ts). */
@@ -223,6 +230,161 @@ export function resolveCopyTemplatePath(aDefaultProjectPath: string | null, aCur
   return aDefaultProjectPath === null || aDefaultProjectPath.trim() === '' ? aCurrentPath : aDefaultProjectPath
 }
 
+// --- Папка копии и полный путь в поле (NP7.3, NP-D26) -------------------------------------------
+//
+// Решение владельца NP-D26 дословно: «Слева от имени текщей папки нужна кнопка для выбора папки,
+// если пользователь захочет выбрать другую, то он должен это суметь сделать». С ним же — отказ,
+// найденный владельцем: «Невозможно сохранить проект, указав имя файла
+// C:\Users\1\AppData\Local\KKSoundCore\documents\noname1.gnaural — Имя не может содержать
+// разделители пути». Значит у копии два равноправных способа сказать «куда»: кнопка (штатный
+// обозреватель) и полный путь прямо в поле. Оба сходятся в ОДНУ пару «папка + имя файла», и
+// правило этой пары живёт здесь, а не в форме: его же зовёт стор на подтверждении.
+
+const lastSeparatorIndex = (aPath: string): number => Math.max(aPath.lastIndexOf('\\'), aPath.lastIndexOf('/'))
+
+/**
+ * Каталог документа: всё слева от последнего разделителя — И сам разделитель, если это корень тома.
+ * «D:\x.gnaural» → «D:\», а не «D:»: «D:» на Windows значит «текущий каталог диска D», это другое
+ * место (память «Async realpath strips drive-root sep»). Без разделителя — пустая строка.
+ */
+export function projectDirectory(aPath: string): string {
+  const cut = lastSeparatorIndex(aPath)
+  if (cut < 0) return ''
+  const head = aPath.slice(0, cut)
+
+  return head === '' || /^[A-Za-z]:$/.test(head) ? aPath.slice(0, cut + 1) : head
+}
+
+/** Склеить папку и имя файла. Разделитель — тот, которым записана папка; корень тома («D:\») свой
+ *  разделитель уже несёт, второй к нему не добавляется. */
+export function joinProjectPath(aDirectory: string, aFileName: string): string {
+  if (aDirectory === '') return aFileName
+  if (/[\\/]$/.test(aDirectory)) return `${aDirectory}${aFileName}`
+  const separator = aDirectory.includes('/') && !aDirectory.includes('\\') ? '/' : '\\'
+
+  return `${aDirectory}${separator}${aFileName}`
+}
+
+export type ProjectDirectoryCheck = { readonly ok: true; readonly directory: string } | ProjectNameBad
+
+/**
+ * ПАПКА ИЗ ПУТИ, НАБРАННОГО ИЛИ ВЫБРАННОГО. Годна только абсолютная: от буквы диска («D:\…») или от
+ * сетевого ресурса («\\сервер\ресурс\…»). Относительную сервер разрешил бы от СВОЕГО текущего
+ * каталога (`requireCopyTargetPath` её и не пускает — «targetPath must be an absolute path»), а
+ * путь от корня без буквы («\папка») — от текущего диска сервера: оба не то место, куда владелец
+ * сохраняет. «.» и «..» отвергаются по той же причине: «D:\a\..\b» — это «D:\b», и итоговый путь
+ * под кнопкой расходился бы с тем, что лежит на диске.
+ *
+ * Сегменты проверяются теми же правилами Windows, что и имя: запрещённый символ, хвостовые точка
+ * или пробел (Windows их молча срезает, и папка на диске звалась бы иначе, чем в `source.path`),
+ * зарезервированное имя устройства. Результат нормализован: разделитель «\», без повторов, без
+ * хвостового разделителя — кроме корня тома.
+ */
+export function parseProjectDirectory(aDirectory: string): ProjectDirectoryCheck {
+  const text = aDirectory.trim()
+  const drive = /^([A-Za-z]):[\\/]+/.exec(text)
+  const unc = /^[\\/]{2}([^\\/]+)[\\/]+([^\\/]+)[\\/]*/.exec(text)
+
+  let root: string
+  let rest: string
+  if (drive !== null) {
+    root = `${drive[1]}:\\`
+    rest = text.slice(drive[0].length)
+  } else if (unc !== null) {
+    root = `\\\\${unc[1]}\\${unc[2]}`
+    rest = text.slice(unc[0].length)
+  } else {
+    return { ok: false, problem: 'relative-path', detail: '' }
+  }
+
+  const segments = rest.split(/[\\/]+/).filter((aSegment) => aSegment !== '')
+  for (const segment of segments) {
+    if (segment === '.' || segment === '..') return { ok: false, problem: 'relative-path', detail: '' }
+    for (const char of segment) {
+      if (char.charCodeAt(0) < 0x20 || FORBIDDEN_SET.has(char)) {
+        const detail = char.charCodeAt(0) < 0x20 ? `0x${char.charCodeAt(0).toString(16)}` : char
+        return { ok: false, problem: 'forbidden-char', detail }
+      }
+    }
+    const firstDot = segment.indexOf('.')
+    const base = firstDot < 0 ? segment : segment.slice(0, firstDot)
+    if (segment.endsWith('.') || segment.endsWith(' ') || RESERVED_SET.has(base.toUpperCase())) {
+      return { ok: false, problem: 'folder-name', detail: segment }
+    }
+  }
+
+  if (segments.length === 0) return { ok: true, directory: root }
+
+  return { ok: true, directory: `${root.endsWith('\\') ? root : `${root}\\`}${segments.join('\\')}` }
+}
+
+/** Проводник («Копировать как путь») берёт путь в двойные кавычки; кавычка — запрещённый символ, и
+ *  вставленный оттуда путь отвергался бы за символ, которого владелец не набирал. */
+const unquote = (aText: string): string => {
+  const text = aText.trim()
+  return text.length >= 2 && text.startsWith('"') && text.endsWith('"') ? text.slice(1, -1).trim() : text
+}
+
+/** Имя из набранного — всё после последнего разделителя. Нужна форме: когда папку выбрали кнопкой,
+ *  папка из поля уступает ей, и в поле остаётся только имя. */
+export function typedNamePart(aTyped: string): string {
+  const typed = unquote(aTyped)
+  const cut = lastSeparatorIndex(typed)
+
+  return cut < 0 ? aTyped : typed.slice(cut + 1)
+}
+
+export interface ProjectTargetOk {
+  readonly ok: true
+  /** Имя файла с расширением — `newName` ручки rename. */
+  readonly fileName: string
+  /** Папка, куда ляжет документ: набранная в поле, иначе выбранная кнопкой / предложенная. */
+  readonly directory: string
+  /** Абсолютный путь — `targetPath` ручки copy. У переименования — путь после переименования. */
+  readonly path: string
+}
+
+export interface ProjectTargetBad extends ProjectNameBad {
+  /** Папка, которую форма показывает и при негодном имени: набранная, если её удалось разобрать. */
+  readonly directory: string
+}
+
+export type ProjectTargetCheck = ProjectTargetOk | ProjectTargetBad
+
+/**
+ * НАБРАННОЕ В ПОЛЕ → ПАПКА + ИМЯ ФАЙЛА. Единственное правило формы и стора (NP7.3).
+ *
+ *  * Без разделителя — это имя; папка — `aFolder` (выбранная кнопкой, по умолчанию `documents/`
+ *    по NP-D1).
+ *  * С разделителем у КОПИИ — это путь: папка из него (как если бы её выбрали кнопкой), имя — его
+ *    последний сегмент, и к имени применяются ВСЕ прежние правила `checkProjectName`.
+ *  * У ПЕРЕИМЕНОВАНИЯ разделитель по-прежнему отказ: оно переименовывает на месте (NP-D5), папку
+ *    сменить не может, и путь в поле значил бы обещание, которого ручка не выполнит.
+ */
+export function checkProjectTarget(
+  aTyped: string,
+  aFolder: string,
+  aOperation: ProjectNameOperation,
+): ProjectTargetCheck {
+  const typed = unquote(aTyped)
+  const cut = lastSeparatorIndex(typed)
+
+  if (cut < 0 || aOperation === 'rename') {
+    const name = checkProjectName(typed)
+    return name.ok
+      ? { ok: true, fileName: name.fileName, directory: aFolder, path: joinProjectPath(aFolder, name.fileName) }
+      : { ...name, directory: aFolder }
+  }
+
+  const folder = parseProjectDirectory(typed.slice(0, cut + 1))
+  if (!folder.ok) return { ...folder, directory: aFolder }
+
+  const name = checkProjectName(typed.slice(cut + 1))
+  return name.ok
+    ? { ok: true, fileName: name.fileName, directory: folder.directory, path: joinProjectPath(folder.directory, name.fileName) }
+    : { ...name, directory: folder.directory }
+}
+
 // --- Разбор отказа ручки ------------------------------------------------------------------------
 
 /**
@@ -236,10 +398,6 @@ export interface ProjectNameFailureNotice {
   readonly params: Readonly<Record<string, string>>
 }
 
-/** Сервер отвечает 409 и на занятое имя, и на попытку переехать на другой том. Различает их только
- *  текст: `assertSameVolume`/`mapRenameError` пишут в сообщение EXDEV (project-store.ts:342/:358). */
-const isCrossVolumeMessage = (aMessage: string): boolean => /EXDEV/i.test(aMessage)
-
 /** ПОЧЕМУ ручка отказала — ключ подписи и её подстановки, БЕЗ упоминания операции. */
 export interface ProjectApiFailureReason {
   readonly reasonKey: string
@@ -247,32 +405,100 @@ export interface ProjectApiFailureReason {
 }
 
 /**
+ * NP7.3 — СЫРОГО ТЕКСТА СЕРВЕРА В ПОДПИСИ НЕТ НИ В ОДНОЙ ВЕТКЕ. Отказ, найденный владельцем
+ * дословно: «сообщение на двух языках: Не удалось сохранить копию проекта: имя уже занято (Cannot
+ * copy a project onto itself: noname.gnaural)». Сервер пишет по-английски и технически (так у всего
+ * стора), а до NP7.3 его текст подставлялся в русскую фразу в четырёх ветках из семи. Теперь он
+ * только РАЗЛИЧАЕТ причину — тем же приёмом, каким раньше различался один EXDEV, — а слова берутся
+ * из локали. Сам текст не теряется: стор кладёт его в консоль (`[project-name] отказ ручки …`).
+ *
+ * Сетевой сбой тоже без текста, и это решение, а не недосмотр: там не сервер, а сам браузер
+ * («Failed to fetch», «Unable to connect…») — такой же английский и ещё менее полезный владельцу,
+ * чем серверный; действие у него одно — проверить, что программа запущена, и повторить.
+ *
+ * Различение по тексту держится на фразах `project-store.ts` (MindWaveCore/server) — они
+ * перечислены в замке `project-name-rules.test.ts` дословно, чтобы правка текста на сервере
+ * покраснела здесь, а не превратилась молча в общую причину.
+ */
+const conflictReason = (aMessage: string): ProjectApiFailureReason => {
+  // `assertSameVolume`/`mapRenameError` пишут в сообщение EXDEV — это не «занято», а другой том.
+  if (/EXDEV/.test(aMessage)) return { reasonKey: 'audio.projectNameReasonCrossVolume', params: {} }
+  // «Cannot copy a project onto itself» / «Cannot rename a project onto itself» — тот же файл.
+  if (/onto itself/i.test(aMessage)) return { reasonKey: 'audio.projectNameReasonSelf', params: {} }
+  // `rethrowAsBusyConflict`: «… is held by another process (EPERM) — stop playback and retry». У
+  // переименования и «Очистить» это и правда держатель: Windows отвечает EPERM/EACCES на rename и rm
+  // открытого файла. У КОПИИ — не так, см. `describeProjectNameFailure`.
+  if (/held by another process/i.test(aMessage)) return { reasonKey: 'audio.projectNameReasonBusy', params: {} }
+  // «a project folder for this file/name already exists» и «a folder already exists at» (папка
+  // проекта) — занята не цель, а место её проекта: остаток прежнего проекта с тем же именем.
+  if (/folder (for this \w+ )?already exists/i.test(aMessage)) {
+    return { reasonKey: 'audio.projectNameReasonProjectFolderExists', params: {} }
+  }
+  // «Cannot save a copy: a file already exists at …» / «Cannot rename: a file already exists at …».
+  if (/already exists/i.test(aMessage)) return { reasonKey: 'audio.projectNameReasonExists', params: {} }
+
+  return { reasonKey: 'audio.projectNameReasonConflict', params: {} }
+}
+
+/**
+ * Ошибки ФАЙЛОВОЙ СИСТЕМЫ, которые сервер не завернул в свой отказ: голый `fs`-сбой доезжает до
+ * клиента пятисоткой со своим текстом («ENOENT: no such file or directory, mkdir 'Z:\'»). Именно
+ * сюда приходят «путь на несуществующий диск» и «запись туда, куда нельзя» при полном пути в поле.
+ * Код ошибки — единственная часть такого текста, пригодная для различения, и единственная, которую
+ * не стыдно показать: это не английская фраза, а имя, по которому ищут.
+ */
+const fileSystemReason = (aMessage: string): ProjectApiFailureReason => {
+  // `E` и хотя бы две заглавные: коды libuv бывают короткими (EIO).
+  const code = /\b(E[A-Z]{2,})\b/.exec(aMessage)?.[1]
+  switch (code) {
+    case undefined:
+      return { reasonKey: 'audio.projectNameReasonOther', params: {} }
+    case 'ENOENT':
+      return { reasonKey: 'audio.projectNameReasonNotFound', params: {} }
+    case 'ENOTDIR':
+      return { reasonKey: 'audio.projectNameReasonNotFolder', params: {} }
+    case 'EEXIST':
+      return { reasonKey: 'audio.projectNameReasonExists', params: {} }
+    case 'EACCES':
+    case 'EPERM':
+    case 'EROFS':
+      return { reasonKey: 'audio.projectNameReasonAccess', params: {} }
+    case 'EBUSY':
+      return { reasonKey: 'audio.projectNameReasonBusy', params: {} }
+    case 'ENOSPC':
+      return { reasonKey: 'audio.projectNameReasonNoSpace', params: {} }
+    case 'ENAMETOOLONG':
+      return { reasonKey: 'audio.projectNameReasonPathTooLong', params: {} }
+    default:
+      return { reasonKey: 'audio.projectNameReasonOtherCode', params: { code } }
+  }
+}
+
+/**
  * ВИД ОТКАЗА → ПРИЧИНА СЛОВАМИ. Отделено от `describeProjectNameFailure` на NP3.3: причина отказа
  * у ручек проектов ОДНА И ТА ЖЕ («старый сервер», «занято», «проекта нет», «сервер не ответил»), а
  * названий операций много — «не удалось переименовать», «не удалось сохранить копию», «не удалось
- * очистить noname». Диалог NP3.3 берёт отсюда те же семь подписей со СВОИМ заголовком, и второго
+ * очистить noname». Диалог NP3.3 берёт отсюда те же подписи со СВОИМ заголовком, и второго
  * разбора `ProjectApiFailure` в программе не заводится (та же причина, по которой сам разбор свели
  * в один `describeProjectApiFailure`, F-0024).
  */
 export function describeProjectApiFailureReason(aFailure: ProjectApiFailure): ProjectApiFailureReason {
-  const params = { message: aFailure.message }
-
   switch (aFailure.kind) {
     case 'route-missing':
       // Ручки нет на этом сервере — «обновите программу», а не «проект сломан» (NP2.4).
       return { reasonKey: 'audio.projectNameReasonRouteMissing', params: {} }
     case 'conflict':
-      return isCrossVolumeMessage(aFailure.message)
-        ? { reasonKey: 'audio.projectNameReasonCrossVolume', params: {} }
-        : { reasonKey: 'audio.projectNameReasonConflict', params }
+      return conflictReason(aFailure.message)
     case 'gone':
       return { reasonKey: 'audio.projectNameReasonGone', params: {} }
     case 'bad-request':
-      return { reasonKey: 'audio.projectNameReasonBadRequest', params }
+      // Форма проверяет имя и путь раньше сервера; сюда доезжает только расхождение их правил, и
+      // английская подробность сервера владельцу его не объяснит — она уходит в консоль.
+      return { reasonKey: 'audio.projectNameReasonBadRequest', params: {} }
     case 'network':
-      return { reasonKey: 'audio.projectNameReasonNetwork', params }
+      return { reasonKey: 'audio.projectNameReasonNetwork', params: {} }
     default:
-      return { reasonKey: 'audio.projectNameReasonOther', params }
+      return fileSystemReason(aFailure.message)
   }
 }
 
@@ -281,8 +507,24 @@ export function describeProjectNameFailure(
   aOperation: ProjectNameOperation,
 ): ProjectNameFailureNotice {
   const titleKey = aOperation === 'copy' ? 'audio.projectNameCopyFailed' : 'audio.projectNameRenameFailed'
+  const reason = describeProjectApiFailureReason(aFailure)
 
-  return { titleKey, ...describeProjectApiFailureReason(aFailure) }
+  // «Тот же файл» у копии лечится другим именем ИЛИ другой папкой, а у переименования папки нет —
+  // там это просто «имя не изменилось». Совет, который нельзя выполнить, хуже отсутствия совета.
+  if (reason.reasonKey === 'audio.projectNameReasonSelf' && aOperation === 'rename') {
+    return { titleKey, reasonKey: 'audio.projectNameReasonSameName', params: {} }
+  }
+
+  // КОПИЯ пишет НОВЫЙ файл в папку назначения — держать его некому, и EPERM/EACCES под тем же 409
+  // «held by another process» значит «туда писать нельзя». В том числе — ЗАМЕРЕНО пробой NP7.3 на
+  // Bun 1.3: `mkdir(…, { recursive: true })` на несуществующий диск отвечает не ENOENT, а
+  // «EPERM: operation not permitted, mkdir '\'», и отличить «нет диска» от «нет прав» по ответу
+  // сервера нельзя. Поэтому подпись называет обе причины, а не угадывает одну.
+  if (aOperation === 'copy' && reason.reasonKey === 'audio.projectNameReasonBusy' && /\b(EACCES|EPERM)\b/.test(aFailure.message)) {
+    return { titleKey, reasonKey: 'audio.projectNameReasonAccess', params: {} }
+  }
+
+  return { titleKey, ...reason }
 }
 
 /** Ключ подписи для негодного имени. Отдельной функцией, а не картой в компоненте: набор причин
@@ -291,6 +533,8 @@ export function projectNameProblemKey(aProblem: ProjectNameProblem): string {
   switch (aProblem) {
     case 'empty': return 'audio.projectNameErrorEmpty'
     case 'separator': return 'audio.projectNameErrorSeparator'
+    case 'relative-path': return 'audio.projectNameErrorRelativePath'
+    case 'folder-name': return 'audio.projectNameErrorFolderName'
     case 'forbidden-char': return 'audio.projectNameErrorForbiddenChar'
     case 'dot-dot': return 'audio.projectNameErrorDotDot'
     case 'leading-dot': return 'audio.projectNameErrorLeadingDot'

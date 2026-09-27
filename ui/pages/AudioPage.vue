@@ -238,7 +238,9 @@
     <FileOpenDialog
       v-if="filePanel.open"
       :initial-path="fileDialogInitialPath"
+      :pick-folder="fileDialogPicksFolder"
       @open="handleExternalFileOpen"
+      @folder="handleProjectFolderPicked"
     />
     <TrackListDialog
       v-if="tracksListPanel.open"
@@ -266,6 +268,7 @@
     <ProjectNameDialog
       v-if="projectNameStore.request !== null"
       @confirm="handleProjectNameConfirm"
+      @pick-folder="openProjectFolderPicker"
       @cancel="projectNameStore.cancel()"
     />
 
@@ -349,6 +352,7 @@ import {
   applyPickedAudioFile,
   audioFilePickTarget,
   clearAudioFilePickTarget,
+  requestProjectFolderPick,
 } from '../composables/use-audio-file-pick'
 import { useAudioStore } from '../stores/audio'
 import { useNewProjectDefaultsStore } from '../stores/new-project-defaults'
@@ -575,7 +579,7 @@ async function handleProjectNameConfirm(name: string): Promise<void> {
     return
   }
   if (outcome.kind === 'invalid-name') {
-    $q.notify({ type: 'negative', message: t(projectNameProblemKey(outcome.problem), { detail: '' }) })
+    $q.notify({ type: 'negative', message: t(projectNameProblemKey(outcome.problem), { detail: outcome.detail }) })
     return
   }
   if (outcome.kind === 'unavailable') {
@@ -598,12 +602,39 @@ async function handleProjectNameConfirm(name: string): Promise<void> {
   // Копия состоялась, а noname к заготовке не вернулся: отдельная беда и отдельная подпись —
   // объявлять её отказом операции нельзя, владелец получил то, что просил.
   if (outcome.resetFailure !== null) {
+    // NP7.3: причина — тем же общим разбором, что у отказа самой операции, а не сырой текст сервера
+    // (владелец дословно: «сообщение на двух языках»).
+    const reason = describeProjectApiFailureReason(outcome.resetFailure)
     $q.notify({
       type: 'warning',
       timeout: 10_000,
-      message: t('audio.projectNameNonameResetFailed', { message: outcome.resetFailure.message }),
+      message: t('audio.projectNameNonameResetFailed', { reason: t(reason.reasonKey, reason.params) }),
     })
   }
+}
+
+// ── NP7.3 (NP-D26): выбор папки копии — ШТАТНЫМ обозревателем ────────────────────────────────────
+//
+// Кнопка формы открывает ту же панель «Открыть файл» в режиме папки — приёмом выбора аудиофайла
+// голоса (PVF-D6): меняется АДРЕСАТ выбора (`use-audio-file-pick`), а не форма. Выбранная папка
+// уходит в стор формы; дальше её зовёт ручка copy.
+
+/** Панель открыта ради выбора папки — значит, и закрыть её, если разговор кончился без выбора. */
+let filePanelOpenedForFolderPick = false
+
+function openProjectFolderPicker(): void {
+  requestProjectFolderPick()
+  filePanelOpenedForFolderPick = filePanelOpenedForFolderPick || !filePanel.open
+  filePanel.open = true
+}
+
+function handleProjectFolderPicked(path: string): void {
+  const pickTarget = audioFilePickTarget().value
+  clearAudioFilePickTarget()
+  filePanelOpenedForFolderPick = false
+  // Выбор, у которого больше нет адресата (форму успели закрыть), никуда не уходит.
+  if (pickTarget.kind !== 'project-folder') return
+  projectNameStore.chooseFolder(path)
 }
 
 /** Пункт меню «Сохранить как…». Та же точка, которую позовёт диалог NP3.3 — см. стор. */
@@ -713,10 +744,16 @@ let selectionChangeToken = 0
 // PVF4.2: выбирая аудиофайл ГОЛОСА, открываем обозреватель там, где лежит расписание — wav-ы
 // почти всегда рядом с ним (в ForestMeditation все 30). В обычном режиме — как было, без указания.
 const fileDialogInitialPath = computed<string | undefined>(() => {
-  if (audioFilePickTarget().value.kind !== 'voice-audio') return undefined
+  const pickTarget = audioFilePickTarget().value
+  // NP7.3: выбор папки начинается с той папки, которую форма предлагает сейчас.
+  if (pickTarget.kind === 'project-folder') return projectNameStore.folder === '' ? undefined : projectNameStore.folder
+  if (pickTarget.kind !== 'voice-audio') return undefined
   const dir = documentDirectory(audio.displayFilePath)
   return dir === '' ? undefined : dir
 })
+
+/** NP7.3: панель «Открыть файл» сейчас выбирает папку копии, а не файл. */
+const fileDialogPicksFolder = computed<boolean>(() => audioFilePickTarget().value.kind === 'project-folder')
 
 // FB4.3 (FB-D13): the open dialog is a dockable panel. When floating it teleports to <body>; when
 // docked it is a flex sibling of the page inner, and the form reflows around it.
@@ -807,8 +844,37 @@ if (tracksAreaPanel.mode !== 'docked') {
 }
 
 function openFileDialog(): void {
+  // NP7.3: «Открыть файл» — это ОТКРЫТЬ файл, чем бы панель ни была занята до сих пор. Адресат
+  // прошлого разговора (папка копии, файл голоса) новым пунктом меню кончается.
+  clearAudioFilePickTarget()
+  filePanelOpenedForFolderPick = false
   filePanel.open = true
 }
+
+// NP7.3: адресат выбора живёт, пока идёт разговор. Панель закрыли без выбора (крестик, «Отмена»,
+// Escape) — разговор кончился, и следующее «Открыть файл» обязано открыть файл, а не выбрать папку
+// или переуказать голос. Проверено по коду до NP7.3: адресат голоса отмену переживал.
+watch(
+  () => filePanel.open,
+  (open) => {
+    if (open) return
+    clearAudioFilePickTarget()
+    filePanelOpenedForFolderPick = false
+  },
+)
+
+// NP7.3: форма имени закрылась (сохранили, отменили, открылся другой проект), а выбор папки для неё
+// ещё открыт — выбирать больше некуда. Адресат снимается; панель, открытую ТОЛЬКО ради этого выбора,
+// убираем вместе с ним, а открытую владельцем раньше оставляем — она просто возвращается к файлам.
+watch(
+  () => projectNameStore.request,
+  (pending) => {
+    if (pending !== null || audioFilePickTarget().value.kind !== 'project-folder') return
+    clearAudioFilePickTarget()
+    if (filePanelOpenedForFolderPick) filePanel.open = false
+    filePanelOpenedForFolderPick = false
+  },
+)
 
 // MR1.1 (menu-redesign): the single «Меню» dropdown, its data-driven model, and the leaf-invoke
 // wrapper. invokeMenuCommand is the ONE code path for running a leaf; MRU recording (MR3.1) hangs

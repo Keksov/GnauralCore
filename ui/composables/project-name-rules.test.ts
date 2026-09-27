@@ -1,4 +1,5 @@
-// ЗАМОК NP3.4 — ФОРМА ИМЕНИ ПРОЕКТА, ВЕТКА noname И РАЗБОР ОТКАЗА.
+// ЗАМОК NP3.4 — ФОРМА ИМЕНИ ПРОЕКТА И ВЕТКА noname; NP7.3 — ПОЛНЫЙ ПУТЬ В ПОЛЕ И ПАПКА КОПИИ.
+// (Разбор ОТКАЗА РУЧКИ переехал на NP7.3 в project-name-failure-text.test.ts.)
 //
 // ЗАЧЕМ ОН. Ровно то, что в этом шаге НЕЛЬЗЯ проверить глазами: имя, которое Windows молча
 // превратит в другое имя (хвостовая точка), имя, которого на диске не будет вовсе (CON, NUL),
@@ -18,21 +19,25 @@ import { describe, expect, test } from 'bun:test'
 
 import en from '../i18n/en.json'
 import ru from '../i18n/ru.json'
-import { ensureGnauralExtension, type ProjectApiFailure } from '../project-api'
+import { ensureGnauralExtension } from '../project-api'
 import {
   FORBIDDEN_NAME_CHARS,
   PROJECT_FILE_NAME_MAX_LENGTH,
   RESERVED_DEVICE_NAMES,
   checkProjectName,
-  describeProjectNameFailure,
+  checkProjectTarget,
   isSameProjectPath,
+  joinProjectPath,
+  parseProjectDirectory,
   planProjectNameAction,
   projectBaseName,
+  projectDirectory,
   projectFileName,
   projectNameProblemKey,
   projectPathKey,
   replaceFileName,
   resolveCopyTemplatePath,
+  typedNamePart,
   type ProjectNameProblem,
 } from './project-name-rules'
 
@@ -204,90 +209,150 @@ describe('арифметика путей', () => {
   })
 })
 
-describe('describeProjectNameFailure — отказ ручки в пару ключей', () => {
-  const failure = (aKind: ProjectApiFailure['kind'], aMessage: string): ProjectApiFailure =>
-    ({ kind: aKind, message: aMessage })
+// NP7.3: разбор ОТКАЗА РУЧКИ в подпись (сколько причин, какой текст сервера какую причину даёт,
+// и что в подписи нет ни слова сервера) заперт соседним `project-name-failure-text.test.ts` — по
+// настоящим фразам project-store.ts и настоящему vue-i18n. Здесь остаётся форма имени и пути.
 
-  test('операция называет заголовок, вид отказа — причину', () => {
-    expect(describeProjectNameFailure(failure('route-missing', 'API route not found'), 'copy'))
-      .toEqual({ titleKey: 'audio.projectNameCopyFailed', reasonKey: 'audio.projectNameReasonRouteMissing', params: {} })
-    expect(describeProjectNameFailure(failure('route-missing', 'API route not found'), 'rename'))
-      .toEqual({ titleKey: 'audio.projectNameRenameFailed', reasonKey: 'audio.projectNameReasonRouteMissing', params: {} })
+describe('NP7.3: папка документа и склейка пути', () => {
+  test('каталог документа хранит корневой разделитель тома («D:\\», а не «D:»)', () => {
+    expect(projectDirectory('C:\\data\\documents\\noname.gnaural')).toBe('C:\\data\\documents')
+    expect(projectDirectory('C:/data/documents/noname.gnaural')).toBe('C:/data/documents')
+    expect(projectDirectory('D:\\noname.gnaural')).toBe('D:\\')
+    expect(projectDirectory('noname.gnaural')).toBe('')
   })
 
-  // РАЗЛИЧЕНИЕ, КОТОРОЕ НЕ ДАЁТ СТАТУС. Коллизия имени и кросс-томный перенос — оба 409, и
-  // отличает их только текст сервера (project-store.ts:349/:363 пишут в него EXDEV).
-  test('409: занятое имя и перенос на другой том различаются по тексту сервера', () => {
-    const busy = describeProjectNameFailure(failure('conflict', 'Cannot rename: a file already exists at C:\\a.gnaural'), 'rename')
-    expect(busy.reasonKey).toBe('audio.projectNameReasonConflict')
-    expect(busy.params).toEqual({ message: 'Cannot rename: a file already exists at C:\\a.gnaural' })
-
-    const exdev = describeProjectNameFailure(
-      failure('conflict', 'Cannot rename across volumes (EXDEV): c:\\ -> d:\\ — a different volume needs a copy, not a rename'),
-      'rename',
-    )
-    expect(exdev.reasonKey).toBe('audio.projectNameReasonCrossVolume')
-    // У кросс-томного отказа своя подпись целиком: сообщение сервера английское и техническое,
-    // а совет («это делает „Сохранить как“») владельцу нужен человеческий.
-    expect(exdev.params).toEqual({})
+  test('склейка берёт разделитель папки и не удваивает корневой', () => {
+    expect(joinProjectPath('C:\\data\\documents', 'Вечер.gnaural')).toBe('C:\\data\\documents\\Вечер.gnaural')
+    expect(joinProjectPath('C:/data/documents', 'Вечер.gnaural')).toBe('C:/data/documents/Вечер.gnaural')
+    expect(joinProjectPath('D:\\', 'Вечер.gnaural')).toBe('D:\\Вечер.gnaural')
+    expect(joinProjectPath('', 'Вечер.gnaural')).toBe('Вечер.gnaural')
   })
 
-  test('остальные виды отказа доносят сообщение сервера подробностью', () => {
-    expect(describeProjectNameFailure(failure('gone', 'Project not found'), 'rename').reasonKey)
-      .toBe('audio.projectNameReasonGone')
-    expect(describeProjectNameFailure(failure('bad-request', 'newName is required'), 'rename'))
-      .toEqual({
-        titleKey: 'audio.projectNameRenameFailed',
-        reasonKey: 'audio.projectNameReasonBadRequest',
-        params: { message: 'newName is required' },
-      })
-    expect(describeProjectNameFailure(failure('network', 'Unable to connect'), 'copy'))
-      .toEqual({
-        titleKey: 'audio.projectNameCopyFailed',
-        reasonKey: 'audio.projectNameReasonNetwork',
-        params: { message: 'Unable to connect' },
-      })
-    expect(describeProjectNameFailure(failure('other', 'boom'), 'copy').reasonKey)
-      .toBe('audio.projectNameReasonOther')
+  test('склейка папки документа и имени — ровно прежняя подстановка имени (replaceFileName)', () => {
+    // Зубы: новая пара функций не имеет права разойтись со старой на тех путях, где та работала.
+    for (const template of ['C:\\data\\documents\\noname.gnaural', 'C:/data/documents/noname.gnaural', 'D:\\noname.gnaural', 'noname.gnaural']) {
+      expect([template, joinProjectPath(projectDirectory(template), 'Вечер.gnaural')])
+        .toEqual([template, replaceFileName(template, 'Вечер.gnaural')])
+    }
+  })
+})
+
+describe('NP7.3: папка из пути — только абсолютная и годная для Windows', () => {
+  const folder = (aDirectory: string): string => {
+    const parsed = parseProjectDirectory(aDirectory)
+    return parsed.ok ? `ok:${parsed.directory}` : `bad:${parsed.problem}:${parsed.detail}`
+  }
+
+  test('буква диска и сетевой ресурс; разделители нормализуются, корень тома сохраняет свой', () => {
+    expect(folder('D:\\Музыка\\Вечер')).toBe('ok:D:\\Музыка\\Вечер')
+    expect(folder('D:/Музыка//Вечер/')).toBe('ok:D:\\Музыка\\Вечер')
+    expect(folder('D:\\')).toBe('ok:D:\\')
+    expect(folder('D:/')).toBe('ok:D:\\')
+    expect(folder('\\\\nas\\share\\music')).toBe('ok:\\\\nas\\share\\music')
+    expect(folder('\\\\nas\\share')).toBe('ok:\\\\nas\\share')
+  })
+
+  test('относительный путь и путь от корня без буквы — отказ, а не «где-то у сервера»', () => {
+    expect(folder('Музыка\\Вечер')).toBe('bad:relative-path:')
+    expect(folder('\\Музыка')).toBe('bad:relative-path:')
+    expect(folder('D:Музыка')).toBe('bad:relative-path:')
+    expect(folder('\\\\nas')).toBe('bad:relative-path:')
+    expect(folder('D:\\Музыка\\..\\Вечер')).toBe('bad:relative-path:')
+    expect(folder('D:\\.\\Вечер')).toBe('bad:relative-path:')
+  })
+
+  test('имя папки проверяется правилами Windows: символ, хвост, устройство', () => {
+    expect(folder('D:\\Му*зыка')).toBe('bad:forbidden-char:*')
+    expect(folder('D:\\a:b')).toBe('bad:forbidden-char::')
+    expect(folder('D:\\Музыка.\\Вечер')).toBe('bad:folder-name:Музыка.')
+    expect(folder('D:\\Музыка \\Вечер')).toBe('bad:folder-name:Музыка ')
+    expect(folder('D:\\con\\Вечер')).toBe('bad:folder-name:con')
+    expect(folder('D:\\LPT1.old')).toBe('bad:folder-name:LPT1.old')
+    // Похожее, но не зарезервированное, проходит — иначе проверка съедала бы живые папки.
+    expect(folder('D:\\CONcerts')).toBe('ok:D:\\CONcerts')
+  })
+})
+
+describe('NP7.3: поле формы — имя или полный путь (NP-D26)', () => {
+  const DOCS = 'C:\\Users\\1\\AppData\\Local\\KKSoundCore\\documents'
+
+  const target = (aTyped: string, aOperation: 'copy' | 'rename' = 'copy'): string => {
+    const check = checkProjectTarget(aTyped, DOCS, aOperation)
+    return check.ok ? `ok:${check.path}` : `bad:${check.problem}@${check.directory}`
+  }
+
+  test('одно имя ложится в предложенную папку, как и раньше', () => {
+    expect(target('Вечер')).toBe(`ok:${DOCS}\\Вечер.gnaural`)
+    const check = checkProjectTarget('Вечер', DOCS, 'copy')
+    expect(check.ok && [check.directory, check.fileName]).toEqual([DOCS, 'Вечер.gnaural'])
+  })
+
+  // ОТКАЗ, НАЙДЕННЫЙ ВЛАДЕЛЬЦЕМ, ДОСЛОВНО: «Невозможно сохранить проект, указав имя файла
+  // C:\Users\1\AppData\Local\KKSoundCore\documents\noname1.gnaural — Имя не может содержать
+  // разделители пути».
+  test('полный путь владельца разбирается на папку и имя и принимается', () => {
+    const owner = 'C:\\Users\\1\\AppData\\Local\\KKSoundCore\\documents\\noname1.gnaural'
+    const check = checkProjectTarget(owner, 'D:\\другая', 'copy')
+    expect(check).toEqual({ ok: true, fileName: 'noname1.gnaural', directory: DOCS, path: owner })
+  })
+
+  test('папка из поля главнее предложенной; расширение дописывается, как у одного имени', () => {
+    expect(target('D:\\Музыка\\Вечер')).toBe('ok:D:\\Музыка\\Вечер.gnaural')
+    expect(target('D:/Музыка/Вечер')).toBe('ok:D:\\Музыка\\Вечер.gnaural')
+    expect(target('D:\\Вечер')).toBe('ok:D:\\Вечер.gnaural')
+    expect(target('\\\\nas\\share\\Вечер')).toBe('ok:\\\\nas\\share\\Вечер.gnaural')
+  })
+
+  test('путь из проводника («Копировать как путь») в кавычках принимается', () => {
+    expect(target('"D:\\Музыка\\Вечер.gnaural"')).toBe('ok:D:\\Музыка\\Вечер.gnaural')
+    expect(target('  "Вечер"  ')).toBe(`ok:${DOCS}\\Вечер.gnaural`)
+  })
+
+  test('относительный путь — своя причина; папка в подписи остаётся предложенной', () => {
+    expect(target('Музыка\\Вечер')).toBe(`bad:relative-path@${DOCS}`)
+    expect(target('..\\Вечер')).toBe(`bad:relative-path@${DOCS}`)
+  })
+
+  test('имя в конце пути проверяется ВСЕМИ прежними правилами; папка при этом уже разобрана', () => {
+    expect(target('D:\\Музыка\\')).toBe('bad:empty@D:\\Музыка')
+    expect(target('D:\\Музыка\\CON')).toBe('bad:reserved@D:\\Музыка')
+    expect(target('D:\\Музыка\\имя.')).toBe('bad:trailing-dot@D:\\Музыка')
+    expect(target('D:\\Музыка\\a?b')).toBe('bad:forbidden-char@D:\\Музыка')
+  })
+
+  // NP-D5: переименование — на месте. Путь в поле обещал бы переезд, которого ручка не сделает.
+  test('у переименования разделитель по-прежнему отказ — и путь тоже', () => {
+    expect(target('Вечер', 'rename')).toBe(`ok:${DOCS}\\Вечер.gnaural`)
+    expect(target('D:\\Музыка\\Вечер', 'rename')).toBe(`bad:separator@${DOCS}`)
+    expect(target('папка/Вечер', 'rename')).toBe(`bad:separator@${DOCS}`)
+  })
+
+  test('после выбора папки кнопкой в поле остаётся одно имя', () => {
+    expect(typedNamePart('D:\\Музыка\\Вечер')).toBe('Вечер')
+    expect(typedNamePart('"D:\\Музыка\\Вечер.gnaural"')).toBe('Вечер.gnaural')
+    expect(typedNamePart('Вечер')).toBe('Вечер')
   })
 })
 
 describe('подписи шага живут в ОБЕИХ локалях', () => {
   const ALL_PROBLEMS: readonly ProjectNameProblem[] = [
-    'empty', 'separator', 'forbidden-char', 'dot-dot',
+    'empty', 'separator', 'relative-path', 'folder-name', 'forbidden-char', 'dot-dot',
     'leading-dot', 'trailing-dot', 'reserved', 'too-long',
   ]
 
-  const ALL_FAILURES: readonly ProjectApiFailure['kind'][] = [
-    'route-missing', 'gone', 'conflict', 'bad-request', 'network', 'other',
-  ]
-
   /** Ключи собираются ВЫЗОВОМ функций, а не переписываются сюда: замок обязан говорить «то, что
-   *  код и правда попросит у i18n, существует», а не «строки, записанные в тесте, существуют». */
-  const referenced = (): string[] => {
-    const keys = new Set<string>(ALL_PROBLEMS.map(projectNameProblemKey))
-    for (const kind of ALL_FAILURES) {
-      for (const operation of ['copy', 'rename'] as const) {
-        const notice = describeProjectNameFailure({ kind, message: 'EXDEV' }, operation)
-        keys.add(notice.titleKey)
-        keys.add(notice.reasonKey)
-        const plain = describeProjectNameFailure({ kind, message: 'x' }, operation)
-        keys.add(plain.reasonKey)
-      }
-    }
+   *  код и правда попросит у i18n, существует», а не «строки, записанные в тесте, существуют».
+   *  Заголовки и причины отказа ручки — в `project-name-failure-text.test.ts` (NP7.3). */
+  const referenced = (): string[] => [...new Set<string>(ALL_PROBLEMS.map(projectNameProblemKey))]
 
-    return [...keys]
-  }
-
-  test('каждая причина и каждый заголовок резолвятся и в ru, и в en', () => {
+  test('каждая причина негодного имени резолвится и в ru, и в en', () => {
     const broken = referenced().filter(
       (aKey) => !resolvesToString(ru as Tree, aKey) || !resolvesToString(en as Tree, aKey),
     )
     expect(broken).toEqual([])
   })
 
-  test('замок не проходит сам по себе: ключей ровно столько, сколько причин', () => {
-    // 8 причин негодного имени + 2 заголовка операций + 7 причин отказа (EXDEV — отдельная).
-    expect(referenced()).toHaveLength(17)
+  test('замок не проходит сам по себе: у каждой причины свой ключ', () => {
+    expect(referenced()).toHaveLength(ALL_PROBLEMS.length)
   })
 })

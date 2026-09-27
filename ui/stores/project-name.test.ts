@@ -396,17 +396,18 @@ describe('NP3.4: отказы — разговор не рвётся, причи
     void promise.then(() => { settled = true })
 
     const first = await h.store.commit('Вечер', h.ports)
+    // NP7.3: причина — «файл с таким именем уже есть», и текста сервера в подстановках нет.
     expect(first).toEqual({
       kind: 'failed',
       notice: {
         titleKey: 'audio.projectNameRenameFailed',
-        reasonKey: 'audio.projectNameReasonConflict',
-        params: { message: 'Cannot rename: a file already exists at D:\\music\\Вечер.gnaural' },
+        reasonKey: 'audio.projectNameReasonExists',
+        params: {},
       },
     })
     // ГЛАВНОЕ: разговор НЕ окончен — владелец правит имя, а не начинает сначала.
     expect(h.store.request).not.toBeNull()
-    expect(h.store.failure?.reasonKey).toBe('audio.projectNameReasonConflict')
+    expect(h.store.failure?.reasonKey).toBe('audio.projectNameReasonExists')
     expect(h.store.busy).toBe(false)
     expect(settled).toBe(false)
 
@@ -523,9 +524,210 @@ describe('NP3.4: адресат запроса', () => {
     void h.store.requestSaveAs()
     const now = await h.store.commit('CON', h.ports)
 
-    expect(now).toEqual({ kind: 'invalid-name', problem: 'reserved' })
+    expect(now).toEqual({ kind: 'invalid-name', problem: 'reserved', detail: 'CON' })
     expect(ourCalls(COPY_URL)).toHaveLength(0)
     // Форма на месте: негодное имя — повод исправить его, а не закрыть разговор.
+    expect(h.store.request).not.toBeNull()
+  })
+})
+
+// ── NP7.3 (NP-D26): папка копии — кнопкой или полным путём в поле ────────────────────────────────
+//
+// Решение владельца дословно: «Слева от имени текщей папки нужна кнопка для выбора папки, если
+// пользователь захочет выбрать другую, то он должен это суметь сделать». И отказ, им найденный:
+// «Невозможно сохранить проект, указав имя файла C:\Users\1\AppData\Local\KKSoundCore\documents\
+// noname1.gnaural — Имя не может содержать разделители пути». Замок — на то, что РУЧКА получает:
+// какой `targetPath` уходит на сервер, а не что нарисовано в форме (форму проверяет проба).
+
+/** Сервер отвечает тем путём, который у него попросили, — как настоящий `copyProject`. */
+const echoCopy = (): Response => {
+  const body = ourCalls(COPY_URL).at(-1)?.body as { targetPath: string }
+  return json({ path: body.targetPath, project: projectInfo('копия-1', body.targetPath) })
+}
+
+/** Каталог noname — то, что форма предлагает по NP-D1. Без хвостового разделителя: это папка. */
+const DOCUMENTS_FOLDER = DOCUMENTS_DIR.slice(0, -1)
+
+describe('NP7.3: папка копии (NP-D26)', () => {
+  test('форма открывается с папкой documents/ (NP-D1 — умолчание, а не единственный вариант)', async () => {
+    const h = freshRun()
+    await openCurrent(OWNER_PATH)
+    tellNonamePath(NONAME_PATH)
+
+    void h.store.requestSaveAs()
+
+    expect(h.store.folder).toBe(DOCUMENTS_FOLDER)
+    expect(h.store.request?.initialFolder).toBe(DOCUMENTS_FOLDER)
+  })
+
+  test('папка, выбранная кнопкой, — ровно та, куда уходит копия', async () => {
+    const h = freshRun()
+    await openCurrent(OWNER_PATH)
+    tellNonamePath(NONAME_PATH)
+    responses[COPY_URL] = echoCopy
+
+    const promise = h.store.requestSaveAs()
+    expect(h.store.chooseFolder('E:\\Проекты\\вечерние')).toBe(true)
+    await h.store.commit('Вечер', h.ports)
+
+    expect(ourCalls(COPY_URL).map((aCall) => (aCall.body as { targetPath: string }).targetPath))
+      .toEqual(['E:\\Проекты\\вечерние\\Вечер.gnaural'])
+    expect(await promise).toEqual({
+      kind: 'done',
+      operation: 'copy',
+      path: 'E:\\Проекты\\вечерние\\Вечер.gnaural',
+      nonameReset: false,
+      resetFailure: null,
+    })
+    expect(h.opened).toEqual([{ path: 'E:\\Проекты\\вечерние\\Вечер.gnaural', kind: 'gnaural' }])
+  })
+
+  test('корень тома — папка как папка: «D:\\» + имя, без второго разделителя', async () => {
+    const h = freshRun()
+    await openCurrent(OWNER_PATH)
+    tellNonamePath(NONAME_PATH)
+    responses[COPY_URL] = echoCopy
+
+    void h.store.requestSaveAs()
+    h.store.chooseFolder('D:\\')
+    await h.store.commit('Вечер', h.ports)
+
+    expect((ourCalls(COPY_URL)[0]?.body as { targetPath: string }).targetPath).toBe('D:\\Вечер.gnaural')
+  })
+
+  test('выбор папки гасит прошлый отказ и считается даже для ТОЙ ЖЕ папки', async () => {
+    const h = freshRun()
+    await openCurrent(OWNER_PATH)
+    tellNonamePath(NONAME_PATH)
+    responses[COPY_URL] = () => json({ error: 'Cannot save a copy: a file already exists at C:\\x\\Вечер.gnaural' }, 409)
+
+    void h.store.requestSaveAs()
+    await h.store.commit('Вечер', h.ports)
+    expect(h.store.failure?.reasonKey).toBe('audio.projectNameReasonExists')
+
+    const picksBefore = h.store.folderPicks
+    h.store.chooseFolder(DOCUMENTS_FOLDER)
+    // Отказ принадлежал прежнему значению «куда лечь копии» (память «Отказ принадлежит значению»).
+    expect(h.store.failure).toBeNull()
+    // Та же папка не меняет `folder`, но форма обязана узнать о выборе — по счётчику.
+    expect(h.store.folderPicks).toBe(picksBefore + 1)
+  })
+
+  test('негодная папка не принимается, и прежний выбор остаётся', async () => {
+    const h = freshRun()
+    await openCurrent(OWNER_PATH)
+    tellNonamePath(NONAME_PATH)
+
+    void h.store.requestSaveAs()
+    expect(h.store.chooseFolder('Музыка\\Вечер')).toBe(false)
+    expect(h.store.chooseFolder('D:\\a\\..\\b')).toBe(false)
+    expect(h.store.folder).toBe(DOCUMENTS_FOLDER)
+  })
+
+  test('следующий разговор снова начинается с documents/, а не с прошлого выбора', async () => {
+    const h = freshRun()
+    await openCurrent(OWNER_PATH)
+    tellNonamePath(NONAME_PATH)
+
+    void h.store.requestSaveAs()
+    h.store.chooseFolder('E:\\другая')
+    h.store.cancel()
+    expect(h.store.folder).toBe('')
+
+    void h.store.requestSaveAs()
+    expect(h.store.folder).toBe(DOCUMENTS_FOLDER)
+  })
+
+  // NP-D5: переименование — на месте. Папку ему сменить нечем, и кнопки в форме нет; стор страхует
+  // чужого вызывающего.
+  test('у переименования папка не выбирается, и путь в поле — отказ, ручка не зовётся', async () => {
+    const h = freshRun()
+    await openCurrent(OWNER_PATH)
+    tellNonamePath(NONAME_PATH)
+
+    void h.store.requestRename()
+    expect(h.store.folder).toBe('D:\\music')
+    expect(h.store.chooseFolder('E:\\другая')).toBe(false)
+    expect(h.store.folder).toBe('D:\\music')
+
+    const now = await h.store.commit('E:\\другая\\Вечер', h.ports)
+    expect(now).toEqual({ kind: 'invalid-name', problem: 'separator', detail: '' })
+    expect(ourCalls(RENAME_URL)).toHaveLength(0)
+  })
+
+  // NP-D5: у noname «Переименовать» — это копия, значит и папка у неё выбирается.
+  test('у noname «Переименовать» — копия, и папка выбирается', async () => {
+    const h = freshRun()
+    await openCurrent(NONAME_PATH)
+    tellNonamePath(NONAME_PATH)
+    responses[COPY_URL] = echoCopy
+
+    void h.store.requestRename()
+    expect(h.store.chooseFolder('E:\\другая')).toBe(true)
+    await h.store.commit('Вечер', h.ports)
+
+    expect((ourCalls(COPY_URL)[0]?.body as { targetPath: string }).targetPath).toBe('E:\\другая\\Вечер.gnaural')
+  })
+})
+
+describe('NP7.3: полный путь в поле имени (NP-D26)', () => {
+  // ОТКАЗ ВЛАДЕЛЬЦА ДОСЛОВНО: этот путь форма отвергала «разделителями пути».
+  test('путь владельца уходит в ручку как есть — и копия ложится туда', async () => {
+    const h = freshRun()
+    await openCurrent(NONAME_PATH)
+    tellNonamePath(NONAME_PATH)
+    responses[COPY_URL] = echoCopy
+    const ownerPath = 'C:\\Users\\1\\AppData\\Local\\KKSoundCore\\documents\\noname1.gnaural'
+
+    void h.store.requestSaveAs()
+    const now = await h.store.commit(ownerPath, h.ports)
+
+    expect(now.kind).toBe('done')
+    expect(ourCalls(COPY_URL).map((aCall) => (aCall.body as { targetPath: string }).targetPath)).toEqual([ownerPath])
+    expect(h.opened).toEqual([{ path: ownerPath, kind: 'gnaural' }])
+  })
+
+  test('папка из поля главнее выбранной кнопкой раньше; расширение дописывается', async () => {
+    const h = freshRun()
+    await openCurrent(OWNER_PATH)
+    tellNonamePath(NONAME_PATH)
+    responses[COPY_URL] = echoCopy
+
+    void h.store.requestSaveAs()
+    h.store.chooseFolder('E:\\другая')
+    await h.store.commit('D:/music/Вечер', h.ports)
+
+    expect((ourCalls(COPY_URL)[0]?.body as { targetPath: string }).targetPath).toBe('D:\\music\\Вечер.gnaural')
+  })
+
+  test('относительный путь — внятный отказ ДО ручки, форма остаётся', async () => {
+    const h = freshRun()
+    await openCurrent(OWNER_PATH)
+    tellNonamePath(NONAME_PATH)
+
+    void h.store.requestSaveAs()
+    const now = await h.store.commit('Музыка\\Вечер', h.ports)
+
+    expect(now).toEqual({ kind: 'invalid-name', problem: 'relative-path', detail: '' })
+    expect(ourCalls(COPY_URL)).toHaveLength(0)
+    expect(h.store.request).not.toBeNull()
+  })
+
+  // ОТКАЗ ВЛАДЕЛЬЦА ДОСЛОВНО: «Не удалось сохранить копию проекта: имя уже занято (Cannot copy a
+  // project onto itself: noname.gnaural)». Живым путём стора: настоящий requestJson + разбор отказа.
+  test('копия в самого себя — своя причина, и текста сервера в подстановках нет', async () => {
+    const h = freshRun()
+    await openCurrent(NONAME_PATH)
+    tellNonamePath(NONAME_PATH)
+    responses[COPY_URL] = () => json({ error: 'Cannot copy a project onto itself: noname.gnaural' }, 409)
+
+    void h.store.requestSaveAs()
+    const now = await h.store.commit('noname', h.ports)
+
+    expect(now).toEqual({
+      kind: 'failed',
+      notice: { titleKey: 'audio.projectNameCopyFailed', reasonKey: 'audio.projectNameReasonSelf', params: {} },
+    })
     expect(h.store.request).not.toBeNull()
   })
 })

@@ -122,17 +122,35 @@
 
       <q-separator />
 
+      <!-- NP7.3 (NP-D26): в режиме папки подвал говорит, КАКАЯ папка будет выбрана, — выделенная в
+           списке или, если не выделено ничего, открытая. Без этой строки «Выбрать эту папку» была бы
+           угадайкой: одиночный клик по папке её выделяет, а двойной — входит в неё. -->
       <div class="file-open-panel__footer row items-center no-wrap">
-        <q-space />
+        <div
+          v-if="folderMode"
+          class="file-open-panel__folder-target text-caption"
+          data-testid="file-open-folder-target"
+          :title="folderTarget ?? ''"
+        >{{ folderTarget ?? '' }}</div>
+        <q-space v-else />
         <q-btn flat :label="t('fsBrowser.cancel')" @click="emit('close')" />
-        <q-btn color="primary" :label="t('fsBrowser.open')" :disable="!canOpen" @click="confirmOpen" />
+        <q-btn
+          v-if="folderMode"
+          color="primary"
+          no-wrap
+          data-testid="file-open-pick-folder"
+          :label="t('fsBrowser.pickFolder')"
+          :disable="folderTarget === null"
+          @click="confirmFolder"
+        />
+        <q-btn v-else color="primary" :label="t('fsBrowser.open')" :disable="!canOpen" @click="confirmOpen" />
       </div>
     </template>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { AudioFileKind, FsEntry, FsRootKind } from '@protocol'
 import { audioFileKindForExt, useFsBrowserStore, type FsFavorite } from '../stores/fs-browser'
@@ -143,20 +161,54 @@ const props = defineProps<{
   /** Narrow single-column (accordion) layout — the host sets it for left/right docks. */
   readonly column?: boolean
   readonly initialPath?: string
+  /**
+   * NP7.3 (NP-D26): режим ВЫБОРА ПАПКИ — «Сохранить как…» выбирает, куда лечь копии. Тот же
+   * обозреватель, та же навигация, те же избранное и расположения; меняется только исход: вместо
+   * «Открыть» — «Выбрать эту папку», и наружу уходит `folder(path)`, а не `open`. Файлы видны как
+   * ориентир (чтобы было видно, что имя занято), но не выбираются и не открываются.
+   */
+  readonly pickFolder?: boolean
+  /**
+   * То же для ОТСОЕДИНЁННОГО окна (PW2.x): там панель монтирует PanelHostPage, и пропов хоста у неё
+   * нет — есть только снимок, который шлёт PanelWindow главного окна (`{ pickFolder, initialPath }`,
+   * его собирает FileOpenDialog). Без этого отсоединённый обозреватель показывал бы «Открыть» там,
+   * где владелец выбирает папку.
+   */
+  readonly bridgeState?: unknown
 }>()
 
 const emit = defineEmits<{
   open: [path: string, fileKind: AudioFileKind]
+  /** NP7.3: выбрана папка (режим `pickFolder`). */
+  folder: [path: string]
   close: []
 }>()
 
 const { t } = useI18n()
 const store = useFsBrowserStore()
 
+/** Снимок отсоединённого окна — только если он того вида, который шлёт FileOpenDialog. */
+const bridged = computed<{ readonly pickFolder: boolean; readonly initialPath: string | null }>(() => {
+  const state = props.bridgeState
+  if (typeof state !== 'object' || state === null) return { pickFolder: false, initialPath: null }
+  const record = state as Record<string, unknown>
+  return {
+    pickFolder: record.pickFolder === true,
+    initialPath: typeof record.initialPath === 'string' && record.initialPath !== '' ? record.initialPath : null,
+  }
+})
+
+// Память «Vue absent Boolean prop → false»: отсутствующий проп здесь false, и именно это нужно.
+const folderMode = computed<boolean>(() => props.pickFolder || bridged.value.pickFolder)
+const startPath = computed<string | undefined>(() => props.initialPath ?? bridged.value.initialPath ?? undefined)
+
 const selectedPath = ref<string | null>(null)
 // FB5.1: the tree view can select a file outside the current dir, so the entry may not be in
 // store.visibleEntries — remember the emitted entry directly (flat views still fall back to lookup).
 const selectedEntryRef = ref<FsEntry | null>(null)
+
+/** Папка, в которой лежит путь, — по той же разбивке на крошки, что у строки навигации. */
+const parentFolder = (path: string): string | null => store.pathCrumbs(path).at(-2)?.path ?? null
 
 // FB5.1 fix: in tree mode a folder click must reveal that branch in the tree — request it via the
 // store (FsEntryList watches revealSignal). In the flat views it's a normal openDir.
@@ -178,6 +230,17 @@ const selectedEntry = computed<FsEntry | null>(() => {
 const canOpen = computed<boolean>(() => {
   const entry = selectedEntry.value
   return entry !== null && !entry.isDir && audioFileKindForExt(entry.ext) !== null
+})
+
+/**
+ * NP7.3: какую папку выберет «Выбрать эту папку». Выделенная папка — она сама (так выбирает и
+ * проводник Windows); выделенный файл — его папка (в дереве файл бывает выделен вне открытой
+ * папки); ничего не выделено — открытая папка.
+ */
+const folderTarget = computed<string | null>(() => {
+  const entry = selectedEntry.value
+  if (entry !== null) return entry.isDir ? entry.path : parentFolder(entry.path)
+  return store.currentPath
 })
 
 const rootIcon = (kind: FsRootKind): string => {
@@ -202,6 +265,8 @@ const activate = (entry: FsEntry): void => {
     void store.openDir(entry.path)
     return
   }
+  // NP7.3: в режиме папки файл — только ориентир; двойной клик по нему не открывает документ.
+  if (folderMode.value) return
   const kind = audioFileKindForExt(entry.ext)
   if (kind !== null) {
     emit('open', entry.path, kind)
@@ -212,6 +277,13 @@ const confirmOpen = (): void => {
   const entry = selectedEntry.value
   if (entry !== null) {
     activate(entry)
+  }
+}
+
+const confirmFolder = (): void => {
+  const path = folderTarget.value
+  if (path !== null) {
+    emit('folder', path)
   }
 }
 
@@ -232,6 +304,12 @@ const activateFavorite = (fav: FsFavorite): void => {
     navigateToDir(fav.path)
     return
   }
+  // NP7.3: в режиме папки избранный ФАЙЛ ведёт в свою папку, а не открывается документом.
+  if (folderMode.value) {
+    const folder = parentFolder(fav.path)
+    if (folder !== null) navigateToDir(folder)
+    return
+  }
   const kind = audioFileKindForExt(fav.path.split('.').pop() ?? '')
   if (kind !== null) {
     emit('open', fav.path, kind)
@@ -243,7 +321,31 @@ const activateFavorite = (fav: FsFavorite): void => {
 onMounted(() => {
   selectedPath.value = null
   selectedEntryRef.value = null
-  void store.init(props.initialPath)
+  void store.init(startPath.value).then(() => {
+    if (folderMode.value) goToStartFolder()
+  })
+})
+
+/**
+ * NP7.3: выбор папки начинается с ТЕКУЩЕЙ папки копии, а не с запомненной (FB5.3). Запомненная
+ * побеждает у открытия файла — «после обновления окна вернуться туда, где был», — а здесь вопрос
+ * другой: «куда лечь копии», и ответ на него уже стоит в форме. Начать с него — значит показать
+ * владельцу его же выбор, от которого он и отталкивается.
+ */
+function goToStartFolder(): void {
+  const start = startPath.value
+  if (store.available && start !== undefined && store.currentPath?.toLowerCase() !== start.toLowerCase()) {
+    navigateToDir(start)
+  }
+}
+
+// Режим сменился под ЖИВОЙ панелью (она уже была открыта, в доке или в отдельном окне, когда
+// владелец нажал кнопку выбора папки, — повторного монтирования тогда нет): выделение прежнего
+// режима к новому не относится, и начинать надо с папки копии.
+watch(folderMode, (on) => {
+  selectedPath.value = null
+  selectedEntryRef.value = null
+  if (on) goToStartFolder()
 })
 </script>
 
@@ -260,6 +362,15 @@ onMounted(() => {
     flex: 0 0 auto;
     padding: 6px 8px;
     gap: 8px;
+  }
+
+  // NP7.3: выбираемая папка занимает всё место левее кнопок и режется многоточием, а не толкает их.
+  &__folder-target {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   &__body {

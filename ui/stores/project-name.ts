@@ -31,12 +31,13 @@ import { describeProjectApiFailure, projectApi, type ProjectApiFailure } from '.
 import { renameStoredFileKeys } from '../composables/per-path-storage'
 import { useProject } from '../composables/use-project'
 import {
-  checkProjectName,
+  checkProjectTarget,
   describeProjectNameFailure,
   isSameProjectPath,
+  parseProjectDirectory,
   planProjectNameAction,
   projectBaseName,
-  replaceFileName,
+  projectDirectory,
   resolveCopyTemplatePath,
   type ProjectNameFailureNotice,
   type ProjectNameMode,
@@ -62,6 +63,9 @@ export interface ProjectNameRequest {
   readonly plan: ProjectNamePlan
   /** Путь-образец для копии: у него берутся каталог и разделитель (NP-D1 — `documents/`). */
   readonly templatePath: string
+  /** Папка, которую форма предлагает при открытии: каталог образца у копии (NP-D1 — это
+   *  умолчание, а не единственный вариант: NP-D26), каталог самого документа у переименования. */
+  readonly initialFolder: string
   /** Текущий проект — это noname. Форма говорит об этом владельцу прямо: работа уедет в копию. */
   readonly noname: boolean
 }
@@ -89,7 +93,7 @@ export type ProjectNameOutcome =
   }
   | { readonly kind: 'cancelled' }
   | { readonly kind: 'failed'; readonly notice: ProjectNameFailureNotice }
-  | { readonly kind: 'invalid-name'; readonly problem: ProjectNameProblem }
+  | { readonly kind: 'invalid-name'; readonly problem: ProjectNameProblem; readonly detail: string }
   | { readonly kind: 'unavailable'; readonly reason: ProjectNameUnavailableReason }
 
 /**
@@ -124,6 +128,19 @@ export const useProjectNameStore = defineStore('project-name', () => {
   const busy = ref(false)
   /** Отказ ПОСЛЕДНЕЙ попытки — показывается в форме, пока владелец не изменит имя. */
   const failure = ref<ProjectNameFailureNotice | null>(null)
+  /**
+   * NP7.3 (NP-D26): папка, куда ляжет копия, если в поле набрано ТОЛЬКО имя. Открывается
+   * `request.initialFolder`, меняется кнопкой выбора папки (`chooseFolder`). Живёт в сторе, а не в
+   * форме, по той же причине, что и сам запрос: форма размонтируется на уходе со вкладки, а выбор
+   * владельца терять при этом нельзя — и стор зовёт по ней ручку на подтверждении.
+   */
+  const folder = ref('')
+  /**
+   * Счётчик выборов папки кнопкой. Форма по нему убирает папку из поля: выбранное кнопкой главнее
+   * набранного раньше. Счётчик, а не сама папка: выбор ТОЙ ЖЕ папки не меняет `folder`, а путь в
+   * поле, оставшись, перебил бы выбор, который владелец только что сделал.
+   */
+  const folderPicks = ref(0)
 
   const project = useProject()
 
@@ -136,6 +153,7 @@ export const useProjectNameStore = defineStore('project-name', () => {
     settle = null
     request.value = null
     failure.value = null
+    folder.value = ''
     busy.value = false
     resolve?.(aOutcome)
 
@@ -168,6 +186,9 @@ export const useProjectNameStore = defineStore('project-name', () => {
     const defaultProjectPath = startup.defaultProjectPath
     const noname = isSameProjectPath(sourcePath, defaultProjectPath)
     const plan = planProjectNameAction(aMode, noname)
+    const templatePath = plan.operation === 'copy'
+      ? resolveCopyTemplatePath(defaultProjectPath, sourcePath)
+      : sourcePath
 
     request.value = {
       mode: aMode,
@@ -175,11 +196,11 @@ export const useProjectNameStore = defineStore('project-name', () => {
       sourcePath,
       initialName: projectBaseName(sourcePath),
       plan,
-      templatePath: plan.operation === 'copy'
-        ? resolveCopyTemplatePath(defaultProjectPath, sourcePath)
-        : sourcePath,
+      templatePath,
+      initialFolder: projectDirectory(templatePath),
       noname,
     }
+    folder.value = request.value.initialFolder
     failure.value = null
     busy.value = false
 
@@ -205,6 +226,32 @@ export const useProjectNameStore = defineStore('project-name', () => {
   }
 
   /**
+   * NP7.3 (NP-D26): папка, выбранная КНОПКОЙ в штатном обозревателе. Только у копии: переименование
+   * переименовывает на месте (NP-D5), и папку ему сменить нечем — форма кнопку и не показывает, а
+   * этот отказ страхует чужого вызывающего. Путь проходит те же правила, что и набранный в поле:
+   * обозреватель отдаёт абсолютный путь, но стор не обязан на это полагаться.
+   *
+   * Возвращает, принят ли выбор. Отказ ручки при этом гаснет: он принадлежал прежнему ЗНАЧЕНИЮ
+   * (память «Отказ принадлежит значению, а не полю»), а значение — куда ляжет копия — сменилось.
+   */
+  function chooseFolder(aDirectory: string): boolean {
+    const pending = request.value
+    if (pending === null || pending.plan.operation !== 'copy' || busy.value) return false
+
+    const parsed = parseProjectDirectory(aDirectory)
+    if (!parsed.ok) {
+      console.warn('[project-name] выбранная папка не принята:', aDirectory, parsed.problem)
+      return false
+    }
+
+    folder.value = parsed.directory
+    folderPicks.value += 1
+    failure.value = null
+
+    return true
+  }
+
+  /**
    * ПОДТВЕРЖДЕНИЕ. Возвращает то, что случилось ИМЕННО СЕЙЧАС, — это не то же самое, чем
    * разрешится обещание запроса: отказ ручки возвращается вызывающему (он покажет плашку), но
    * разговор не заканчивает.
@@ -218,11 +265,12 @@ export const useProjectNameStore = defineStore('project-name', () => {
       return { kind: 'unavailable', reason: 'no-project' }
     }
 
-    const check = checkProjectName(aTypedName)
+    // NP7.3: набранное — это имя ИЛИ (у копии) полный путь; папку без пути в поле даёт `folder`.
+    const check = checkProjectTarget(aTypedName, folder.value, pending.plan.operation)
     if (!check.ok) {
       // Кнопка формы при негодном имени серая, поэтому сюда приходят только чужие вызывающие —
       // им отвечаем причиной, а не молчанием.
-      return { kind: 'invalid-name', problem: check.problem }
+      return { kind: 'invalid-name', problem: check.problem, detail: check.detail }
     }
 
     // АДРЕСАТ СНЯТ ПРИ ОТКРЫТИИ, А ПАНЕЛЬ НЕ МОДАЛЬНА: пока владелец набирал имя, он мог открыть
@@ -251,14 +299,21 @@ export const useProjectNameStore = defineStore('project-name', () => {
     let path: string
     try {
       if (operation === 'copy') {
-        // `targetPath` — АБСОЛЮТНЫЙ путь: каталог берётся у образца, имя — у владельца.
-        path = (await projectApi.copyProject(pending.projectId, replaceFileName(pending.templatePath, check.fileName))).path
+        // `targetPath` — АБСОЛЮТНЫЙ путь: папка — из поля или выбранная кнопкой (по умолчанию
+        // каталог образца, NP-D1), имя — у владельца.
+        path = (await projectApi.copyProject(pending.projectId, check.path)).path
       } else {
         // `newName` — ИМЯ ФАЙЛА С РАСШИРЕНИЕМ: сервер его требует и не дописывает (project-api.ts).
         path = (await projectApi.renameProject(pending.projectId, check.fileName)).path
       }
     } catch (error) {
-      const notice = describeProjectNameFailure(describeProjectApiFailure(error), operation)
+      const apiFailure = describeProjectApiFailure(error)
+      const notice = describeProjectNameFailure(apiFailure, operation)
+      // Подпись — на языке интерфейса и без текста сервера (NP7.3); сам текст нужен тому, кто будет
+      // разбирать отказ, и он остаётся здесь, а не в плашке владельца. `info`, а не `warn`: отказ —
+      // штатный исход разговора (занятое имя), а предупреждение консоли — провал любого прогона
+      // uitest (ворота VWG-D4, без списка исключений).
+      console.info(`[project-name] отказ ручки ${operation} (${apiFailure.kind}):`, apiFailure.message)
       failure.value = notice
       busy.value = false
 
@@ -313,10 +368,13 @@ export const useProjectNameStore = defineStore('project-name', () => {
     request,
     busy,
     failure,
+    folder,
+    folderPicks,
     requestSaveAs,
     requestRename,
     commit,
     cancel,
     clearFailure,
+    chooseFolder,
   }
 })

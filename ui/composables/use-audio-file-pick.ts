@@ -18,6 +18,13 @@ export type AudioFilePickTarget =
   | { readonly kind: 'document' }
   /** Выбор аудиофайла для голоса-ссылки: файл не открывается, а становится ссылкой этого голоса. */
   | { readonly kind: 'voice-audio'; readonly voiceId: number }
+  /**
+   * NP7.3 (NP-D26): выбор ПАПКИ для «Сохранить как…». Единственный адресат, который меняет не
+   * только куда уходит выбор, но и ЧТО выбирается: диалог переходит в режим папки (объявленный
+   * проп `pick-folder` FileOpenPanel), а выбранное уходит в форму имени (`chooseFolder`). Своего
+   * обозревателя папок не заводим по той же причине, по которой его нет у голоса (PVF-D6).
+   */
+  | { readonly kind: 'project-folder' }
 
 const target = ref<AudioFilePickTarget>({ kind: 'document' })
 
@@ -31,7 +38,17 @@ export function requestVoiceAudioPick(voiceId: number): void {
   target.value = { kind: 'voice-audio', voiceId }
 }
 
-/** Вернуть диалог в обычный режим — обязательно сразу после того, как выбор состоялся. */
+/** Кнопка выбора папки в форме «Сохранить как…»: следующий выбор — папка копии (NP7.3). */
+export function requestProjectFolderPick(): void {
+  target.value = { kind: 'project-folder' }
+}
+
+/**
+ * Вернуть диалог в обычный режим — обязательно сразу после того, как выбор состоялся, И когда
+ * разговор кончился без выбора: панель закрыли, пункт «Открыть файл» позвали заново (NP7.3). До
+ * NP7.3 второго не было, и адресат переживал отмену: закрытый крестиком выбор файла голоса
+ * превращал следующее обычное «Открыть файл» в переуказание голоса.
+ */
 export function clearAudioFilePickTarget(): void {
   target.value = { kind: 'document' }
 }

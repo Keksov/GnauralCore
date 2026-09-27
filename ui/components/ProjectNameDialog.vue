@@ -9,8 +9,8 @@
 
        СЛУШАТЕЛИ — ТОЛЬКО ОБЪЯВЛЕННЫМИ emit-ами. Корень этого компонента — PanelWindow, а его
        собственный корень — `<Teleport>`: атрибут или слушатель, попавший во fallthrough, молча
-       теряется (F-0039, F-0051). Поэтому у формы объявленный контракт: `confirm(name)` и `cancel`,
-       и никаких «просто навесим @close снаружи». -->
+       теряется (F-0039, F-0051). Поэтому у формы объявленный контракт: `confirm(name)`,
+       `pickFolder` (NP7.3) и `cancel`, и никаких «просто навесим @close снаружи». -->
   <PanelWindow
     :state="panel"
     :title="t(titleKey)"
@@ -45,8 +45,34 @@
 
       <!-- Куда в итоге ляжет документ. Показывается ВСЕГДА, потому что у копии каталог может
            отличаться от каталога исходника: по NP-D1 «Сохранить как» предлагает `documents/`, и
-           владелец имеет право увидеть это до нажатия, а не после. -->
-      <div class="project-name__hint text-caption text-grey-7">{{ t('audio.projectNameTargetHint', { path: targetPath }) }}</div>
+           владелец имеет право увидеть это до нажатия, а не после.
+           NP7.3 (NP-D26, дословно: «Слева от имени текщей папки нужна кнопка для выбора папки»):
+           кнопка стоит СЛЕВА от этой строки — строка и начинается с имени текущей папки. Открывает
+           она ШТАТНЫЙ обозреватель «Открыть файл» в режиме выбора папки (своей формы не заводим —
+           тот же приём, что у выбора аудиофайла голоса, PVF-D6); проводку делает страница, форма
+           лишь объявляет желание emit-ом.
+           У ПЕРЕИМЕНОВАНИЯ кнопки НЕТ, а не серая: оно переименовывает на месте (NP-D5), выбрать
+           папку ему нечем ни сейчас, ни после правки имени — серая кнопка обещала бы условие, при
+           котором она оживёт, а такого условия нет. Строка «Будет:» при этом остаётся и сама
+           говорит, в какой папке документ останется. -->
+      <div class="project-name__target row items-center no-wrap">
+        <q-btn
+          v-if="canChooseFolder"
+          flat
+          dense
+          round
+          size="sm"
+          icon="folder_open"
+          class="project-name__folder-btn"
+          data-testid="project-name-folder"
+          :aria-label="t('audio.projectNameChooseFolder')"
+          :disable="store.busy"
+          @click="emit('pickFolder')"
+        >
+          <app-tooltip>{{ t('audio.projectNameChooseFolder') }}</app-tooltip>
+        </q-btn>
+        <div class="project-name__hint text-caption text-grey-7" data-testid="project-name-target">{{ t('audio.projectNameTargetHint', { path: targetPath }) }}</div>
+      </div>
 
       <!-- NP-D4/NP-D5: у noname ОБА пункта — копия со сбросом. Молчать об этом нельзя: владелец
            нажал «Переименовать», а получит копию и пустой noname. -->
@@ -54,7 +80,7 @@
 
       <!-- Отказ ручки показывается ЗДЕСЬ, а не плашкой поверх окна: он относится к набранному
            имени, и владелец правит имя, не закрывая формы. -->
-      <q-banner v-if="failure !== null" dense class="bg-negative text-white q-mt-sm">
+      <q-banner v-if="failure !== null" dense class="bg-negative text-white q-mt-sm" data-testid="project-name-failure">
         {{ t(failure.titleKey, { reason: t(failure.reasonKey, failure.params) }) }}
       </q-banner>
     </div>
@@ -88,12 +114,21 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import PanelWindow from '@panel/PanelWindow.vue'
+import AppTooltip from '@tooltip/AppTooltip.vue'
 
-import { checkProjectName, projectNameProblemKey, replaceFileName } from '../composables/project-name-rules'
+import {
+  checkProjectTarget,
+  joinProjectPath,
+  projectNameProblemKey,
+  typedNamePart,
+} from '../composables/project-name-rules'
 import { useProjectNameStore } from '../stores/project-name'
 import { useProjectNamePanelState } from '../stores/project-name-panel'
 
-const emit = defineEmits<{ confirm: [name: string]; cancel: [] }>()
+/** `pickFolder` — NP7.3: владелец нажал кнопку выбора папки. Обозреватель открывает страница: у
+ *  формы нет ни панели «Открыть файл», ни её адресата, и заводить их здесь значило бы вторую копию
+ *  проводки, которая уже есть у выбора аудиофайла голоса. */
+const emit = defineEmits<{ confirm: [name: string]; pickFolder: []; cancel: [] }>()
 
 const { t } = useI18n()
 const panel = useProjectNamePanelState()
@@ -113,19 +148,25 @@ const confirmKey = computed<string>(() =>
   isRename.value ? 'audio.projectNameConfirmRename' : 'audio.projectNameConfirmSaveAs')
 const icon = computed<string>(() => (isRename.value ? 'drive_file_rename_outline' : 'save_as'))
 
-const check = computed(() => checkProjectName(typedName.value))
+/** Выбор папки есть только там, где зовётся копия: у noname «Переименовать» — тоже копия (NP-D5). */
+const canChooseFolder = computed<boolean>(() => request.value?.plan.operation === 'copy')
+
+/** NP7.3: набранное — имя или (у копии) полный путь; папку без пути в поле даёт стор. То же правило
+ *  зовёт стор на подтверждении — форма и ручка не могут понять одно поле по-разному. */
+const check = computed(() =>
+  checkProjectTarget(typedName.value, store.folder, request.value?.plan.operation ?? 'copy'))
 const problem = computed(() => (check.value.ok ? null : check.value.problem))
 const problemMessage = computed<string>(() =>
   check.value.ok ? '' : t(projectNameProblemKey(check.value.problem), { detail: check.value.detail }))
 
 /**
- * Итоговый путь. Для негодного имени показывается путь БЕЗ имени — тот же каталог с пустым хвостом:
- * подставлять сюда «почти понятое» имя значило бы обещать то, чего форма не отправит.
+ * Итоговый путь. Для негодного имени показывается путь БЕЗ имени — та же папка с пустым хвостом:
+ * подставлять сюда «почти понятое» имя значило бы обещать то, чего форма не отправит. Папка при
+ * этом — уже та, что набрана в поле, если её удалось разобрать (`check.directory`).
  */
 const targetPath = computed<string>(() => {
-  const pending = request.value
-  if (pending === null) return ''
-  return replaceFileName(pending.templatePath, check.value.ok ? check.value.fileName : '')
+  if (request.value === null) return ''
+  return check.value.ok ? check.value.path : joinProjectPath(check.value.directory, '')
 })
 
 function onInput(aValue: string | number | null): void {
@@ -153,6 +194,13 @@ watch(
   () => { typedName.value = request.value?.initialName ?? '' },
   { immediate: true },
 )
+
+// NP7.3: папку выбрали КНОПКОЙ — она главнее папки, набранной в поле раньше: иначе путь в поле
+// молча перебил бы выбор, который владелец только что сделал. В поле остаётся одно имя.
+watch(
+  () => store.folderPicks,
+  () => { typedName.value = typedNamePart(typedName.value) },
+)
 </script>
 
 <style scoped lang="scss">
@@ -164,6 +212,22 @@ watch(
 .project-name__hint {
   margin-top: 4px;
   overflow-wrap: anywhere;
+}
+
+// Кнопка и строка «Будет:» — одна строка: кнопка слева от имени папки (NP-D26). Строка переносится
+// сама (длинные пути), кнопка при этом держит свой размер и остаётся у начала пути.
+.project-name__target {
+  margin-top: 4px;
+  gap: 4px;
+
+  .project-name__hint {
+    margin-top: 0;
+    min-width: 0;
+  }
+}
+
+.project-name__folder-btn {
+  flex: 0 0 auto;
 }
 
 .project-name__actions {

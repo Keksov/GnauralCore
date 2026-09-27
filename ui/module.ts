@@ -23,7 +23,8 @@ export const gnauralModule = {
       titleKey: 'fsBrowser.title',
       icon: 'folder_open',
       component: () => import('./components/FileOpenPanel.vue'),
-      events: ['open'],
+      // NP7.3: 'folder' — the same panel picking a folder for «Сохранить как…» (NP-D26).
+      events: ['open', 'folder'],
     },
     // PW5.7c: «Список треков» detached content is the remote adapter — it renders the parent-pushed
     // snapshot and bridges each gesture back as one serializable 'action' (no child-side gtracks or

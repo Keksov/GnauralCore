@@ -2,17 +2,23 @@
   <!-- PW1.2 (PW-D3/PW-D4): the file-open dialog is now a thin composition of the universal
        PanelWindow chrome (@panel, extracted from the FB4.x implementation) and the FileOpenPanel
        content. AudioPage still teleports it to <body> when floating and hosts it as a flex child
-       when docked; it renders only while the panel state is open (v-if on the host side). -->
+       when docked; it renders only while the panel state is open (v-if on the host side).
+       NP7.3 (NP-D26): the same dialog also picks a FOLDER for «Сохранить как…» — a declared prop, not
+       a second browser. The detached child gets the mode through the bridge snapshot (bridge-state),
+       since PanelHostPage has no host props to give it. -->
   <PanelWindow
     :state="panel"
-    :title="t('fsBrowser.title')"
+    :title="title"
     icon="folder_open"
+    :bridge-state="bridgeState"
     @panel-event="onBridgedEvent"
   >
     <FileOpenPanel
       :column="isColumn"
       :initial-path="initialPath"
+      :pick-folder="pickFolder"
       @open="onOpen"
+      @folder="onFolder"
       @close="panel.open = false"
     />
   </PanelWindow>
@@ -29,14 +35,27 @@ import FileOpenPanel from './FileOpenPanel.vue'
 
 const props = defineProps<{
   readonly initialPath?: string
+  /** NP7.3: the panel picks a folder instead of opening a file (see FileOpenPanel). */
+  readonly pickFolder?: boolean
 }>()
 
 const emit = defineEmits<{
   open: [path: string, fileKind: AudioFileKind]
+  /** NP7.3: a folder was picked (pickFolder mode). */
+  folder: [path: string]
 }>()
 
 const { t } = useI18n()
 const panel = useFileOpenPanelState()
+
+// Two static t() calls, not t(cond ? … : …): the key-reference lock (i18n/key-references.test.ts)
+// reads only literal keys, and a computed key would slip past it.
+const title = computed<string>(() => (props.pickFolder ? t('fsBrowser.pickFolderTitle') : t('fsBrowser.title')))
+
+// NP7.3: what the DETACHED child needs to render the same mode. A fresh plain object every time —
+// the bridge clones it with postMessage, and a Vue Proxy would not survive that (memory
+// «postMessage can't clone a Vue Proxy»).
+const bridgeState = computed(() => ({ pickFolder: props.pickFolder, initialPath: props.initialPath ?? null }))
 
 // FB4.3-refine 2: the narrow dock uses the single-column accordion layout. PL2.2: side-ness is
 // no longer a mode — a panel standing in a ROW split is a vertical sidebar (the old left/right).
@@ -52,13 +71,27 @@ const onOpen = (path: string, fileKind: AudioFileKind): void => {
   }
 }
 
+// NP7.3: a picked folder follows the very same window rule as an opened file.
+const onFolder = (path: string): void => {
+  emit('folder', path)
+  if (panel.mode === 'floating') {
+    panel.open = false
+  }
+}
+
 // PW3.2 (PW-D5): a file picked in the DETACHED child window arrives over the bridge and takes
-// the exact same path as an in-window pick.
+// the exact same path as an in-window pick. NP7.3: so does a picked folder.
 const onBridgedEvent = (name: string, payload: readonly unknown[]): void => {
   if (name === 'open') {
     const [path, fileKind] = payload
     if (typeof path === 'string' && typeof fileKind === 'string') {
       onOpen(path, fileKind as AudioFileKind)
+    }
+  }
+  if (name === 'folder') {
+    const [path] = payload
+    if (typeof path === 'string') {
+      onFolder(path)
     }
   }
 }
