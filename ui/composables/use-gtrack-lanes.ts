@@ -70,9 +70,12 @@ import {
 // AudioPage. Второе место, знающее имя секции и порядок «прочитать, слить, записать», разошлось бы
 // с первым молча.
 import { applyVoiceStateLifecycle, type VoiceStateEntry } from './use-voice-state'
+// NP7.6 (NP-D29): правило жизненного цикла для секции `mixExcluded` — двойник правила `voiceState`,
+// чистый и запертый юнитами там же.
+import { mixExcludedAfterLifecycleStep } from './voice-state-model'
 import { baseSharesPointIdentity, type IdentitySchedule } from './undo-log-sync'
 import { journalDiag, journalTripwire, resetJournalTripwire, sigDiff } from './journal-diag'
-import { setDeltaIdMismatchReporter } from './gtrack-model'
+import { setDeltaIdMismatchReporter, type GTrackVoiceProjectRecord } from './gtrack-model'
 // NP2.4 (NP-D5): ключи-карты `Record<путь, …>` объявлены в отдельном чистом модуле — их читает ещё
 // и перенос состояния при переименовании (per-path-storage.ts), и второй список литералов там
 // разошёлся бы с этим файлом при первом же добавлении ключа.
@@ -3010,17 +3013,17 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   }
 
   /**
-   * Эфемерное и микс после того, как голос ИСЧЕЗ.
+   * Эфемерное после того, как голос ИСЧЕЗ.
    *
    * Выделение на исчезнувшем голосе обязано сняться: индекс точки в голосе, которого нет, — ровно
    * тот способ показать не ту точку, из-за которого заведён step-selection (PS7.2).
    *
-   * РЕШЕНИЕ NP1.4 ПРО МИКС. Множество хранит ИСКЛЮЧЁННЫХ из общего графика по id. Удержанный id
-   * исчезнувшего голоса (а) уезжает в секцию проекта мусором и переживает там и перезапуск, и сам
-   * файл, (б) при возвращении голоса молча выключил бы его из общего графика — состояния, которого
-   * владелец в этом жесте не выбирал. Поэтому удалённый id из микса вычищается, а возвращённый не
-   * трогается: голос возвращается в микс ПО УМОЛЧАНИЮ. «Был исключён» удаления не переживает — это
-   * осознанная потеря, а не забытая ветка.
+   * МИКС ЗДЕСЬ БОЛЬШЕ НЕ ЧИСТИТСЯ (NP7.6). До NP-D29 тут жило «решение NP1.4 про микс»: id
+   * исчезнувшего голоса вычищался из множества исключённых, возвращённый отменой голос приходил в
+   * микс ПО УМОЛЧАНИЮ, и «был исключён» удаления не переживало — осознанная потеря. Владелец выбрал
+   * обратное («возвращать всё»), и исключение стало тем, чем уже был цвет с приглушением (NP5.5):
+   * записью в lifecycle-дельте, которую переигрывает `applyLifecycleMix`. Уборка id на исчезновении
+   * там же и осталась — у правила в voice-state-model.ts, одной строкой с возвратом.
    */
   function forgetDisappearedVoice(aVoiceId: number): void {
     if (selection.value?.voiceId === aVoiceId) selection.value = null
@@ -3028,12 +3031,6 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     const prefix = `${aVoiceId}:`
     if ([...multiSelection.value].some((k) => k.startsWith(prefix))) {
       multiSelection.value = new Set([...multiSelection.value].filter((k) => !k.startsWith(prefix)))
-    }
-    if (excludedFromMix.value.has(aVoiceId)) {
-      const next = new Set(excludedFromMix.value)
-      next.delete(aVoiceId)
-      excludedFromMix.value = next
-      persistMix()
     }
   }
 
@@ -3081,6 +3078,13 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     return voice === undefined ? null : { color: voice.color, hidden: voice.hidden, muted: voice.muted }
   }
 
+  /** NP5.5 + NP7.6: ВСЁ, что уходящий голос держит в секциях проекта, — одной записью для дельты.
+   *  Исключение из микса спрашивается у множества в памяти: оно и есть действующее состояние (секция
+   *  лишь его отложенная копия), и читается синхронно — как и нужно до транзакции. */
+  function projectRecordOf(aVoiceId: number): GTrackVoiceProjectRecord {
+    return { voiceState: voiceStateOf(aVoiceId), mixExcluded: excludedFromMix.value.has(aVoiceId) }
+  }
+
   /**
    * NP5.5: след шага жизненного цикла в секции `voiceState`. Правило — в voice-state-model.ts,
    * ввод-вывод — в use-voice-state.ts; здесь только адрес файла и решение «звать или нет».
@@ -3093,6 +3097,28 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     const key = filePath.value
     if (key === null || stepLifecycleVoices(aStep, aSide).appearing.length === 0) return
     void applyVoiceStateLifecycle(key, aStep, aSide).catch(() => undefined)
+  }
+
+  /**
+   * NP7.6 (NP-D29): след шага жизненного цикла в секции `mixExcluded` — то же, что выше для
+   * `voiceState`, по правилу-двойнику (voice-state-model.ts). Множество живёт в памяти, поэтому
+   * решение синхронное; запись секции — прежним `persistMix` (дебаунс и сброс на смене файла).
+   */
+  function applyLifecycleMix(aStep: GTrackUndoStep | undefined, aSide: LifecycleSide): void {
+    const next = mixExcludedAfterLifecycleStep(excludedFromMix.value, aStep, aSide)
+    if (next === null) return
+    excludedFromMix.value = next
+    persistMix()
+  }
+
+  /**
+   * NP5.5 + NP7.6: след шага во ВСЕХ секциях проекта, которые ключуются id голоса. Одна функция на
+   * все входы — живой жест (удаление, добавление, дубль: это ПОВТОР собственного шага) и переигрывание
+   * журнала (отмена, повтор, откат): список секций, переписанный у каждого входа, расходится молча.
+   */
+  function applyLifecycleProjectState(aStep: GTrackUndoStep | undefined, aSide: LifecycleSide): void {
+    applyLifecycleVoiceState(aStep, aSide)
+    applyLifecycleMix(aStep, aSide)
   }
 
   /** NP5.5: шаг, который только что лёг в журнал, — источник дельт для правила выше. */
@@ -3110,17 +3136,22 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
    * NP5.5: тем же порядком и по той же причине снимается состояние голоса (цвет/приглушение) —
    * СЕКЦИЮ САМО УДАЛЕНИЕ НЕ ТРОГАЕТ, запись нужна отмене на случай, когда id уже занял добавленный
    * голос и запись вычистил.
+   *
+   * NP7.6 (NP-D29): той же записью — исключение из общих графиков. После транзакции id из множества
+   * убирает не этот код, а правило шага (`applyLifecycleProjectState`, сторона повтора): живое
+   * удаление и его повтор из журнала — одно движение, а не два похожих.
    */
   function removeVoice(voiceId: number): boolean {
     if (model.value === null || !voices.value.some((v) => v.id === voiceId)) return false
     const refs = laneRefsForVoice(lanes.value, voiceId, (aLane, aIndex) => laneSnapshotFor(aLane, aIndex, voiceId))
-    const state = voiceStateOf(voiceId)
-    const ok = applyEditTransaction((m) => (m as unknown as GTrackModel).removeVoice(voiceId, refs, state), 'voice-remove')
+    const record = projectRecordOf(voiceId)
+    const ok = applyEditTransaction((m) => (m as unknown as GTrackModel).removeVoice(voiceId, refs, record), 'voice-remove')
     if (!ok) return false
     const { lanes: next, removed } = lanesAfterVoiceRemoved(lanes.value, voiceId)
     handOffFocus(removed.map((l) => l.id))
     lanes.value = next
     forgetDisappearedVoice(voiceId)
+    applyLifecycleProjectState(lastCommittedStep(), 'redo')
     persist()
     return true
   }
@@ -3140,7 +3171,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     }, 'voice-add')
     if (!ok || newId === null) return null
     // NP5.5: id нового голоса — это id недавно удалённого, и секция проекта ключуется именно им.
-    applyLifecycleVoiceState(lastCommittedStep(), 'redo')
+    // NP7.6: то же про исключение из микса — новый голос в общих графиках.
+    applyLifecycleProjectState(lastCommittedStep(), 'redo')
     if (plan !== null) {
       insertPlannedLane(plan, newId)
       persist()
@@ -3178,7 +3210,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     // NP5.5: копия — это тоже ПОЯВЛЕНИЕ голоса (NP-D6: «voice-duplicate = voice-add с копией»), и
     // свободный id ей достаётся ровно тем же способом. Цвет копия берёт у оригинала ЧЕРЕЗ МОДЕЛЬ, а
     // не через секцию покойника.
-    applyLifecycleVoiceState(lastCommittedStep(), 'redo')
+    applyLifecycleProjectState(lastCommittedStep(), 'redo')
     if (plan !== null) {
       insertPlannedLane(plan, newId)
       persist()
@@ -3206,7 +3238,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   }
 
   /**
-   * NP5.5: ВЕСЬ след шага жизненного цикла в секциях проекта — и дорожки, и состояние голоса.
+   * NP5.5: ВЕСЬ след шага жизненного цикла в секциях проекта — и дорожки, и состояние голоса
+   * (с NP7.6 — и исключение из микса, см. applyLifecycleProjectState).
    *
    * Отдельной функцией, а не двумя вызовами у каждого потребителя: мест, где журнал переигрывается,
    * три (отмена, повтор, откат журнала), и список из двух действий, переписанный трижды, — ровно та
@@ -3215,7 +3248,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
    */
   function applyLifecycleStep(aStep: GTrackUndoStep | undefined, aSide: LifecycleSide): void {
     applyLifecycleLanes(aStep, aSide)
-    applyLifecycleVoiceState(aStep, aSide)
+    applyLifecycleProjectState(aStep, aSide)
   }
 
   /** JF6.2 (JF-D16): «Циклическое расписание» — a DOCUMENT-level property, so it is not routed by

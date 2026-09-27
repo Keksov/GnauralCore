@@ -5,6 +5,7 @@ import type { GnauralScheduleData } from '@protocol'
 import {
   liveVoiceMuteItems,
   mergeVoiceStatePatchesInto,
+  mixExcludedAfterLifecycleStep,
   seedVoiceStateFromSchedule,
   voiceStateAfterLifecycleStep,
   type VoiceStateSection,
@@ -137,6 +138,60 @@ describe('NP5.5: появление голоса решает, что будет
     // id 5 записи не имел — но id 1 имел, и его вычистка не должна потеряться на втором голосе
     expect(Object.hasOwn(next!, '1')).toBe(false)
     expect(Object.keys(next!)).toEqual(['0'])
+  })
+})
+
+// new-project NP7.6 (NP-D29, владелец: «возвращать всё») — ДВОЙНИК правила выше для секции
+// `mixExcluded`. Здесь — правило и его края (шаг без поля, мусор, пустой шаг); связка «жест -> дельта
+// -> множество и секция проекта» заперта на настоящем композабле в np76-mix-exclusion-undo.test.ts.
+describe('NP7.6: жизненный цикл голоса решает его членство в mixExcluded', () => {
+  const delta = (over: Partial<GTrackVoiceLifecycleDelta> & Pick<GTrackVoiceLifecycleDelta, 'voiceId' | 'op'>) =>
+    ({ index: 0, lanes: [], voice: { id: over.voiceId, points: [] }, ...over }) as unknown as GTrackVoiceLifecycleDelta
+  const step = (...voices: GTrackVoiceLifecycleDelta[]): Pick<GTrackUndoStep, 'voices'> => ({ voices })
+  const sorted = (aSet: ReadonlySet<number> | null): number[] | null => (aSet === null ? null : [...aSet].sort((a, b) => a - b))
+
+  test('ОТМЕНА УДАЛЕНИЯ исключённого голоса возвращает исключение', () => {
+    // Удаление к этому моменту id уже вычистило — вернуть его может только дельта.
+    expect(sorted(mixExcludedAfterLifecycleStep(new Set([0]), step(delta({ voiceId: 1, op: 'remove', mixExcluded: true })), 'undo')))
+      .toEqual([0, 1])
+  })
+
+  test('отмена удаления НЕ исключённого голоса исключения не заводит', () => {
+    expect(mixExcludedAfterLifecycleStep(new Set([0]), step(delta({ voiceId: 1, op: 'remove', mixExcluded: false })), 'undo')).toBeNull()
+  })
+
+  test('ИСЧЕЗНОВЕНИЕ покидает множество — и удаление вперёд, и отмена добавления', () => {
+    expect(sorted(mixExcludedAfterLifecycleStep(new Set([0, 1]), step(delta({ voiceId: 1, op: 'remove', mixExcluded: true })), 'redo')))
+      .toEqual([0])
+    expect(sorted(mixExcludedAfterLifecycleStep(new Set([0, 1]), step(delta({ voiceId: 1, op: 'add', mixExcluded: false })), 'undo')))
+      .toEqual([0])
+  })
+
+  test('ДОБАВЛЕНИЕ (и его повтор) не наследует исключения по номеру', () => {
+    // Номер, оставшийся в множестве мимо журнала (правка файла снаружи), новому голосу не достаётся.
+    expect(sorted(mixExcludedAfterLifecycleStep(new Set([0, 1]), step(delta({ voiceId: 1, op: 'add', mixExcluded: false })), 'redo')))
+      .toEqual([0])
+  })
+
+  test('шаг БЕЗ поля (до NP7.6) не возвращает ничего — но исчезновение по-прежнему чистит', () => {
+    const excluded = new Set([0])
+    expect(mixExcludedAfterLifecycleStep(excluded, step(delta({ voiceId: 1, op: 'remove' })), 'undo')).toBeNull()
+    expect(mixExcludedAfterLifecycleStep(new Set([0, 1]), step(delta({ voiceId: 1, op: 'add' })), 'redo')).toBeNull()
+    expect(sorted(mixExcludedAfterLifecycleStep(new Set([0, 1]), step(delta({ voiceId: 1, op: 'remove' })), 'redo'))).toEqual([0])
+    expect([...excluded]).toEqual([0]) // вход не мутирован
+  })
+
+  test('мусор на месте поля читается как «не исключён»', () => {
+    for (const junk of [1, 'true', null, {}, []] as unknown[]) {
+      expect(sorted(mixExcludedAfterLifecycleStep(new Set([1]), step(delta({ voiceId: 1, op: 'remove', mixExcluded: junk as never })), 'undo')))
+        .toEqual([])
+    }
+  })
+
+  test('писать нечего — `null`: нет шага, не lifecycle, множество уже таково', () => {
+    expect(mixExcludedAfterLifecycleStep(new Set([1]), undefined, 'undo')).toBeNull()
+    expect(mixExcludedAfterLifecycleStep(new Set([1]), { voices: [] }, 'redo')).toBeNull()
+    expect(mixExcludedAfterLifecycleStep(new Set([1]), step(delta({ voiceId: 1, op: 'remove', mixExcluded: true })), 'undo')).toBeNull()
   })
 })
 

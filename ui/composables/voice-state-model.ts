@@ -5,7 +5,9 @@
 //
 // new-project NP5.5: здесь же живёт и ПРАВИЛО ЖИЗНЕННОГО ЦИКЛА — что делает с секцией появление
 // голоса (`voiceStateAfterLifecycleStep`). Оно чистое по той же причине, что и всё остальное в этом
-// файле: слой, который его зовёт, — Vue-композабл, и юнита на нём не бывает.
+// файле: слой, который его зовёт, — Vue-композабл, и юнита на нём не бывает. С NP7.6 рядом живёт
+// и его двойник для секции `mixExcluded` (`mixExcludedAfterLifecycleStep`): одна модель на обе
+// секции, которые ключуются id голоса.
 import type { GnauralScheduleData } from '@protocol'
 
 import { stepLifecycleVoices, type LifecycleSide } from './voice-lifecycle-lanes'
@@ -167,6 +169,49 @@ export function voiceStateAfterLifecycleStep(
     if (sameEntry(current[key], state)) continue
     next = { ...current, [key]: state }
   }
+  return next
+}
+
+/**
+ * new-project NP7.6 (NP-D29, владелец: «возвращать всё») — ТО ЖЕ ПРАВИЛО для секции `mixExcluded`
+ * (множество id голосов, исключённых из общей волны и общего спектра):
+ *
+ *   ГОЛОС, КОТОРЫЙ ПОЯВЛЯЕТСЯ, ПОЛУЧАЕТ РОВНО ТО ЧЛЕНСТВО, КОТОРОЕ ЗАПИСАНО В ЕГО LIFECYCLE-ДЕЛЬТЕ, —
+ *   новый входит в микс, возвращённый отменой — каким был. ГОЛОС, КОТОРЫЙ ИСЧЕЗАЕТ, МНОЖЕСТВО
+ *   ПОКИДАЕТ.
+ *
+ * До NP-D29 первой половины не было: удаление вычищало id, отмена возвращала голос в микс «по
+ * умолчанию», и «был исключён» удаления не переживало (решение NP1.4, «осознанная потеря»). Теперь
+ * членство едет в дельте удаления рядом с `voiceState` — одна модель на обе секции.
+ *
+ * ПОЧЕМУ ЗДЕСЬ ИСЧЕЗНОВЕНИЕ ЧИСТИТ, а у `voiceState` нет. Там чистка на удалении вернула бы шаг,
+ * записанный ДО NP5.5 (поля нет), без цвета и приглушения — а удаление тех времён секцию не трогало,
+ * и запись была цела. Здесь наоборот: удаление ДО NP7.6 id из множества уже вычищало, так что
+ * старому шагу без поля терять нечего. А id, переживший свой голос, НАБЛЮДАЕМ: множество читается по
+ * id, и голос, получивший этот номер мимо журнала (правка файла снаружи), молча выпал бы из общих
+ * графиков. Отмене чистка ничего не стоит — членство едет в дельте.
+ *
+ * Порядок тот же, что у дорожек (`lanesAfterLifecycleStep`): сперва все исчезновения, потом все
+ * появления.
+ *
+ * Мусор на месте поля (журнал — пользовательский JSON) читается как «не исключён»: исключение —
+ * утверждение, и выводить его из мусора нельзя. `null` в ответе — «множество не изменилось»: вызывающий
+ * экономит на нём запись секции.
+ */
+export function mixExcludedAfterLifecycleStep(
+  excluded: ReadonlySet<number>,
+  step: Pick<GTrackUndoStep, 'voices'> | undefined,
+  side: LifecycleSide,
+): Set<number> | null {
+  const { disappearing, appearing } = stepLifecycleVoices(step, side)
+  const next = new Set(excluded)
+  for (const delta of disappearing) next.delete(delta.voiceId)
+  for (const delta of appearing) {
+    if (!('mixExcluded' in delta)) continue // шаг до NP7.6 молчит — множество как есть
+    if (delta.mixExcluded === true) next.add(delta.voiceId)
+    else next.delete(delta.voiceId)
+  }
+  if (next.size === excluded.size && [...next].every((id) => excluded.has(id))) return null
   return next
 }
 
