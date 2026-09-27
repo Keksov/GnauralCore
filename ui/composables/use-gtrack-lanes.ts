@@ -51,7 +51,7 @@ import { clampFocus, focusAfterRemoval } from './lane-focus'
 // переменной здесь: ставят её сторы старта и «Очистить», а импортировать ради этого весь слой
 // дорожек (Vue, стор аудио, сеть, журнал) им было бы не за что. Значения раскладки тот модуль тоже
 // не знает — оно приходит в него параметром (см. `gtrack-lanes-template.ts`).
-import { takeGtrackLanesTemplate } from './gtrack-lanes-template'
+import { isGtrackLanesTemplatePending, takeGtrackLanesTemplate } from './gtrack-lanes-template'
 // NP6.1 (NP-D15): правило шага «Добавить после» — чистое и общее на все входы жеста.
 import { addPointAfter as addPointAfterOp, type NewPointDefaults } from './point-table-ops'
 // NP6.2 (NP-D14): правило режима Free Hand — какую кривую взял клик и что с ней делать. Тоже чистое.
@@ -2417,7 +2417,25 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     postSaveStepId = null
     postSaveCursor = null
 
-    if (data !== null && prev !== null && samePath) {
+    // NP7.4 (NP-D30): документ по этому пути ТОЛЬКО ЧТО написан заготовкой («Очистить», старт с
+    // `created === true`) — значит, приехавшее содержимое не «то же самое, что было», а новый документ,
+    // даже если по подписи совпало с базой модели. Владелец дословно: «„Очистить“ всегда возвращает
+    // раскладку графиков к заготовке, даже если файл уже совпадал с ней». Ворота ниже пропустили бы
+    // такое перечитывание («skip — dump equals the model BASE»): перестройки нет, раскладка прежняя, а
+    // метка доживает до ЧУЖОЙ перестройки и срабатывает там (находка NP5.6). Поэтому при метке на этот
+    // путь ворота обходятся, и дальше идёт ТА ЖЕ полная перестройка, что и при отличающемся файле:
+    // одна дорога для обоих случаев, а не вторая копия её хвоста. Истории терять нечего — «Очистить»
+    // её уже забыло (`forgetJournalAfterProjectDelete`), а старт приходит сюда без модели.
+    const bornFromTemplate = isGtrackLanesTemplatePending(path)
+    if (bornFromTemplate && data !== null && prev !== null && samePath) {
+      journalDiag('buildModel: born from the template — content gates bypassed, full rebuild (NP-D30)', {
+        steps: prev.historySteps.length,
+        dirty: prev.isDirty,
+        sameAsBase: scheduleContentSignature(data, preparseVoiceIds.value) === prev.savedSignature,
+      })
+    }
+
+    if (data !== null && prev !== null && samePath && !bornFromTemplate) {
       const newSig = scheduleContentSignature(data, preparseVoiceIds.value)
       // UG2.1 content guard: the store re-emits the schedule with UNCHANGED file content on every
       // load/play (ws schedule-changed -> forced reload) — the owner-confirmed history killer

@@ -30,6 +30,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { effectScope, nextTick, ref } from 'vue'
 
 import type { GnauralScheduleData } from '@protocol'
+import { scheduleContentSignature } from './gtrack-model'
 import { applyNonameViewTemplate } from './noname-view-template'
 import { takeGtrackLanesTemplate } from './gtrack-lanes-template'
 import { useGtrackLanes } from './use-gtrack-lanes'
@@ -437,5 +438,131 @@ describe('NP5.6: метка переживает окно «путь смени�
     await settle()
 
     expect(laneShapes(h)).toEqual([templateShape(0)])
+  })
+})
+
+// ── NP7.4 (NP-D30): «ОЧИСТИТЬ» ПРИ СОДЕРЖИМОМ, УЖЕ РАВНОМ ЗАГОТОВКЕ ──────────────────────────────────
+//
+// Решение владельца дословно: «„Очистить“ всегда возвращает раскладку графиков к заготовке, даже если
+// файл уже совпадал с ней». Находка NP5.6: при таком содержимом перечитанный файл совпадает с БАЗОЙ
+// модели, `buildModel` уходит по ветке «skip — dump equals the model BASE», перестройки нет — и метка
+// заготовки не снимается, а раскладка остаётся той, что владелец накрутил.
+//
+// КАК ЭТО СОСТОЯНИЕ ВООБЩЕ СКЛАДЫВАЕТСЯ. Раскладка в файле не живёт (она в секции проекта), поэтому
+// «файл равен заготовке, а раскладка нет» — это просто «владелец поменял раскладку». Но одной правки
+// раскладки мало: без шагов журнала и при содержимом, равном заготовке, «Новый» не спрашивает вовсе
+// (`already-fresh`), и до «Очистить» не дойти. Нужен ещё НЕПУСТОЙ журнал при прежнем содержимом —
+// правка точки и её отмена. Этим замок и начинает, и каждую предпосылку проверяет отдельно.
+//
+// «Очистить» здесь — ровно его клиентский хвост после ручки (`stores/project-new.ts`): папка проекта
+// снесена вместе с секциями, `applyNonameViewTemplate`, `forgetJournalAfterProjectDelete`,
+// перечитывание файла (то же содержимое — НОВЫЙ объект, как отдаёт стор аудио).
+describe('NP7.4 (NP-D30): «Очистить» возвращает раскладку и тогда, когда файл уже был заготовкой', () => {
+  /** Раскладка, накрученная владельцем поверх заготовки: «Громкости» у заготовки не бывает никогда. */
+  const customShape: LaneShape = { voiceIds: [0], modes: ['base', 'beat', 'volume'], soloMode: 'off' }
+
+  /**
+   * noname родился из заготовки (как на старте, `created === true`), владелец добавил «Громкость»,
+   * поправил точку и отменил правку. Возвращает оснастку в состоянии «Новый» спросит, а перечитанная
+   * после «Очистить» заготовка совпадёт с БАЗОЙ модели» — каждая предпосылка проверена отдельно
+   * (память «Assertions that pass by themselves»).
+   */
+  async function customizedNoname(): Promise<Harness> {
+    const h = makeHarness()
+    applyNonameViewTemplate(NONAME)
+    await h.open(NONAME, scheduleFixture(1, 200))
+    expect(laneShapes(h)).toEqual([templateShape(0)])
+
+    h.g.toggleLaneMode(h.g.lanes.value[0]!.id, 'volume', true)
+    expect(h.g.setPointValues({ voiceId: 0, pointIndex: 0 }, { baseFreq: 250, beatFreqHalf: 5, volL: 1, volR: 1 })).toBe(true)
+    expect(h.g.undoEdit()).toBe(true)
+    await settle()
+
+    expect(laneShapes(h)).toEqual([customShape])
+    // Журнал НЕПУСТ — «Новый» спрашивает и предлагает «Очистить» (NP-D3).
+    expect(h.g.undoSteps.value.length).toBeGreaterThan(0)
+    // Содержимое — снова заготовка: перечитанный файл совпадёт с БАЗОЙ модели, то есть ворота
+    // buildModel («skip — dump equals the model BASE») его пропустят. Совпадение ПО ПОДПИСИ, а не по
+    // байтам: ворота сравнивают `scheduleContentSignature`, байты файла им неведомы.
+    const m = h.g.model.value!
+    expect(scheduleContentSignature(scheduleFixture(1, 200) as GnauralScheduleData, [])).toBe(m.savedSignature)
+    expect(m.currentSignature).toBe(m.savedSignature)
+
+    return h
+  }
+
+  /** Клиентский хвост «Очистить» после ручки: папка проекта снесена, вид заготовки, журнал забыт,
+   *  файл перечитан — то же содержимое, НОВЫЙ объект (как отдаёт стор аудио). */
+  async function clearToTemplate(aHarness: Harness): Promise<void> {
+    sections = {}
+    applyNonameViewTemplate(NONAME)
+    aHarness.g.forgetJournalAfterProjectDelete()
+    aHarness.schedule.value = scheduleFixture(1, 200) as GnauralScheduleData
+    await settle()
+  }
+
+  test('раскладка возвращается к заготовке и записывается туда же, куда при отличающемся файле', async () => {
+    const h = await customizedNoname()
+
+    await clearToTemplate(h)
+
+    expect(laneShapes(h)).toEqual([templateShape(0)])
+    // Иначе следующее открытие подняло бы «Громкость» из per-path записи, а миграция засеяла бы её
+    // в секцию нового проекта.
+    expect(storedModes(NONAME)).toEqual([['base', 'beat']])
+    expect(sectionModes(NONAME)).toEqual([['base', 'beat']])
+    expect(h.g.undoSteps.value).toHaveLength(0)
+  })
+
+  test('метка снята ЭТОЙ перестройкой и не доживает до следующей', async () => {
+    const h = await customizedNoname()
+    await clearToTemplate(h)
+
+    // Владелец снова настроил раскладку, а файл того же документа потом сменился (правка снаружи):
+    // полная перестройка обязана поднять ЕГО раскладку. Пережившая «Очистить» метка молча вернула бы
+    // здесь заготовку поверх его работы.
+    h.g.toggleLaneMode(h.g.lanes.value[0]!.id, 'volume', true)
+    await settle()
+    expect(laneShapes(h)).toEqual([customShape])
+    h.schedule.value = scheduleFixture(1, 230) as GnauralScheduleData
+    await settle()
+
+    expect(laneShapes(h)).toEqual([customShape])
+  })
+
+  test('обычное перечитывание того же содержимого БЕЗ метки раскладку владельца не трогает', async () => {
+    // Граница правки: ворота buildModel обходятся ТОЛЬКО ради документа, который прямо сейчас
+    // родился из заготовки. Перечитывание неизменённого файла (ws schedule-changed, запуск) — это
+    // прежний «skip», и история с раскладкой обязаны его пережить (UG1.1).
+    const h = makeHarness()
+    await h.open(NONAME, scheduleFixture(1, 200))
+    h.g.toggleLaneMode(h.g.lanes.value[0]!.id, 'volume', true)
+    expect(h.g.setPointValues({ voiceId: 0, pointIndex: 0 }, { baseFreq: 250, beatFreqHalf: 5, volL: 1, volR: 1 })).toBe(true)
+    expect(h.g.undoEdit()).toBe(true)
+    await settle()
+    const stepsBefore = h.g.undoSteps.value.length
+    expect(stepsBefore).toBeGreaterThan(0)
+
+    h.schedule.value = scheduleFixture(1, 200) as GnauralScheduleData
+    await settle()
+
+    expect(laneShapes(h)).toEqual([{ voiceIds: [0], modes: ['base', 'volume'], soloMode: 'off' }])
+    expect(h.g.undoSteps.value).toHaveLength(stepsBefore)
+  })
+
+  test('метка ЧУЖОГО пути ворота не открывает', async () => {
+    const h = makeHarness()
+    await h.open(NONAME, scheduleFixture(1, 200))
+    h.g.toggleLaneMode(h.g.lanes.value[0]!.id, 'volume', true)
+    await settle()
+
+    applyNonameViewTemplate(FOREIGN)
+    h.schedule.value = scheduleFixture(1, 200) as GnauralScheduleData
+    await settle()
+
+    expect(laneShapes(h)).toEqual([{ voiceIds: [0], modes: ['base', 'volume'], soloMode: 'off' }])
+    // Чужая метка осталась стоять (её снимет первая полная перестройка) — прибираем за собой: метка
+    // живёт в модуле на весь прогон `bun test` и уехала бы в соседний файл набора.
+    takeGtrackLanesTemplate(null)
   })
 })

@@ -388,6 +388,7 @@ import { useProjectNamePanelState } from '../stores/project-name-panel'
 import { useProjectNameStore } from '../stores/project-name'
 import {
   describeProjectApiFailureReason,
+  projectDirectory,
   projectFileName,
   projectNameProblemKey,
 } from '../composables/project-name-rules'
@@ -591,6 +592,9 @@ async function handleProjectNameConfirm(name: string): Promise<void> {
     })
     return
   }
+  // NP7.4 (NP-D27): `copied` — копия из формы «Новый», и разговор продолжает стор «Нового»: он очистит
+  // и откроет noname, и об ИТОГЕ скажет его обработчик (`runProjectNewSaveAs`). Плашка «работа
+  // продолжается в копии» отсюда была бы неправдой.
   if (outcome.kind !== 'done') return
 
   $q.notify({
@@ -704,7 +708,8 @@ async function handleProjectNew(): Promise<void> {
     $q.notify({ type: 'positive', message: t('audio.projectNewCleared') })
   }
   // «switched» молчит нарочно: имя открытого документа на панели меню сменилось само, и плашка
-  // поверх этого была бы шумом. «saved-as» о себе говорит сам обработчик формы имени (NP3.4).
+  // поверх этого была бы шумом. «saved-as» о себе говорит сам обработчик формы имени (NP3.4), а
+  // «copied-*» (NP-D27) — обработчик кнопки «Сохранить как» (`runProjectNewSaveAs`) по её возврату.
 }
 
 function handleProjectNewClear(): void {
@@ -726,10 +731,43 @@ async function runProjectNewClear(): Promise<void> {
   })
 }
 
-/** Кнопка «Сохранить как» диалога NP3.3 — та же точка входа, что и у пункта меню (NP-D4). Сброс
- *  noname после копии делает ОНА САМА, второго сброса отсюда нет. */
+/** Кнопка «Сохранить как» диалога NP3.3 — та же точка входа, что и у пункта меню (NP-D4), но с
+ *  ходом NP-D27: после копии открывается чистый noname. Сброс делает стор «Нового» тем же ходом,
+ *  что и «Очистить», — поэтому ему нужны те же порты. */
 function handleProjectNewSaveAs(): void {
-  void projectNewStore.saveAs()
+  void runProjectNewSaveAs()
+}
+
+async function runProjectNewSaveAs(): Promise<void> {
+  const outcome = await projectNewStore.saveAs(projectNewPorts)
+  // Плашка — по ВОЗВРАТУ этого вызова, а не по концу разговора «Нового» (`handleProjectNew`): тот
+  // мог закончиться раньше чужим ответом (повторный пункт меню поверх открытой формы имени), а
+  // копия при этом всё равно легла, и сказать о ней обязан кто-то.
+  if (outcome.kind === 'copied-and-cleared') {
+    // Правда целиком (NP-D27): ГДЕ лежит копия и ЧТО теперь открыто.
+    $q.notify({
+      type: 'positive',
+      message: t('audio.projectNewSavedAsCopy', {
+        name: projectFileName(outcome.copyPath),
+        folder: projectDirectory(outcome.copyPath),
+      }),
+    })
+    return
+  }
+  if (outcome.kind === 'copied-clear-failed') {
+    // Копия СОСТОЯЛАСЬ — это не отказ операции; не вышла только очистка, и открыт прежний noname.
+    const reason = describeProjectApiFailureReason(outcome.failure)
+    $q.notify({
+      type: 'warning',
+      timeout: 10_000,
+      message: t('audio.projectNewSavedAsCopyClearFailed', {
+        name: projectFileName(outcome.copyPath),
+        folder: projectDirectory(outcome.copyPath),
+        reason: t(reason.reasonKey, reason.params),
+      }),
+    })
+  }
+  // «saved-as» — копии не было (отмена) или она обычная: об этом уже сказал обработчик формы имени.
 }
 
 let selectionChangeToken = 0

@@ -15,9 +15,11 @@
 //    сюда портом — запрет прямого вызова записан в шапке `composables/use-audio-file-selection.ts`
 //    (F-0041).
 //  * СВОЕЙ КОПИИ «СОХРАНИТЬ КАК». Кнопка диалога зовёт `useProjectNameStore().requestSaveAs()` —
-//    ту самую точку входа, которую NP3.4 завёл ради этого шага. Сброс noname после копии делает
-//    ОНА САМА (`planProjectNameAction` → `resetNoname: true`); второй сброс отсюда снёс бы папку
-//    проекта копии ровно в тот момент, когда редактор в неё переехал.
+//    ту самую точку входа, которую NP3.4 завёл ради этого шага, — с ходом `'hand-over'` (NP7.4,
+//    NP-D27: «Проект → Новый → „Сохранить как“: после копии открывается чистый noname»). Копию
+//    делает форма имени; открывать её и сбрасывать noname она в этом ходе НЕ берётся, а отдаёт
+//    разговор сюда, и дальше идёт ТОТ ЖЕ ход, что у кнопки «Очистить» (`resetNonameAndReopen`).
+//    Итог для владельца: «Сохранить как» из «Нового» = копия + «Очистить».
 //  * СВОЕЙ КОПИИ ШЕСТИ УМОЛЧАНИЙ. Тело `reset-default` собирается из стора Настроек NP3.1 —
 //    единственного их источника (NP-D16).
 //
@@ -57,8 +59,13 @@ export type ProjectNewOutcome =
   | { readonly kind: 'already-fresh'; readonly path: string }
   /** «Очистить» состоялось: файл вернулся к заготовке, папка проекта (с журналом) снесена. */
   | { readonly kind: 'cleared'; readonly path: string }
-  /** Ушли в «Сохранить как» (NP-D4). Исход — тот, которым кончился разговор ФОРМЫ ИМЕНИ. */
+  /** Ушли в «Сохранить как», а копии не вышло (отмена, «не с чем работать») — или вышла обычная
+   *  (текущий документ оказался не noname). Исход — тот, которым кончился разговор ФОРМЫ ИМЕНИ. */
   | { readonly kind: 'saved-as'; readonly outcome: ProjectNameOutcome }
+  /** NP-D27: копия легла на диск (`copyPath`), noname очищен и открыт чистым (`path`). */
+  | { readonly kind: 'copied-and-cleared'; readonly copyPath: string; readonly path: string }
+  /** NP-D27: копия легла, а «Очистить» после неё отказало — открыт прежний noname, копия цела. */
+  | { readonly kind: 'copied-clear-failed'; readonly copyPath: string; readonly failure: ProjectApiFailure }
   | { readonly kind: 'cancelled' }
   /** Поверх пришёл новый вызов пункта меню — прежний разговор закончен не своим ответом. */
   | { readonly kind: 'superseded' }
@@ -212,9 +219,33 @@ export const useProjectNewStore = defineStore('project-new', () => {
     // папку дважды. Обе ветки означают «просить сейчас нечего».
     if (pending === null || busy.value) return { kind: 'unavailable' }
 
-    const newProjectDefaults = useNewProjectDefaultsStore()
     busy.value = true
     failure.value = null
+
+    const result = await resetNonameAndReopen(aPorts)
+    if (!result.ok) {
+      failure.value = result.failure
+      busy.value = false
+
+      return { kind: 'clear-failed', failure: result.failure }
+    }
+
+    return finish({ kind: 'cleared', path: result.path })
+  }
+
+  /**
+   * ХОД «ОЧИСТИТЬ» ЦЕЛИКОМ — от флаша до перечитывания. Один на ДВА входа: кнопку «Очистить» и
+   * хвост «Сохранить как» из этой формы (NP7.4, NP-D27: после копии открывается чистый noname). Два
+   * хвоста, написанные дважды, — ровно та пара, что расходится молча (память «Adapter must replicate
+   * guarantees»): порядок «забыть журнал, потом перечитать», вид заготовки, флаш ДО сноса папки.
+   *
+   * Отказ ручки возвращается как есть: что с ним делать (оставить форму или сказать плашкой), решает
+   * вход, а не ход.
+   */
+  async function resetNonameAndReopen(
+    aPorts: ProjectNewPorts,
+  ): Promise<{ readonly ok: true; readonly path: string } | { readonly ok: false; readonly failure: ProjectApiFailure }> {
+    const newProjectDefaults = useNewProjectDefaultsStore()
 
     // Флаш — СВОЕЙ попыткой: он и так лучшее-из-возможного, и объявлять его отказ отказом
     // операции значило бы приписать ручке чужую беду.
@@ -228,11 +259,7 @@ export const useProjectNewStore = defineStore('project-new', () => {
     try {
       path = (await projectApi.resetDefaultProject({ ...newProjectDefaults.defaults })).path
     } catch (error) {
-      const parsed = describeProjectApiFailure(error)
-      failure.value = parsed
-      busy.value = false
-
-      return { kind: 'clear-failed', failure: parsed }
+      return { ok: false, failure: describeProjectApiFailure(error) }
     }
 
     // NP5.4/NP5.6 (NP-D9): файл только что переписан заготовкой, а папка проекта снесена вместе с
@@ -261,17 +288,22 @@ export const useProjectNewStore = defineStore('project-new', () => {
 
     aPorts.reloadSchedule(path)
 
-    return finish({ kind: 'cleared', path })
+    return { ok: true, path }
   }
 
   /**
-   * «СОХРАНИТЬ КАК» (NP-D3 → NP-D4). Зовёт точку входа NP3.4 и НЕ делает сброса noname сам: его
-   * делает она (`planProjectNameAction` у noname всегда отдаёт `resetNoname: true`).
+   * «СОХРАНИТЬ КАК» (NP-D3 → NP-D4, уточнено NP-D27). Зовёт точку входа NP3.4 с ходом `'hand-over'`:
+   * форма имени делает КОПИЮ и отдаёт разговор сюда, не открывая копию и не сбрасывая noname.
+   * Дальше — тот же ход, что у кнопки «Очистить» (`resetNonameAndReopen`): владелец нажимал «Новый» и
+   * ждёт новый проект (обоснование NP-D27), а копия его работы остаётся на диске.
    *
    * Своя форма уходит ДО открытия формы имени: два окна об одном и том же — это вопрос поверх
    * вопроса, и «Отмена» в них означала бы разное.
+   *
+   * Исход копии говорит ВЫЗЫВАЮЩИЙ (плашка страницы по возврату отсюда): обработчик формы имени про
+   * `copied` молчит — «работа продолжается в копии» здесь была бы неправдой.
    */
-  async function saveAs(): Promise<ProjectNewOutcome> {
+  async function saveAs(aPorts: ProjectNewPorts): Promise<ProjectNewOutcome> {
     if (request.value === null || busy.value) return { kind: 'unavailable' }
 
     request.value = null
@@ -280,9 +312,18 @@ export const useProjectNewStore = defineStore('project-new', () => {
 
     // Обещание NP3.4 разрешается КОНЦОМ ВСЕГО разговора формы имени: отказ ручки его не разрешает
     // (форма остаётся открытой), поэтому ждать здесь безопасно — и отклонено оно не бывает.
-    const outcome = await useProjectNameStore().requestSaveAs()
+    const outcome = await useProjectNameStore().requestSaveAs('hand-over')
+    // Копии нет (отмена, «не с чем работать») или она обычная (форма имени не признала noname и
+    // открыла копию сама) — очищать нечего и незачем.
+    if (outcome.kind !== 'copied') return finish({ kind: 'saved-as', outcome })
 
-    return finish({ kind: 'saved-as', outcome })
+    // Вторая «Очистить» поверх этого хода снесла бы папку дважды — та же защита, что у кнопки.
+    busy.value = true
+    const result = await resetNonameAndReopen(aPorts)
+
+    return finish(result.ok
+      ? { kind: 'copied-and-cleared', copyPath: outcome.path, path: result.path }
+      : { kind: 'copied-clear-failed', copyPath: outcome.path, failure: result.failure })
   }
 
   function cancel(): void {

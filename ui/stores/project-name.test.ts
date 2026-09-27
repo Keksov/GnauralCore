@@ -369,6 +369,22 @@ describe('NP3.4: noname — оба пункта ведут в копию со с
     expect(h.opened).toHaveLength(1)
   })
 
+  // NP7.4 (NP-D27): ПУНКТ МЕНЮ НЕ МЕНЯЕТСЯ — «работа продолжается в копии» (NP-D4). Это половина
+  // решения, и стеречь её надо отдельно от второй: пункт меню зовёт без хода, и умолчание обязано
+  // остаться прежним.
+  test('пункт меню: ход после копии — «открыть копию», и она открывается', async () => {
+    const h = freshRun()
+    await openCurrent(NONAME_PATH)
+    tellNonamePath(NONAME_PATH)
+
+    const promise = h.store.requestSaveAs()
+    expect(h.store.request?.afterCopy).toBe('open-copy')
+    await h.store.commit('Вечер', h.ports)
+
+    expect((await promise).kind).toBe('done')
+    expect(h.opened).toEqual([{ path: `${DOCUMENTS_DIR}Вечер.gnaural`, kind: 'gnaural' }])
+  })
+
   test('сервер не сказал, где noname — текущий проект за него не принимается', async () => {
     const h = freshRun()
     await openCurrent(NONAME_PATH)
@@ -381,6 +397,78 @@ describe('NP3.4: noname — оба пункта ведут в копию со с
     // проекта — обратимая правка, а ошибочный сброс noname уничтожил бы журнал.
     expect(h.store.request?.noname).toBe(false)
     expect(h.store.request?.plan).toEqual({ operation: 'rename', resetNoname: false })
+  })
+})
+
+// ── NP7.4 (NP-D27): ход после копии — параметр запроса, объявленный тем, кто форму попросил ─────────
+//
+// Решение владельца дословно: «Проект → Новый → „Сохранить как“: после копии открывается чистый
+// noname». Форма «Новый» просит копию с ходом `'hand-over'`: стор делает КОПИЮ и отдаёт разговор, не
+// открывая её и не сбрасывая noname (это делает стор «Нового» тем же ходом, что и «Очистить»).
+describe('NP7.4 (NP-D27): «hand-over» — копия без открытия и без сброса', () => {
+  test('noname: копия легла, исход «copied», ни открытия, ни сброса', async () => {
+    const h = freshRun()
+    await openCurrent(NONAME_PATH)
+    tellNonamePath(NONAME_PATH)
+
+    const promise = h.store.requestSaveAs('hand-over')
+    expect(h.store.request?.afterCopy).toBe('hand-over')
+    // План тот же, что у пункта меню: копия, и noname ПОТОМ вернуть к заготовке. Меняется только то,
+    // КТО это «потом» делает.
+    expect(h.store.request?.plan).toEqual({ operation: 'copy', resetNoname: true })
+
+    const now = await h.store.commit('Вечер', h.ports)
+
+    expect(now).toEqual({ kind: 'copied', path: `${DOCUMENTS_DIR}Вечер.gnaural` })
+    expect(await promise).toEqual(now)
+    expect(trace).toEqual(['flush', COPY_URL])
+    expect(h.opened).toEqual([])
+    expect(ourCalls(RESET_URL)).toHaveLength(0)
+    expect(h.store.request).toBeNull()
+    expect(h.store.busy).toBe(false)
+  })
+
+  // Передавать можно только копию noname: у обычного документа сбрасывать нечего, и «Сохранить как»
+  // над ним — просто «Сохранить как». Иначе вызывающий сбросил бы noname, которого владелец не видит.
+  test('обычный документ: ход вырождается в «открыть копию» — и копия открывается', async () => {
+    const h = freshRun()
+    await openCurrent(OWNER_PATH)
+    tellNonamePath(NONAME_PATH)
+
+    const promise = h.store.requestSaveAs('hand-over')
+    expect(h.store.request?.afterCopy).toBe('open-copy')
+    await h.store.commit('Вечер', h.ports)
+
+    expect((await promise).kind).toBe('done')
+    expect(h.opened).toEqual([{ path: `${DOCUMENTS_DIR}Вечер.gnaural`, kind: 'gnaural' }])
+    expect(ourCalls(RESET_URL)).toHaveLength(0)
+  })
+
+  test('«Переименовать» хода не передаёт: у noname это копия, и она открывается (NP-D5)', async () => {
+    const h = freshRun()
+    await openCurrent(NONAME_PATH)
+    tellNonamePath(NONAME_PATH)
+
+    void h.store.requestRename()
+    expect(h.store.request?.afterCopy).toBe('open-copy')
+    await h.store.commit('Вечер', h.ports)
+
+    expect(trace).toEqual(['flush', COPY_URL, 'openPath', RESET_URL])
+  })
+
+  test('отказ копии при «hand-over» — форма остаётся, как у пункта меню', async () => {
+    const h = freshRun()
+    await openCurrent(NONAME_PATH)
+    tellNonamePath(NONAME_PATH)
+    responses[COPY_URL] = () => json({ error: 'Cannot copy a project onto itself: noname.gnaural' }, 409)
+
+    void h.store.requestSaveAs('hand-over')
+    const now = await h.store.commit('noname', h.ports)
+
+    expect(now.kind).toBe('failed')
+    expect(h.store.request?.afterCopy).toBe('hand-over')
+    expect(h.opened).toEqual([])
+    expect(ourCalls(RESET_URL)).toHaveLength(0)
   })
 })
 

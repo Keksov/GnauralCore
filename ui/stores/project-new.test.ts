@@ -12,7 +12,8 @@
 //   3. ОТКАЗ НЕ ЛОМАЕТ РАЗГОВОР: форма остаётся, у владельца на руках «Сохранить как», повтор
 //      проходит.
 //   4. «СОХРАНИТЬ КАК» — ЭТО ТОЧКА ВХОДА NP3.4, А НЕ КОПИЯ ЕЁ МЕХАНИКИ: открывается форма имени в
-//      режиме `save-as`, опознавшая noname, а СВОЕГО `reset-default` этот стор при этом не шлёт.
+//      режиме `save-as`, опознавшая noname. NP7.4 (NP-D27): после копии форма имени отдаёт разговор
+//      сюда, копия НЕ открывается, и noname очищается ТЕМ ЖЕ ходом, что и кнопкой «Очистить».
 //   5. ОТКРЫТИЕ ИДЁТ ШТАТНОЙ ТОЧКОЙ (F-0041) — портом, а не `audio.selectExternalPath`.
 //
 // УСТРОЙСТВО — то же, что у замка NP3.4: сторы НАСТОЯЩИЕ (память «GnauralCore/ui boots in bun
@@ -373,29 +374,128 @@ describe('NP3.3: непустой noname — диалог и его три ис�
     expect(overallGraphs.spectrumFolded.value).toBe(true)
   })
 
-  test('«СОХРАНИТЬ КАК» — точка входа NP3.4, своего сброса этот стор НЕ шлёт', async () => {
+  test('«СОХРАНИТЬ КАК» — точка входа NP3.4; пока копии нет, сброса никто НЕ шлёт', async () => {
     const h = freshRun()
     await openCurrent(NONAME_PATH)
     tellNonamePath(NONAME_PATH)
     h.journalSteps = 2
 
     const promise = h.store.start(h.ports)
-    const saveAsPromise = h.store.saveAs()
+    const saveAsPromise = h.store.saveAs(h.ports)
 
     // Наша форма ушла, форма имени открылась — в режиме «Сохранить как» и ОПОЗНАВ noname.
     expect(h.store.request).toBeNull()
     const nameStore = useProjectNameStore()
     expect(nameStore.request?.mode).toBe('save-as')
     expect(nameStore.request?.noname).toBe(true)
-    // NP-D4: сброс noname делает ОНА (`resetNoname: true`), поэтому его нет и в плане нашего стора.
     expect(nameStore.request?.plan).toEqual({ operation: 'copy', resetNoname: true })
+    // NP7.4 (NP-D27): форма имени попрошена с передачей разговора обратно — копию она не откроет.
+    expect(nameStore.request?.afterCopy).toBe('hand-over')
     expect(ourCalls(RESET_URL)).toHaveLength(0)
     expect(ourCalls(COPY_URL)).toHaveLength(0)
 
-    // Исход разговора ФОРМЫ ИМЕНИ доезжает до вызывающего как есть.
+    // Исход разговора ФОРМЫ ИМЕНИ доезжает до вызывающего как есть — и отмена ничего не чистит.
     nameStore.cancel()
     expect(await saveAsPromise).toEqual({ kind: 'saved-as', outcome: { kind: 'cancelled' } })
     expect(await promise).toEqual({ kind: 'saved-as', outcome: { kind: 'cancelled' } })
+    expect(ourCalls(RESET_URL)).toHaveLength(0)
+    expect(trace).toEqual([])
+  })
+})
+
+// ── NP7.4 (NP-D27): «Новый» → «Сохранить как» открывает ЧИСТЫЙ noname ─────────────────────────────
+//
+// Решение владельца дословно: «Проект → Новый → „Сохранить как“: после копии открывается чистый
+// noname» — «владелец нажимал „Новый“ и ждёт новый проект». До шага кнопка шла ровно тем путём, что и
+// пункт меню: копия открывалась, и владелец оказывался В КОПИИ, а не в новом проекте.
+//
+// Предмет: копия легла, её НЕ открыли, а дальше прошёл ТОТ ЖЕ ход, что у кнопки «Очистить», — тем же
+// порядком и с тем же видом заготовки. Разные входы, один ход: иначе два хвоста разошлись бы молча.
+describe('NP7.4 (NP-D27): «Сохранить как» из формы «Новый» = копия + «Очистить»', () => {
+  const COPY_PATH = 'C:\\Users\\1\\AppData\\Local\\KKSoundCore\\documents\\Вечер.gnaural'
+
+  test('копия легла и НЕ открыта; noname очищен тем же ходом, что «Очистить», и перечитан', async () => {
+    const h = freshRun()
+    await openCurrent(NONAME_PATH)
+    tellNonamePath(NONAME_PATH)
+    h.journalSteps = 3
+    overallGraphs.waveFolded.value = false
+    overallGraphs.spectrumFolded.value = true
+
+    const promise = h.store.start(h.ports)
+    const saveAsPromise = h.store.saveAs(h.ports)
+    // Форма имени подтверждается ТЕМИ ЖЕ портами страницы (`openPath` штатной точки и флаш).
+    await useProjectNameStore().commit('Вечер', h.ports)
+
+    const expected = { kind: 'copied-and-cleared', copyPath: COPY_PATH, path: NONAME_PATH }
+    expect(await saveAsPromise).toEqual(expected)
+    expect(await promise).toEqual(expected)
+    // ГЛАВНОЕ: копия НЕ открыта — открыт (перечитан) noname.
+    expect(h.opened).toEqual([])
+    expect(h.reloaded).toEqual([NONAME_PATH])
+    // Копия — ровно одна, сброс — ровно один и умолчаниями Настроек (NP-D16).
+    expect(ourCalls(COPY_URL)).toHaveLength(1)
+    expect(ourCalls(RESET_URL)).toEqual([{ url: RESET_URL, body: { defaults: { ...DEFAULT_NEW_PROJECT_DEFAULTS } } }])
+    // ПОРЯДОК: флаш и копия (форма имени), затем ход «Очистить» целиком — флаш, ручка, забыть
+    // журнал, перечитать. Тот же хвост, что в замке «Очистить» выше, буква в букву.
+    expect(trace).toEqual(['flush', COPY_URL, 'flush', RESET_URL, 'forgetJournal', 'reloadSchedule'])
+    // Вид заготовки поставлен тем же ходом: общие блоки сразу, дорожки — меткой (NP-D9).
+    expect(overallGraphs.waveFolded.value).toBe(true)
+    expect(overallGraphs.spectrumFolded.value).toBe(false)
+    expect(takeGtrackLanesTemplate(NONAME_PATH)).toBe(NEW_VOICE_LANE)
+    expect(h.store.request).toBeNull()
+    expect(h.store.busy).toBe(false)
+  })
+
+  test('копия легла, а сброс отказал: исход назван, копия цела, noname не тронут', async () => {
+    const h = freshRun()
+    await openCurrent(NONAME_PATH)
+    tellNonamePath(NONAME_PATH)
+    h.journalSteps = 3
+    responses[RESET_URL] = () => json({ error: 'noname.gnaural is held by another process (EBUSY)' }, 409)
+
+    void h.store.start(h.ports)
+    const saveAsPromise = h.store.saveAs(h.ports)
+    await useProjectNameStore().commit('Вечер', h.ports)
+
+    expect(await saveAsPromise).toEqual({
+      kind: 'copied-clear-failed',
+      copyPath: COPY_PATH,
+      failure: { kind: 'conflict', message: 'noname.gnaural is held by another process (EBUSY)' },
+    })
+    // Ни открытия копии, ни «очистки», которой не было: журнал не забыт, файл не перечитан, метки нет.
+    expect(h.opened).toEqual([])
+    expect(h.forgotten).toHaveLength(0)
+    expect(h.reloaded).toEqual([])
+    expect(takeGtrackLanesTemplate(NONAME_PATH)).toBeNull()
+    // Разговор окончен — форма «Нового» не воскресает: копия уже сделана, спрашивать заново не о чем.
+    expect(h.store.request).toBeNull()
+    expect(h.store.busy).toBe(false)
+  })
+
+  test('отказ КОПИИ — форма имени остаётся, «Очистить» не зовётся', async () => {
+    const h = freshRun()
+    await openCurrent(NONAME_PATH)
+    tellNonamePath(NONAME_PATH)
+    h.journalSteps = 3
+    responses[COPY_URL] = () => json({ error: 'Cannot save a copy: a file already exists at C:\\x\\Вечер.gnaural' }, 409)
+
+    void h.store.start(h.ports)
+    const saveAsPromise = h.store.saveAs(h.ports)
+    const nameStore = useProjectNameStore()
+    const now = await nameStore.commit('Вечер', h.ports)
+
+    // Разговор формы имени не кончился (владелец правит имя) — и «Очистить» не началось.
+    expect(now.kind).toBe('failed')
+    expect(nameStore.request).not.toBeNull()
+    expect(ourCalls(RESET_URL)).toHaveLength(0)
+    expect(h.forgotten).toHaveLength(0)
+
+    // Владелец передумал: копии нет — и чистить noname нечем и незачем.
+    nameStore.cancel()
+    expect(await saveAsPromise).toEqual({ kind: 'saved-as', outcome: { kind: 'cancelled' } })
+    expect(ourCalls(RESET_URL)).toHaveLength(0)
+    expect(h.reloaded).toEqual([])
   })
 })
 
@@ -537,7 +637,7 @@ describe('NP3.3: адресат запроса', () => {
     tellNonamePath(NONAME_PATH)
 
     expect(await h.store.clear(h.ports)).toEqual({ kind: 'unavailable' })
-    expect(await h.store.saveAs()).toEqual({ kind: 'unavailable' })
+    expect(await h.store.saveAs(h.ports)).toEqual({ kind: 'unavailable' })
     expect(ourCalls(RESET_URL)).toHaveLength(0)
     expect(trace).toEqual([])
   })

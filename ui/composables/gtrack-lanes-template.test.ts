@@ -12,7 +12,7 @@
 // оснастки. Связку «метка дошла до дорожек» стережёт np56-noname-lanes.test.ts.
 import { beforeEach, describe, expect, test } from 'bun:test'
 
-import { applyGtrackLanesTemplate, takeGtrackLanesTemplate } from './gtrack-lanes-template'
+import { applyGtrackLanesTemplate, isGtrackLanesTemplatePending, takeGtrackLanesTemplate } from './gtrack-lanes-template'
 import { NEW_VOICE_LANE } from './voice-actions'
 import type { GTrackNewLaneConfig } from './use-gtrack-lanes'
 
@@ -70,6 +70,21 @@ describe('NP5.6: метка заготовки для слоя дорожек', 
     applyGtrackLanesTemplate(NONAME, NEW_VOICE_LANE)
 
     expect(takeGtrackLanesTemplate(FOREIGN)).toBeNull()
+  })
+
+  // NP7.4 (NP-D30): воротам buildModel нужно СПРОСИТЬ, не снимая, — снимает по-прежнему одна
+  // перестройка. Спросивший и снявший — разные места, и путаница между ними вернула бы находку NP5.6.
+  test('вопрос «метка стоит на этот путь?» метку НЕ снимает и сверяет путь как везде', () => {
+    expect(isGtrackLanesTemplatePending(NONAME)).toBe(false)
+
+    applyGtrackLanesTemplate(NONAME, MARKER_LANE)
+
+    expect(isGtrackLanesTemplatePending(FOREIGN)).toBe(false)
+    expect(isGtrackLanesTemplatePending(null)).toBe(false)
+    expect(isGtrackLanesTemplatePending(NONAME.replace(/\\/g, '/').toLowerCase())).toBe(true)
+    // Спросили трижды — метка на месте и отдаётся своему пути.
+    expect(takeGtrackLanesTemplate(NONAME)).toBe(MARKER_LANE)
+    expect(isGtrackLanesTemplatePending(NONAME)).toBe(false)
   })
 
   test('значение проходит НАСКВОЗЬ: своих умолчаний модуль не выдумывает', () => {

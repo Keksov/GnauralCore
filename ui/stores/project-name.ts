@@ -3,7 +3,8 @@
 // ЧТО ЭТО. Одна точка, через которую проходят ОБА пункта меню раздела «Проект» и — по требованию
 // порядка шагов — чужой диалог NP3.3 («Проект→Новый» предлагает кнопку «Сохранить как», и у неё
 // обязан быть вызываемый извне обработчик, а не копия механики внутри пункта меню). Наружу отсюда
-// смотрят ровно два имени: `requestSaveAs()` и `requestRename()`.
+// смотрят ровно два имени: `requestSaveAs()` и `requestRename()`. NP7.4 (NP-D27): диалог NP3.3 зовёт
+// `requestSaveAs('hand-over')` — после копии он открывает чистый noname сам (см. `ProjectNameAfterCopy`).
 //
 // ПОЧЕМУ СТОР, А НЕ КОМПОЗАБЛ ФОРМЫ. Запрос переживает форму: панель @panel размонтируется на уходе
 // со вкладки «Аудио» (вкладки хоста живут без `<keep-alive>` — разбор в
@@ -49,6 +50,29 @@ import { useAudioStore } from './audio'
 import { useNewProjectDefaultsStore } from './new-project-defaults'
 import { useStartupProjectStore } from './startup-project'
 
+/**
+ * NP7.4 (NP-D27): что делается ПОСЛЕ удачной копии — и кем.
+ *
+ * Решение владельца дословно: «Проект → Новый → „Сохранить как“: после копии открывается чистый
+ * noname» — с обоснованием «владелец нажимал „Новый“ и ждёт новый проект». Обычное «Сохранить как»
+ * (NP-D4: «работа продолжается в копии») при этом НЕ меняется. Один и тот же разговор формы имени
+ * кончается двумя разными ходами, и различает их не флаг-синглтон, а ПАРАМЕТР запроса, объявленный
+ * тем, кто форму попросил: он едет в самом запросе и умирает вместе с ним.
+ */
+export type ProjectNameAfterCopy =
+  /** Пункт меню (NP-D4): открыть копию, у noname затем вернуть его к заготовке. */
+  | 'open-copy'
+  /**
+   * Кнопка «Сохранить как» формы «Новый» (NP-D27): копия легла на диск — и разговор ПЕРЕДАЁТСЯ
+   * вызывающему. Стор копию НЕ открывает и noname НЕ сбрасывает: это делает стор «Нового» своим
+   * «Очистить» (сброс + вид заготовки + забыть журнал + перечитать), то есть той же дорогой, что и
+   * его кнопка «Очистить», а не второй копией её хвоста здесь.
+   *
+   * Передаётся ТОЛЬКО копия noname: у обычного документа сбрасывать нечего, и «Сохранить как» над
+   * ним — просто «Сохранить как». Запрос несёт уже ДЕЙСТВУЮЩИЙ ход (см. `open`).
+   */
+  | 'hand-over'
+
 /** Живой запрос: что спросили и у КАКОГО проекта. Адресат снимается в момент открытия формы и
  *  больше не пересматривается — см. проверку «проект не сменился» в `commit`. */
 export interface ProjectNameRequest {
@@ -68,6 +92,9 @@ export interface ProjectNameRequest {
   readonly initialFolder: string
   /** Текущий проект — это noname. Форма говорит об этом владельцу прямо: работа уедет в копию. */
   readonly noname: boolean
+  /** NP-D27: кто продолжает после копии. Форма по нему говорит, ЧТО откроется, — копия или новый
+   *  проект. У переименования и у обычного документа всегда `'open-copy'`. */
+  readonly afterCopy: ProjectNameAfterCopy
 }
 
 /** Почему разговор кончился ничем. Отдельные значения: «нечего переименовывать» и «пока вы
@@ -91,6 +118,12 @@ export type ProjectNameOutcome =
     /** Сброс noname был нужен, но не удался: копия при этом СОСТОЯЛАСЬ. */
     readonly resetFailure: ProjectApiFailure | null
   }
+  /**
+   * NP-D27 (`afterCopy: 'hand-over'`): копия ЛЕГЛА на диск, а открывать и сбрасывать — вызывающему.
+   * Отдельный вид, а не `done`: «работа продолжается в копии» здесь неправда, и обработчик, который
+   * говорит это про `done`, обязан про этот исход промолчать (скажет вызывающий).
+   */
+  | { readonly kind: 'copied'; readonly path: string }
   | { readonly kind: 'cancelled' }
   | { readonly kind: 'failed'; readonly notice: ProjectNameFailureNotice }
   | { readonly kind: 'invalid-name'; readonly problem: ProjectNameProblem; readonly detail: string }
@@ -167,7 +200,7 @@ export const useProjectNameStore = defineStore('project-name', () => {
    * разрешает (форма остаётся открытой, владелец правит имя). Вызывающему, которому исход не нужен,
    * достаточно `void`.
    */
-  function open(aMode: ProjectNameMode): Promise<ProjectNameOutcome> {
+  function open(aMode: ProjectNameMode, aAfterCopy: ProjectNameAfterCopy): Promise<ProjectNameOutcome> {
     const info = project.currentProject.value
     if (info === null) {
       // Формы не открываем вовсе: «как назвать то, чего нет» — это не вопрос, а недоразумение.
@@ -199,6 +232,9 @@ export const useProjectNameStore = defineStore('project-name', () => {
       templatePath,
       initialFolder: projectDirectory(templatePath),
       noname,
+      // NP-D27: передать можно только копию noname — ту, после которой есть что сбрасывать. Запрос
+      // несёт ДЕЙСТВУЮЩИЙ ход, чтобы форма и `commit` читали одно и то же, а не пересчитывали.
+      afterCopy: aAfterCopy === 'hand-over' && plan.operation === 'copy' && plan.resetNoname ? 'hand-over' : 'open-copy',
     }
     folder.value = request.value.initialFolder
     failure.value = null
@@ -209,11 +245,17 @@ export const useProjectNameStore = defineStore('project-name', () => {
     })
   }
 
-  /** Пункт меню «Проект→Сохранить как…» И кнопка «Сохранить как» диалога NP3.3. */
-  const requestSaveAs = (): Promise<ProjectNameOutcome> => open('save-as')
+  /**
+   * Пункт меню «Проект→Сохранить как…» И кнопка «Сохранить как» диалога NP3.3. Различает их
+   * `aAfterCopy` (NP-D27): пункт меню зовёт без него — «работа продолжается в копии» (NP-D4); форма
+   * «Новый» передаёт `'hand-over'` и продолжает сама.
+   */
+  const requestSaveAs = (aAfterCopy: ProjectNameAfterCopy = 'open-copy'): Promise<ProjectNameOutcome> =>
+    open('save-as', aAfterCopy)
 
-  /** Пункт меню «Проект→Переименовать…». У noname ведёт в ту же копию (NP-D5). */
-  const requestRename = (): Promise<ProjectNameOutcome> => open('rename')
+  /** Пункт меню «Проект→Переименовать…». У noname ведёт в ту же копию (NP-D5) — и открывает её:
+   *  передавать после переименования некому. */
+  const requestRename = (): Promise<ProjectNameOutcome> => open('rename', 'open-copy')
 
   function cancel(): void {
     if (settle === null && request.value === null) return
@@ -336,6 +378,12 @@ export const useProjectNameStore = defineStore('project-name', () => {
     request.value = null
     failure.value = null
     busy.value = false
+
+    // NP-D27: копия легла — дальше ведёт тот, кто просил передать (форма «Новый»). Ни открытия копии,
+    // ни сброса здесь: редактор остаётся на noname, и вызывающий очищает его ТОЙ ЖЕ дорогой, что и
+    // кнопка «Очистить» (сброс, вид заготовки, забыть журнал, перечитать). Сделай это стор здесь —
+    // вышла бы вторая копия того хвоста, которую никто не сверяет с первой.
+    if (pending.afterCopy === 'hand-over') return finish({ kind: 'copied', path })
 
     try {
       aPorts.openPath(path, 'gnaural')

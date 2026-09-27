@@ -75,8 +75,11 @@
       </div>
 
       <!-- NP-D4/NP-D5: у noname ОБА пункта — копия со сбросом. Молчать об этом нельзя: владелец
-           нажал «Переименовать», а получит копию и пустой noname. -->
-      <div v-if="noname" class="project-name__hint text-caption text-grey-7">{{ t('audio.projectNameNonameHint') }}</div>
+           нажал «Переименовать», а получит копию и пустой noname. NP7.4 (NP-D27): из формы «Новый»
+           после копии открывается НЕ копия, а чистый noname — и подсказка говорит именно это. -->
+      <div v-if="noname" class="project-name__hint text-caption text-grey-7" data-testid="project-name-noname-hint">
+        {{ handOver ? t('audio.projectNameNonameNewHint') : t('audio.projectNameNonameHint') }}
+      </div>
 
       <!-- Отказ ручки показывается ЗДЕСЬ, а не плашкой поверх окна: он относится к набранному
            имени, и владелец правит имя, не закрывая формы. -->
@@ -141,6 +144,8 @@ const request = computed(() => store.request)
 const failure = computed(() => store.failure)
 const noname = computed<boolean>(() => request.value?.noname === true)
 const isRename = computed<boolean>(() => request.value?.mode === 'rename')
+/** NP-D27: копию попросила форма «Новый» — после неё откроется чистый noname, а не копия. */
+const handOver = computed<boolean>(() => request.value?.afterCopy === 'hand-over')
 
 const titleKey = computed<string>(() =>
   isRename.value ? 'audio.projectNameRenameTitle' : 'audio.projectNameSaveAsTitle')

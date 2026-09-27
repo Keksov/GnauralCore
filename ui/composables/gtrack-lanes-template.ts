@@ -52,3 +52,18 @@ export function takeGtrackLanesTemplate(aPath: string | null): GTrackNewLaneConf
 
   return mark !== null && isSameProjectPath(mark.path, aPath) ? mark.lane : null
 }
+
+/**
+ * NP7.4 (NP-D30): стоит ли метка на ЭТОТ путь — БЕЗ снятия. Нужна воротам `buildModel`, и только им.
+ *
+ * Ворота пропускают перечитывание, совпавшее с базой модели («skip — dump equals the model BASE»):
+ * для обычного перечитывания неизменённого файла это и правильно (UG1.1). Но «Очистить» при
+ * содержимом, УЖЕ равном заготовке, приходит ровно таким перечитыванием — и тогда перестройки нет,
+ * раскладка остаётся прежней, а метка доживает до ЧУЖОЙ перестройки и срабатывает там (находка
+ * NP5.6, решение владельца NP-D30: «„Очистить“ всегда возвращает раскладку графиков к заготовке,
+ * даже если файл уже совпадал с ней»). Спросить «родился ли документ из заготовки» воротам надо
+ * ДО решения, а снимать метку по-прежнему должна одна перестройка — та, что её прочтёт.
+ */
+export function isGtrackLanesTemplatePending(aPath: string | null): boolean {
+  return pendingTemplate !== null && isSameProjectPath(pendingTemplate.path, aPath)
+}
