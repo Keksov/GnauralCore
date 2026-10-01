@@ -29,6 +29,7 @@ import { defineStore } from 'pinia'
 
 import type { AudioFileKind } from '@protocol'
 import { describeProjectApiFailure, projectApi, type ProjectApiFailure } from '../project-api'
+import { resetNonameWithView } from '../composables/noname-view-template'
 import { renameStoredFileKeys } from '../composables/per-path-storage'
 import { useProject } from '../composables/use-project'
 import {
@@ -396,11 +397,17 @@ export const useProjectNameStore = defineStore('project-name', () => {
     // NP-D4: «для noname дополнительно `reset-default`». ПОСЛЕ открытия копии, а не до: пока
     // редактор смотрит на noname, подмена его файла заготовкой прилетела бы правкой ИЗВНЕ (шаг
     // журнала `external`), а папку журнала сброс в этот самый момент сносит.
+    //
+    // NP7.15 (NP-D44, выбор владельца «Сбрасывать и раскладку»): сбрасывается noname ЦЕЛИКОМ — файл
+    // И раскладка графиков, как у «Очистить» (NP-D30), и той же функцией, что у неё
+    // (`resetNonameWithView`). Вид — исполнением «в хранилища»: на экране уже КОПИЯ, и ни наложить на
+    // неё заготовку, ни поставить метку, которую снимет перестройка копии, нельзя. Иначе следующее
+    // открытие noname (и после перезапуска, где `created: false`) подняло бы прежнюю раскладку.
     let nonameReset = false
     let resetFailure: ProjectApiFailure | null = null
     if (resetNoname) {
       try {
-        await projectApi.resetDefaultProject({ ...newProjectDefaults.defaults })
+        await resetNonameWithView(newProjectDefaults.defaults, 'stored')
         nonameReset = true
       } catch (error) {
         // Копия уже состоялась — это НЕ отказ операции: владелец получил, что просил, а noname

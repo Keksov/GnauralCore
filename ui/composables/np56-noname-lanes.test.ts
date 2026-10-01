@@ -31,8 +31,9 @@ import { effectScope, nextTick, ref } from 'vue'
 
 import type { GnauralScheduleData } from '@protocol'
 import { scheduleContentSignature } from './gtrack-model'
-import { applyNonameViewTemplate } from './noname-view-template'
-import { takeGtrackLanesTemplate } from './gtrack-lanes-template'
+import { applyNonameViewTemplate, storeNonameViewTemplate } from './noname-view-template'
+import { isGtrackLanesTemplatePending, takeGtrackLanesTemplate } from './gtrack-lanes-template'
+import { DEFAULT_NEW_PROJECT_DEFAULTS } from '../stores/new-project-defaults'
 import { useGtrackLanes } from './use-gtrack-lanes'
 import { flushPendingProjectWritesAwaited } from './use-project'
 
@@ -564,5 +565,64 @@ describe('NP7.4 (NP-D30): «Очистить» возвращает раскла
     // Чужая метка осталась стоять (её снимет первая полная перестройка) — прибираем за собой: метка
     // живёт в модуле на весь прогон `bun test` и уехала бы в соседний файл набора.
     takeGtrackLanesTemplate(null)
+  })
+})
+
+// ── NP7.15 (NP-D44): ВИД ЗАГОТОВКИ, ЗАПИСАННЫЙ МИМО ЭКРАНА ──────────────────────────────────────────
+//
+// Решение владельца: «Проект → Сохранить как…» из noname сбрасывает noname ЦЕЛИКОМ — и файл, и
+// раскладку графиков. Но сброс идёт, когда на экране уже КОПИЯ: метка заготовки здесь бессильна (её
+// снимет перестройка копии), и noname не перечитывается. Предмет — что записанное
+// `storeNonameViewTemplate` живой слой дорожек прочтёт как заготовку при СЛЕДУЮЩЕМ открытии noname,
+// в том числе новым экземпляром слоя (перезапуск окна: `created: false`, меток нет вовсе), и что
+// открытый документ этим не задет. Голоса заготовки — настоящие (`buildNonameTemplateSchedule` из
+// умолчаний Настроек), фикстура noname — один голос с id 0, как у живого движка.
+describe('NP7.15 (NP-D44): раскладка noname, сброшенного мимо экрана', () => {
+  /** Вчерашняя работа noname в обоих хранилищах, открыт ЧУЖОЙ документ, и noname «сброшен». */
+  async function resetNonameWhileForeignOpen(): Promise<{ readonly h: Harness; readonly foreign: LaneShape[] }> {
+    const h = makeHarness()
+    storage.set(LANES_STORAGE_KEY, JSON.stringify({ [NONAME]: [STALE_LANE] }))
+    await h.open(FOREIGN, scheduleFixture(2, 300))
+    const foreign = laneShapes(h)
+    expect(foreign).toEqual([defaultShape(0), defaultShape(1)])
+
+    // reset-default снёс папку noname вместе с секциями; вид заготовки — в его хранилища.
+    delete sections[idForPath(NONAME)]
+    storeNonameViewTemplate(NONAME, { ...DEFAULT_NEW_PROJECT_DEFAULTS })
+    await settle()
+
+    return { h, foreign }
+  }
+
+  test('хранилища noname — заготовка; экран открытого документа и метки не тронуты', async () => {
+    const { h, foreign } = await resetNonameWhileForeignOpen()
+
+    expect(storedModes(NONAME)).toEqual([['base', 'beat']])
+    expect(sectionModes(NONAME)).toEqual([['base', 'beat']])
+    expect(laneShapes(h)).toEqual(foreign)
+    // У открытого документа умолчание не записано (PR-D13) — и заготовка noname туда не протекла.
+    expect(storedFor(FOREIGN)).toBeNull()
+    expect(sectionModes(FOREIGN)).toBeNull()
+    // Меток нет — ни на noname, ни на открытый документ: снимать их некому, и перестройка открытого
+    // документа не должна найти здесь ничего.
+    expect(isGtrackLanesTemplatePending(NONAME)).toBe(false)
+    expect(isGtrackLanesTemplatePending(FOREIGN)).toBe(false)
+  })
+
+  test('следующее открытие noname в том же сеансе — заготовка, а не вчерашняя работа', async () => {
+    const { h } = await resetNonameWhileForeignOpen()
+
+    await h.open(NONAME, scheduleFixture(1, 200))
+
+    expect(laneShapes(h)).toEqual([templateShape(0)])
+  })
+
+  test('перезапуск (новый экземпляр слоя, меток нет) — тоже заготовка', async () => {
+    await resetNonameWhileForeignOpen()
+
+    const restarted = makeHarness()
+    await restarted.open(NONAME, scheduleFixture(1, 200))
+
+    expect(laneShapes(restarted)).toEqual([templateShape(0)])
   })
 })

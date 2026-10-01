@@ -1319,6 +1319,10 @@ export const useAudioStore = defineStore('audio', () => {
     selectExternalPath,
     // NP2.4 (NP-D5): переименование ведёт список «недавних» за документом; зовёт NP3.4.
     renameRecentFile,
+    // NP7.15 (NP-D45): документ, который СОХРАНИЛИ, но не открыли (копия из «Новый → Сохранить как»),
+    // тоже должен найтись в «недавних». Та же запись, что у выбора файла, — одно правило списка
+    // (начало, без дублей, предел), а не вторая его копия у вызывающего.
+    rememberRecentFile: recordRecentFile,
     setClientError,
     queueLocalStartAfterRemoteStop,
     cancelPendingLocalStart,

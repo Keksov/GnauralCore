@@ -140,6 +140,7 @@ globalThis.fetch = stubFetch
 
 const {
   applyOverallGraphsTemplate,
+  storeOverallGraphsTemplate,
   bindOverallGraphsToProject,
   useOverallGraphs,
 } = await import('./use-overall-graphs')
@@ -418,5 +419,39 @@ describe('NP5.4 — правка владельца пишет ОБА адрес
 
     expect(storedPreference()).toEqual(snap(false, true))
     expect(sectionOf(FILE_B)).toEqual(snap(false, true))
+  })
+})
+
+// NP7.15 (NP-D44): «Сохранить как…» у noname сбрасывает его, когда на экране уже КОПИЯ. Заготовка
+// общих блоков обязана лечь в секцию noname — и не тронуть ни экран копии, ни её восстановление, ни
+// общее умолчание редактора.
+describe('NP7.15 (NP-D44) — заготовка в секцию документа, которого нет на экране', () => {
+  test('секция noname = заготовка; экран, общий ключ и секция открытого файла не тронуты', async () => {
+    storage.set(STORAGE_KEY, JSON.stringify(OWNER_SPECTRUM_FOLDED))
+    sections[idForPath(FILE_A)] = { [SECTION]: OWNER_SPECTRUM_FOLDED }
+    await open(FILE_A)
+    expect(shown()).toEqual(OWNER_SPECTRUM_FOLDED)
+
+    storeOverallGraphsTemplate(NONAME)
+    await settle()
+
+    expect(sectionOf(NONAME)).toEqual(snap(true, false))
+    expect(shown()).toEqual(OWNER_SPECTRUM_FOLDED)
+    expect(sectionOf(FILE_A)).toEqual(OWNER_SPECTRUM_FOLDED)
+    expect(storedPreference()).toEqual(OWNER_SPECTRUM_FOLDED)
+  })
+
+  test('следующее открытие noname — заготовка из секции, без всякой метки', async () => {
+    // Предпочтение владельца — НЕ заготовка: иначе «открылась заготовка» сошлось бы само собой.
+    storage.set(STORAGE_KEY, JSON.stringify(OWNER_SPECTRUM_FOLDED))
+    await open(FILE_A)
+
+    storeOverallGraphsTemplate(NONAME)
+    await settle()
+    // Между записью и открытием — перестройка ЧУЖОГО файла: метки здесь нет, и снимать ей нечего.
+    await open(FILE_B)
+    await open(NONAME)
+
+    expect(shown()).toEqual(snap(true, false))
   })
 })

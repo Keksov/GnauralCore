@@ -477,6 +477,69 @@ export function mapStoredLane(s: StoredLane, validIds: ReadonlySet<number>): GTr
   }
 }
 
+/** Пустая дорожка по ЗАДАННОЙ конфигурации (`GTrackNewLaneConfig`) с заданным id. Канонический
+ *  порядок `GTRACK_MODES` — тот же, что у resolveLane: стек рисует режимы в нём, и список, пришедший
+ *  снаружи в другом порядке, нарисовался бы не так, как записан. Одна сборка на ТРИ потребителя:
+ *  добавленный голос (`planNewLane`), голос заготовки на экране (`templateLanes`) и раскладка
+ *  заготовки, записанная мимо экрана (`storeTemplateLanesFor`, NP-D44). */
+function laneFromConfigWithId(aId: number, aConfig: GTrackNewLaneConfig): GTrackLane {
+  return {
+    id: aId,
+    voiceIds: [],
+    modes: GTRACK_MODES.filter((m) => aConfig.modes.includes(m)),
+    hidden: false,
+    soloMode: aConfig.soloMode ?? 'off',
+  }
+}
+
+/**
+ * NP5.6 (NP-D9): раскладка заготовки — дорожка на КАЖДЫЙ голос по конфигурации, ids подряд с
+ * `aFirstLaneId`. Отбора тональных здесь нет намеренно (разбор — у `templateLanes` в композабле).
+ * Вынесено из композабла на NP7.15 (NP-D44): то же правило нужно и тогда, когда документ на экране
+ * НЕ открыт, — и второй его сборки появиться не должно.
+ */
+export function templateLanesFor(
+  aVoiceIds: readonly number[],
+  aConfig: GTrackNewLaneConfig,
+  aFirstLaneId: number,
+): GTrackLane[] {
+  return aVoiceIds.map((aVoiceId, aIndex) => ({ ...laneFromConfigWithId(aFirstLaneId + aIndex, aConfig), voiceIds: [aVoiceId] }))
+}
+
+/** Записать раскладку пути по ОБОИМ адресам — per-path запись localStorage (первая краска,
+ *  страховка) и секция проекта (источник правды). Одна пара на `persist()` и на запись заготовки мимо
+ *  экрана: разъехавшиеся адреса — это ровно «секция говорит одно, первая краска — другое». */
+function writeStoredLanes(aPath: string, aSnapshot: StoredLane[]): void {
+  try {
+    const all = loadAllStored()
+    all[aPath] = aSnapshot
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(all))
+  } catch {
+    // ignore
+  }
+  // PR2.1: the project section is the source of truth; localStorage above is the safety net.
+  writeProjectSectionFor(aPath, SECTION_LANES, aSnapshot)
+}
+
+/**
+ * NP7.15 (NP-D44): раскладка заготовки для документа, который НЕ на экране, — записью в его хранилища.
+ *
+ * Зачем. «Проект → Сохранить как…» (и «Переименовать…» у noname, NP-D5) возвращает noname к заготовке
+ * уже ПОСЛЕ того, как редактор ушёл в копию. Метка заготовки (`applyGtrackLanesTemplate`) тут не
+ * годится: её снимает первая же перестройка — перестройка КОПИИ, с чужим путём, — и noname так и не
+ * получил бы своей раскладки, а при следующем открытии (в том числе после перезапуска, когда
+ * `create-default` ответит `created: false`) поднял бы прежнюю из per-path записи localStorage и
+ * засеял бы её миграцией в свою свежую секцию. Поэтому переписываются ОБА хранилища noname —
+ * то самое, что сделал бы `persist()`, будь noname открыт, — а экран и метки не трогаются вовсе.
+ *
+ * `aVoiceIds` — голоса заготовки (`buildNonameTemplateSchedule`): на экране правило берёт их у модели,
+ * здесь модели нет. Ids дорожек — с единицы: живой слой поднимает свой счётчик выше восстановленных
+ * (`mapStoredLanes`).
+ */
+export function storeTemplateLanesFor(aPath: string, aVoiceIds: readonly number[], aConfig: GTrackNewLaneConfig): void {
+  writeStoredLanes(aPath, templateLanesFor(aVoiceIds, aConfig, 1).map(storedLaneSnapshot))
+}
+
 export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePath: Ref<string | null>) {
   const model = ref<GTrackModel | null>(null)
   const lanes = ref<GTrackLane[]>([])
@@ -739,16 +802,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   function persist(): void {
     const key = filePath.value
     if (key === null) return
-    const snapshot = storedLanesSnapshot()
-    try {
-      const all = loadAllStored()
-      all[key] = snapshot
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(all))
-    } catch {
-      // ignore
-    }
-    // PR2.1: the project section is the source of truth; localStorage above is the safety net.
-    writeProjectSectionFor(key, SECTION_LANES, snapshot)
+    writeStoredLanes(key, storedLanesSnapshot())
   }
 
   // GT8.1 (GT-D19): per-lane spectrum-settings override, persisted per file. Absent -> the lane's
@@ -1001,18 +1055,10 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     return [{ id: nextLaneId++, voiceIds: cfg.voiceIds, modes: [cfg.mode], hidden: false }]
   }
 
-  /** Пустая дорожка по ЗАДАННОЙ конфигурации (`GTrackNewLaneConfig`). Канонический порядок
-   *  `GTRACK_MODES` — тот же, что у resolveLane: стек рисует режимы в нём, и список, пришедший
-   *  снаружи в другом порядке, нарисовался бы не так, как записан. Общая с `planNewLane`, чтобы
-   *  добавленный голос и голос заготовки получали дорожку ОДНОЙ сборкой. */
+  /** Пустая дорожка по ЗАДАННОЙ конфигурации со следующим id живого счётчика. Сборка — общая
+   *  (`laneFromConfigWithId`): добавленный голос и голос заготовки получают дорожку ОДНОЙ сборкой. */
   function laneFromConfig(aConfig: GTrackNewLaneConfig): GTrackLane {
-    return {
-      id: nextLaneId++,
-      voiceIds: [],
-      modes: GTRACK_MODES.filter((m) => aConfig.modes.includes(m)),
-      hidden: false,
-      soloMode: aConfig.soloMode ?? 'off',
-    }
+    return laneFromConfigWithId(nextLaneId++, aConfig)
   }
 
   /**
@@ -1030,7 +1076,10 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
    * пустой стопкой — то есть без того, ради чего шаг и сделан.
    */
   function templateLanes(aConfig: GTrackNewLaneConfig): GTrackLane[] {
-    return voices.value.map((v) => ({ ...laneFromConfig(aConfig), voiceIds: [v.id] }))
+    // NP7.15: правило — `templateLanesFor`, общее с записью заготовки мимо экрана (NP-D44).
+    const out = templateLanesFor(voices.value.map((v) => v.id), aConfig, nextLaneId)
+    nextLaneId += out.length
+    return out
   }
 
   /** Sanitize a persisted lane list (project section or localStorage) into live lanes; null when

@@ -256,8 +256,26 @@ export function applyOverallGraphsTemplate(aPath: string): void {
     restorePending = false
     pendingTemplatePath = aPath
     core?.apply(OVERALL_GRAPHS_TEMPLATE)
-    writeProjectSectionFor(aPath, OVERALL_GRAPHS_SECTION, OVERALL_GRAPHS_TEMPLATE)
+    storeOverallGraphsTemplate(aPath)
   } catch (error) {
     console.warn('[overall-graphs] раскладка заготовки не поставлена:', error)
+  }
+}
+
+/**
+ * NP7.15 (NP-D44): раскладка заготовки общих блоков в СЕКЦИЮ документа — и только туда.
+ *
+ * Половина `applyOverallGraphsTemplate`, годная для документа, который НЕ на экране: «Сохранить
+ * как…» у noname сбрасывает его уже после ухода редактора в копию. Ни экрана (там копия — наложить
+ * на неё заготовку значило бы перекроить чужой вид), ни метки (её снимет восстановление копии), ни
+ * сброса летящего восстановления (оно — копии) здесь нет. Общий ключ localStorage не трогается по
+ * той же причине, что и у полной версии. Следующее открытие noname — в этом сеансе или после
+ * перезапуска — читает секцию первой (`decideOverallGraphs`: секция старше localStorage).
+ */
+export function storeOverallGraphsTemplate(aPath: string): void {
+  try {
+    writeProjectSectionFor(aPath, OVERALL_GRAPHS_SECTION, OVERALL_GRAPHS_TEMPLATE)
+  } catch (error) {
+    console.warn('[overall-graphs] раскладка заготовки не записана:', error)
   }
 }

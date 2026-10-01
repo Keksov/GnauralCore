@@ -25,6 +25,7 @@ import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
 import { createPinia, setActivePinia } from 'pinia'
 
 const OPEN_URL = '/api/projects/open'
+const SECTION_URL = '/api/projects/section'
 const COPY_URL = '/api/projects/copy'
 const RENAME_URL = '/api/projects/rename'
 const RESET_URL = '/api/projects/reset-default'
@@ -56,6 +57,14 @@ interface RecordedCall {
 }
 
 let calls: RecordedCall[] = []
+
+interface SectionPut {
+  readonly id: string
+  readonly name: string
+  readonly value: unknown
+}
+/** NP7.15: все записи секций, какие доехали до сети, — читать ТОЛЬКО через `sectionsOf(id)`. */
+let sectionPuts: SectionPut[] = []
 /** Ответ, которым отвечает КАЖДАЯ из трёх ручек шага. Меняется по тесту. */
 let responses: Record<string, () => Response> = {}
 /** Порядок всех наблюдаемых событий — ручки, флаш, открытие: по нему проверяются шаги. */
@@ -94,6 +103,12 @@ const stubFetch = (async (aInput: unknown, aInit?: RequestInit): Promise<Respons
     trace.push(url)
     return (responses[url] ?? (() => json({}, 500)))()
   }
+  // NP7.15: записи секций — СОБИРАЮТСЯ, но проверяются только по id проекта (память «Стаб fetch
+  // собирает чужой трафик»: очередь секций общая на весь прогон `bun test`).
+  if (url === SECTION_URL && body !== null) {
+    sectionPuts.push(body as SectionPut)
+    return json({})
+  }
 
   // Чужой трафик соседних сторов — пустой ответ, и в `calls` он не попадает.
   return json({})
@@ -104,7 +119,11 @@ globalThis.fetch = stubFetch
 const { useAudioStore } = await import('./audio')
 const { useStartupProjectStore } = await import('./startup-project')
 const { useProjectNameStore } = await import('./project-name')
-const { openProjectForFile, closeCurrentProject } = await import('../composables/use-project')
+const { openProjectForFile, closeCurrentProject, flushPendingProjectWritesAwaited } = await import('../composables/use-project')
+// NP7.15 (NP-D44): вид заготовки noname — НАСТОЯЩИЕ значения и настоящие синглтоны, а не литералы.
+const { OVERALL_GRAPHS_TEMPLATE } = await import('../composables/overall-graphs-state')
+const { useOverallGraphs } = await import('../composables/use-overall-graphs')
+const { isGtrackLanesTemplatePending } = await import('../composables/gtrack-lanes-template')
 const { PER_PATH_STORAGE_KEYS } = await import('../composables/per-path-storage')
 const { DEFAULT_NEW_PROJECT_DEFAULTS } = await import('./new-project-defaults')
 
@@ -161,6 +180,7 @@ beforeEach(() => {
   globals.localStorage = storageStub
   storage.clear()
   calls = []
+  sectionPuts = []
   trace = []
   closeCurrentProject()
   responses = {
@@ -469,6 +489,136 @@ describe('NP7.4 (NP-D27): «hand-over» — копия без открытия �
     expect(h.store.request?.afterCopy).toBe('hand-over')
     expect(h.opened).toEqual([])
     expect(ourCalls(RESET_URL)).toHaveLength(0)
+  })
+})
+
+// ── NP7.15 (NP-D44): пункт меню из noname сбрасывает noname ЦЕЛИКОМ — и файл, и раскладку ──────────
+//
+// Выбор владельца «Сбрасывать и раскладку»: как «Очистить» (NP-D30). Сброс идёт, когда редактор уже
+// в КОПИИ, поэтому вид заготовки уходит в ХРАНИЛИЩА noname — per-path запись дорожек и две секции, —
+// а экран (копия), её хранилища и метки не трогаются. Живое «после переоткрытия/перезапуска noname
+// раскладка = заготовка» — np56-noname-lanes.test.ts и scenario-np34 (фаза 2б).
+describe('NP7.15 (NP-D44): «Сохранить как…»/«Переименовать…» у noname — вид заготовки в его хранилища', () => {
+  const LANES_KEY = 'mindwave-gtrack-lanes'
+  const COPY_PATH = `${DOCUMENTS_DIR}Вечер.gnaural`
+  /** Вчерашняя раскладка noname: режим, которого у заготовки не бывает. */
+  const STALE = [{ id: 9, voiceIds: [0], mode: 'volume', modes: ['volume'], hidden: false, soloMode: 'spectrum' }]
+  const overall = useOverallGraphs()
+
+  const lanesModes = (aPath: string): unknown => {
+    const all = JSON.parse(storage.get(LANES_KEY) ?? '{}') as Record<string, { modes?: unknown }[]>
+    return all[aPath]?.map((aLane) => aLane.modes) ?? null
+  }
+  /** Последняя запись секции `aName` проекта `aId` — только свой проект, чужой трафик мимо. */
+  const lastSection = (aId: string, aName: string): unknown =>
+    sectionPuts.filter((aPut) => aPut.id === aId && aPut.name === aName).at(-1)?.value ?? null
+
+  /** noname открыт, у него вчерашняя раскладка, на экране — НЕ заготовка общих блоков. */
+  async function nonameWithStaleView(): Promise<Harness> {
+    const h = freshRun()
+    await openCurrent(NONAME_PATH)
+    tellNonamePath(NONAME_PATH)
+    // Экран общих блоков ставится ДО сбора записей: синглтон пишет правку в секцию того пути, к
+    // которому его привязал КТО-ТО (в полном прогоне — соседний файл замков, и путь там может
+    // совпасть с noname). Эта запись — оснастка, а не предмет; её место — в хвостах ниже.
+    overall.waveFolded.value = false
+    overall.spectrumFolded.value = true
+    // Хвосты прошлых замков и своей оснастки (очередь секций общая) — до сбора, а не в него. Запись
+    // встаёт в очередь не сразу, а после ответа «какой это проект» (`writeProjectSectionFor`), поэтому
+    // сначала дать ей встать (такт таймера), потом довести.
+    await new Promise((aResolve) => setTimeout(aResolve, 0))
+    await flushPendingProjectWritesAwaited(500)
+    sectionPuts = []
+    storage.set(LANES_KEY, JSON.stringify({ [NONAME_PATH]: STALE }))
+    return h
+  }
+
+  /** Экран общих блоков — синглтон на весь прогон: вернуть, как было до замка. */
+  function restoreOverall(aWave: boolean, aSpectrum: boolean): void {
+    overall.waveFolded.value = aWave
+    overall.spectrumFolded.value = aSpectrum
+  }
+
+  for (const mode of ['save-as', 'rename'] as const) {
+    test(`${mode}: хранилища noname — заготовка; копия, экран и метки не тронуты`, async () => {
+      const wasWave = overall.waveFolded.value
+      const wasSpectrum = overall.spectrumFolded.value
+      try {
+        const h = await nonameWithStaleView()
+
+        void (mode === 'save-as' ? h.store.requestSaveAs() : h.store.requestRename())
+        const now = await h.store.commit('Вечер', h.ports)
+        await flushPendingProjectWritesAwaited(500)
+
+        expect(now.kind === 'done' && now.nonameReset).toBe(true)
+        // Редактор ушёл в копию — как и прежде (NP-D4).
+        expect(h.opened).toEqual([{ path: COPY_PATH, kind: 'gnaural' }])
+        // ГЛАВНОЕ: вид noname — заготовка, в обоих адресах дорожек и в секции общих блоков.
+        expect(lanesModes(NONAME_PATH)).toEqual([['base', 'beat']])
+        const nonameId = idForPath(NONAME_PATH)
+        expect((lastSection(nonameId, 'gtrackLanes') as { modes: unknown }[] | null)?.map((aLane) => aLane.modes))
+          .toEqual([['base', 'beat']])
+        expect(lastSection(nonameId, 'overallGraphs')).toEqual(OVERALL_GRAPHS_TEMPLATE)
+        // Копия не задета ни в одном хранилище, экран (копии) — тоже, и меток нет.
+        expect(lanesModes(COPY_PATH)).toBeNull()
+        expect(sectionPuts.filter((aPut) => aPut.id === idForPath(COPY_PATH))).toEqual([])
+        expect(overall.waveFolded.value).toBe(false)
+        expect(overall.spectrumFolded.value).toBe(true)
+        expect(isGtrackLanesTemplatePending(NONAME_PATH)).toBe(false)
+        expect(isGtrackLanesTemplatePending(COPY_PATH)).toBe(false)
+      } finally {
+        restoreOverall(wasWave, wasSpectrum)
+      }
+    })
+  }
+
+  test('сброс отказал — файл прежний, и вид noname НЕ переписан', async () => {
+    const wasWave = overall.waveFolded.value
+    const wasSpectrum = overall.spectrumFolded.value
+    try {
+      const h = await nonameWithStaleView()
+      responses[RESET_URL] = () => json({ error: 'noname.gnaural is held by another process (EBUSY)' }, 409)
+
+      void h.store.requestSaveAs()
+      const now = await h.store.commit('Вечер', h.ports)
+      await flushPendingProjectWritesAwaited(500)
+
+      expect(now.kind === 'done' && now.resetFailure?.kind).toBe('conflict')
+      expect(lanesModes(NONAME_PATH)).toEqual([['volume']])
+      expect(sectionPuts.filter((aPut) => aPut.id === idForPath(NONAME_PATH))).toEqual([])
+    } finally {
+      restoreOverall(wasWave, wasSpectrum)
+    }
+  })
+
+  test('обычный документ: сброса нет — и ничьих хранилищ вида никто не пишет', async () => {
+    const h = freshRun()
+    await openCurrent(OWNER_PATH)
+    tellNonamePath(NONAME_PATH)
+    await flushPendingProjectWritesAwaited(500)
+    sectionPuts = []
+    storage.set(LANES_KEY, JSON.stringify({ [NONAME_PATH]: STALE }))
+
+    void h.store.requestSaveAs()
+    await h.store.commit('Вечер', h.ports)
+    await flushPendingProjectWritesAwaited(500)
+
+    expect(ourCalls(RESET_URL)).toHaveLength(0)
+    expect(lanesModes(NONAME_PATH)).toEqual([['volume']])
+    expect(sectionPuts.filter((aPut) => aPut.id === idForPath(NONAME_PATH))).toEqual([])
+  })
+
+  // NP-D27: у «Нового» noname чистит И ОТКРЫВАЕТ стор «Нового» — вид «на экран». Форма имени в этом
+  // ходе ничего не сбрасывает, значит и вида в хранилища не пишет.
+  test('hand-over (форма «Новый»): форма имени вид noname не пишет — это ход «Очистить»', async () => {
+    const h = await nonameWithStaleView()
+
+    void h.store.requestSaveAs('hand-over')
+    await h.store.commit('Вечер', h.ports)
+    await flushPendingProjectWritesAwaited(500)
+
+    expect(lanesModes(NONAME_PATH)).toEqual([['volume']])
+    expect(sectionPuts.filter((aPut) => aPut.id === idForPath(NONAME_PATH))).toEqual([])
   })
 })
 

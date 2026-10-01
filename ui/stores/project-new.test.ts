@@ -98,6 +98,8 @@ const stubFetch = (async (aInput: unknown, aInit?: RequestInit): Promise<Respons
 globalThis.fetch = stubFetch
 
 const { useStartupProjectStore } = await import('./startup-project')
+// NP7.15 (NP-D45): «Недавние» — НАСТОЯЩИЙ стор аудио (его список и его правило записи).
+const { useAudioStore } = await import('./audio')
 const { useProjectNameStore } = await import('./project-name')
 const { useProjectNewStore } = await import('./project-new')
 const { openProjectForFile, closeCurrentProject } = await import('../composables/use-project')
@@ -471,6 +473,53 @@ describe('NP7.4 (NP-D27): «Сохранить как» из формы «Нов
     // Разговор окончен — форма «Нового» не воскресает: копия уже сделана, спрашивать заново не о чем.
     expect(h.store.request).toBeNull()
     expect(h.store.busy).toBe(false)
+    // NP7.15 (NP-D45): копия на диске — значит, и в «Недавних», хоть очистка и не вышла.
+    expect(useAudioStore().recentFiles[0]).toBe(COPY_PATH)
+  })
+
+  // NP7.15 (NP-D45, выбор владельца «Добавлять»): «сохранил работу и захочет к ней вернуться».
+  // Порт перечитывания здесь делает то же, что настоящий: штатное открытие noname записывает его в
+  // «Недавние» (`selectExternalPath` → та же запись `recordRecentFile`). Копия обязана встать ПЕРЕД
+  // ним — запись идёт после перечитывания, иначе noname вытолкнул бы её на второе место.
+  test('копия — в «Недавних», ПЕРВОЙ, перед открытым noname; прежние записи сохранены', async () => {
+    const h = freshRun()
+    const audio = useAudioStore()
+    audio.recentFiles = [OWNER_PATH]
+    await openCurrent(NONAME_PATH)
+    tellNonamePath(NONAME_PATH)
+    h.journalSteps = 3
+    const ports = {
+      ...h.ports,
+      reloadSchedule: (aPath: string): void => {
+        h.ports.reloadSchedule(aPath)
+        audio.rememberRecentFile(aPath)
+      },
+    }
+
+    void h.store.start(ports)
+    const saveAsPromise = h.store.saveAs(ports)
+    await useProjectNameStore().commit('Вечер', ports)
+
+    expect((await saveAsPromise).kind).toBe('copied-and-cleared')
+    expect(audio.recentFiles).toEqual([COPY_PATH, NONAME_PATH, OWNER_PATH])
+    // Копию при этом НЕ открывали — запись в «Недавние» не то же самое, что выбор файла.
+    expect(h.opened).toEqual([])
+  })
+
+  test('отмена формы имени: копии нет — и в «Недавних» ничего нового', async () => {
+    const h = freshRun()
+    const audio = useAudioStore()
+    audio.recentFiles = [OWNER_PATH]
+    await openCurrent(NONAME_PATH)
+    tellNonamePath(NONAME_PATH)
+    h.journalSteps = 3
+
+    void h.store.start(h.ports)
+    const saveAsPromise = h.store.saveAs(h.ports)
+    useProjectNameStore().cancel()
+
+    expect((await saveAsPromise).kind).toBe('saved-as')
+    expect(audio.recentFiles).toEqual([OWNER_PATH])
   })
 
   test('отказ КОПИИ — форма имени остаётся, «Очистить» не зовётся', async () => {

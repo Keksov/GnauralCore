@@ -31,12 +31,13 @@ import { ref } from 'vue'
 import { defineStore } from 'pinia'
 
 import type { AudioFileKind } from '@protocol'
-import { describeProjectApiFailure, projectApi, type ProjectApiFailure } from '../project-api'
+import { describeProjectApiFailure, type ProjectApiFailure } from '../project-api'
 import { useProject } from '../composables/use-project'
-import { applyNonameViewTemplate } from '../composables/noname-view-template'
+import { resetNonameWithView } from '../composables/noname-view-template'
 import { planProjectNewAction } from '../composables/project-new-rules'
 import { nonameTemplateSignature } from '../composables/noname-template'
 import { useNewProjectDefaultsStore } from './new-project-defaults'
+import { useAudioStore } from './audio'
 import { useProjectNameStore, type ProjectNameOutcome } from './project-name'
 import { useStartupProjectStore } from './startup-project'
 
@@ -255,25 +256,26 @@ export const useProjectNewStore = defineStore('project-new', () => {
       console.warn('[project-new] запись перед очисткой не завершилась штатно:', error)
     }
 
-    let path: string
-    try {
-      path = (await projectApi.resetDefaultProject({ ...newProjectDefaults.defaults })).path
-    } catch (error) {
-      return { ok: false, failure: describeProjectApiFailure(error) }
-    }
-
-    // NP5.4/NP5.6 (NP-D9): файл только что переписан заготовкой, а папка проекта снесена вместе с
-    // её секциями — значит у ВИДА этого документа нет ни своего значения, ни того, кто о нём
-    // расскажет. Ставим вид заготовки (дорожка голоса base+beat; волна свёрнута, спектр открыт)
-    // ЗДЕСЬ, потому что путь документа при «Очистить» НЕ МЕНЯЕТСЯ: наблюдатель смены файла не
-    // сработает, и без этого вызова экран остался бы с прежним видом, а следующее открытие этого
-    // файла засеяло бы в его секции вчерашнюю работу — раскладку дорожек из per-path записи
+    // NP5.4/NP5.6 (NP-D9): файл переписывается заготовкой, а папка проекта сносится вместе с её
+    // секциями — значит у ВИДА этого документа нет ни своего значения, ни того, кто о нём
+    // расскажет. Вид заготовки (дорожка голоса base+beat; волна свёрнута, спектр открыт) ставится
+    // тем же ходом, что и сброс, — «на экран»: путь документа при «Очистить» НЕ МЕНЯЕТСЯ,
+    // наблюдатель смены файла не сработает, и без этого экран остался бы с прежним видом, а следующее
+    // открытие засеяло бы в секции вчерашнюю работу — раскладку дорожек из per-path записи
     // localStorage и ГЛОБАЛЬНОЕ предпочтение владельца по общим блокам (обе ветки миграции).
     //
     // Общий ключ localStorage общих блоков при этом не трогается: их раскладка принадлежит ЭТОМУ
     // проекту и не имеет права стать умолчанием для остальных файлов владельца. У дорожек общего
     // ключа нет вовсе — их запись ключуется путём, и чужие документы ей недоступны по устройству.
-    applyNonameViewTemplate(path)
+    //
+    // NP7.15 (NP-D44): сброс и вид — ОДНОЙ функцией (`resetNonameWithView`), общей с «Сохранить
+    // как…» пункта меню; там noname не на экране, и вид уходит в его хранилища.
+    let path: string
+    try {
+      path = await resetNonameWithView(newProjectDefaults.defaults, 'on-screen')
+    } catch (error) {
+      return { ok: false, failure: describeProjectApiFailure(error) }
+    }
 
     // ПОРЯДОК: сначала забыть журнал, потом перечитать файл. Наоборот было бы окном, в котором
     // модель уже перестроилась на заготовку, а зеркало серверного лога всё ещё указывает на
@@ -320,6 +322,13 @@ export const useProjectNewStore = defineStore('project-new', () => {
     // Вторая «Очистить» поверх этого хода снесла бы папку дважды — та же защита, что у кнопки.
     busy.value = true
     const result = await resetNonameAndReopen(aPorts)
+
+    // NP7.15 (NP-D45, выбор владельца «Добавлять»): копию — в «Недавние», хотя открыта не она:
+    // владелец сохранил работу и захочет к ней вернуться, а noname и так открыт. ПОСЛЕ перечитывания:
+    // оно открывает noname штатной точкой, а та записывает его в начало списка; копия встаёт перед
+    // ним — первой, как самое свежее решение владельца. При отказе очистки копия всё равно на диске,
+    // и вернуться к ней нужно так же.
+    useAudioStore().rememberRecentFile(outcome.path)
 
     return finish(result.ok
       ? { kind: 'copied-and-cleared', copyPath: outcome.path, path: result.path }
