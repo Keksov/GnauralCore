@@ -133,6 +133,23 @@
           :title="folderTarget ?? ''"
         >{{ folderTarget ?? '' }}</div>
         <q-space v-else />
+        <!-- NP7.16 (NP-D47, owner: «В диалоге выбора папки нужно добавить кнопку "Создать папку"»):
+             only in the folder picker; the folder appears on disk AT ONCE, inside the folder shown
+             left of it — the one «Выбрать эту папку» would pick. Icon-only in the narrow (column)
+             dock, where three labelled buttons do not fit one footer row. -->
+        <q-btn
+          v-if="folderMode"
+          flat
+          no-wrap
+          icon="create_new_folder"
+          data-testid="file-open-new-folder"
+          :label="column ? undefined : t('fsBrowser.newFolder')"
+          :aria-label="t('fsBrowser.newFolder')"
+          :disable="folderTarget === null"
+          @click="promptNewFolder()"
+        >
+          <app-tooltip v-if="column">{{ t('fsBrowser.newFolder') }}</app-tooltip>
+        </q-btn>
         <q-btn flat :label="t('fsBrowser.cancel')" @click="emit('close')" />
         <q-btn
           v-if="folderMode"
@@ -152,7 +169,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useQuasar } from 'quasar'
 import type { AudioFileKind, FsEntry, FsRootKind } from '@protocol'
+import { checkFolderName, createFolderFailureKey, folderNameProblemKey } from '../composables/project-name-rules'
 import { audioFileKindForExt, useFsBrowserStore, type FsFavorite } from '../stores/fs-browser'
 import FsEntryList from './FsEntryList.vue'
 import AppTooltip from '@tooltip/AppTooltip.vue'
@@ -185,6 +204,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const $q = useQuasar()
 const store = useFsBrowserStore()
 
 /** Снимок отсоединённого окна — только если он того вида, который шлёт FileOpenDialog. */
@@ -212,11 +232,12 @@ const parentFolder = (path: string): string | null => store.pathCrumbs(path).at(
 
 // FB5.1 fix: in tree mode a folder click must reveal that branch in the tree — request it via the
 // store (FsEntryList watches revealSignal). In the flat views it's a normal openDir.
-const navigateToDir = (path: string): void => {
+// NP7.16 (NP-D46): `history: 'start'` — the dialog's own start folder begins a fresh «Back» history.
+const navigateToDir = (path: string, history: 'push' | 'start' = 'push'): void => {
   if (store.viewMode === 'tree') {
     store.requestReveal(path)
   } else {
-    void store.openDir(path)
+    void store.openDir(path, { history })
   }
 }
 
@@ -316,6 +337,71 @@ const activateFavorite = (fav: FsFavorite): void => {
   }
 }
 
+// --- NP7.16 (NP-D47): «Создать папку» ---------------------------------------------------------
+//
+// The form is the STANDARD name prompt of this editor — Quasar's dialog prompt, the very one behind
+// «Сохранить пресет как…» and «Переуказать проект» — not a dialog of its own. The rule is the one
+// the «Сохранить как» path already judges folder names with (checkFolderName): OK stays grey while
+// the name is not a legal Windows folder name, and the field says why.
+//
+// WHERE: into the folder «Выбрать эту папку» would pick (folderTarget) — the open folder, or the one
+// selected in it. That is what Windows' own folder picker does with «Создать папку», and the footer
+// already shows that very path, so the owner sees in advance where the folder will appear.
+//
+// AFTER: the new folder is OPENED (in the tree: revealed and selected) — it is now the folder on
+// screen, the footer names it, and one press of «Выбрать эту папку» takes it; «Back» returns to the
+// folder it was created in. A refusal reopens the same prompt with the typed name and the cause in
+// the interface language — the server's text goes to the console only (memory: no raw server text).
+
+/** The prompt's field rule: a message for every illegal name, true for a legal one. */
+const folderNameRule = (aValue: string): true | string => {
+  const check = checkFolderName(aValue)
+  return check.ok ? true : t(folderNameProblemKey(check.problem), { detail: check.detail })
+}
+
+function promptNewFolder(aTyped = '', aFailure: string | null = null): void {
+  const parent = folderTarget.value
+  if (parent === null) return
+  $q.dialog({
+    title: t('fsBrowser.newFolderTitle'),
+    message: aFailure ?? t('fsBrowser.newFolderIn', { path: parent }),
+    prompt: {
+      model: aTyped,
+      type: 'text',
+      label: t('fsBrowser.newFolderName'),
+      isValid: (aValue: string) => checkFolderName(aValue).ok,
+      rules: [folderNameRule],
+      // QInput passes a non-prop attribute down to the NATIVE <input> (measured on NP3.4), so the
+      // probes address it as input[data-testid=…].
+      'data-testid': 'file-open-new-folder-name',
+    },
+    ok: { label: t('fsBrowser.newFolderCreate'), flat: true, 'data-testid': 'file-open-new-folder-ok' },
+    cancel: { label: t('fsBrowser.cancel'), flat: true },
+    persistent: false,
+  }).onOk((aName: string) => {
+    void createFolderIn(parent, aName)
+  })
+}
+
+async function createFolderIn(aParent: string, aTyped: string): Promise<void> {
+  const check = checkFolderName(aTyped)
+  if (!check.ok) return // OK is grey for such a name; nothing else can submit it
+  const result = await store.createFolder(aParent, check.name)
+  if (!result.ok) {
+    const reason = t(createFolderFailureKey(result.failure))
+    promptNewFolder(aTyped, t('fsBrowser.newFolderFailed', { name: check.name, path: aParent, reason }))
+    return
+  }
+  selectedPath.value = null
+  selectedEntryRef.value = null
+  if (store.viewMode === 'tree') {
+    // The tree caches the parent's children from before the folder existed — reload them on the way.
+    store.requestReveal(result.entry.path, aParent)
+  } else {
+    await store.openDir(result.entry.path)
+  }
+}
+
 // Init (discover the loopback server + open a start dir) on mount: hosts render the panel only
 // while it is open (v-if), so every show is a fresh mount.
 onMounted(() => {
@@ -335,7 +421,9 @@ onMounted(() => {
 function goToStartFolder(): void {
   const start = startPath.value
   if (store.available && start !== undefined && store.currentPath?.toLowerCase() !== start.toLowerCase()) {
-    navigateToDir(start)
+    // NP7.16 (NP-D46): папка, с которой диалог НАЧИНАЕТ, — не шаг владельца: «Back» после неё серый,
+    // как у каждого свежего показа диалога, а не ведёт в папку, где обозреватель был до этого.
+    navigateToDir(start, 'start')
   }
 }
 
@@ -346,6 +434,16 @@ watch(folderMode, (on) => {
   selectedPath.value = null
   selectedEntryRef.value = null
   if (on) goToStartFolder()
+})
+
+// NP7.16 (NP-D46): папка на экране СМЕНИЛАСЬ — «Back», «Вверх», крошка, расположение: выделение
+// осталось от прежней папки и к новой не относится. Без этого подвал после «Back» называл бы папку,
+// выделенную ДО шага назад, и «Выбрать эту папку» взяла бы её, а не ту, что на экране. В дереве
+// текущей папки нет — там выделение и есть место, и его не трогаем.
+watch(() => store.currentPath, () => {
+  if (store.viewMode === 'tree') return
+  selectedPath.value = null
+  selectedEntryRef.value = null
 })
 </script>
 

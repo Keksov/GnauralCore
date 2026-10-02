@@ -5,7 +5,7 @@
 import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import type { AudioFileKind, FsEntry, FsEntryKind, FsInfoResponse, FsRoot, ListDirResult } from '@protocol'
-import { fsBrowserApi } from '../fs-browser-api'
+import { classifyCreateFolderFailure, fsBrowserApi, type FsCreateFolderFailure } from '../fs-browser-api'
 
 export type FsViewMode = 'table' | 'list' | 'icons' | 'tree'
 export type FsIconSize = 'sm' | 'md' | 'lg'
@@ -227,6 +227,38 @@ const listDirWithTimeout = async (
   throw lastError
 }
 
+/**
+ * NP7.16 (NP-D47): «Создать папку» gets ONE attempt with the generous budget of the listing's second
+ * attempt — and no retry: a POST is not idempotent, and a lost answer to a mkdir that did happen
+ * would come back from the retry as «exists».
+ */
+const FS_CREATE_TIMEOUT_MS = FS_ATTEMPT_TIMEOUTS_MS[1]
+
+/**
+ * NP7.16 (NP-D46): the same folder? Windows paths (a drive letter or a UNC share) compare without
+ * case — `C:\Music` and `c:\music` are one folder; a trailing separator never counts. The «Back»
+ * history uses it so that a re-listing of the folder on screen is not a step back.
+ */
+export const sameFsPath = (aLeft: string, aRight: string): boolean => {
+  const strip = (aPath: string): string => aPath.replace(/[\\/]+$/, '')
+  const windows = /^([A-Za-z]:|[\\/]{2})/.test(aLeft) || /^([A-Za-z]:|[\\/]{2})/.test(aRight)
+  return windows ? strip(aLeft).toLowerCase() === strip(aRight).toLowerCase() : strip(aLeft) === strip(aRight)
+}
+
+/** NP7.16 (NP-D46): where «Back» took the browser, and which history folders it found gone. */
+export interface FsBackOutcome {
+  /** The folder now on screen; null when Back did not move (nothing living left, or overtaken). */
+  readonly landed: string | null
+  /** History folders that could not be listed any more (removed, unplugged), most recent first —
+   *  dropped from the history, so the next Back does not stumble on them again. */
+  readonly dropped: readonly string[]
+}
+
+/** NP7.16 (NP-D47): the outcome of «Создать папку». The failure is a CAUSE, never the server's text. */
+export type FsCreateFolderResult =
+  | { readonly ok: true; readonly entry: FsEntry }
+  | { readonly ok: false; readonly failure: FsCreateFolderFailure }
+
 export const useFsBrowserStore = defineStore('fs-browser', () => {
   const info = ref<FsInfoResponse | null>(null)
   const providerId = ref<string>(DEFAULT_PROVIDER)
@@ -241,8 +273,13 @@ export const useFsBrowserStore = defineStore('fs-browser', () => {
   const filterVisible = ref<boolean>(false)
   // FB5.1: an explicit "reveal this folder in the tree" request. The nonce makes the object change
   // on every call so the tree's watcher fires even when the same path is requested twice.
-  const revealSignal = ref<{ readonly path: string; readonly nonce: number } | null>(null)
+  // NP7.16: `refresh` names a folder whose children the tree has cached and must load ANEW on the
+  // way down — the parent of a folder just created, which the cached child list does not have yet.
+  const revealSignal = ref<{ readonly path: string; readonly nonce: number; readonly refresh: string | null } | null>(null)
   let revealNonce = 0
+  // NP7.16 (NP-D46): the «Back» history — the folders left behind, most recent LAST. Per store, i.e.
+  // per window: a detached browser keeps its own, exactly as it keeps its own current folder.
+  const backStack = ref<string[]>([])
 
   // Persisted preferences.
   const viewMode = ref<FsViewMode>(readString(KEY_VIEW, ['table', 'list', 'icons', 'tree'], 'table'))
@@ -273,6 +310,7 @@ export const useFsBrowserStore = defineStore('fs-browser', () => {
   const available = computed<boolean>(() => info.value?.available === true)
   const baseUrl = computed<string | null>(() => info.value?.url ?? null)
   const providers = computed<readonly string[]>(() => info.value?.providers ?? [])
+  const canGoBack = computed<boolean>(() => backStack.value.length > 0)
 
   const supported = (entry: FsEntry): boolean => entry.isDir || audioFileKindForExt(entry.ext) !== null
 
@@ -359,16 +397,43 @@ export const useFsBrowserStore = defineStore('fs-browser', () => {
 
   let openToken = 0
 
+  /**
+   * NP7.16 (NP-D46): what a SUCCESSFUL listing does to the «Back» history.
+   *  * `push`  — an ordinary move (folder, Up, crumb, location, favorite): the folder left behind
+   *              goes on the history, unless it is the very same folder (Refresh, «show hidden»);
+   *  * `start` — the dialog begins (init's start folder, the folder picker's start folder): a fresh
+   *              history, exactly as every showing of a dialog starts with Back greyed out;
+   *  * `back`  — a step of goBack itself: nothing is pushed, and a FAILED attempt leaves the folder
+   *              on screen untouched (no error banner, no emptied list) — goBack moves on.
+   */
+  type FsHistoryMove = 'push' | 'start' | 'back'
+
+  const recordHistory = (aFrom: string | null, aTo: string, aMove: FsHistoryMove): void => {
+    if (aMove === 'start') {
+      backStack.value = []
+      return
+    }
+    if (aMove === 'back' || aFrom === null || sameFsPath(aFrom, aTo)) return
+    backStack.value = [...backStack.value, aFrom]
+  }
+
   // Returns true when the directory listed successfully (used by init's start-dir fallback chain).
-  async function openDir(path: string): Promise<boolean> {
+  // NP7.16: `history` — see FsHistoryMove; omitted = an ordinary move ('push').
+  async function openDir(path: string, options?: { readonly history?: 'push' | 'start' }): Promise<boolean> {
+    return (await listInto(path, options?.history ?? 'push')) === 'ok'
+  }
+
+  async function listInto(path: string, move: FsHistoryMove): Promise<'ok' | 'failed' | 'superseded'> {
     const base = baseUrl.value
     if (base === null) {
       fsClientLog(`openDir SKIP (no base url) path=${JSON.stringify(path)}`)
-      return false
+      return 'failed'
     }
     const token = ++openToken
     loading.value = true
-    error.value = null
+    if (move !== 'back') {
+      error.value = null
+    }
     const startedAt = Date.now()
     fsClientLog(`openDir START token=${token} path=${JSON.stringify(path)}`)
     // The whole point: if this listing is still outstanding after a few seconds, say so in the console
@@ -383,23 +448,32 @@ export const useFsBrowserStore = defineStore('fs-browser', () => {
       const result = await listDirWithTimeout(base, providerId.value, path, showHidden.value)
       if (token !== openToken) {
         fsClientLog(`openDir SUPERSEDED token=${token} current=${openToken} path=${JSON.stringify(path)} ms=${Date.now() - startedAt}`)
-        return false
+        return 'superseded'
       }
+      const previous = currentPath.value
       currentPath.value = result.path
       parentPath.value = result.parent
       entries.value = [...result.entries]
+      error.value = null
+      recordHistory(previous, result.path, move)
       rememberDir(result.path) // FB5.3: the current folder is restored after a page refresh.
       fsClientLog(`openDir OK token=${token} path=${JSON.stringify(result.path)} entries=${result.entries.length} ms=${Date.now() - startedAt}`)
-      return true
+      return 'ok'
     } catch (err) {
       if (token !== openToken) {
         fsClientLog(`openDir SUPERSEDED (after error) token=${token} current=${openToken} path=${JSON.stringify(path)}`)
-        return false
+        return 'superseded'
       }
-      error.value = err instanceof Error ? err.message : 'Failed to list directory'
+      const message = err instanceof Error ? err.message : 'Failed to list directory'
+      if (move === 'back') {
+        // NP7.16: the history folder is gone — the folder on screen stays exactly as it was.
+        fsClientLog(`goBack SKIP token=${token} path=${JSON.stringify(path)} error=${JSON.stringify(message)} ms=${Date.now() - startedAt}`)
+        return 'failed'
+      }
+      error.value = message
       entries.value = []
       fsClientLog(`openDir ERROR token=${token} path=${JSON.stringify(path)} error=${JSON.stringify(error.value)} ms=${Date.now() - startedAt}`)
-      return false
+      return 'failed'
     } finally {
       clearTimeout(slow)
       if (token === openToken) {
@@ -452,10 +526,10 @@ export const useFsBrowserStore = defineStore('fs-browser', () => {
 
   // FB5.1: ask the tree view (FsEntryList) to reveal + select a folder. Used by favorites/roots in
   // tree mode, where a flat openDir has no visible effect. The nonce forces a fresh signal object.
-  const requestReveal = (path: string): void => {
+  const requestReveal = (path: string, refresh: string | null = null): void => {
     rememberDir(path) // FB5.3: tree navigation (favorites/roots/reveal) also updates the remembered folder.
     revealNonce += 1
-    revealSignal.value = { path, nonce: revealNonce }
+    revealSignal.value = { path, nonce: revealNonce, refresh }
   }
 
   async function loadRoots(): Promise<void> {
@@ -477,6 +551,9 @@ export const useFsBrowserStore = defineStore('fs-browser', () => {
   async function init(initialPath?: string): Promise<void> {
     loading.value = true
     error.value = null
+    // NP7.16 (NP-D46): every showing of the dialog starts with an empty «Back» history — even when
+    // no start folder lists, the previous showing's history must not leak into this one.
+    backStack.value = []
     try {
       info.value = await fsBrowserApi.fetchInfo()
     } catch (err) {
@@ -508,7 +585,7 @@ export const useFsBrowserStore = defineStore('fs-browser', () => {
 
     let opened = false
     for (const dir of candidates) {
-      if (await openDir(dir)) {
+      if (await openDir(dir, { history: 'start' })) {
         opened = true
         break
       }
@@ -521,6 +598,63 @@ export const useFsBrowserStore = defineStore('fs-browser', () => {
   const goUp = async (): Promise<void> => {
     if (parentPath.value !== null) {
       await openDir(parentPath.value)
+    }
+  }
+
+  /**
+   * NP7.16 (NP-D46): «Back» — to the folder the browser was in before, by the history of moves (not
+   * «Up»: after Locations → D:\Music, Back returns wherever the owner came from, not to D:\).
+   *
+   * A history folder may have vanished meanwhile (deleted in Explorer, drive unplugged). Then it is
+   * dropped and Back goes on to the one before it — the owner asked to go back, and the nearest
+   * living place behind him is the honest answer; the dropped ones are returned so the panel can say
+   * which. When nothing living is left, the browser stays where it is: same folder, same list, Back
+   * greyed out. A failed attempt never blanks the list (see listInto's 'back').
+   */
+  async function goBack(): Promise<FsBackOutcome> {
+    const dropped: string[] = []
+    for (;;) {
+      const target = backStack.value.at(-1)
+      if (target === undefined) break
+      // Taken off BEFORE the attempt: two quick presses are two steps back, not the same step twice.
+      backStack.value = backStack.value.slice(0, -1)
+      const outcome = await listInto(target, 'back')
+      if (outcome === 'ok') return { landed: currentPath.value, dropped }
+      // Another move overtook this one — it decides where the browser is; stop here.
+      if (outcome === 'superseded') break
+      dropped.push(target)
+    }
+
+    return { landed: null, dropped }
+  }
+
+  /**
+   * NP7.16 (NP-D47): «Создать папку» — ONE folder `aName` inside the existing folder `aParent`, on
+   * the disk at once. The failure is classified into a cause (classifyCreateFolderFailure); the
+   * server's own text goes to the console only.
+   */
+  async function createFolder(aParent: string, aName: string): Promise<FsCreateFolderResult> {
+    const base = baseUrl.value
+    if (base === null) {
+      return { ok: false, failure: 'network' }
+    }
+    const controller = new AbortController()
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, FS_CREATE_TIMEOUT_MS)
+    try {
+      const entry = await fsBrowserApi.createDir(base, providerId.value, aParent, aName, controller.signal)
+      fsClientLog(`createFolder OK path=${JSON.stringify(entry.path)}`)
+      return { ok: true, entry }
+    } catch (err) {
+      const failure: FsCreateFolderFailure = timedOut ? 'network' : classifyCreateFolderFailure(err)
+      const message = err instanceof Error ? err.message : String(err)
+      fsClientLog(`createFolder FAILED failure=${failure} parent=${JSON.stringify(aParent)} name=${JSON.stringify(aName)} error=${JSON.stringify(message)}`)
+      return { ok: false, failure }
+    } finally {
+      clearTimeout(timer)
     }
   }
 
@@ -592,12 +726,14 @@ export const useFsBrowserStore = defineStore('fs-browser', () => {
     showHidden,
     typeFilter,
     favorites,
+    backStack,
     // getters
     available,
     baseUrl,
     providers,
     visibleEntries,
     breadcrumbs,
+    canGoBack,
     // actions
     pathCrumbs,
     init,
@@ -607,6 +743,8 @@ export const useFsBrowserStore = defineStore('fs-browser', () => {
     requestReveal,
     loadRoots,
     goUp,
+    goBack,
+    createFolder,
     refresh,
     setSort,
     isFavorite,

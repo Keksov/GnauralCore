@@ -10,6 +10,12 @@
       class="fs-entry-list__toolbar row items-center q-gutter-xs"
       :class="{ 'fs-entry-list__toolbar--wrap': toolbarTwoRows }"
     >
+      <!-- NP7.16 (NP-D46, owner: «кнопку "Back" (стрелочку слева от стрелочки Up) для возврата к
+           предыдущей папке»): back by the HISTORY of moves, in both browser modes (open / pick
+           folder). Like "Up" it belongs to the flat listing — the tree has no current folder. -->
+      <q-btn v-if="!isTree" flat dense round :size="btnSize" icon="arrow_back" data-testid="file-open-back" :disable="!store.canGoBack" :aria-label="t('fsBrowser.back')" @click="onBack">
+        <app-tooltip>{{ t('fsBrowser.back') }}</app-tooltip>
+      </q-btn>
       <!-- "Up" only makes sense in the flat dir listing; the tree navigates by expand/collapse. -->
       <q-btn v-if="!isTree" flat dense round :size="btnSize" icon="arrow_upward" :disable="store.parentPath === null" :aria-label="t('fsBrowser.up')" @click="store.goUp()">
         <app-tooltip>{{ t('fsBrowser.up') }}</app-tooltip>
@@ -228,7 +234,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { QInput, QTree, QVirtualScroll } from 'quasar'
+import { useQuasar, type QInput, type QTree, type QVirtualScroll } from 'quasar'
 import type { FsEntry, FsRoot } from '@protocol'
 import { audioFileKindForExt, fsNameMatches, useFsBrowserStore, type FsIconSize, type FsTableColWidths, type FsViewMode } from '../stores/fs-browser'
 import { usePanelLayout } from '@panel/use-panel-layout'
@@ -245,6 +251,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const $q = useQuasar()
 const store = useFsBrowserStore()
 // PW1.2: the window model moved out of the store into the universal panel state (@panel).
 const panel = useFileOpenPanelState()
@@ -353,6 +360,16 @@ const viewOptions = [
   { value: 'icons', slot: 'view-icons' },
   { value: 'tree', slot: 'view-tree' },
 ]
+
+// NP7.16 (NP-D46): Back skips history folders that are gone (store.goBack) — say which one, so the
+// owner is not left guessing why the browser landed further back than one step, or did not move.
+const onBack = async (): Promise<void> => {
+  const outcome = await store.goBack()
+  const gone = outcome.dropped[0]
+  if (gone !== undefined) {
+    $q.notify({ type: 'warning', message: t('fsBrowser.backGone', { path: gone }) })
+  }
+}
 
 // In tree mode Refresh rebuilds the tree from roots; in the flat views it re-lists the current dir.
 const onRefresh = (): void => {
@@ -511,7 +528,9 @@ const dirContains = (dir: string, child: string, win: boolean): boolean => {
 // FB5.1 fix: reveal a directory in the tree (favorite / Location click in tree mode, where a flat
 // store.openDir has no visible effect). Deterministic: descend the node tree following whichever
 // node CONTAINS the target, loading + injecting children as we go, then expand the chain + select.
-const revealPath = async (path: string): Promise<void> => {
+// NP7.16: `refresh` — a folder whose cached children must be loaded anew on the way down (the parent
+// of a folder just created by «Создать папку»: its cached child list predates the new folder).
+const revealPath = async (path: string, refresh: string | null = null): Promise<void> => {
   if (store.viewMode !== 'tree') {
     await store.openDir(path)
     return
@@ -520,6 +539,8 @@ const revealPath = async (path: string): Promise<void> => {
     resetTree()
   }
   const win = pathIsWindows(path)
+  const stale = (node: FsTreeNode): boolean =>
+    node.children === undefined || (refresh !== null && samePath(node.path, refresh, win))
   const expanded: string[] = [...treeExpanded.value]
   let level: FsTreeNode[] = treeNodes.value
   let target: FsTreeNode | undefined
@@ -529,7 +550,7 @@ const revealPath = async (path: string): Promise<void> => {
     if (exact !== undefined) {
       target = exact
       if (exact.isDir) {
-        if (exact.children === undefined) {
+        if (stale(exact)) {
           exact.children = await loadChildrenNodes(exact.path)
           exact.lazy = false
         }
@@ -544,7 +565,7 @@ const revealPath = async (path: string): Promise<void> => {
       break
     }
     target = container
-    if (container.children === undefined) {
+    if (stale(container)) {
       container.children = await loadChildrenNodes(container.path)
       container.lazy = false
     }
@@ -569,7 +590,7 @@ const revealPath = async (path: string): Promise<void> => {
 // this fires even for a repeat path. This is the primary, reliable trigger.
 watch(() => store.revealSignal, (sig) => {
   if (sig !== null && store.viewMode === 'tree') {
-    void revealPath(sig.path)
+    void revealPath(sig.path, sig.refresh)
   }
 })
 

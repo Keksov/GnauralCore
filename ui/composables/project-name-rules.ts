@@ -18,6 +18,8 @@
 // длины и зарезервированного имени идёт по ГОТОВОМУ имени файла — по тому самому, которое уедет в
 // ручку, — а не по набранному тексту.
 import { ensureGnauralExtension, type ProjectApiFailure } from '../project-api'
+// NP7.16: только ТИП причины отказа «Создать папку» — в рантайме этого импорта нет.
+import type { FsCreateFolderFailure } from '../fs-browser-api'
 
 /** Что именно не так с набранным именем. Отдельные значения, а не «негодно»: подпись обязана
  *  назвать причину — владелец правит имя, а не гадает. */
@@ -300,22 +302,100 @@ export function parseProjectDirectory(aDirectory: string): ProjectDirectoryCheck
   const segments = rest.split(/[\\/]+/).filter((aSegment) => aSegment !== '')
   for (const segment of segments) {
     if (segment === '.' || segment === '..') return { ok: false, problem: 'relative-path', detail: '' }
-    for (const char of segment) {
-      if (char.charCodeAt(0) < 0x20 || FORBIDDEN_SET.has(char)) {
-        const detail = char.charCodeAt(0) < 0x20 ? `0x${char.charCodeAt(0).toString(16)}` : char
-        return { ok: false, problem: 'forbidden-char', detail }
-      }
-    }
-    const firstDot = segment.indexOf('.')
-    const base = firstDot < 0 ? segment : segment.slice(0, firstDot)
-    if (segment.endsWith('.') || segment.endsWith(' ') || RESERVED_SET.has(base.toUpperCase())) {
-      return { ok: false, problem: 'folder-name', detail: segment }
-    }
+    const bad = folderSegmentProblem(segment)
+    if (bad !== null) return bad
   }
 
   if (segments.length === 0) return { ok: true, directory: root }
 
   return { ok: true, directory: `${root.endsWith('\\') ? root : `${root}\\`}${segments.join('\\')}` }
+}
+
+/**
+ * ОДНО ИМЯ ПАПКИ по правилам Windows — то самое правило, которым `parseProjectDirectory` проверяет
+ * каждый сегмент пути (NP7.3), вынесенное, чтобы им же судила форма «Создать папку» (NP7.16): у одного
+ * вопроса «годится ли это имя папки» в программе одна правда. Запрещённый или управляющий символ —
+ * своя причина с самим символом; точка или пробел в конце и имя устройства — `folder-name`.
+ */
+function folderSegmentProblem(aSegment: string): ProjectNameBad | null {
+  for (const char of aSegment) {
+    if (char.charCodeAt(0) < 0x20 || FORBIDDEN_SET.has(char)) {
+      const detail = char.charCodeAt(0) < 0x20 ? `0x${char.charCodeAt(0).toString(16)}` : char
+      return { ok: false, problem: 'forbidden-char', detail }
+    }
+  }
+  const firstDot = aSegment.indexOf('.')
+  const base = firstDot < 0 ? aSegment : aSegment.slice(0, firstDot)
+  if (aSegment.endsWith('.') || aSegment.endsWith(' ') || RESERVED_SET.has(base.toUpperCase())) {
+    return { ok: false, problem: 'folder-name', detail: aSegment }
+  }
+
+  return null
+}
+
+// --- «Создать папку» в выборе папки (NP7.16, NP-D47) --------------------------------------------
+
+/** Предел одного имени у NTFS/Win32 — тот же, что у имени файла (и тот же, что у сервера). */
+export const FOLDER_NAME_MAX_LENGTH = PROJECT_FILE_NAME_MAX_LENGTH
+
+export type FolderNameCheck = { readonly ok: true; readonly name: string } | ProjectNameBad
+
+/**
+ * ИМЯ НОВОЙ ПАПКИ, НАБРАННОЕ ВЛАДЕЛЬЦЕМ. Обрамляющие пробелы срезаются молча — тот же довод, что у
+ * `checkProjectName`: Windows их не сохранит, а спорить за случайный пробел значило бы спорить с
+ * системой. Дальше — правило сегмента пути (`folderSegmentProblem`): разделитель здесь — просто
+ * запрещённый символ (папка создаётся ОДНА, в открытой папке, а не по пути), «.» и «..» — имя,
+ * кончающееся точкой. Точка в НАЧАЛЕ папке разрешена (у файла проекта — нет, F-0011): «.git» —
+ * обычная папка Windows.
+ *
+ * Сервер проверяет то же самое сам (`localFolderNameProblem` в MindWaveCore/server/fs-browser-local.ts):
+ * замерено, что mkdir у Bun на Windows СОЗДАЁТ «CON» и «имя.» буквально. Здесь правило нужно, чтобы
+ * владелец прочёл причину до нажатия, а не после.
+ */
+export function checkFolderName(aTyped: string): FolderNameCheck {
+  const name = aTyped.trim()
+  if (name === '') return { ok: false, problem: 'empty', detail: '' }
+
+  const bad = folderSegmentProblem(name)
+  if (bad !== null) return bad
+
+  if (name.length > FOLDER_NAME_MAX_LENGTH) {
+    return { ok: false, problem: 'too-long', detail: String(FOLDER_NAME_MAX_LENGTH) }
+  }
+
+  return { ok: true, name }
+}
+
+/** Ключ подписи для негодного имени ПАПКИ. Причины те же, что у имени проекта, но подписи
+ *  «Введите имя проекта» и «Имя файла длиннее…» папке не подходят — у них свои ключи; символ и
+ *  хвост/устройство говорят «файла или папки» и «папки» и переиспользуются как есть. */
+export function folderNameProblemKey(aProblem: ProjectNameProblem): string {
+  switch (aProblem) {
+    case 'empty': return 'fsBrowser.newFolderErrorEmpty'
+    case 'too-long': return 'fsBrowser.newFolderErrorTooLong'
+    case 'forbidden-char': return 'audio.projectNameErrorForbiddenChar'
+    default: return 'audio.projectNameErrorFolderName'
+  }
+}
+
+/**
+ * ПРИЧИНА ОТКАЗА «Создать папку» → ключ подписи. Сырого текста сервера в подписи нет ни в одной
+ * ветке (тот же довод, что у отказов ручек проекта выше, NP7.3): сервер только РАЗЛИЧАЕТ причину
+ * своим `reason`, слова берутся из локали. Отдельной функцией, а не картой в компоненте: набор
+ * причин задан типом, и `vue-tsc` не соберёт ветку, забытую при добавлении новой.
+ */
+export function createFolderFailureKey(aFailure: FsCreateFolderFailure): string {
+  switch (aFailure) {
+    case 'invalid-name': return 'fsBrowser.newFolderReasonInvalidName'
+    case 'invalid-path': return 'fsBrowser.newFolderReasonInvalidPath'
+    case 'exists': return 'fsBrowser.newFolderReasonExists'
+    case 'access': return 'fsBrowser.newFolderReasonAccess'
+    case 'parent-missing': return 'fsBrowser.newFolderReasonParentMissing'
+    case 'unavailable': return 'fsBrowser.newFolderReasonUnavailable'
+    case 'route-missing': return 'fsBrowser.newFolderReasonRouteMissing'
+    case 'network': return 'fsBrowser.newFolderReasonNetwork'
+    case 'other': return 'fsBrowser.newFolderReasonOther'
+  }
 }
 
 /** Проводник («Копировать как путь») берёт путь в двойные кавычки; кавычка — запрещённый символ, и
