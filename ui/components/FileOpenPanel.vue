@@ -125,10 +125,14 @@
       <!-- NP7.3 (NP-D26): в режиме папки подвал говорит, КАКАЯ папка будет выбрана, — выделенная в
            списке или, если не выделено ничего, открытая. Без этой строки «Выбрать эту папку» была бы
            угадайкой: одиночный клик по папке её выделяет, а двойной — входит в неё. -->
-      <div class="file-open-panel__footer row items-center no-wrap">
+      <!-- NP7.16-fix: в узкой колонке (докнут сбоку) строка с папкой — СВОЕЙ строкой над кнопками
+           («столбик, а не строка»): в одну строку с тремя кнопками от неё оставалось «C:…» — у
+           владельца 2026-10-02 подвал не называл, какая папка будет выбрана. -->
+      <div class="file-open-panel__footer row items-center" :class="column && folderMode ? 'wrap justify-end' : 'no-wrap'">
         <div
           v-if="folderMode"
           class="file-open-panel__folder-target text-caption"
+          :class="{ 'file-open-panel__folder-target--line': column }"
           data-testid="file-open-folder-target"
           :title="folderTarget ?? ''"
         >{{ folderTarget ?? '' }}</div>
@@ -150,7 +154,7 @@
         >
           <app-tooltip v-if="column">{{ t('fsBrowser.newFolder') }}</app-tooltip>
         </q-btn>
-        <q-btn flat :label="t('fsBrowser.cancel')" @click="emit('close')" />
+        <q-btn flat :label="t('fsBrowser.cancel')" @click="onCancel" />
         <q-btn
           v-if="folderMode"
           color="primary"
@@ -172,7 +176,8 @@ import { useI18n } from 'vue-i18n'
 import { useQuasar } from 'quasar'
 import type { AudioFileKind, FsEntry, FsRootKind } from '@protocol'
 import { checkFolderName, createFolderFailureKey, folderNameProblemKey } from '../composables/project-name-rules'
-import { audioFileKindForExt, useFsBrowserStore, type FsFavorite } from '../stores/fs-browser'
+import { createFolderPickFollow } from '../composables/folder-pick-follow'
+import { audioFileKindForExt, sameFsPath, useFsBrowserStore, type FsFavorite } from '../stores/fs-browser'
 import FsEntryList from './FsEntryList.vue'
 import AppTooltip from '@tooltip/AppTooltip.vue'
 
@@ -200,6 +205,19 @@ const emit = defineEmits<{
   open: [path: string, fileKind: AudioFileKind]
   /** NP7.3: выбрана папка (режим `pickFolder`). */
   folder: [path: string]
+  /**
+   * NP7.16-fix: в режиме папки сменилась папка, которую взяла бы «Выбрать эту папку», — переход,
+   * клик, «Создать папку», «Назад». Форма следует за ней вживую (composables/folder-pick-follow.ts);
+   * `folder` по-прежнему заканчивает выбор. Объявленный emit — и в отсоединённом окне едет по мосту
+   * (module.ts, `events`), потому что у teleport-корня fallthrough теряется.
+   */
+  folderTarget: [path: string]
+  /**
+   * NP7.16-fix: «Отмена» в режиме папки — выбор отменён, форма возвращается к своей папке. Своим
+   * событием, а не одним `close`: в отсоединённом окне `close` закрывает только ОКНО (PW-D6 возвращает
+   * панель в док), и без этого прогулка по папкам осталась бы в форме после «Отмены».
+   */
+  folderCancel: []
   close: []
 }>()
 
@@ -233,11 +251,11 @@ const parentFolder = (path: string): string | null => store.pathCrumbs(path).at(
 // FB5.1 fix: in tree mode a folder click must reveal that branch in the tree — request it via the
 // store (FsEntryList watches revealSignal). In the flat views it's a normal openDir.
 // NP7.16 (NP-D46): `history: 'start'` — the dialog's own start folder begins a fresh «Back» history.
-const navigateToDir = (path: string, history: 'push' | 'start' = 'push'): void => {
+const navigateToDir = async (path: string, history: 'push' | 'start' = 'push'): Promise<void> => {
   if (store.viewMode === 'tree') {
     store.requestReveal(path)
   } else {
-    void store.openDir(path, { history })
+    await store.openDir(path, { history })
   }
 }
 
@@ -299,6 +317,11 @@ const confirmOpen = (): void => {
   if (entry !== null) {
     activate(entry)
   }
+}
+
+const onCancel = (): void => {
+  if (folderMode.value) emit('folderCancel')
+  emit('close')
 }
 
 const confirmFolder = (): void => {
@@ -407,8 +430,8 @@ async function createFolderIn(aParent: string, aTyped: string): Promise<void> {
 onMounted(() => {
   selectedPath.value = null
   selectedEntryRef.value = null
-  void store.init(startPath.value).then(() => {
-    if (folderMode.value) goToStartFolder()
+  void store.init(startPath.value).then(async () => {
+    if (folderMode.value) await beginFollowing()
   })
 })
 
@@ -418,13 +441,23 @@ onMounted(() => {
  * другой: «куда лечь копии», и ответ на него уже стоит в форме. Начать с него — значит показать
  * владельцу его же выбор, от которого он и отталкивается.
  */
-function goToStartFolder(): void {
+async function goToStartFolder(): Promise<void> {
   const start = startPath.value
   if (store.available && start !== undefined && store.currentPath?.toLowerCase() !== start.toLowerCase()) {
     // NP7.16 (NP-D46): папка, с которой диалог НАЧИНАЕТ, — не шаг владельца: «Back» после неё серый,
     // как у каждого свежего показа диалога, а не ведёт в папку, где обозреватель был до этого.
-    navigateToDir(start, 'start')
+    await navigateToDir(start, 'start')
   }
+}
+
+// NP7.16-fix: форма следует за подвалом вживую — но только С папки формы, куда выбор и начинается:
+// запомненная папка, которую init показывает раньше, выбором владельца не была.
+const follow = createFolderPickFollow(sameFsPath)
+
+async function beginFollowing(): Promise<void> {
+  follow.stop()
+  await goToStartFolder()
+  if (folderMode.value) follow.start(startPath.value ?? folderTarget.value)
 }
 
 // Режим сменился под ЖИВОЙ панелью (она уже была открыта, в доке или в отдельном окне, когда
@@ -433,7 +466,15 @@ function goToStartFolder(): void {
 watch(folderMode, (on) => {
   selectedPath.value = null
   selectedEntryRef.value = null
-  if (on) goToStartFolder()
+  if (on) void beginFollowing()
+  else follow.stop()
+})
+
+// NP7.16-fix: цель подвала сменилась — отдать её форме, если правило следования так решит.
+watch(folderTarget, (target) => {
+  if (!folderMode.value) return
+  const path = follow.offer(target)
+  if (path !== null) emit('folderTarget', path)
 })
 
 // NP7.16 (NP-D46): папка на экране СМЕНИЛАСЬ — «Back», «Вверх», крошка, расположение: выделение
@@ -469,6 +510,13 @@ watch(() => store.currentPath, () => {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+
+    // NP7.16-fix: в узкой колонке — вся строка подвала и перенос по разделителям: путь виден целиком.
+    &--line {
+      flex: 0 0 100%;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
   }
 
   &__body {

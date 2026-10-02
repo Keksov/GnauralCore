@@ -24,7 +24,9 @@ export const gnauralModule = {
       icon: 'folder_open',
       component: () => import('./components/FileOpenPanel.vue'),
       // NP7.3: 'folder' — the same panel picking a folder for «Сохранить как…» (NP-D26).
-      events: ['open', 'folder'],
+      // NP7.16-fix: 'folderTarget' — the live folder the form follows while that pick is open;
+      // 'folderCancel' — «Отмена» of that pick (in the child 'close' only closes the WINDOW, PW-D6).
+      events: ['open', 'folder', 'folderTarget', 'folderCancel'],
     },
     // PW5.7c: «Список треков» detached content is the remote adapter — it renders the parent-pushed
     // snapshot and bridges each gesture back as one serializable 'action' (no child-side gtracks or

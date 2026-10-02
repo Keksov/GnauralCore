@@ -969,3 +969,88 @@ describe('NP7.3: полный путь в поле имени (NP-D26)', () => {
     expect(h.store.request).not.toBeNull()
   })
 })
+
+// NP7.16-fix (приёмка владельца 2026-10-02, дословно: «Выбор папки не работает, при выборе/создании
+// папки путь к текущему gnaural файлу никак не меняется. Если оставить имя файла noname и нажать
+// Сохранить, то появляется сообщение об ошибке "…это тот же самый файл…"»). Пока обозреватель выбирает
+// папку форме, путь формы СЛЕДУЕТ за ним (страница зовёт chooseFolder на каждый шаг); «Выбрать эту
+// папку» заканчивает выбор, отмена возвращает прежнюю папку. Здесь — половина стора.
+describe('NP7.16-fix: форма следует за обозревателем, отмена возвращает папку', () => {
+  test('живые шаги обозревателя меняют папку копии — «Сохранить» без «Выбрать эту папку» кладёт туда', async () => {
+    const h = freshRun()
+    await openCurrent(NONAME_PATH)
+    tellNonamePath(NONAME_PATH)
+    responses[COPY_URL] = echoCopy
+
+    void h.store.requestSaveAs()
+    h.store.beginFolderPick()
+    // Тот самый путь владельца: перешёл выше, создал «1111» — и нажал «Сохранить» формы.
+    h.store.chooseFolder('C:\\Users\\1\\AppData\\Local\\KKSoundCore')
+    h.store.chooseFolder('C:\\Users\\1\\AppData\\Local\\KKSoundCore\\1111')
+    const now = await h.store.commit('noname', h.ports)
+
+    expect(now.kind).toBe('done')
+    expect((ourCalls(COPY_URL)[0]?.body as { targetPath: string }).targetPath)
+      .toBe('C:\\Users\\1\\AppData\\Local\\KKSoundCore\\1111\\noname.gnaural')
+  })
+
+  test('отмена выбора возвращает папку, с которой выбор начался, — со всеми живыми шагами', async () => {
+    const h = freshRun()
+    await openCurrent(OWNER_PATH)
+    tellNonamePath(NONAME_PATH)
+
+    void h.store.requestSaveAs()
+    h.store.beginFolderPick()
+    h.store.chooseFolder('E:\\a')
+    h.store.chooseFolder('E:\\a\\b')
+    h.store.endFolderPick(false)
+
+    expect(h.store.folder).toBe(DOCUMENTS_FOLDER)
+  })
+
+  test('«Выбрать эту папку» оставляет выбранное; следующая отмена уже ничего не возвращает', async () => {
+    const h = freshRun()
+    await openCurrent(OWNER_PATH)
+    tellNonamePath(NONAME_PATH)
+
+    void h.store.requestSaveAs()
+    h.store.beginFolderPick()
+    h.store.chooseFolder('E:\\выбрано')
+    h.store.endFolderPick(true)
+    h.store.endFolderPick(false)
+
+    expect(h.store.folder).toBe('E:\\выбрано')
+  })
+
+  test('повторная кнопка папки посреди выбора не переписывает исходную папку', async () => {
+    const h = freshRun()
+    await openCurrent(OWNER_PATH)
+    tellNonamePath(NONAME_PATH)
+
+    void h.store.requestSaveAs()
+    h.store.beginFolderPick()
+    h.store.chooseFolder('E:\\a')
+    h.store.beginFolderPick()
+    h.store.chooseFolder('E:\\b')
+    h.store.endFolderPick(false)
+
+    expect(h.store.folder).toBe(DOCUMENTS_FOLDER)
+  })
+
+  test('новый разговор («Сохранить как…» снова) не наследует исходную папку прошлого выбора', async () => {
+    const h = freshRun()
+    await openCurrent(OWNER_PATH)
+    tellNonamePath(NONAME_PATH)
+
+    void h.store.requestSaveAs()
+    h.store.beginFolderPick()
+    h.store.chooseFolder('E:\\a')
+    h.store.cancel()
+
+    void h.store.requestSaveAs()
+    h.store.chooseFolder('E:\\b')
+    h.store.endFolderPick(false)
+
+    expect(h.store.folder).toBe('E:\\b')
+  })
+})

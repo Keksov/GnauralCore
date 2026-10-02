@@ -19,6 +19,8 @@
       :pick-folder="pickFolder"
       @open="onOpen"
       @folder="onFolder"
+      @folder-target="onFolderTarget"
+      @folder-cancel="emit('folderCancel')"
       @close="panel.open = false"
     />
   </PanelWindow>
@@ -43,6 +45,10 @@ const emit = defineEmits<{
   open: [path: string, fileKind: AudioFileKind]
   /** NP7.3: a folder was picked (pickFolder mode). */
   folder: [path: string]
+  /** NP7.16-fix: pickFolder mode — the folder «Выбрать эту папку» would take changed (live follow). */
+  folderTarget: [path: string]
+  /** NP7.16-fix: «Отмена» in pickFolder mode — the pick is abandoned (also from the detached child). */
+  folderCancel: []
 }>()
 
 const { t } = useI18n()
@@ -79,9 +85,24 @@ const onFolder = (path: string): void => {
   }
 }
 
+// NP7.16-fix: the live folder target only travels on — the panel stays open, the pick goes on.
+const onFolderTarget = (path: string): void => {
+  emit('folderTarget', path)
+}
+
 // PW3.2 (PW-D5): a file picked in the DETACHED child window arrives over the bridge and takes
-// the exact same path as an in-window pick. NP7.3: so does a picked folder.
+// the exact same path as an in-window pick. NP7.3: so does a picked folder. NP7.16-fix: and the
+// live folder target.
 const onBridgedEvent = (name: string, payload: readonly unknown[]): void => {
+  if (name === 'folderTarget') {
+    const [path] = payload
+    if (typeof path === 'string') {
+      onFolderTarget(path)
+    }
+  }
+  if (name === 'folderCancel') {
+    emit('folderCancel')
+  }
   if (name === 'open') {
     const [path, fileKind] = payload
     if (typeof path === 'string' && typeof fileKind === 'string') {

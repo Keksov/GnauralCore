@@ -175,6 +175,15 @@ export const useProjectNameStore = defineStore('project-name', () => {
    * поле, оставшись, перебил бы выбор, который владелец только что сделал.
    */
   const folderPicks = ref(0)
+  /**
+   * NP7.16-fix (приёмка владельца 2026-10-02): папка формы ДО того, как владелец открыл обозреватель
+   * кнопкой выбора папки. Пока обозреватель открыт ради выбора, папка формы СЛЕДУЕТ за ним вживую
+   * (`chooseFolder` на каждый шаг — страница зовёт его по событию обозревателя), и если разговор с
+   * обозревателем кончился БЕЗ выбора («Отмена», крестик, «Открыть файл» из меню), форма обязана
+   * вернуться к тому, что было, — иначе прогулка по папкам молча переложила бы копию. `null` —
+   * обозреватель сейчас не выбирает папку этой форме.
+   */
+  let folderBeforePick: string | null = null
 
   const project = useProject()
 
@@ -188,6 +197,7 @@ export const useProjectNameStore = defineStore('project-name', () => {
     request.value = null
     failure.value = null
     folder.value = ''
+    folderBeforePick = null
     busy.value = false
     resolve?.(aOutcome)
 
@@ -238,6 +248,7 @@ export const useProjectNameStore = defineStore('project-name', () => {
       afterCopy: aAfterCopy === 'hand-over' && plan.operation === 'copy' && plan.resetNoname ? 'hand-over' : 'open-copy',
     }
     folder.value = request.value.initialFolder
+    folderBeforePick = null
     failure.value = null
     busy.value = false
 
@@ -292,6 +303,29 @@ export const useProjectNameStore = defineStore('project-name', () => {
     failure.value = null
 
     return true
+  }
+
+  /**
+   * NP7.16-fix: владелец открыл обозреватель кнопкой выбора папки — запомнить папку, к которой
+   * вернуться, если выбора не будет. Повторное нажатие кнопки, пока выбор уже идёт, исходную
+   * папку не перезаписывает: возвращаться надо к той, что была ДО всей прогулки.
+   */
+  function beginFolderPick(): void {
+    const pending = request.value
+    if (pending === null || pending.plan.operation !== 'copy') return
+    if (folderBeforePick === null) folderBeforePick = folder.value
+  }
+
+  /**
+   * NP7.16-fix: разговор с обозревателем кончился. `aChosen` — кончился выбором («Выбрать эту
+   * папку»): папка формы — та, к которой он привёл. Иначе (отмена) — папка формы возвращается к той,
+   * что была до кнопки, вместе со всеми живыми шагами обозревателя.
+   */
+  function endFolderPick(aChosen: boolean): void {
+    const before = folderBeforePick
+    folderBeforePick = null
+    if (aChosen || before === null || request.value === null || busy.value) return
+    folder.value = before
   }
 
   /**
@@ -431,5 +465,7 @@ export const useProjectNameStore = defineStore('project-name', () => {
     cancel,
     clearFailure,
     chooseFolder,
+    beginFolderPick,
+    endFolderPick,
   }
 })

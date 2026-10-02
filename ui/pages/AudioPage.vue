@@ -241,6 +241,8 @@
       :pick-folder="fileDialogPicksFolder"
       @open="handleExternalFileOpen"
       @folder="handleProjectFolderPicked"
+      @folder-target="handleProjectFolderFollowed"
+      @folder-cancel="cancelProjectFolderPick"
     />
     <TrackListDialog
       v-if="tracksListPanel.open"
@@ -628,6 +630,9 @@ let filePanelOpenedForFolderPick = false
 
 function openProjectFolderPicker(): void {
   requestProjectFolderPick()
+  // NP7.16-fix: запомнить папку формы — к ней вернётся отмена выбора (форма теперь следует за
+  // обозревателем вживую, см. handleProjectFolderFollowed).
+  projectNameStore.beginFolderPick()
   filePanelOpenedForFolderPick = filePanelOpenedForFolderPick || !filePanel.open
   filePanel.open = true
 }
@@ -639,6 +644,29 @@ function handleProjectFolderPicked(path: string): void {
   // Выбор, у которого больше нет адресата (форму успели закрыть), никуда не уходит.
   if (pickTarget.kind !== 'project-folder') return
   projectNameStore.chooseFolder(path)
+  projectNameStore.endFolderPick(true)
+}
+
+// NP7.16-fix (приёмка владельца 2026-10-02, дословно: «при выборе/создании папки путь к текущему
+// gnaural файлу никак не меняется»): пока обозреватель выбирает папку форме, путь формы следует за
+// папкой, которую назвал бы его подвал, — переход, клик, «Создать папку», «Назад». У владельца
+// обозреватель докнут РЯДОМ с формой, и выбор папки для него — то, где он в ней оказался; отдельная
+// кнопка внизу узкой колонки оставалась незамеченной, и «Сохранить» формы клало копию в прежнюю папку.
+function handleProjectFolderFollowed(path: string): void {
+  if (audioFilePickTarget().value.kind !== 'project-folder') return
+  projectNameStore.chooseFolder(path)
+}
+
+/** NP7.16-fix: выбор папки кончился БЕЗ «Выбрать эту папку» — форма возвращается к прежней папке. */
+function abandonProjectFolderPick(): void {
+  if (audioFilePickTarget().value.kind === 'project-folder') projectNameStore.endFolderPick(false)
+}
+
+/** NP7.16-fix: «Отмена» обозревателя в режиме папки — в том числе из отсоединённого окна, где
+ *  `close` закрывает лишь окно, а панель возвращается в док (PW-D6) и выбор иначе продолжался бы. */
+function cancelProjectFolderPick(): void {
+  abandonProjectFolderPick()
+  clearAudioFilePickTarget()
 }
 
 /** Пункт меню «Сохранить как…». Та же точка, которую позовёт диалог NP3.3 — см. стор. */
@@ -884,6 +912,7 @@ if (tracksAreaPanel.mode !== 'docked') {
 function openFileDialog(): void {
   // NP7.3: «Открыть файл» — это ОТКРЫТЬ файл, чем бы панель ни была занята до сих пор. Адресат
   // прошлого разговора (папка копии, файл голоса) новым пунктом меню кончается.
+  abandonProjectFolderPick()
   clearAudioFilePickTarget()
   filePanelOpenedForFolderPick = false
   filePanel.open = true
@@ -896,6 +925,7 @@ watch(
   () => filePanel.open,
   (open) => {
     if (open) return
+    abandonProjectFolderPick()
     clearAudioFilePickTarget()
     filePanelOpenedForFolderPick = false
   },
