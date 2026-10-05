@@ -58,9 +58,15 @@ const canonicalizePathForCheck = (aPath: string): string => {
 const toContainmentBase = (aBasePath: string): string =>
   /^[A-Za-z]:$/.test(aBasePath) ? `${aBasePath}\\` : aBasePath
 
+// QF3 (critic's remark 6): «outside» is a leading `..` SEGMENT, not any name that starts with two
+// dots — `relative()` of `<base>\..x\y` is `..x\y`, a folder INSIDE the base, and the old
+// `startsWith("..")` refused it (reads and, since QF3, the sandbox's writes). `..` alone and
+// `..\…` (or `../…`) still leave the base, exactly as before.
+const leavesBase = (aRelativePath: string): boolean => /^\.\.(?:[\\/]|$)/.test(aRelativePath)
+
 export const isPathInsideBase = (aBasePath: string, aCandidatePath: string): boolean => {
   const relativePath = relative(toContainmentBase(aBasePath), aCandidatePath)
-  return relativePath === "" || (!relativePath.startsWith("..") && !isAbsolute(relativePath))
+  return relativePath === "" || (!leavesBase(relativePath) && !isAbsolute(relativePath))
 }
 
 // access-preset-root AR2.1 (AR-D2): the allow-set is either a restriction or absent.

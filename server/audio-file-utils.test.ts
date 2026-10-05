@@ -36,6 +36,19 @@ describe("isPathInsideBase", () => {
   test.skipIf(!win)("a bare drive root does NOT contain a path on a different drive", () => {
     expect(isPathInsideBase("D:", "C:\\Users\\1\\x")).toBe(false)
   })
+
+  // QF3 (critic's remark 6): a folder whose NAME starts with two dots is inside; a `..` SEGMENT is not.
+  test.skipIf(!win)("a name starting with «..» is inside; a «..» segment still leaves the base", () => {
+    expect(isPathInsideBase("C:\\a", "C:\\a\\..x\\y.gnaural")).toBe(true)
+    expect(isPathInsideBase("C:\\a", "C:\\a\\...")).toBe(true)
+    expect(isPathInsideBase("C:\\a", "C:\\a\\b\\..z")).toBe(true)
+    // Not weakened: every way out is still out.
+    expect(isPathInsideBase("C:\\a", "C:\\")).toBe(false)
+    expect(isPathInsideBase("C:\\a\\b", "C:\\a\\c\\x")).toBe(false)
+    expect(isPathInsideBase("C:\\a", "C:\\a\\..\\x")).toBe(false)
+    expect(isPathInsideBase("C:\\a", "C:\\a\\..\\..x")).toBe(false)
+    expect(isPathInsideBase("C:\\a", "C:\\ab\\x")).toBe(false)
+  })
 })
 
 describe("resolveAllowedAudioFilePath (access-preset-root AR2.1)", () => {

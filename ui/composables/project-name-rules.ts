@@ -67,8 +67,8 @@ export type ProjectNameCheck = ProjectNameOk | ProjectNameBad
 
 /**
  * Набор символов, запрещённых в имени файла на Windows. КОПИЯ факта из сервера
- * (`MindWaveCore/server/project-store.ts:57`, `SLUG_FORBIDDEN_CHARS`) — там константа не
- * экспортирована, да и лежит в другом репозитории, поэтому связь держит не компилятор, а замок
+ * (`MindWaveCore/server/local-name-rule.ts`, `WINDOWS_FORBIDDEN_NAME_CHARS` — с QF3 единственный
+ * набор сервера) — он лежит в другом репозитории, поэтому связь держит не компилятор, а замок
  * `project-name-rules.test.ts`, который перечисляет набор целиком. Управляющие байты (< 0x20)
  * проверяются кодом символа, а не escape-диапазоном в литерале: литерал сделал бы исходник
  * двоичным для ripgrep (ловушка NUL-байта в server.ts).
@@ -76,16 +76,20 @@ export type ProjectNameCheck = ProjectNameOk | ProjectNameBad
 export const FORBIDDEN_NAME_CHARS: readonly string[] = ['<', '>', ':', '"', '/', '\\', '|', '?', '*']
 
 /** Предел длины ОДНОГО имени файла у NTFS/Win32 — 255 символов UTF-16. Тот же, что у сервера
- *  (`NTFS_FILE_NAME_MAX_LENGTH`); проверяется по имени С РАСШИРЕНИЕМ, как проверяет сервер. */
+ *  (`LOCAL_NAME_MAX_LENGTH`, local-name-rule.ts); проверяется по имени С РАСШИРЕНИЕМ, как проверяет сервер. */
 export const PROJECT_FILE_NAME_MAX_LENGTH = 255
 
 /**
- * Имена устройств MS-DOS, которые Windows резервирует в ЛЮБОМ каталоге и с любым расширением:
- * «CON.gnaural» — это по-прежнему консоль, а не файл. Сервер их НЕ проверяет (в
- * `requireRenameFileName` такой ветки нет — проверено по коду), поэтому без этой проверки владелец
- * получил бы вместо внятного отказа пятисотку из середины `fs.rename`. Цифра 0 включена намеренно:
- * `COM0`/`LPT0` резервируются не всеми версиями Windows, и запретить лишнее здесь дешевле, чем
- * объяснять, почему файл не создался.
+ * Имена устройств MS-DOS, которые классический Win32 резервирует в ЛЮБОМ каталоге и с любым
+ * расширением. ЗАМЕРЕНО NP7.2 на машине владельца (Windows 10.0.26200): «CON.gnaural» ложится на диск
+ * обычным файлом, пятисотки нет, — так что отказ здесь не спасает от сбоя, а держит ОДНО правило с
+ * сервером: с QF3 (F-0067) тот же список отвергает общее правило сервера (`localFolderNameProblem`,
+ * MindWaveCore/server/local-name-rule.ts) у всех трёх ручек. У «Переименовать» и «Сохранить как» это
+ * отказ 400, который форма имени покажет словами «сервер не принял имя или путь»; у «Создать папку» —
+ * отказ с причиной `invalid-name`, который обозреватель покажет своими словами «Windows не допускает
+ * такое имя папки» (`createFolderFailureKey` ниже). Цифра 0 включена намеренно: `COM0`/`LPT0`
+ * резервируются не всеми версиями Windows, и запретить лишнее дешевле, чем объяснять, почему файл не
+ * создался.
  */
 export const RESERVED_DEVICE_NAMES: readonly string[] = [
   'CON', 'PRN', 'AUX', 'NUL',
@@ -131,7 +135,7 @@ export function checkProjectName(aTyped: string): ProjectNameCheck {
 
   const fileName = ensureGnauralExtension(typed)
 
-  // Зарезервировано ИМЯ ДО ПЕРВОЙ ТОЧКИ: Windows смотрит именно на него, расширение ей безразлично.
+  // Зарезервировано ИМЯ ДО ПЕРВОЙ ТОЧКИ, расширение не спасает — так судит и сервер (см. выше).
   const firstDot = fileName.indexOf('.')
   const base = firstDot < 0 ? fileName : fileName.slice(0, firstDot)
   if (RESERVED_SET.has(base.toUpperCase())) {
@@ -348,7 +352,7 @@ export type FolderNameCheck = { readonly ok: true; readonly name: string } | Pro
  * кончающееся точкой. Точка в НАЧАЛЕ папке разрешена (у файла проекта — нет, F-0011): «.git» —
  * обычная папка Windows.
  *
- * Сервер проверяет то же самое сам (`localFolderNameProblem` в MindWaveCore/server/fs-browser-local.ts):
+ * Сервер проверяет то же самое сам (`localFolderNameProblem` в MindWaveCore/server/local-name-rule.ts):
  * замерено, что mkdir у Bun на Windows СОЗДАЁТ «CON» и «имя.» буквально. Здесь правило нужно, чтобы
  * владелец прочёл причину до нажатия, а не после.
  */
