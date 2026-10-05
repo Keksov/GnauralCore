@@ -64,6 +64,12 @@ const escapeRegExp = (aValue: string): string => {
   return aValue.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
+/** Код ошибки Node/Bun (`EPERM`, `EBUSY`…), если он есть. */
+const errorCodeOf = (aError: unknown): string | null => {
+  const code = (aError as { code?: unknown } | null)?.code
+  return typeof code === 'string' ? code : null
+}
+
 const truncateModifiedAtMs = (aValue: number): number => {
   return Math.trunc(aValue)
 }
@@ -404,14 +410,45 @@ class GnauralEditorStoreImpl implements GnauralEditorStore {
     const tempFilePath = join(aResolvedFile.parentDir, `.${aResolvedFile.baseName}.tmp-${randomUUID()}.gnaural`)
 
     try {
-      await Bun.write(tempFilePath, aContent)
+      try {
+        await Bun.write(tempFilePath, aContent)
+      } catch (error) {
+        // QF1 (F-0070, п. 4): временный файл — НОВОЕ имя с uuid, держать его некому. EPERM/EACCES
+        // здесь — нет прав писать в папку (замер QF1: запрет ACL на запись в папку → EPERM на open).
+        // Повтором это не лечится, и клиент обязан сказать «нет прав», а не «занят другой программой».
+        const code = errorCodeOf(error)
+        if (code === 'EPERM' || code === 'EACCES') {
+          throw new GnauralEditorStoreError(403, `No write permission in the folder of ${aResolvedFile.baseName} (${code})`)
+        }
+        throw error
+      }
       await this.validateStagedFile(tempFilePath)
-      await rename(tempFilePath, aResolvedFile.filePath)
+      try {
+        await rename(tempFilePath, aResolvedFile.filePath)
+      } catch (error) {
+        throw (await this.readOnlyRefusal(aResolvedFile, error)) ?? error
+      }
     } finally {
       await rm(tempFilePath, { force: true }).catch(() => {
         // Ignore temp cleanup failures.
       })
     }
+  }
+
+  /**
+   * QF1 (F-0070, п. 4): rename поверх документа отказал EPERM/EACCES. На Windows так отвечают ДВЕ
+   * разные беды (замер QF1, bun 1.3.13): документ открыт другой программой (пройдёт, когда отпустят) и
+   * документ с атрибутом «только для чтения» (не пройдёт никогда). По коду их не различить, а по stat
+   * — да: у документа «только для чтения» нет бита записи (замер критика QF1: rw → 666, ro → 444).
+   * Только чтение — 403 с понятной фразой (клиент перестаёт звать это «занят»); иначе — исходный отказ
+   * как есть (500 с кодом Node — клиент повторяет «занят»).
+   */
+  private async readOnlyRefusal(aResolvedFile: ResolvedEditorFile, aError: unknown): Promise<GnauralEditorStoreError | null> {
+    const code = errorCodeOf(aError)
+    if (code !== 'EPERM' && code !== 'EACCES') return null
+    const mode = await stat(aResolvedFile.filePath).then((aStat) => aStat.mode, () => null)
+    if (mode === null || (mode & 0o200) !== 0) return null
+    return new GnauralEditorStoreError(403, `${aResolvedFile.baseName} is read-only — clear the read-only attribute to save (${code})`)
   }
 
   private async validateStagedFile(aTempFilePath: string): Promise<void> {

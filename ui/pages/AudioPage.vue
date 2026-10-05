@@ -566,7 +566,9 @@ const projectNamePorts = {
   // F-0014-оснастка: сначала сам документ (write-through идёт дебаунсом), затем очередь журнала и
   // секции. Для копии это условие полноты (копируется ДИСК), для переименования — условие того,
   // что дописка не воссоздаст папку по старому пути.
-  flushBeforeWrite: () => gtracks.flushPendingWritesBeforeExit(),
+  // QF1 (F-0070): строгая версия — незаписанная правка (файл занят, сервер молчит) не глотается,
+  // а отказывает операцию с причиной: копия без последних правок была бы молчаливой потерей.
+  flushBeforeWrite: () => gtracks.flushPendingWritesBeforeOperation(),
 }
 
 async function handleProjectNameConfirm(name: string): Promise<void> {

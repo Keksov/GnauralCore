@@ -58,7 +58,22 @@ interface AudioFileRequestOptions {
   readonly singleLoop?: boolean
 }
 
-import { resilientFetch } from './resilient-request'
+import { resilientFetch, type ResilientRequestOptions } from './resilient-request'
+
+/**
+ * QF1 (F-0070): отказ, на который сервер ОТВЕТИЛ, — с HTTP-статусом. Текст прежний (тот же
+ * `message`), поэтому прежние читатели не замечают разницы; статус нужен правилу повтора записи
+ * (write-retry.ts), чтобы назвать причину словами интерфейса, а не английским текстом сервера.
+ */
+export class AudioApiError extends Error {
+  public readonly status: number
+
+  public constructor(aStatus: number, aMessage: string) {
+    super(aMessage)
+    this.name = 'AudioApiError'
+    this.status = aStatus
+  }
+}
 
 const isRecord = (value: unknown): value is Record<string, unknown> => {
   return typeof value === 'object' && value !== null
@@ -76,7 +91,7 @@ function parseJsonText(text: string, errorMessage: string): unknown {
   }
 }
 
-async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+async function requestJson<T>(path: string, init?: RequestInit, aResilience?: ResilientRequestOptions): Promise<T> {
   // F-0026 (IW2.2): через обёртку со сроком и повтором. Голый `fetch` здесь ждал ответа вечно, и
   // правка терялась молча — см. resilient-request.ts, числа там взяты замером.
   const response = await resilientFetch(path, {
@@ -85,20 +100,25 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
       'content-type': 'application/json',
       ...(init?.headers ?? {}),
     },
-  })
+  }, aResilience)
 
   const text = await response.text()
   const payload = parseJsonText(text, `Invalid JSON response from ${path}`)
 
   if (!response.ok) {
     if (isRecord(payload) && typeof payload.error === 'string') {
-      throw new Error(payload.error)
+      throw new AudioApiError(response.status, payload.error)
     }
 
-    throw new Error(`Request failed with status ${response.status}`)
+    throw new AudioApiError(response.status, `Request failed with status ${response.status}`)
   }
 
   return payload as T
+}
+
+/** QF1: запросы записи документа — об их отказе говорит плашка серии повторов, не тост IW2.4. */
+export interface AudioEditorRequestOptions {
+  readonly reportFailure?: boolean
 }
 
 function buildAudioFileUrl(filePath: string, options?: AudioFileRequestOptions): string {
@@ -134,20 +154,20 @@ export const audioApi = {
     return requestJson<{ deleted: number }>(`/api/audio/cache?${params.toString()}`, { method: 'DELETE', signal })
   },
 
-  fetchEditorDocument(filePath: string, signal?: AbortSignal): Promise<AudioEditorDocumentResponse> {
+  fetchEditorDocument(filePath: string, signal?: AbortSignal, options?: AudioEditorRequestOptions): Promise<AudioEditorDocumentResponse> {
     return requestJson<AudioEditorDocumentResponse>(`/api/audio/editor?path=${encodeURIComponent(filePath)}`, {
       method: 'GET',
       cache: 'no-store',
       signal,
-    })
+    }, { reportFailure: options?.reportFailure })
   },
 
-  saveEditorDocument(request: AudioEditorSaveRequest, signal?: AbortSignal): Promise<AudioEditorSaveResponse> {
+  saveEditorDocument(request: AudioEditorSaveRequest, signal?: AbortSignal, options?: AudioEditorRequestOptions): Promise<AudioEditorSaveResponse> {
     return requestJson<AudioEditorSaveResponse>('/api/audio/editor/save', {
       method: 'POST',
       body: JSON.stringify(request),
       signal,
-    })
+    }, { reportFailure: options?.reportFailure })
   },
 
   // track-editor TE5.1/TE5.5: ask Gnaural whether a CANDIDATE document is acceptable, without writing

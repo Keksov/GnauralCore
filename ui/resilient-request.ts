@@ -45,6 +45,13 @@ export interface ResilientRequestOptions {
   readonly maxAttempts?: number
   /** Имя для следа и для видимого признака отказа — путь без параметров запроса. */
   readonly label?: string
+  /**
+   * QF1 (F-0070): false — об отказе скажет сам вызывающий, свидетелю IW2.4 не сообщать. Так ходит
+   * запись документа: у неё своя плашка «правки не записаны — повторяю…», и тост «повторите правку»
+   * рядом с ней был бы вторым, противоречащим сообщением о том же отказе — и рождался бы заново на
+   * каждом повторе серии. По умолчанию — сообщать (IW-D5).
+   */
+  readonly reportFailure?: boolean
 }
 
 export interface RequestFailure {
@@ -173,7 +180,7 @@ export async function resilientFetch(
   console.error(
     `[resilient-request] ${label}: отказ после ${failure.attempts} попыток за ${failure.elapsedMs} мс (${failure.reason})`,
   )
-  reportFailure(failure)
+  if (aOptions?.reportFailure !== false) reportFailure(failure)
   throw lastError instanceof Error
     ? lastError
     : new Error(`Запрос ${label} не удался после ${failure.attempts} попыток`)

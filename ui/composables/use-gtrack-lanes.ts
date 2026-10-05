@@ -3,7 +3,7 @@
 // mode). Config (which voices, which mode, order, hidden) persists per file. Kept in a composable
 // so AudioPage only renders + delegates.
 
-import { computed, effectScope, nextTick, ref, shallowRef, watch, type Ref } from 'vue'
+import { computed, effectScope, getCurrentScope, nextTick, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
 
 import type { GnauralScheduleData, ProjectUndoLogBranch, ProjectUndoLogChainResponse, ProjectUndoLogCommit, ProjectUndoLogCommitInput, ProjectUndoLogGcPolicy } from '@protocol'
 
@@ -75,6 +75,20 @@ import { applyVoiceStateLifecycle, type VoiceStateEntry } from './use-voice-stat
 import { mixExcludedAfterLifecycleStep } from './voice-state-model'
 import { baseSharesPointIdentity, type IdentitySchedule } from './undo-log-sync'
 import { journalDiag, journalTripwire, resetJournalTripwire, sigDiff } from './journal-diag'
+// QF1 (F-0070, QF-D1): правило повтора отказавшей записи документа и плашки о ней — чистое, отдельно.
+import {
+  EXIT_BUSY_RETRY_BUDGET_MS,
+  UnwrittenEditsError,
+  describeWriteFailure,
+  emitWriteRetryEvent,
+  realWriteRetryClock,
+  writeRetryDelayMs,
+  writeRetryNoticeDue,
+  type WriteFailure,
+  type WriteFailureCause,
+  type WriteRetryClock,
+  type WriteRetryNotice,
+} from './write-retry'
 import { setDeltaIdMismatchReporter, type GTrackVoiceProjectRecord } from './gtrack-model'
 // NP2.4 (NP-D5): ключи-карты `Record<путь, …>` объявлены в отдельном чистом модуле — их читает ещё
 // и перенос состояния при переименовании (per-path-storage.ts), и второй список литералов там
@@ -540,7 +554,18 @@ export function storeTemplateLanesFor(aPath: string, aVoiceIds: readonly number[
   writeStoredLanes(aPath, templateLanesFor(aVoiceIds, aConfig, 1).map(storedLaneSnapshot))
 }
 
-export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePath: Ref<string | null>) {
+/** QF1 (F-0070): запросы записи документа не зовут тост IW2.4 — их отказ говорит плашка серии повторов. */
+const WRITE_REQUEST_OPTIONS = { reportFailure: false } as const
+
+/** QF1: необязательные зависимости слоя — только для замков; продакшен зовёт без них. */
+export interface GtrackLanesOptions {
+  /** Часы дебаунса и повтора записи (write-retry.ts). По умолчанию — настоящие. */
+  readonly writeRetryClock?: WriteRetryClock
+  /** Говорить ли с глобальной плашкой (write-retry.ts, канал). Только общий синглтон. */
+  readonly publishNotices?: boolean
+}
+
+export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePath: Ref<string | null>, aOptions: GtrackLanesOptions = {}) {
   const model = ref<GTrackModel | null>(null)
   const lanes = ref<GTrackLane[]>([])
   let nextLaneId = 1
@@ -1697,18 +1722,160 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   // guards) on the undo-log tick. Declared here, right after refreshEditState which calls it —
   // everything it reads at RUN time (saving, dragging, saveEdits) is declared later in this
   // factory, but the timer only fires after setup completes (see setup-order TDZ, TE4.8).
-  let autoWriteTimer: ReturnType<typeof setTimeout> | null = null
+  // QF1 (F-0070): таймер один на дебаунс и на повтор отказавшей записи — второго цикла не бывает по
+  // построению. Часы приходят параметром (замок задаёт паузы явно), в продакшене — настоящие.
+  const retryClock = aOptions.writeRetryClock ?? realWriteRetryClock
+  let autoWriteTimer: unknown = null
+  /** true — в таймере стоит ПОВТОР отказавшей записи, а не дебаунс правки. */
+  let autoWriteRetryArmed = false
+  /** QF1: выход/операция дописывают сами (writePendingNow); автозапись тем временем ждёт их. */
+  let flushInProgress = false
+  let scheduleAfterFlush = false
+  function cancelAutoWriteTimer(): void {
+    if (autoWriteTimer !== null) retryClock.clearTimeout(autoWriteTimer)
+    autoWriteTimer = null
+    autoWriteRetryArmed = false
+  }
   function scheduleAutoWrite(): void {
-    if (autoWriteTimer !== null) clearTimeout(autoWriteTimer)
-    autoWriteTimer = setTimeout(() => {
+    // QF1: пока ждём повтора «занят», новая правка своего таймера не заводит и паузу не сокращает:
+    // держатель лечится только временем, долбить файл на каждый жест незачем, а повтор и так запишет
+    // ТЕКУЩЕЕ состояние модели. Прочий отказ (сервер отверг содержимое, сервер вернулся) от правки
+    // зависеть МОЖЕТ — там правка пробует сразу, обычным дебаунсом; серия при этом та же.
+    if (autoWriteRetryArmed && writeRetrySeries?.failure.kind === 'busy') return
+    // QF1: выход/операция дописывают сами (writePendingNow) — запомнить и завести после них.
+    if (flushInProgress) {
+      scheduleAfterFlush = true
+      return
+    }
+    cancelAutoWriteTimer()
+    autoWriteTimer = retryClock.setTimeout(() => {
       autoWriteTimer = null
       void runAutoWrite()
     }, UNDO_PUT_DEBOUNCE_MS)
   }
+
+  // QF1 (F-0070, QF-D1): серия отказов записи текущего файла. Правило (паузы, порог плашки, какие
+  // отказы «занят») — в write-retry.ts; здесь только состояние. Отказ записи на Windows бывает
+  // мгновенным (кто-то читает документ в миг rename) и затяжным (программа держит его открытым), и до
+  // этой правки он ждал СЛЕДУЮЩЕЙ правки — без неё файл не догонял редактор вовсе (18 с в находке).
+  interface WriteRetrySeries {
+    readonly path: string
+    /** Время первого отказа серии — от него меряется порог плашки. */
+    readonly since: number
+    readonly failures: number
+    /** Последний отказ серии — его вид решает паузу и подпись. */
+    readonly failure: WriteFailure
+  }
+  let writeRetrySeries: WriteRetrySeries | null = null
+  /** Плашка: null — молчим (записано, или занятость ещё не дольше порога). Одна на всю серию. */
+  const writeRetryNotice = shallowRef<WriteRetryNotice | null>(null)
+  /** Последняя серия, брошенная без записи (для замка и следа; показчик получает событие). */
+  const writeRetryAbandoned = shallowRef<{ readonly path: string; readonly cause: WriteFailureCause } | null>(null)
+  /** QF1: только общий синглтон говорит с глобальной плашкой; экземпляры замков молчат. */
+  const publishNotices = aOptions.publishNotices === true
+  function setWriteRetryNotice(aNotice: WriteRetryNotice | null): void {
+    writeRetryNotice.value = aNotice
+    if (publishNotices) emitWriteRetryEvent({ type: 'notice', notice: aNotice })
+  }
+
+  /** Запись не удалась: завести повтор с растущей паузой и, если пора, показать плашку. */
+  function noteWriteFailure(aPath: string, aError: unknown): void {
+    const failure = describeWriteFailure(aError)
+    const { kind } = failure
+    const now = retryClock.now()
+    const series: WriteRetrySeries = writeRetrySeries !== null && writeRetrySeries.path === aPath
+      ? { path: aPath, since: writeRetrySeries.since, failures: writeRetrySeries.failures + 1, failure }
+      : { path: aPath, since: now, failures: 1, failure }
+    writeRetrySeries = series
+    const delayMs = writeRetryDelayMs(kind, series.failures)
+    const shown = writeRetryNotice.value
+    const noticeDue = shown !== null || writeRetryNoticeDue(kind, now - series.since)
+    // Обновляется только при смене смысла: одинаковый повтор не трогает плашку вовсе.
+    if (noticeDue && (shown === null || shown.kind !== kind || shown.cause !== failure.cause || shown.path !== aPath || shown.code !== failure.code)) {
+      setWriteRetryNotice({ kind, cause: failure.cause, path: aPath, code: failure.code })
+    }
+    journalDiag('file write FAILED — повтор', {
+      kind,
+      cause: failure.cause,
+      failures: series.failures,
+      sinceMs: now - series.since,
+      retryInMs: delayMs,
+      notice: writeRetryNotice.value !== null,
+      error: failure.message,
+    })
+    cancelAutoWriteTimer()
+    autoWriteRetryArmed = true
+    autoWriteTimer = retryClock.setTimeout(() => {
+      autoWriteTimer = null
+      autoWriteRetryArmed = false
+      if (!writeRetryStillOwned()) {
+        endWriteRetrySeries('owner gone', true)
+        return
+      }
+      void runAutoWrite()
+    }, delayMs)
+  }
+
+  /**
+   * QF1: повтор пишет только файл, который этот слой ещё ведёт И который приложение ещё показывает.
+   * Первая отказавшая попытка — ответ на правку; повтор же идёт сам, через секунды, и обязан убедиться,
+   * что его хозяин жив: область слоя не остановлена, путь тот же, а стор аудио АКТИВНОЙ пинии
+   * показывает тот же файл. В приложении пиния одна, и последнее условие равно второму. Во всём
+   * прогоне `bun test` модули общие: экземпляр, брошенный прошлым файлом (общий синглтон держит свою
+   * давно не активную пинию), без этой проверки повторял бы запись в стаб `fetch` СЛЕДУЮЩЕГО файла —
+   * поймано на `new-project-defaults.test.ts` первым же полным прогоном.
+   */
+  function writeRetryStillOwned(): boolean {
+    const series = writeRetrySeries
+    if (series === null) return true
+    if (layerDisposed || filePath.value !== series.path) return false
+    try {
+      return useAudioStore().displayFilePath === series.path
+    } catch {
+      return false // активной пинии нет — показывать файл некому
+    }
+  }
+  /** Область слоя остановлена: таймеры дебаунса и повтора уходят вместе с ней. */
+  let layerDisposed = false
+  if (getCurrentScope() !== undefined) {
+    onScopeDispose(() => {
+      layerDisposed = true
+      cancelAutoWriteTimer()
+    })
+  }
+
+  /**
+   * Серия кончилась: записано, писать больше нечего, файл сменили или поднят конфликт.
+   * `aAbandoned` — кончилась БЕЗ записи, а правки в файл так и не легли (сменили файл, слой ушёл):
+   * плашка при этом не имеет права просто исчезнуть — «после успеха плашка уходит», и молчаливое
+   * исчезновение прочиталось бы как «записано». Вместо неё — разовое сообщение (показчик плашки).
+   */
+  function endWriteRetrySeries(aWhy: string, aAbandoned = false): void {
+    const series = writeRetrySeries
+    if (series === null && writeRetryNotice.value === null && !autoWriteRetryArmed) return
+    journalDiag('file write: серия отказов закрыта', { why: aWhy, failures: series?.failures ?? 0, abandoned: aAbandoned })
+    writeRetrySeries = null
+    if (writeRetryNotice.value !== null) setWriteRetryNotice(null)
+    if (autoWriteRetryArmed) cancelAutoWriteTimer()
+    if (aAbandoned && series !== null) {
+      writeRetryAbandoned.value = { path: series.path, cause: series.failure.cause }
+      if (publishNotices) emitWriteRetryEvent({ type: 'abandoned', path: series.path, cause: series.failure.cause })
+    }
+  }
+
   async function runAutoWrite(): Promise<void> {
     const m = model.value
-    if (m === null || filePath.value === null || !dirty.value) return
-    if (fileConflict.value !== null) return // JF1.2: suspended until the owner arbitrates
+    if (m === null || filePath.value === null || !dirty.value) {
+      // Писать нечего (отменили до сохранённого, сменили файл): занятый файл больше никому не нужен.
+      endWriteRetrySeries('nothing to write')
+      return
+    }
+    if (fileConflict.value !== null) {
+      // JF1.2: suspended until the owner arbitrates. QF1: и серия повторов кончилась — дальше решает
+      // диалог, а «повторяю…» под ним было бы неправдой.
+      endWriteRetrySeries('conflict')
+      return
+    }
     // Mid-gesture states never reach the file: a save inside an open transaction or a point drag
     // would persist a half-state, and the post-save reload could race the drag's model reference.
     if (saving.value || m.inTransaction || dragging) {
@@ -1717,11 +1884,12 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       return
     }
     try {
-      journalDiag('auto-write fires', { steps: m.historySteps.length, cursor: m.historyCursor })
+      journalDiag('auto-write fires', { steps: m.historySteps.length, cursor: m.historyCursor, retry: writeRetrySeries?.failures ?? 0 })
       if ((await saveEdits()) === 'skip') scheduleAutoWrite()
     } catch (error) {
-      // JF1.2 adds the conflict dialog; until then a failed write retries on the next change.
-      console.error('[gtrack] auto-write failed; will retry on the next change', error)
+      // QF1 (F-0070): повтор уже заведён самим saveEdits (noteWriteFailure) — для любого вызывающего,
+      // не только для автозаписи. Здесь только след и консоль.
+      console.error('[gtrack] auto-write failed; retry scheduled', error)
       // NP7.13: до этой строки отказ записи уходил ТОЛЬКО в консоль, а у WebView2 консоли не видно:
       // в следе владельца за «auto-write fires» не шло ничего, и почему — сказать было нельзя.
       journalDiag('auto-write FAILED', { error: error instanceof Error ? error.message : String(error) })
@@ -1840,19 +2008,78 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
    * коммит, поэтому порядок здесь — файл, потом флаш очередей.
    */
   async function flushPendingWritesBeforeExit(): Promise<void> {
-    if (autoWriteTimer !== null) {
-      clearTimeout(autoWriteTimer)
-      autoWriteTimer = null
-    }
+    await writePendingNow('exit')
+    await flushPendingProjectWritesAwaited()
+  }
+
+  /**
+   * QF1 (F-0070, замечание критика 5): то же доведение до диска перед ОПЕРАЦИЕЙ над файлом
+   * («Сохранить как», «Переименовать»), но отказ не глотается. Копия читает ДИСК: незаписанная правка
+   * в неё не попала бы, а редактор затем открыл бы копию — правки не осталось бы ни в копии, ни в
+   * исходнике (только в журнале), и молча. Поэтому — `UnwrittenEditsError` с причиной, и операция
+   * отказывает с понятной подписью (stores/project-name.ts).
+   */
+  async function flushPendingWritesBeforeOperation(): Promise<void> {
+    const failure = await writePendingNow('operation')
+    await flushPendingProjectWritesAwaited()
+    if (failure !== null) throw new UnwrittenEditsError(failure.cause, failure.message)
+  }
+
+  /**
+   * Дописать незаписанное СЕЙЧАС (выход, операция над файлом). null — файл догнал модель или писать
+   * нечего; иначе — отказ последней попытки. «Занят» повторяется в пределах первых трёх пауз правила
+   * (EXIT_BUSY_RETRY_BUDGET_MS, см. write-retry.ts — в бюджете выхода AppCore 7 с); прочее — нет: сеть
+   * уже отработала свои попытки в resilient-request. Если не вышло, серия повторов продолжается
+   * обычным порядком (её таймер оставлен заведённым последним отказом).
+   */
+  async function writePendingNow(aFor: 'exit' | 'operation'): Promise<WriteFailure | null> {
+    // QF1: и дебаунс, и ждущий повтор отказавшей записи — дописываем сами, сейчас (F-0070: именно
+    // выход и донёс правку до диска, когда повтора не было).
+    cancelAutoWriteTimer()
     // Ждём уже идущее сохранение, потом дописываем то, что не успело начаться.
     for (let attempt = 0; attempt < 40 && saving.value; attempt += 1) {
       await new Promise((aResolve) => setTimeout(aResolve, 50))
     }
-    if (dirty.value && !saving.value && fileConflict.value === null) {
-      journalDiag('exit: незаписанная правка — дописываю файл перед выходом', {})
-      await saveEdits().catch(() => undefined)
+    if (!dirty.value) return null
+    if (saving.value || fileConflict.value !== null) {
+      // Запись идёт дольше ожидания или файл в арбитраже: правки в файле нет, и сказать это обязаны.
+      return { kind: 'failed', cause: fileConflict.value !== null ? 'conflict' : 'internal', code: null, message: 'write still pending' }
     }
-    await flushPendingProjectWritesAwaited()
+    journalDiag(aFor === 'exit' ? 'exit: незаписанная правка — дописываю файл перед выходом' : 'operation: незаписанная правка — дописываю файл перед операцией', {})
+    // Пока дописываем здесь, автозапись не заводит параллельной попытки: правка, пришедшая в паузу,
+    // будет записана следующей же попыткой этого цикла или, если он кончился, — дебаунсом после него.
+    flushInProgress = true
+    try {
+      return await writePendingLoop(aFor)
+    } finally {
+      flushInProgress = false
+      if (scheduleAfterFlush) {
+        scheduleAfterFlush = false
+        if (dirty.value && fileConflict.value === null) scheduleAutoWrite()
+      }
+    }
+  }
+  async function writePendingLoop(aFor: 'exit' | 'operation'): Promise<WriteFailure | null> {
+    const startedAt = retryClock.now()
+    for (let attempt = 1; ; attempt += 1) {
+      let failure: WriteFailure | null = null
+      try {
+        const outcome = await saveEdits()
+        if (outcome === 'conflict') failure = { kind: 'failed', cause: 'conflict', code: null, message: 'conflict' }
+        else if (outcome === 'skip' && dirty.value) failure = { kind: 'failed', cause: 'internal', code: null, message: 'write skipped' }
+      } catch (error) {
+        failure = describeWriteFailure(error)
+      }
+      if (failure === null) return null
+      const pause = writeRetryDelayMs('busy', attempt)
+      if (failure.kind !== 'busy' || retryClock.now() - startedAt + pause > EXIT_BUSY_RETRY_BUDGET_MS) return failure
+      journalDiag('flush: файл занят — короткий повтор', { for: aFor, attempt, pauseMs: pause })
+      // Пауза — на часах слоя (замок задаёт её явно); повтор серии, заведённый отказом, снимается:
+      // дописываем здесь, одним циклом.
+      cancelAutoWriteTimer()
+      await new Promise<void>((aResolve) => { retryClock.setTimeout(aResolve, pause) })
+      if (!dirty.value) return null
+    }
   }
 
   function forgetJournalAfterProjectDelete(): void {
@@ -2594,6 +2821,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     if (data !== null && prev !== null && samePath && prev.isDirty && !adoptExternalReload) {
       fileConflict.value = { path: path!, pendingData: data }
       journalDiag('buildModel: HELD — external change vs unwritten edits (conflict raised)', { steps: prev.historySteps.length })
+      endWriteRetrySeries('conflict') // QF1: дальше решает диалог, повторять нечего
       return
     }
     adoptExternalReload = false
@@ -2603,6 +2831,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     // «своя» для новой модели, и припаркованное относится к прошлой.
     ownWrite = null
     parkedReload = null
+    // QF1: новая модель (другой файл или принятая внешняя версия) — серия отказов прежней кончилась.
+    endWriteRetrySeries('rebuild', prev !== null && prev.isDirty)
 
     // Genuine content change (file switch / external edit / preparse or voiceState overlay):
     // full rebuild. UG1.1: log what is lost; the disk journal may still be re-adopted below.
@@ -4220,11 +4450,15 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     }
     if (!dirty.value) {
       journalDiag('file NOT written: модель не считает себя грязной', { cursor: m.historyCursor, steps: m.historySteps.length })
+      endWriteRetrySeries('nothing to write')
       return 'nochange'
     }
     saving.value = true
+    // QF1: легла ли запись. Отказ ПОСЛЕ этого (перезагрузка post-save) — не отказ записи, его не повторяем.
+    let landed = false
     try {
-      const doc = await audioApi.fetchEditorDocument(fp)
+      // QF1: об отказе записи говорит плашка серии повторов — тост IW2.4 здесь был бы вторым сообщением.
+      const doc = await audioApi.fetchEditorDocument(fp, undefined, WRITE_REQUEST_OPTIONS)
       // JF1.1: the auto-write fires 250 ms after the last edit, so the file can be SWITCHED while
       // the fetch is in flight — patching the new model into the old document would cross files.
       if (model.value !== m || filePath.value !== fp) {
@@ -4253,6 +4487,9 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
           ownWrite = null
           parkedReload = null // «перечитать» диалога берёт свежий файл сам
           fileConflict.value = { path: fp, pendingData: null }
+          // QF1: настоящая внешняя правка — по-прежнему конфликт, и повтор здесь не решает ничего:
+          // дальше решает владелец в диалоге, а «повторяю…» на плашке было бы неправдой.
+          endWriteRetrySeries('conflict')
           return 'conflict'
         }
       }
@@ -4270,7 +4507,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       ownWrite = written
       let res: { readonly changed: boolean; readonly modifiedAtMs: number }
       try {
-        res = await audioApi.saveEditorDocument({ path: fp, content: patched, expectedModifiedAtMs: doc.modifiedAtMs })
+        res = await audioApi.saveEditorDocument({ path: fp, content: patched, expectedModifiedAtMs: doc.modifiedAtMs }, undefined, WRITE_REQUEST_OPTIONS)
       } catch (error) {
         // NP7.13: ответа нет — но запись могла ЛЕЧЬ (обрыв после rename, повтор POST получил 409 от
         // своего же первого экземпляра). Правду знает только диск.
@@ -4301,6 +4538,9 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       }
       journalDiag('file written', { changed: res.changed, atStep: String(patchedAtStepId), mtime: res.modifiedAtMs, wasMtime: doc.modifiedAtMs })
       lastKnownFileMtime = res.modifiedAtMs // our own write moves the baseline (JF1.2)
+      // QF1: база mtime выше сдвинута ровно так же, как у первой попытки, — повтор идёт ЭТИМ ЖЕ путём.
+      landed = true
+      endWriteRetrySeries('written')
       // NP7.13: перезагрузка пришла РАНЬШЕ ответа и ждёт. Вероятнее всего, это наша запись; но поверх
       // неё могла лечь чужая, и старый порядок (уведомление до ответа) такую ловил диалогом HELD —
       // ослаблять это нельзя. Поэтому флаги post-save взводятся, только если диск всё ещё держит НАШЕ.
@@ -4331,6 +4571,15 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       postSaveCursor = patchedAtCursor // F-0004 (USR-D1)
       await audio.loadGnauralSchedule(fp, true, 'post-save')
       return res.changed ? 'saved' : 'unchanged'
+    } catch (error) {
+      // QF1 (F-0070, QF-D1): отказ записи заводит повтор ЗДЕСЬ, а не у автозаписи: ручной флаш,
+      // охранник смены голоса и выход идут сюда же, и правка, не легшая из-за них, тоже обязана
+      // догнать файл сама. Повтор пишет то, что будет в модели к ТОМУ моменту, — saveEdits всегда
+      // строит запись из текущей модели. Сменили файл или модель за время запроса — повторять нечего.
+      // Поднятый по ходу конфликт (409 + припаркованная внешняя перезагрузка → HELD) серию не заводит:
+      // дальше решает диалог (замечание критика 2).
+      if (!landed && model.value === m && filePath.value === fp && fileConflict.value === null) noteWriteFailure(fp, error)
+      throw error
     } finally {
       saving.value = false
     }
@@ -4343,7 +4592,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
    */
   async function ownWriteOnDisk(aWrite: OwnWrite): Promise<number | false | null> {
     try {
-      const doc = await audioApi.fetchEditorDocument(aWrite.path)
+      const doc = await audioApi.fetchEditorDocument(aWrite.path, undefined, WRITE_REQUEST_OPTIONS)
       return doc.content === aWrite.content ? doc.modifiedAtMs : false
     } catch {
       return null
@@ -4403,6 +4652,9 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     saveEdits,
     fileConflict,
     resolveFileConflict,
+    // QF1 (F-0070): плашка «файл занят — повторяю…» читает это состояние (TracksPanel).
+    writeRetryNotice: writeRetryNotice as Readonly<typeof writeRetryNotice>,
+    writeRetryAbandoned: writeRetryAbandoned as Readonly<typeof writeRetryAbandoned>,
     selection,
     selectionForLane,
     selectPoint,
@@ -4428,6 +4680,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     forgetServerJournalState,
     forgetJournalAfterProjectDelete,
     flushPendingWritesBeforeExit,
+    flushPendingWritesBeforeOperation,
     persistedUndoStepIds,
     deepUndoRows,
     deepUndoHasMore,
@@ -4595,6 +4848,8 @@ export function useSharedGtrackLanes(): ReturnType<typeof useGtrackLanes> {
       return useGtrackLanes(
         computed(() => audio.gnauralSchedule),
         computed(() => audio.displayFilePath),
+        // QF1 (F-0070): плашка «правки не записаны — повторяю…» — глобальная (write-retry-notice.ts).
+        { publishNotices: true },
       )
     }) ?? null
     if (sharedGtrackLanes === null) throw new Error('useSharedGtrackLanes: initialisation failed')

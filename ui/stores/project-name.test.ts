@@ -125,6 +125,7 @@ const { OVERALL_GRAPHS_TEMPLATE } = await import('../composables/overall-graphs-
 const { useOverallGraphs } = await import('../composables/use-overall-graphs')
 const { isGtrackLanesTemplatePending } = await import('../composables/gtrack-lanes-template')
 const { PER_PATH_STORAGE_KEYS } = await import('../composables/per-path-storage')
+const { UnwrittenEditsError } = await import('../composables/write-retry')
 const { DEFAULT_NEW_PROJECT_DEFAULTS } = await import('./new-project-defaults')
 
 type ProjectNameStore = ReturnType<typeof useProjectNameStore>
@@ -256,6 +257,54 @@ describe('NP3.4: «Сохранить как…» обычного проект�
     void h.store.requestSaveAs()
     await h.store.commit('Вечер', h.ports)
 
+    expect(trace).toEqual(['flush', COPY_URL, 'openPath'])
+  })
+
+  // QF1 (F-0070, замечание критика 5): незаписанная правка (файл занят другой программой) — копия
+  // читала бы ДИСК без неё, а редактор открыл бы копию. Отказ флаша поэтому НЕ глотается: ручки нет,
+  // форма остаётся, причина — словами интерфейса. Прочие отказы флаша, как и прежде, не отказ операции.
+  test('правка не записалась (файл занят) — копия НЕ делается, форма остаётся, причина названа', async () => {
+    const h = freshRun()
+    await openCurrent(OWNER_PATH)
+    tellNonamePath(NONAME_PATH)
+    const ports = {
+      ...h.ports,
+      flushBeforeWrite: async (): Promise<void> => {
+        trace.push('flush')
+        throw new UnwrittenEditsError('busy', "EPERM: operation not permitted, rename '…'")
+      },
+    }
+
+    void h.store.requestSaveAs()
+    const now = await h.store.commit('Вечер', ports)
+
+    expect(now).toEqual({
+      kind: 'failed',
+      notice: { titleKey: 'audio.projectNameCopyFailed', reasonKey: 'audio.projectNameReasonUnwrittenBusy', params: {} },
+    })
+    expect(trace).toEqual(['flush'])
+    expect(ourCalls(COPY_URL)).toHaveLength(0)
+    expect(h.opened).toEqual([])
+    expect(h.store.request).not.toBeNull()
+    expect(h.store.busy).toBe(false)
+  })
+
+  test('прочий отказ флаша (не «правка не записана») — по-прежнему не отказ операции', async () => {
+    const h = freshRun()
+    await openCurrent(OWNER_PATH)
+    tellNonamePath(NONAME_PATH)
+    const ports = {
+      ...h.ports,
+      flushBeforeWrite: async (): Promise<void> => {
+        trace.push('flush')
+        throw new Error('journal flush hiccup')
+      },
+    }
+
+    void h.store.requestSaveAs()
+    const now = await h.store.commit('Вечер', ports)
+
+    expect(now.kind).toBe('done')
     expect(trace).toEqual(['flush', COPY_URL, 'openPath'])
   })
 })

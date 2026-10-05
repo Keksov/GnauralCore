@@ -47,6 +47,7 @@ import {
   type ProjectNamePlan,
   type ProjectNameProblem,
 } from '../composables/project-name-rules'
+import { isUnwrittenEditsError } from '../composables/write-retry'
 import { useAudioStore } from './audio'
 import { useNewProjectDefaultsStore } from './new-project-defaults'
 import { useStartupProjectStore } from './startup-project'
@@ -367,9 +368,27 @@ export const useProjectNameStore = defineStore('project-name', () => {
 
     // Флаш — СВОЕЙ попыткой: он и так лучшее-из-возможного (внутри гонка со сроком и `.catch`),
     // и объявлять его отказ отказом операции значило бы приписать ручке чужую беду.
+    //
+    // QF1 (F-0070, замечание критика 5) — ОДНО исключение: незаписанная правка. Копия читает ДИСК, и
+    // правка, не легшая в файл (он занят другой программой, сервер не отвечает), в неё не попала бы;
+    // редактор затем открыл бы копию — и правки не осталось бы ни в копии, ни в исходнике. То же у
+    // переименования: открывается переименованный файл без неё. Молча этого делать нельзя: операция
+    // отказывает с причиной, форма остаётся — владелец повторит, когда файл освободится.
     try {
       await aPorts.flushBeforeWrite()
     } catch (error) {
+      if (isUnwrittenEditsError(error)) {
+        const titleKey = operation === 'copy' ? 'audio.projectNameCopyFailed' : 'audio.projectNameRenameFailed'
+        const notice: ProjectNameFailureNotice = {
+          titleKey,
+          reasonKey: error.writeCause === 'busy' ? 'audio.projectNameReasonUnwrittenBusy' : 'audio.projectNameReasonUnwritten',
+          params: {},
+        }
+        console.info(`[project-name] ${operation} отложена: правки не записаны в исходный файл (${error.writeCause}):`, error.message)
+        failure.value = notice
+        busy.value = false
+        return { kind: 'failed', notice }
+      }
       console.warn('[project-name] запись перед операцией не завершилась штатно:', error)
     }
 

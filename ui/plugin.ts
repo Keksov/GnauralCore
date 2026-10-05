@@ -2,6 +2,7 @@ import type { BrowserMessage, SpectrogramClientMessage, SpectrogramServerMessage
 import type { InjectionKey, Plugin, Ref } from 'vue'
 
 import { installRequestFailureNotice } from './composables/request-failure-notice'
+import { installWriteRetryNotice } from './composables/write-retry-notice'
 
 export type GnauralConnectionState = 'connecting' | 'connected' | 'disconnected'
 
@@ -38,6 +39,13 @@ export function createGnauralPlugin(options: { readonly ws: GnauralWsService }):
       // IW2.4 (F-0026): отказ записи обязан становиться видимым. Ставится здесь, а не в компоненте:
       // потерять правку можно и на экране, где ни одного нашего компонента не смонтировано.
       installRequestFailureNotice()
+      // QF1 (F-0070, QF-D1): плашка «правки не записаны — повторяю…» — тоже здесь и по той же причине:
+      // слой дорожек повторяет запись на любой странице. Переводчик приложения (vue-i18n ставится
+      // загрузкой `i18n` раньше этого плагина) берётся в момент показа — язык мог смениться.
+      installWriteRetryNotice((aKey, aParams) => {
+        const t = (app.config.globalProperties as { $t?: (aKey: string, aParams?: Record<string, string>) => string }).$t
+        return typeof t === 'function' ? t(aKey, aParams ?? {}) : aKey
+      })
     },
   }
 }
