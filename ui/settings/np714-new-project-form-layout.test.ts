@@ -84,7 +84,8 @@ const literal = (aPath: string): string => JSON.stringify(aPath)
  *   * стор — настоящий модуль (его `acceptsNewProjectDefaultsInput` и прочее), но сам стор —
  *     пустышка со STUB_DEFAULTS: pinia, localStorage и сеть этому замку не нужны и не должны
  *     пачкать соседей по прогону (память «Файл замков не должен пачкать синглтоны»);
- *   * `../composables/voice-types` — настоящий.
+ *   * `../composables/voice-types` — настоящий;
+ *   * `./project-settings-failure` — настоящий (QF11: подпись баннера отказа синхронизации).
  */
 async function loadComponent(): Promise<Component> {
   const source = readFileSync(SFC_PATH, 'utf8')
@@ -118,6 +119,8 @@ async function loadComponent(): Promise<Component> {
     'vue-i18n': i18nStub,
     '../stores/new-project-defaults': storeStub,
     '../composables/voice-types': Bun.resolveSync('../composables/voice-types', SETTINGS_DIR),
+    // QF11 (F-0079): подпись баннера отказа — настоящее правило; при `syncFailure: null` не зовётся.
+    './project-settings-failure': Bun.resolveSync('./project-settings-failure', SETTINGS_DIR),
   }
   const unknown: string[] = []
   const rewritten = js.replace(/(\bfrom\s*)(['"])([^'"]+)\2/gu, (aMatch, aFrom: string, _q: string, aSpec: string) => {

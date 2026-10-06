@@ -49,6 +49,9 @@
       <input ref="importInputRef" type="file" accept=".json,.scpexport.json" class="hidden" @change="onImportFilePicked" />
     </div>
 
+    <!-- QF11 (F-0077): отказ загрузки списка — на месте, словами интерфейса (как у аудио-кэша ниже).
+         Пока он показан, «Проектов пока нет» не пишется: список не пуст, а не прочитан. -->
+    <q-banner v-if="projectsListError !== null" dense rounded class="bg-red-1 text-red-10">{{ projectsListError }}</q-banner>
     <q-list v-if="projects.length > 0" bordered separator class="rounded-borders">
       <q-item v-for="project in projects" :key="project.id" dense>
         <q-item-section>
@@ -83,7 +86,7 @@
         </q-item-section>
       </q-item>
     </q-list>
-    <div v-else class="text-caption text-grey-7">{{ $t('settings.projectsEmpty') }}</div>
+    <div v-else-if="projectsListError === null" class="text-caption text-grey-7">{{ $t('settings.projectsEmpty') }}</div>
 
     <q-separator />
 
@@ -172,9 +175,22 @@
 import { computed, onMounted, ref } from 'vue'
 import { useQuasar } from 'quasar'
 import { useI18n } from 'vue-i18n'
-import { audioApi, type AudioCacheSummary } from '../audio-api'
-import { describeProjectApiFailure, projectApi } from '../project-api'
-import { projectSettingsFailureMessage } from './project-settings-failure'
+import { audioApi, type AudioCacheDeleteResult, type AudioCacheSummary } from '../audio-api'
+import { projectApi } from '../project-api'
+import {
+  audioCacheFailureMessage,
+  audioCacheUndeletedMessage,
+  isProjectAlreadyGone,
+  isProjectImportConflict,
+  orphanGcFailureMessage,
+  projectExportBuildFailureMessage,
+  projectImportFailureMessage,
+  projectRowFailureMessage,
+  projectSettingsFailureMessage,
+  projectsListFailureMessage,
+  settingsFailure,
+  settingsFailureDetail,
+} from './project-settings-failure'
 import { useUndoJournalSettings, type UndoJournalSettings } from '../composables/use-undo-journal-settings'
 import { useSharedGtrackLanes } from '../composables/use-gtrack-lanes'
 import { useAudioStore } from '../stores/audio'
@@ -182,6 +198,8 @@ import type { ProjectInfo, ProjectSettingsResponse } from '@protocol'
 
 const { t } = useI18n()
 const $q = useQuasar()
+/** Переводчик в той форме, в какой его берут правила подписей (settings/project-settings-failure.ts). */
+const ui = (aKey: string, aParams?: Record<string, string>): string => t(aKey, aParams ?? {})
 
 // UG4.1 (req 5): undo-journal auto-clean settings — shared singleton with the lanes persist hook.
 const { settings: undoSettingsRef } = useUndoJournalSettings()
@@ -207,8 +225,8 @@ const projectsError = ref<string | null>(null)
  * uitest падают на любом предупреждении, а отказ здесь бывает нарочным (несуществующая папка).
  */
 function projectSettingsError(aError: unknown, aOperation: 'load' | 'save'): string {
-  console.info(`[settings] отказ project-settings (${aOperation}):`, describeProjectApiFailure(aError).message)
-  return projectSettingsFailureMessage(aError, aOperation, (aKey, aParams) => t(aKey, aParams ?? {}))
+  console.info(`[settings] отказ project-settings (${aOperation}):`, settingsFailureDetail(aError))
+  return projectSettingsFailureMessage(aError, aOperation, ui)
 }
 
 async function loadProjectSettings(): Promise<void> {
@@ -271,39 +289,77 @@ function formatBytes(n: number): string {
   while (v >= 1024 && i < units.length - 1) { v /= 1024; i += 1 }
   return `${v.toFixed(1)} ${units[i]}`
 }
+/**
+ * QF11 (F-0077): отказ действия вкладки — ОДНО сообщение словами интерфейса (тост свидетеля у этих
+ * запросов выключен, `CALLER_TELLS`). Сырой текст сервера или браузера — в консоль, `info` по той же
+ * причине, что у `projectSettingsError` выше.
+ */
+function notifyFailure(aWhat: string, aError: unknown, aMessage: string): void {
+  console.info(`[settings] отказ (${aWhat}):`, settingsFailureDetail(aError))
+  $q.notify({ type: 'negative', message: aMessage })
+}
+
+/** Сервер не ответил вовсе: перечитывать после такого отказа — получить второе сообщение о нём же. */
+const serverSilent = (aError: unknown): boolean => settingsFailure(aError).kind === 'network'
+
 async function loadCache(): Promise<void> {
   cacheLoading.value = true
   cacheError.value = null
   try {
     cacheSummary.value = await audioApi.fetchAudioCacheSummary()
   } catch (error) {
-    cacheError.value = error instanceof Error ? error.message : 'Failed to load the audio cache.'
+    console.info('[settings] отказ (сводка аудио-кэша):', settingsFailureDetail(error))
+    cacheError.value = audioCacheFailureMessage(error, 'load', ui)
   } finally {
     cacheLoading.value = false
   }
 }
-async function deleteEntry(cacheFile: string): Promise<void> {
-  await audioApi.deleteAudioCache({ cacheFile }).catch(() => undefined)
+
+/**
+ * QF11 (F-0078): удаление кэша больше не глотает отказ. Сводка перечитывается после ответа сервера —
+ * удачного или нет (отказ мог прийти после части работы, и правду о кэше знает только сервер), — но
+ * не после молчания: тогда перечитывание дало бы второе сообщение о той же беде.
+ */
+async function deleteCache(aQuery: Parameters<typeof audioApi.deleteAudioCache>[0]): Promise<void> {
+  let result: AudioCacheDeleteResult
+  try {
+    result = await audioApi.deleteAudioCache(aQuery)
+  } catch (error) {
+    notifyFailure('удаление аудио-кэша', error, audioCacheFailureMessage(error, 'delete', ui))
+    if (!serverSilent(error)) await loadCache()
+    return
+  }
+  // Замечание 1 критика QF11: самый частый отказ — файл держит другая программа — приходит НЕ ошибкой,
+  // а ответом: сервер удалил, что смог, и назвал остальное (`failed`, с кодом fs). Раньше он такой файл
+  // выдавал за удалённый, и сообщения не было вовсе.
+  const undeleted = audioCacheUndeletedMessage(result, ui)
+  if (undeleted !== null) {
+    console.info('[settings] удалён не весь аудио-кэш:', JSON.stringify(result.failed))
+    $q.notify({ type: 'negative', message: undeleted })
+  }
   await loadCache()
+}
+async function deleteEntry(cacheFile: string): Promise<void> {
+  await deleteCache({ cacheFile })
 }
 function deleteSource(sourcePath: string): void {
   $q.dialog({ title: t('settings.cacheDeleteSource'), message: t('settings.cacheConfirmSource'), cancel: { label: t('audio.cancel'), flat: true }, persistent: true })
     .onOk(async () => {
-      await audioApi.deleteAudioCache({ source: sourcePath }).catch(() => undefined)
-      await loadCache()
+      await deleteCache({ source: sourcePath })
     })
 }
 function clearAllCache(): void {
   $q.dialog({ title: t('settings.cacheClearAll'), message: t('settings.cacheConfirmAll'), cancel: { label: t('audio.cancel'), flat: true }, persistent: true })
     .onOk(async () => {
-      await audioApi.deleteAudioCache({ all: true }).catch(() => undefined)
-      await loadCache()
+      await deleteCache({ all: true })
     })
 }
 
 // project-store PR4.1-PR4.3 + PR5.1/PR5.2: the projects list and its actions.
 const projects = ref<readonly ProjectInfo[]>([])
 const projectsLoading = ref(false)
+/** QF11 (F-0077): отказ загрузки списка — строкой на месте списка, а не всплывающим тостом. */
+const projectsListError = ref<string | null>(null)
 const importInputRef = ref<HTMLInputElement | null>(null)
 const orphanCount = computed(() => projects.value.filter((p) => p.sourceStatus === 'missing').length)
 
@@ -334,8 +390,10 @@ async function loadProjects(): Promise<void> {
   projectsLoading.value = true
   try {
     projects.value = (await projectApi.fetchProjects()).projects
+    projectsListError.value = null
   } catch (error) {
-    $q.notify({ type: 'negative', message: error instanceof Error ? error.message : 'Failed to load the projects list.' })
+    console.info('[settings] отказ (список проектов):', settingsFailureDetail(error))
+    projectsListError.value = projectsListFailureMessage(error, ui)
   } finally {
     projectsLoading.value = false
   }
@@ -351,9 +409,8 @@ function relinkProject(project: ProjectInfo): void {
   }).onOk((value: string) => {
     void projectApi
       .relinkProject({ id: project.id, path: value.trim() })
-      .then(loadProjects)
-      .catch((error: unknown) => {
-        $q.notify({ type: 'negative', message: error instanceof Error ? error.message : 'Re-link failed.' })
+      .then(loadProjects, async (error: unknown) => {
+        await rowActionFailed('привязка к файлу', error, 'relink', project)
       })
   })
 }
@@ -391,16 +448,29 @@ function deleteProject(project: ProjectInfo): void {
     cancel: { label: t('audio.cancel'), flat: true },
     persistent: true,
   }).onOk(() => {
-    void projectApi
-      .deleteProject(project.id)
-      .then(() => {
-        forgetJournalIfOpen(project)
-        return loadProjects()
-      })
-      .catch((error: unknown) => {
-        $q.notify({ type: 'negative', message: error instanceof Error ? error.message : 'Delete failed.' })
-      })
+    void removeProject(project)
   })
+}
+
+/**
+ * QF11 (F-0078): журнал открытого файла забывается ТОЛЬКО после подтверждённого удаления. Отказ —
+ * сообщением словами интерфейса; список после ответа сервера перечитывается (папка могла уйти
+ * наполовину), после молчания — нет (см. `deleteCache`).
+ */
+async function removeProject(project: ProjectInfo): Promise<void> {
+  try {
+    await projectApi.deleteProject(project.id)
+  } catch (error) {
+    // 404 «Project not found» на удалении — цель достигнута, а не отказ (замечание 2 критика QF11):
+    // журнал удалённого проекта забывается так же, как после 204.
+    if (!isProjectAlreadyGone(error)) {
+      notifyFailure('удаление проекта', error, projectRowFailureMessage(error, 'delete', sourceBaseName(project), ui))
+      if (!serverSilent(error)) await loadProjects()
+      return
+    }
+  }
+  forgetJournalIfOpen(project)
+  await loadProjects()
 }
 
 function gcOrphans(): void {
@@ -412,19 +482,68 @@ function gcOrphans(): void {
     cancel: { label: t('audio.cancel'), flat: true },
     persistent: true,
   }).onOk(() => {
-    void (async () => {
-      for (const orphan of orphans) {
-        await projectApi.deleteProject(orphan.id).catch(() => undefined)
-        forgetJournalIfOpen(orphan)
-      }
-      await loadProjects()
-    })()
+    void removeOrphans(orphans)
   })
 }
 
+/**
+ * QF11 (F-0078): сборка сирот. Раньше отказ каждого удаления глотался, а журнал открытого файла
+ * забывался при ЛЮБОМ исходе — проект на диске цел, а история из памяти и панели уже стёрта. Теперь:
+ * журнал — только за подтверждённым удалением; об отказах — одно сообщение на всю пачку; сервер не
+ * ответил — дальше не идём (следующие удаления упрутся в то же самое, каждое ценой своих повторов).
+ */
+async function removeOrphans(aOrphans: readonly ProjectInfo[]): Promise<void> {
+  const removedIds = new Set<string>()
+  let failure: { readonly error: unknown } | null = null
+  let silent = false
+  for (const orphan of aOrphans) {
+    try {
+      await projectApi.deleteProject(orphan.id)
+    } catch (error) {
+      // 404 «Project not found» — сироты уже нет: это удаление, а не отказ (как в `removeProject`).
+      if (!isProjectAlreadyGone(error)) {
+        failure ??= { error }
+        if (serverSilent(error)) {
+          silent = true
+          break
+        }
+        continue
+      }
+    }
+    removedIds.add(orphan.id)
+    forgetJournalIfOpen(orphan)
+  }
+  if (failure !== null) {
+    notifyFailure('сборка сирот', failure.error, orphanGcFailureMessage(removedIds.size, aOrphans.length, failure.error, ui))
+  }
+  if (silent) {
+    // Сервер замолчал посреди пачки (замечание 3 критика QF11): перечитывание ушло бы в ту же тишину
+    // и дало второе сообщение о той же беде. Подтверждённо удалённые убираются из списка здесь же.
+    projects.value = projects.value.filter((aProject) => !removedIds.has(aProject.id))
+    return
+  }
+  await loadProjects()
+}
+
+/**
+ * Отказ действия над строкой списка — одно сообщение. «Проекта уже нет» — значит, строка в списке
+ * лжёт: список перечитывается (подпись причины так и говорит — «список обновлён»).
+ */
+async function rowActionFailed(aWhat: string, aError: unknown, aAction: 'relink' | 'export' | 'reveal', aProject: ProjectInfo): Promise<void> {
+  notifyFailure(aWhat, aError, projectRowFailureMessage(aError, aAction, sourceBaseName(aProject), ui))
+  if (isProjectAlreadyGone(aError)) await loadProjects()
+}
+
 async function exportProject(project: ProjectInfo): Promise<void> {
+  // Отказ запроса — отдельно от сборки файла: «сервер не ответил» о сбое в браузере было бы неправдой.
+  let bundle: unknown
   try {
-    const bundle = await projectApi.exportProject(project.id)
+    bundle = await projectApi.exportProject(project.id)
+  } catch (error) {
+    await rowActionFailed('экспорт', error, 'export', project)
+    return
+  }
+  try {
     const blob = new Blob([`${JSON.stringify(bundle, null, 2)}\n`], { type: 'application/json' })
     const link = document.createElement('a')
     link.href = URL.createObjectURL(blob)
@@ -432,13 +551,15 @@ async function exportProject(project: ProjectInfo): Promise<void> {
     link.click()
     URL.revokeObjectURL(link.href)
   } catch (error) {
-    $q.notify({ type: 'negative', message: error instanceof Error ? error.message : 'Export failed.' })
+    // Ответ получен, а файл в браузере не собрался (замечание 8 критика QF11) — своим сообщением.
+    console.info('[settings] файл экспорта не собран:', error instanceof Error ? error.message : String(error))
+    $q.notify({ type: 'negative', message: projectExportBuildFailureMessage(sourceBaseName(project), ui) })
   }
 }
 
 function revealProject(project: ProjectInfo): void {
-  void projectApi.revealProject(project.id).catch((error: unknown) => {
-    $q.notify({ type: 'negative', message: error instanceof Error ? error.message : 'Reveal failed.' })
+  void projectApi.revealProject(project.id).catch(async (error: unknown) => {
+    await rowActionFailed('открытие папки', error, 'reveal', project)
   })
 }
 
@@ -465,9 +586,8 @@ async function onImportFilePicked(event: Event): Promise<void> {
     $q.notify({ type: 'positive', message: t('settings.projectsImported') })
     await loadProjects()
   } catch (error) {
-    const message = error instanceof Error ? error.message : ''
     // 409: a project for this source already exists — the explicit-choice escape hatch (PR-D10).
-    if (message.includes('already exists')) {
+    if (isProjectImportConflict(error)) {
       $q.dialog({
         title: t('settings.projectsImport'),
         message: t('settings.projectsImportConflict'),
@@ -479,15 +599,14 @@ async function onImportFilePicked(event: Event): Promise<void> {
           .then(async () => {
             $q.notify({ type: 'positive', message: t('settings.projectsImported') })
             await loadProjects()
-          })
-          .catch((retryError: unknown) => {
-            $q.notify({ type: 'negative', message: retryError instanceof Error ? retryError.message : 'Import failed.' })
+          }, (retryError: unknown) => {
+            notifyFailure('импорт с заменой', retryError, projectImportFailureMessage(retryError, ui))
           })
       })
       return
     }
 
-    $q.notify({ type: 'negative', message: message || 'Import failed.' })
+    notifyFailure('импорт', error, projectImportFailureMessage(error, ui))
   }
 }
 

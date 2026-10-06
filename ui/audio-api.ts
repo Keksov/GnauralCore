@@ -30,6 +30,12 @@ export interface AudioCacheSummary {
   readonly orphanBytes: number
   readonly orphans: AudioCacheEntry[]
 }
+// QF11 (F-0078): mirrors the server's CacheDeleteResult (server/audio-cache-manifest.ts).
+export interface AudioCacheDeleteResult {
+  readonly deleted: number
+  /** Files the server could not delete, with the fs error code ('' when none). Absent from older servers. */
+  readonly failed?: readonly { readonly cacheFile: string; readonly code: string }[]
+}
 
 interface AudioScheduleVoiceBatchPatch {
   readonly voiceId: number
@@ -58,7 +64,7 @@ interface AudioFileRequestOptions {
   readonly singleLoop?: boolean
 }
 
-import { NO_EDIT, resilientFetch, type ResilientRequestOptions } from './resilient-request'
+import { CALLER_TELLS, NO_EDIT, resilientFetch, type ResilientRequestOptions } from './resilient-request'
 
 /**
  * QF1 (F-0070): отказ, на который сервер ОТВЕТИЛ, — с HTTP-статусом. Текст прежний (тот же
@@ -147,15 +153,20 @@ export const audioApi = {
   },
 
   // GT6.2 (owner req. 13, GT-D11): audio output cache management.
+  // QF11 (F-0077, F-0078): оба отказа вкладка Настроек называет словами интерфейса (сводку — на месте,
+  // удаление — сообщением) — свидетель молчит, сообщение одно.
   fetchAudioCacheSummary(signal?: AbortSignal): Promise<AudioCacheSummary> {
-    return requestJson<AudioCacheSummary>('/api/audio/cache', { method: 'GET', cache: 'no-store', signal }, NO_EDIT)
+    return requestJson<AudioCacheSummary>('/api/audio/cache', { method: 'GET', cache: 'no-store', signal }, CALLER_TELLS)
   },
-  deleteAudioCache(query: { all?: boolean; source?: string; cacheFile?: string }, signal?: AbortSignal): Promise<{ deleted: number }> {
+  // QF11 (F-0078): ответ — что удаление СДЕЛАЛО на самом деле (MindWaveCore/server/audio-cache-manifest.ts,
+  // `CacheDeleteResult`): файлы, которые держит другая программа, перечислены в `failed` с кодом fs.
+  // Сервер прошлой сборки поля `failed` не шлёт (и отказ глотал) — отсюда необязательность.
+  deleteAudioCache(query: { all?: boolean; source?: string; cacheFile?: string }, signal?: AbortSignal): Promise<AudioCacheDeleteResult> {
     const params = new URLSearchParams()
     if (query.all === true) params.set('all', '1')
     if (query.source !== undefined) params.set('source', query.source)
     if (query.cacheFile !== undefined) params.set('cacheFile', query.cacheFile)
-    return requestJson<{ deleted: number }>(`/api/audio/cache?${params.toString()}`, { method: 'DELETE', signal }, NO_EDIT)
+    return requestJson<AudioCacheDeleteResult>(`/api/audio/cache?${params.toString()}`, { method: 'DELETE', signal }, CALLER_TELLS)
   },
 
   // QF9: само чтение документа правки не несёт. В автозаписи оно — часть записи, но там свидетель и

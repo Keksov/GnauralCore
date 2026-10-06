@@ -54,7 +54,8 @@ type AudioApi = typeof audioApi
 /** Каждый метод — настоящий вызов с правдоподобными аргументами и ожидаемый голос свидетеля. */
 const PROJECT_CASES: Readonly<Record<keyof ProjectApi, readonly [Voice, (aApi: ProjectApi) => Promise<unknown>]>> = {
   openProject: ['request', (a) => a.openProject('C:\\qf9\\a.gnaural')],
-  fetchProjects: ['request', (a) => a.fetchProjects()],
+  // QF11 (F-0077): список проектов вкладка Настроек называет словами интерфейса на месте списка.
+  fetchProjects: ['silent', (a) => a.fetchProjects()],
   fetchProject: ['request', (a) => a.fetchProject('qf9')],
   fetchSection: ['request', (a) => a.fetchSection('qf9', 'gtrackLanes')],
   putSection: ['edit', (a) => a.putSection({ id: 'qf9', name: 'gtrackLanes', value: {} })],
@@ -66,17 +67,18 @@ const PROJECT_CASES: Readonly<Record<keyof ProjectApi, readonly [Voice, (aApi: P
   clearUndoLog: ['request', (a) => a.clearUndoLog('qf9')],
   fetchUndoLogBranches: ['request', (a) => a.fetchUndoLogBranches('qf9')],
   deleteUndoLogBranch: ['silent', (a) => a.deleteUndoLogBranch({ id: 'qf9', tip: 'c1' })],
-  relinkProject: ['request', (a) => a.relinkProject({ id: 'qf9', path: 'C:\\qf9\\b.gnaural' })],
+  relinkProject: ['silent', (a) => a.relinkProject({ id: 'qf9', path: 'C:\\qf9\\b.gnaural' })],
   putNewProjectDefaults: ['request', (a) => a.putNewProjectDefaults(DEFAULTS as never)],
   // Главный случай находки: сбой старта говорит СВОИМ сообщением, тоста про правку нет.
   createDefaultProject: ['silent', (a) => a.createDefaultProject(DEFAULTS as never)],
   resetDefaultProject: ['silent', (a) => a.resetDefaultProject(DEFAULTS as never)],
   copyProject: ['silent', (a) => a.copyProject('qf9', 'C:\\qf9\\copy.gnaural')],
   renameProject: ['silent', (a) => a.renameProject('qf9', 'new.gnaural')],
-  deleteProject: ['request', (a) => a.deleteProject('qf9')],
-  exportProject: ['request', (a) => a.exportProject('qf9')],
-  importProject: ['request', (a) => a.importProject({}, false)],
-  revealProject: ['request', (a) => a.revealProject('qf9')],
+  // QF11 (F-0077, F-0078): действия списка проектов — сообщение вкладки Настроек словами интерфейса.
+  deleteProject: ['silent', (a) => a.deleteProject('qf9')],
+  exportProject: ['silent', (a) => a.exportProject('qf9')],
+  importProject: ['silent', (a) => a.importProject({}, false)],
+  revealProject: ['silent', (a) => a.revealProject('qf9')],
   // F-0074: оба отказа вкладка Настроек называет словами интерфейса.
   fetchProjectSettings: ['silent', (a) => a.fetchProjectSettings()],
   updateProjectSettings: ['silent', (a) => a.updateProjectSettings({ userDataRoot: 'C:\\qf9', migrate: false })],
@@ -84,8 +86,9 @@ const PROJECT_CASES: Readonly<Record<keyof ProjectApi, readonly [Voice, (aApi: P
 
 const AUDIO_CASES: Readonly<Record<Exclude<keyof AudioApi, 'getFileUrl'>, readonly [Voice, (aApi: AudioApi) => Promise<unknown>]>> = {
   fetchSchedule: ['request', (a) => a.fetchSchedule('C:\\qf9\\a.gnaural')],
-  fetchAudioCacheSummary: ['request', (a) => a.fetchAudioCacheSummary()],
-  deleteAudioCache: ['request', (a) => a.deleteAudioCache({ cacheFile: 'qf9.wav' })],
+  // QF11 (F-0077, F-0078): аудио-кэш — вкладка Настроек говорит сама (сводка на месте, удаление сообщением).
+  fetchAudioCacheSummary: ['silent', (a) => a.fetchAudioCacheSummary()],
+  deleteAudioCache: ['silent', (a) => a.deleteAudioCache({ cacheFile: 'qf9.wav' })],
   fetchEditorDocument: ['request', (a) => a.fetchEditorDocument('C:\\qf9\\a.gnaural')],
   saveEditorDocument: ['edit', (a) => a.saveEditorDocument({ path: 'C:\\qf9\\a.gnaural', content: '' } as never)],
   validateEditorDocument: ['request', (a) => a.validateEditorDocument({ path: 'C:\\qf9\\a.gnaural', content: '' } as never)],
@@ -199,10 +202,10 @@ describe('QF9 (F-0075): свидетель отказа говорит прав�
 // key-references.test.ts; доказательство голоса — существующий тест с настоящим вызовом, на который
 // опись ссылается по файлу и началу названия (их существование проверяется здесь же).
 
-/** Методы API с выключенным свидетелем — выводятся из таблицы выше, а не перечисляются заново.
- *  `fetchAudioFileBlob` молчит по другой причине: он идёт мимо обёртки. */
-const CALLER_TELLS_METHODS: readonly string[] = Object.entries(PROJECT_CASES)
-  .filter(([, [voice]]) => voice === 'silent')
+/** Методы API с выключенным свидетелем — выводятся из таблиц выше (обеих, QF11), а не перечисляются
+ *  заново. `fetchAudioFileBlob` молчит по другой причине: он идёт мимо обёртки. */
+const CALLER_TELLS_METHODS: readonly string[] = [...Object.entries(PROJECT_CASES), ...Object.entries(AUDIO_CASES)]
+  .filter(([name, [voice]]) => voice === 'silent' && name !== 'fetchAudioFileBlob')
   .map(([name]) => name)
   .sort()
 
@@ -278,6 +281,47 @@ const CALLER_SITES: readonly CallerSite[] = [
     voice: 'поле «Папка пользовательских данных», projectSettingsFailureMessage (F-0074)',
     guard: ['settings/project-settings-failure.test.ts', 'загрузка и сохранение настройки папки — через projectSettingsFailureMessage'],
   },
+  // QF11 (F-0077, F-0078): прочие действия вкладки Настроек. Замок — настоящий setup() вкладки.
+  {
+    site: 'settings/GnauralSettingsTab.vue:fetchProjects',
+    voice: 'строка на месте списка (projectsListError), projectsListFailureMessage',
+    guard: ['settings/settings-tab-actions.test.ts', 'список проектов: отказ — строкой на месте списка'],
+  },
+  {
+    site: 'settings/GnauralSettingsTab.vue:relinkProject',
+    voice: '$q.notify, projectRowFailureMessage(relink)',
+    guard: ['settings/settings-tab-actions.test.ts', 'привязка к файлу: отказ — одно сообщение'],
+  },
+  {
+    site: 'settings/GnauralSettingsTab.vue:deleteProject',
+    voice: '$q.notify, projectRowFailureMessage(delete) / orphanGcFailureMessage (сборка сирот)',
+    guard: ['settings/settings-tab-actions.test.ts', 'удаление проекта: отказ — сообщение, журнал открытого файла НЕ забыт'],
+  },
+  {
+    site: 'settings/GnauralSettingsTab.vue:exportProject',
+    voice: '$q.notify, projectRowFailureMessage(export)',
+    guard: ['settings/settings-tab-actions.test.ts', 'экспорт, «Открыть папку», импорт: отказ — одно сообщение'],
+  },
+  {
+    site: 'settings/GnauralSettingsTab.vue:revealProject',
+    voice: '$q.notify, projectRowFailureMessage(reveal)',
+    guard: ['settings/settings-tab-actions.test.ts', 'экспорт, «Открыть папку», импорт: отказ — одно сообщение'],
+  },
+  {
+    site: 'settings/GnauralSettingsTab.vue:importProject',
+    voice: '$q.notify, projectImportFailureMessage (409 «уже есть» — диалог «заменить?»)',
+    guard: ['settings/settings-tab-actions.test.ts', 'экспорт, «Открыть папку», импорт: отказ — одно сообщение'],
+  },
+  {
+    site: 'settings/GnauralSettingsTab.vue:fetchAudioCacheSummary',
+    voice: 'баннер аудио-кэша (cacheError), audioCacheFailureMessage(load)',
+    guard: ['settings/settings-tab-actions.test.ts', 'аудио-кэш: отказ сводки — на месте, отказ удаления — сообщением'],
+  },
+  {
+    site: 'settings/GnauralSettingsTab.vue:deleteAudioCache',
+    voice: '$q.notify, audioCacheFailureMessage(delete)',
+    guard: ['settings/settings-tab-actions.test.ts', 'аудио-кэш: отказ сводки — на месте, отказ удаления — сообщением'],
+  },
 ]
 
 const UI_ROOT = resolve(import.meta.dir)
@@ -298,16 +342,21 @@ function sourceFiles(aDir: string, aSink: string[] = []): string[] {
 
 describe('QF9: свидетель выключен только там, где вызывающий говорит сам (опись мест вызова)', () => {
   test('метод с выключенным свидетелем и его обёртки зовутся ровно в описанных местах', () => {
-    const tracked = [...CALLER_TELLS_METHODS, ...Object.keys(VOICE_WRAPPERS)]
-    // Вызов — `.имя(` или `имя(`, но не объявление (`function имя(`, `имя(…): Promise` в объекте API).
-    const callRe = new RegExp(`(?<![A-Za-z0-9_$])(?<!function\\s)(${tracked.join('|')})\\s*\\(`, 'gu')
+    // Метод API — только вызов НА ОБЪЕКТЕ API (`projectApi.имя(`, в том числе цепочкой через перевод
+    // строки): у вкладки Настроек локальные функции и кнопки шаблона называются так же, как методы
+    // (`@click="deleteProject(project)"`), и голое имя находило бы их, а не вызов API (замечание 5
+    // критика QF11). Обёртки голоса зовутся и голыми, и через объект — для них прежнее правило: `.имя(`
+    // или `имя(`, но не объявление (`function имя(`, `имя(…): Promise` в объекте).
+    const apiCallRe = new RegExp(`\\b(?:projectApi|audioApi)\\s*\\.\\s*(${CALLER_TELLS_METHODS.join('|')})\\s*\\(`, 'gu')
+    const wrapperCallRe = new RegExp(`(?<![A-Za-z0-9_$])(?<!function\\s)(${Object.keys(VOICE_WRAPPERS).join('|')})\\s*\\(`, 'gu')
     const found = new Set<string>()
     for (const file of sourceFiles(UI_ROOT)) {
       const rel = file.slice(UI_ROOT.length + 1).replace(/\\/gu, '/')
       // Объект API объявляет методы, а не зовёт их.
       if (rel === 'project-api.ts' || rel === 'audio-api.ts') continue
       const text = withoutComments(readFileSync(file, 'utf8'))
-      for (const match of text.matchAll(callRe)) {
+      for (const match of text.matchAll(apiCallRe)) found.add(`${rel}:${match[1]}`)
+      for (const match of text.matchAll(wrapperCallRe)) {
         // Объявление метода в объекте (`async deleteUndoBranch(tip: string)` и т. п.) — не вызов.
         const lineStart = text.lastIndexOf('\n', match.index ?? 0) + 1
         const head = text.slice(lineStart, match.index ?? 0)
@@ -351,7 +400,8 @@ describe('QF9: свидетель выключен только там, где �
     const found: Record<string, number> = {}
     for (const file of sourceFiles(UI_ROOT)) {
       const rel = file.slice(UI_ROOT.length + 1).replace(/\\/gu, '/')
-      if (rel === 'resilient-request.ts' || rel === 'project-api.ts') continue
+      // Объекты API объявляют методы (QF11: аудио-кэш объявлен в audio-api.ts) — это не места вызова.
+      if (rel === 'resilient-request.ts' || rel === 'project-api.ts' || rel === 'audio-api.ts') continue
       const text = withoutComments(readFileSync(file, 'utf8')).split('\n').filter((aLine) => !/^\s*import\b/u.test(aLine)).join('\n')
       const count = text.match(/\bCALLER_TELLS\b/gu)?.length ?? 0
       if (count > 0) found[rel] = count

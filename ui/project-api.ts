@@ -258,9 +258,10 @@ export const projectApi = {
     }, aResilience)
   },
 
-  // Вкладка Настроек показывает отказ списка сырым текстом — свидетель остаётся (QF9).
+  // QF11 (F-0077): отказ списка вкладка Настроек называет словами интерфейса на месте списка
+  // (settings/project-settings-failure.ts) — свидетелю тут говорить нечего.
   fetchProjects(signal?: AbortSignal): Promise<ProjectListResponse> {
-    return requestJson<ProjectListResponse>('/api/projects', { method: 'GET', cache: 'no-store', signal }, NO_EDIT)
+    return requestJson<ProjectListResponse>('/api/projects', { method: 'GET', cache: 'no-store', signal }, CALLER_TELLS)
   },
 
   fetchProject(id: string, signal?: AbortSignal): Promise<ProjectInfo> {
@@ -430,12 +431,13 @@ export const projectApi = {
     }, CALLER_TELLS)
   },
 
+  // QF11: отказ привязки — сообщение вкладки Настроек словами интерфейса.
   relinkProject(request: ProjectRelinkRequest, signal?: AbortSignal): Promise<ProjectInfo> {
     return requestJson<ProjectInfo>('/api/projects/relink', {
       method: 'POST',
       body: JSON.stringify(request),
       signal,
-    }, NO_EDIT)
+    }, CALLER_TELLS)
   },
 
   // --- new-project NP2.4/NP3.1: пять ручек NP2.1-NP2.3 и NP2.5 ---------------------------------
@@ -453,6 +455,13 @@ export const projectApi = {
    *
    * Тело — `{defaults}`, ровно как у `create-default`/`reset-default`: маршрут читает
    * `body.defaults` и на негодную форму отвечает 400 с текстом «new-project defaults: …».
+   *
+   * QF11 (решение, проверено критиком QF11): свидетель здесь ОСТАЁТСЯ (`NO_EDIT`), хотя у вкладки
+   * «Новый проект» есть свой баннер с причиной (F-0079). Стор шлёт умолчания при старте и при каждой
+   * правке, а баннер живёт только во вкладке, которую владелец может не открыть никогда: с
+   * `CALLER_TELLS` отказ на старте остался бы только в консоли. Тост и баннер во вкладке — не два
+   * сообщения об одном: тост — о событии («запрос не выполнен»), баннер — о состоянии («сервер не
+   * подтвердил умолчания: причина»). «Одно сообщение — одно место» эту пару чинить не должно.
    */
   putNewProjectDefaults(defaults: NewProjectDefaults, signal?: AbortSignal): Promise<NewProjectDefaultsResponse> {
     return requestJson<NewProjectDefaultsResponse>('/api/new-project-defaults', {
@@ -509,10 +518,11 @@ export const projectApi = {
     }, CALLER_TELLS) // QF9: отказ — в форме имени, словами интерфейса (NP7.3)
   },
 
-  // QF9: удаление, экспорт, импорт и «показать папку» вкладка Настроек сопровождает сырым текстом
-  // сбоя (или молчит — сборка сирот) — свидетель у них остаётся, с честным «запрос не выполнен».
+  // QF11 (F-0077, F-0078): удаление (и сборку сирот), экспорт, импорт и «Открыть папку» вкладка
+  // Настроек сопровождает своим сообщением словами интерфейса — свидетель молчит, сообщение одно.
+  // До QF11 он оставался, потому что вкладка показывала сырой текст сбоя или молчала (QF9).
   async deleteProject(id: string, signal?: AbortSignal): Promise<void> {
-    await requestJson<null>(`/api/projects?id=${encodeURIComponent(id)}`, { method: 'DELETE', signal }, NO_EDIT)
+    await requestJson<null>(`/api/projects?id=${encodeURIComponent(id)}`, { method: 'DELETE', signal }, CALLER_TELLS)
   },
 
   // PR5.1/PR5.2 (PR-D10): one-file text bundle export/import.
@@ -521,7 +531,7 @@ export const projectApi = {
       method: 'GET',
       cache: 'no-store',
       signal,
-    }, NO_EDIT)
+    }, CALLER_TELLS)
   },
 
   importProject(bundle: unknown, overwrite: boolean, signal?: AbortSignal): Promise<ProjectInfo> {
@@ -529,7 +539,7 @@ export const projectApi = {
       method: 'POST',
       body: JSON.stringify({ bundle, overwrite }),
       signal,
-    }, NO_EDIT)
+    }, CALLER_TELLS)
   },
 
   // PR4.3: open the project folder in the OS file manager (Windows desktop host).
@@ -538,7 +548,7 @@ export const projectApi = {
       method: 'POST',
       body: JSON.stringify({ id }),
       signal,
-    }, NO_EDIT)
+    }, CALLER_TELLS)
   },
 
   // PR3.1 (PR-D6): the user-data root setting. QF9 (F-0074): оба отказа вкладка Настроек называет

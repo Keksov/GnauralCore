@@ -47,10 +47,11 @@
 
     <!-- NP-D20: сервер ХРАНИТ умолчания и подставляет длительность в рендер расписания без своего
          конца. Пока он их не подтвердил, об этом честно сказано здесь: старая сборка сервера этого
-         маршрута не знает, и молчание было бы худшим из ответов. -->
+         маршрута не знает, и молчание было бы худшим из ответов.
+         QF11 (F-0079): причина отказа — словами интерфейса, а не текстом сервера или браузера
+         (`syncFailure.message` стор и так кладёт в консоль). -->
     <q-banner v-if="!store.serverKnowsDefaults" dense rounded class="bg-orange-1 text-orange-10">
-      {{ $t('settings.newProjectServerUnknown') }}
-      <span v-if="store.syncFailure !== null"> — {{ store.syncFailure.message }}</span>
+      {{ bannerText }}
     </q-banner>
 
     <div class="new-project-settings-tab__actions">
@@ -82,9 +83,17 @@ import {
   useNewProjectDefaultsStore,
   type NewProjectDefaultsField,
 } from '../stores/new-project-defaults'
+import { newProjectDefaultsSyncFailureMessage } from './project-settings-failure'
 
 const { t } = useI18n()
 const store = useNewProjectDefaultsStore()
+
+/** Баннер «сервер не подтвердил умолчания»: ждём ответа — общая фраза; отказ — с причиной словами. */
+const bannerText = computed(() =>
+  store.syncFailure === null
+    ? t('settings.newProjectServerUnknown')
+    : newProjectDefaultsSyncFailureMessage(store.syncFailure, (aKey, aParams) => t(aKey, aParams ?? {})),
+)
 
 interface NumberField {
   readonly key: Exclude<NewProjectDefaultsField, 'voiceTypeIndex'>

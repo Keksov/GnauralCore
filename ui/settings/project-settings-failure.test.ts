@@ -22,12 +22,28 @@ import { createI18n } from 'vue-i18n'
 
 import en from '../i18n/en.json'
 import ru from '../i18n/ru.json'
+import { AudioApiError } from '../audio-api'
 import type { UiTranslate } from '../i18n'
 import { ProjectApiError } from '../project-api'
 import {
+  audioCacheFailureMessage,
+  audioCacheUndeletedMessage,
+  isProjectAlreadyGone,
+  isProjectImportConflict,
+  orphanGcFailureMessage,
+  projectImportFailureMessage,
+  projectRowFailureMessage,
   projectSettingsFailureMessage,
   projectSettingsFailureReason,
+  projectsListFailureMessage,
+  SERVER_IMPORT_EXISTS_PHRASE,
   SERVER_MISSING_FOLDER_PHRASE,
+  SERVER_NOT_A_BUNDLE_PHRASE,
+  SERVER_PROJECT_GONE_PHRASE,
+  SERVER_SOURCE_EMPTY_PHRASE,
+  SERVER_SOURCE_MISSING_PHRASE,
+  SERVER_SOURCE_NOT_FILE_PHRASE,
+  settingsActionFailureReason,
 } from './project-settings-failure'
 
 type Translate = UiTranslate
@@ -177,5 +193,114 @@ describe('QF9 (F-0074): вкладка Настроек показывает о�
 
   test('сырой текст ошибки в поле больше не кладётся', () => {
     expect(tab.match(/projectsError\.value = error instanceof Error/gu) ?? []).toEqual([])
+  })
+})
+
+// ---- QF11 (F-0077, F-0078): прочие действия вкладки — разбор причин и сверка фраз с сервером --------
+//
+// Проводку (вкладка зовёт эти правила, сообщение одно, журнал забывается только за удалением) держит
+// settings-tab-actions.test.ts настоящим setup() вкладки. Здесь — правило причины и то, что фразы, по
+// которым различаются отказы с одним кодом, ДОСЛОВНО те, что пишет сервер.
+
+const PROJECT_STORE_TS = resolve(import.meta.dir, '..', '..', '..', 'MindWaveCore', 'server', 'project-store.ts')
+
+describe('QF11 (F-0077): причина отказа действия вкладки', () => {
+  const rows: readonly (readonly [string, unknown, string])[] = [
+    ['привязка: нет файла (404)', new ProjectApiError(SERVER_SOURCE_MISSING_PHRASE, 404), 'settings.projectsReasonSourceMissing'],
+    ['привязка: не файл (400)', new ProjectApiError(SERVER_SOURCE_NOT_FILE_PHRASE, 400), 'settings.projectsReasonSourceNotFile'],
+    ['привязка: путь пуст (400)', new ProjectApiError(SERVER_SOURCE_EMPTY_PHRASE, 400), 'settings.projectsReasonSourceEmpty'],
+    ['проекта уже нет (404)', new ProjectApiError(SERVER_PROJECT_GONE_PHRASE, 404), 'settings.projectsReasonGone'],
+    ['папку держит программа (500 EBUSY)', new ProjectApiError("EBUSY: resource busy or locked, rmdir 'C:\\p'", 500), 'audio.projectNameReasonBusy'],
+    ['сервер не ответил', new TypeError('Failed to fetch'), 'audio.projectNameReasonNetwork'],
+    // Отказ audioApi разбирается тем же разбором (статус тот же), а не зачисляется в «сеть».
+    ['кэш: старый сервер (404)', new AudioApiError(404, 'API route not found'), 'audio.projectNameReasonRouteMissing'],
+    ['кэш: сбой на диске (500 EPERM)', new AudioApiError(500, "EPERM: operation not permitted, unlink 'C:\\c.wav'"), 'audio.projectNameReasonAccess'],
+    ['кэш: не тот файл (400)', new AudioApiError(400, 'cacheFile is not inside the cache directory'), 'audio.projectNameReasonBadRequest'],
+  ]
+
+  test('каждый отказ — своей причиной', () => {
+    expect(rows
+      .map(([name, error, expected]) => ({ name, expected, actual: settingsActionFailureReason(error).reasonKey }))
+      .filter((aRow) => aRow.actual !== aRow.expected)).toEqual([])
+  })
+
+  test('импорт: «не экспорт» — та же подпись, что у разбора на клиенте; 409 «уже есть» — вопрос, а не отказ', () => {
+    expect(projectImportFailureMessage(new ProjectApiError(SERVER_NOT_A_BUNDLE_PHRASE, 400), T.ru))
+      .toBe('Файл не похож на экспорт проекта (.scpexport.json).')
+    expect(isProjectImportConflict(new ProjectApiError(SERVER_IMPORT_EXISTS_PHRASE, 409))).toBe(true)
+    // Другой 409 (например, от журнала) — не повод предлагать замену.
+    expect(isProjectImportConflict(new ProjectApiError('Commit chain conflict', 409))).toBe(false)
+  })
+
+  test('удаление: «проекта нет» — это достигнутая цель; «маршрута нет» (тоже 404) — нет', () => {
+    expect({
+      gone: isProjectAlreadyGone(new ProjectApiError(SERVER_PROJECT_GONE_PHRASE, 404)),
+      routeMissing: isProjectAlreadyGone(new ProjectApiError('API route not found', 404)),
+      sourceMissing: isProjectAlreadyGone(new ProjectApiError(SERVER_SOURCE_MISSING_PHRASE, 404)),
+      network: isProjectAlreadyGone(new TypeError('Failed to fetch')),
+    }).toEqual({ gone: true, routeMissing: false, sourceMissing: false, network: false })
+  })
+
+  test('сборка сирот: при нуле удалённых — «не удалены», а не «не все (0 из N)»', () => {
+    const error = new TypeError('Failed to fetch')
+    expect(orphanGcFailureMessage(0, 2, error, T.ru)).toBe(
+      'Осиротевшие проекты не удалены: сервер не ответил — проверьте, что программа запущена, и повторите',
+    )
+    expect(orphanGcFailureMessage(1, 2, error, T.ru)).toStartWith('Удалены не все осиротевшие проекты (1 из 2): ')
+  })
+
+  test('кэш: ответ с `failed` — сколько не удалено и почему (код fs); без `failed` — молчание', () => {
+    expect(audioCacheUndeletedMessage({ deleted: 2, failed: [{ code: 'EBUSY' }] }, T.ru)).toBe(
+      'Не удалено файлов кэша: 1 из 3 — файл или папка заняты другой программой — остановите воспроизведение и повторите',
+    )
+    expect(audioCacheUndeletedMessage({ deleted: 0, failed: [{ code: 'EPERM' }] }, T.en)).toBe(
+      '1 of 1 cache files were not deleted — no write access — the drive does not exist, the folder is write-protected, or it is in use by another program',
+    )
+    expect(audioCacheUndeletedMessage({ deleted: 0, failed: [{ code: '' }] }, T.ru)).toBe('Не удалено файлов кэша: 1 из 1 — непредвиденный сбой на сервере')
+    // Сервер прошлой сборки поля `failed` не шлёт; всё удалено — сообщения нет.
+    expect([audioCacheUndeletedMessage({ deleted: 3 }, T.ru), audioCacheUndeletedMessage({ deleted: 3, failed: [] }, T.ru)]).toEqual([null, null])
+  })
+
+  test('все подписи действий резолвятся в обеих локалях и не повторяют текста сервера', () => {
+    const error = new ProjectApiError("EBUSY: resource busy or locked, rmdir 'C:\\p'", 500)
+    const texts = (['ru', 'en'] as const).flatMap((aLocale) => [
+      ...(['relink', 'delete', 'export', 'reveal'] as const).map((aAction) => projectRowFailureMessage(error, aAction, 'x.gnaural', T[aLocale])),
+      projectsListFailureMessage(error, T[aLocale]),
+      projectImportFailureMessage(error, T[aLocale]),
+      orphanGcFailureMessage(1, 3, error, T[aLocale]),
+      audioCacheFailureMessage(error, 'load', T[aLocale]),
+      audioCacheFailureMessage(error, 'delete', T[aLocale]),
+    ])
+    expect(texts.filter((aText) => aText.includes('settings.') || aText.includes('audio.') || aText.includes('resource busy') || aText.includes('{'))).toEqual([])
+    expect(new Set(texts).size).toBe(texts.length)
+  })
+})
+
+describe('QF11: фразы отказов — те, что шлёт сервер (сверка по исходнику project-store.ts / server.ts)', () => {
+  test('каждая фраза стоит в project-store.ts под своим кодом', () => {
+    const store = readSource(PROJECT_STORE_TS)
+    expect({
+      gone: store.includes(`new ProjectStoreError(404, "${SERVER_PROJECT_GONE_PHRASE}")`),
+      sourceMissing: store.includes(`new ProjectStoreError(404, "${SERVER_SOURCE_MISSING_PHRASE}")`),
+      notFile: store.includes(`new ProjectStoreError(400, "${SERVER_SOURCE_NOT_FILE_PHRASE}")`),
+      empty: store.includes(`new ProjectStoreError(400, "${SERVER_SOURCE_EMPTY_PHRASE}")`),
+      notBundle: store.includes(`new ProjectStoreError(400, "${SERVER_NOT_A_BUNDLE_PHRASE}")`),
+      importExists: store.includes(`new ProjectStoreError(409, "${SERVER_IMPORT_EXISTS_PHRASE}")`),
+    }).toEqual({ gone: true, sourceMissing: true, notFile: true, empty: true, notBundle: true, importExists: true })
+  })
+
+  // Замечание 6 критика QF11: у «Открыть папку» «Project not found» пишет САМ маршрут, а не стор.
+  test('«Открыть папку»: 404 «проекта нет» — та же фраза в маршруте server.ts', () => {
+    const server = readSource(SERVER_TS)
+    const start = server.indexOf('segments[2] === "reveal"')
+    if (start < 0) throw new Error('маршрут reveal в server.ts не найден — разметка сервера сменилась')
+    expect(server.slice(start, start + 1200)).toContain(`errorResponse(404, "${SERVER_PROJECT_GONE_PHRASE}")`)
+  })
+
+  test('стор отдаёт отказы клиенту как есть — статус и текст (mapProjectStoreError)', () => {
+    const server = readSource(SERVER_TS)
+    const start = server.indexOf('const mapProjectStoreError')
+    expect(start).toBeGreaterThan(0)
+    expect(server.slice(start, start + 300)).toContain('return errorResponse(aError.status, aError.message)')
   })
 })
