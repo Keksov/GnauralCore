@@ -167,10 +167,17 @@ export const realWriteRetryClock: WriteRetryClock = {
 // старте (write-retry-notice.ts, рядом с IW2.4). Публикует только общий синглтон (useSharedGtrackLanes):
 // экземпляры замков в канал не пишут и соседям по прогону ничего не показывают.
 
+/**
+ * QF8 (F-0073): чья это серия. У записи документа (слой дорожек) и у записи секций проекта
+ * (use-project.ts) серии свои и идут независимо, а плашка у каждой своя: успех одной не имеет права
+ * снять плашку другой, ещё не записанной. Без поля — документ (так публиковал QF1).
+ */
+export type WriteRetrySeriesKey = 'document' | 'sections'
+
 export type WriteRetryEvent =
-  | { readonly type: 'notice'; readonly notice: WriteRetryNotice | null }
+  | { readonly type: 'notice'; readonly notice: WriteRetryNotice | null; readonly series?: WriteRetrySeriesKey }
   /** Серия кончилась БЕЗ записи, а правки в файл так и не легли (файл сменили, слой ушёл). */
-  | { readonly type: 'abandoned'; readonly path: string; readonly cause: WriteFailureCause }
+  | { readonly type: 'abandoned'; readonly path: string; readonly cause: WriteFailureCause; readonly series?: WriteRetrySeriesKey }
 
 type WriteRetryListener = (aEvent: WriteRetryEvent) => void
 const writeRetryListeners = new Set<WriteRetryListener>()

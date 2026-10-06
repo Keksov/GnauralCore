@@ -193,6 +193,37 @@ export interface ProjectRenameResult {
   readonly project: ProjectInfo
 }
 
+/**
+ * QF8 (замечание 2 критика): события ЖИЗНИ проекта, которые меняют, чему принадлежат недописанные
+ * секции (use-project.ts). «Очистить» стирает проект под тем же id — недописанное стёртого проекта не
+ * имеет права лечь в чистый; удаление — тоже; переименование переносит проект под новый id. Объявлены
+ * ЗДЕСЬ, у самих ручек, а не у их вызывающих: вызывающих несколько (форма «Новый», «Сохранить как» из
+ * noname, Настройки), и следующий забыл бы сказать.
+ */
+export type ProjectLifecycleEvent =
+  | { readonly type: 'reset-start' }
+  /** `project` — сброшенный проект; null — сброс не состоялся. */
+  | { readonly type: 'reset-end'; readonly project: ProjectInfo | null }
+  | { readonly type: 'deleted'; readonly projectId: string }
+  | { readonly type: 'renamed'; readonly fromId: string; readonly project: ProjectInfo; readonly path: string }
+
+const lifecycleListeners = new Set<(aEvent: ProjectLifecycleEvent) => void>()
+
+export function onProjectLifecycle(aListener: (aEvent: ProjectLifecycleEvent) => void): () => void {
+  lifecycleListeners.add(aListener)
+  return () => lifecycleListeners.delete(aListener)
+}
+
+function emitProjectLifecycle(aEvent: ProjectLifecycleEvent): void {
+  for (const listener of lifecycleListeners) {
+    try {
+      listener(aEvent)
+    } catch (error) {
+      console.warn('[project-api] слушатель жизни проекта упал:', error)
+    }
+  }
+}
+
 function parseJsonText(text: string, errorMessage: string): unknown {
   if (text === '') {
     return null
@@ -282,14 +313,21 @@ export const projectApi = {
   },
 
   /** value: null removes the section. keepalive only for the unload flush — a >64 KB keepalive body is
-   *  refused by the browser (TypeError: Failed to fetch), so regular debounced writes must NOT use it. */
-  putSection(request: ProjectSectionPutRequest, signal?: AbortSignal, keepalive = false): Promise<ProjectInfo> {
+   *  refused by the browser (TypeError: Failed to fetch), so regular debounced writes must NOT use it.
+   *  QF8 (F-0073): `aResilience` — у серии повторов секций (use-project.ts) об отказе говорит её
+   *  плашка, и свидетель там выключен; умолчание — запрос с правкой, как прежде. */
+  putSection(
+    request: ProjectSectionPutRequest,
+    signal?: AbortSignal,
+    keepalive = false,
+    aResilience?: ResilientRequestOptions,
+  ): Promise<ProjectInfo> {
     return requestJson<ProjectInfo>('/api/projects/section', {
       method: 'POST',
       body: JSON.stringify(request),
       keepalive,
       signal,
-    })
+    }, aResilience)
   },
 
   // shadow-model SM2.1: the schedule shadow (ids + the source hash they belong to).
@@ -486,12 +524,20 @@ export const projectApi = {
   /** NP-D3 «Очистить»: папка проекта сносится вместе с журналом, файл переписывается той же
    *  заготовкой. Путь и id остаются прежними — это тот же проект без истории. Диалог — NP3.3.
    *  QF9: отказ показывают диалог «Новый» и форма имени — словами интерфейса (NP7.3). */
-  resetDefaultProject(defaults: NewProjectDefaults, signal?: AbortSignal): Promise<DefaultProjectResetResult> {
-    return requestJson<DefaultProjectResetResult>('/api/projects/reset-default', {
-      method: 'POST',
-      body: JSON.stringify({ defaults }),
-      signal,
-    }, CALLER_TELLS)
+  async resetDefaultProject(defaults: NewProjectDefaults, signal?: AbortSignal): Promise<DefaultProjectResetResult> {
+    // QF8: на время запроса недописанные секции ждут; после — секции сброшенного проекта выброшены.
+    emitProjectLifecycle({ type: 'reset-start' })
+    let result: DefaultProjectResetResult | null = null
+    try {
+      result = await requestJson<DefaultProjectResetResult>('/api/projects/reset-default', {
+        method: 'POST',
+        body: JSON.stringify({ defaults }),
+        signal,
+      }, CALLER_TELLS)
+      return result
+    } finally {
+      emitProjectLifecycle({ type: 'reset-end', project: result?.project ?? null })
+    }
   },
 
   /** NP-D4 «Сохранить как»: копия документа И папки проекта под новым путём. `targetPath` —
@@ -510,19 +556,31 @@ export const projectApi = {
    *  владельцем через `ensureGnauralExtension`. После успеха клиенту остаётся своё — перенести
    *  per-path ключи (`composables/per-path-storage`), поправить `recentFiles` и переоткрыть новый
    *  путь штатным `selectExternalPath`. */
-  renameProject(id: string, newName: string, signal?: AbortSignal): Promise<ProjectRenameResult> {
-    return requestJson<ProjectRenameResult>('/api/projects/rename', {
+  async renameProject(id: string, newName: string, signal?: AbortSignal): Promise<ProjectRenameResult> {
+    const result = await requestJson<ProjectRenameResult>('/api/projects/rename', {
       method: 'POST',
       body: JSON.stringify({ id, newName }),
       signal,
     }, CALLER_TELLS) // QF9: отказ — в форме имени, словами интерфейса (NP7.3)
+    // QF8: недописанное старого id едет за проектом под новый.
+    emitProjectLifecycle({ type: 'renamed', fromId: id, project: result.project, path: result.path })
+    return result
   },
 
   // QF11 (F-0077, F-0078): удаление (и сборку сирот), экспорт, импорт и «Открыть папку» вкладка
   // Настроек сопровождает своим сообщением словами интерфейса — свидетель молчит, сообщение одно.
   // До QF11 он оставался, потому что вкладка показывала сырой текст сбоя или молчала (QF9).
   async deleteProject(id: string, signal?: AbortSignal): Promise<void> {
-    await requestJson<null>(`/api/projects?id=${encodeURIComponent(id)}`, { method: 'DELETE', signal }, CALLER_TELLS)
+    try {
+      await requestJson<null>(`/api/projects?id=${encodeURIComponent(id)}`, { method: 'DELETE', signal }, CALLER_TELLS)
+    } catch (error) {
+      // QF8: 404 — папки проекта уже нет (с QF8 сервер отвечает им ТОЛЬКО так, F-0083): для недописанных
+      // секций это то же удаление.
+      if (isProjectGoneError(error) && !isApiRouteMissingError(error)) emitProjectLifecycle({ type: 'deleted', projectId: id })
+      throw error
+    }
+    // QF8: недописанное удалённого проекта не имеет права его воскресить.
+    emitProjectLifecycle({ type: 'deleted', projectId: id })
   },
 
   // PR5.1/PR5.2 (PR-D10): one-file text bundle export/import.

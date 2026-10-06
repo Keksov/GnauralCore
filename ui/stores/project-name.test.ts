@@ -69,6 +69,8 @@ let sectionPuts: SectionPut[] = []
 let responses: Record<string, () => Response> = {}
 /** Порядок всех наблюдаемых событий — ручки, флаш, открытие: по нему проверяются шаги. */
 let trace: string[] = []
+/** QF8: сколько следующих записей секций своего проекта отвергнуть «занят» (EPERM rename). */
+let sectionBusyRefusals = 0
 
 const ourCalls = (aUrl: string): RecordedCall[] => calls.filter((aCall) => aCall.url === aUrl)
 
@@ -107,6 +109,10 @@ const stubFetch = (async (aInput: unknown, aInit?: RequestInit): Promise<Respons
   // собирает чужой трафик»: очередь секций общая на весь прогон `bun test`).
   if (url === SECTION_URL && body !== null) {
     sectionPuts.push(body as SectionPut)
+    if (sectionBusyRefusals > 0 && (body as SectionPut).id === idForPath(OWNER_PATH)) {
+      sectionBusyRefusals -= 1
+      return json({ error: "EPERM: operation not permitted, rename '…\.project.scp.json.tmp-1' -> '…\project.scp.json'" }, 500)
+    }
     return json({})
   }
 
@@ -119,7 +125,7 @@ globalThis.fetch = stubFetch
 const { useAudioStore } = await import('./audio')
 const { useStartupProjectStore } = await import('./startup-project')
 const { useProjectNameStore } = await import('./project-name')
-const { openProjectForFile, closeCurrentProject, flushPendingProjectWritesAwaited } = await import('../composables/use-project')
+const { openProjectForFile, closeCurrentProject, flushPendingProjectWritesAwaited, pendingSectionRetryCount, writeProjectSectionNowFor } = await import('../composables/use-project')
 // NP7.15 (NP-D44): вид заготовки noname — НАСТОЯЩИЕ значения и настоящие синглтоны, а не литералы.
 const { OVERALL_GRAPHS_TEMPLATE } = await import('../composables/overall-graphs-state')
 const { useOverallGraphs } = await import('../composables/use-overall-graphs')
@@ -184,6 +190,7 @@ beforeEach(() => {
   storage.clear()
   calls = []
   sectionPuts = []
+  sectionBusyRefusals = 0
   trace = []
   closeCurrentProject()
   responses = {
@@ -308,6 +315,35 @@ describe('NP3.4: «Сохранить как…» обычного проект�
 
     expect(now.kind).toBe('done')
     expect(trace).toEqual(['flush', COPY_URL, 'openPath'])
+  })
+})
+
+// QF8 (замечание 7 критика): та же гарантия для СЕКЦИЙ проекта. Копия берёт секции исходника с диска —
+// недописанная (файл проекта занят) в неё не попала бы, а её повтор лёг бы потом в исходник. Настоящий
+// стор формы, настоящая очередь секций use-project; занятость — ответ сервера на запись секции.
+describe('QF8: недописанные секции проекта — «Сохранить как» отказывает, как при недописанной правке', () => {
+  test('секция вида не записана (файл проекта занят) — копия НЕ делается, форма остаётся, причина названа', async () => {
+    const h = freshRun()
+    await openCurrent(OWNER_PATH)
+    tellNonamePath(NONAME_PATH)
+    sectionBusyRefusals = 1
+    await writeProjectSectionNowFor(OWNER_PATH, 'voiceState', { 1: { muted: true } })
+    expect(pendingSectionRetryCount()).toBeGreaterThan(0)
+
+    void h.store.requestSaveAs()
+    const now = await h.store.commit('Вечер', h.ports)
+
+    expect(now).toEqual({
+      kind: 'failed',
+      notice: { titleKey: 'audio.projectNameCopyFailed', reasonKey: 'audio.projectNameReasonUnsavedView', params: {} },
+    })
+    expect(ourCalls(COPY_URL)).toHaveLength(0)
+    expect(h.store.request).not.toBeNull()
+    // Серия дописывает сама (держатель ушёл) — и тогда операция проходит.
+    await flushPendingProjectWritesAwaited(2000)
+    const again = await h.store.commit('Вечер', h.ports)
+    expect(again.kind).toBe('done')
+    expect(ourCalls(COPY_URL)).toHaveLength(1)
   })
 })
 

@@ -27,7 +27,9 @@ import {
   installRequestFailureNotice,
   projectOpenFailureText,
 } from './request-failure-notice'
+import { flushPendingProjectWritesAwaited } from './use-project'
 import { writeVoiceStatePatches } from './use-voice-state'
+import { installWriteRetryNotice } from './write-retry-notice'
 
 type Translate = UiTranslate
 type Locale = 'ru' | 'en'
@@ -217,7 +219,8 @@ describe('QF9: тост «правка не записана» не гаситс
   const MUTE_PATH = 'C:\\qf9-notice\\voice-mute.gnaural'
   const MUTE_PROJECT = 'qf9-notice-voice-mute'
 
-  /** Сервер, который ответил на открытие проекта и перестал слушать для его секций. */
+  /** Сервер, который ответил на открытие проекта и перестал слушать для его секций (пока `muteDown`). */
+  let muteDown = true
   const muteServer: Server = (aUrl, aInit) => {
     const path = aUrl.split('?')[0]
     if (path === '/api/projects/open') {
@@ -225,20 +228,46 @@ describe('QF9: тост «правка не записана» не гаситс
       if (body.path !== MUTE_PATH) return 'pass'
       return new Response(JSON.stringify({ id: MUTE_PROJECT, name: 'voice-mute', source: { path: MUTE_PATH } }), { status: 200 })
     }
-    if (path === '/api/projects/section' && requestProjectId(aUrl, aInit) === MUTE_PROJECT) return 'refuse'
+    if (path === '/api/projects/section' && requestProjectId(aUrl, aInit) === MUTE_PROJECT) {
+      if (muteDown) return 'refuse'
+      return new Response(JSON.stringify({ id: MUTE_PROJECT, sections: ['voiceState'] }), { status: 200 })
+    }
     return 'pass'
   }
 
-  test('живой путь: mute голоса при упавшем сервере — тост «правка не записана» (ru и en)', async () => {
+  // QF8 (F-0073): отказ ЗАПИСИ секции больше не тост IW2.4, а плашка серии повторов секций
+  // (write-retry-notice.ts, `series: 'sections'`) — запись повторяется сама, и тост «повторите правку»
+  // рядом с плашкой «повторяю…» был бы вторым, противоречащим сообщением о том же отказе (так QF1
+  // выключил тост у записи документа). Предмет замка прежний: правка, потерянная на живом пути mute,
+  // НАЗВАНА владельцу как правка, а не съедена тостом чтения того же пути.
+  test('живой путь: mute голоса при упавшем сервере — владелец узнаёт, что правка не записана (ru и en)', async () => {
     for (const locale of ['ru', 'en'] as const) {
-      const shown = await captureToasts(locale, muteServer, async () => {
-        // Настоящий путь страницы (AudioPage → writeVoiceStatePatches): чтение секции, слияние, запись.
-        await writeVoiceStatePatches(MUTE_PATH, [{ voiceId: 1, muted: true }], null)
-      })
-      const section = shown.filter((aText) => aText.includes('/api/projects/section'))
-      const edit = locale === 'ru' ? /правка не записана/iu : /edit was not saved/iu
-      expect({ locale, section, editToldOwner: section.some((aText) => edit.test(aText)) })
-        .toEqual({ locale, section, editToldOwner: true })
+      muteDown = true
+      const offPlaque = installWriteRetryNotice(T[locale])
+      let notifies: QNotifyCreateOptions[] = []
+      try {
+        notifies = await captureNotifies(locale, muteServer, async () => {
+          // Настоящий путь страницы (AudioPage → writeVoiceStatePatches): чтение секции, слияние, запись.
+          await writeVoiceStatePatches(MUTE_PATH, [{ voiceId: 1, muted: true }], null)
+          // Сервер вернулся: недописанное уходит флашем, серия кончается, плашка уходит.
+          muteDown = false
+          await flushPendingProjectWritesAwaited(2000)
+        })
+      } finally {
+        offPlaque()
+      }
+      const toasts = notifies.filter((aOptions) => String(aOptions.classes ?? '').includes('request-failure-notice'))
+        .map((aOptions) => `${String(aOptions.message ?? '')} ${String(aOptions.caption ?? '')}`)
+        .filter((aText) => aText.includes('/api/projects/section'))
+      const plaques = notifies.filter((aOptions) => aOptions.classes === 'write-retry-notice-sections')
+        .map((aOptions) => String(aOptions.message ?? ''))
+      const read = locale === 'ru' ? /запрос не выполнен/iu : /the request failed/iu
+      const edit = locale === 'ru' ? /настройки вида проекта не сохранены/iu : /project view settings are not saved/iu
+      expect({
+        locale,
+        readToast: toasts.length === 1 && read.test(toasts[0]!),
+        editToldOwner: plaques.length === 1 && edit.test(plaques[0]!),
+      }).toEqual({ locale, readToast: true, editToldOwner: true })
     }
   })
 

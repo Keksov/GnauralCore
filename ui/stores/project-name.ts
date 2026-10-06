@@ -31,7 +31,7 @@ import type { AudioFileKind } from '@protocol'
 import { describeProjectApiFailure, projectApi, type ProjectApiFailure } from '../project-api'
 import { resetNonameWithView } from '../composables/noname-view-template'
 import { renameStoredFileKeys } from '../composables/per-path-storage'
-import { useProject } from '../composables/use-project'
+import { unwrittenProjectSectionsFailure, useProject } from '../composables/use-project'
 import {
   checkProjectTarget,
   describeProjectNameFailure,
@@ -390,6 +390,24 @@ export const useProjectNameStore = defineStore('project-name', () => {
         return { kind: 'failed', notice }
       }
       console.warn('[project-name] запись перед операцией не завершилась штатно:', error)
+    }
+
+    // QF8 (замечание 7 критика) — та же гарантия для СЕКЦИЙ проекта (вид: раскладка дорожек,
+    // приглушение, исключение из микса). Копия берёт секции исходника С ДИСКА: недописанная в неё не
+    // попала бы, а её повтор лёг бы потом в исходник; у переименования — ушёл бы за проектом, но
+    // операция тогда открыла бы его без неё. Флаш выше уже дописывал их (с бюджетом «занят»); остались —
+    // операция отказывает с причиной, форма остаётся.
+    const unsavedView = unwrittenProjectSectionsFailure(pending.projectId)
+    if (unsavedView !== null) {
+      const notice: ProjectNameFailureNotice = {
+        titleKey: operation === 'copy' ? 'audio.projectNameCopyFailed' : 'audio.projectNameRenameFailed',
+        reasonKey: 'audio.projectNameReasonUnsavedView',
+        params: {},
+      }
+      console.info(`[project-name] ${operation} отложена: настройки вида проекта не записаны (${unsavedView.cause}):`, unsavedView.message)
+      failure.value = notice
+      busy.value = false
+      return { kind: 'failed', notice }
     }
 
     let path: string

@@ -16,7 +16,7 @@ import type {
   ProjectUndoLogCommitType,
   ProjectUndoLogGcPolicy,
 } from '@protocol'
-import { describeProjectApiFailure, isProjectGoneError, projectApi } from '../project-api'
+import { describeProjectApiFailure, isApiRouteMissingError, isProjectGoneError, onProjectLifecycle, projectApi } from '../project-api'
 import { CALLER_TELLS, NO_EDIT, type ResilientRequestOptions } from '../resilient-request'
 import { reportProjectOpenFailure } from './project-open-failure'
 import {
@@ -25,6 +25,17 @@ import {
   planKeepaliveUndoLogBatch,
   type UndoLogRefsPatch,
 } from './undo-log-sync'
+import {
+  EXIT_BUSY_RETRY_BUDGET_MS,
+  describeWriteFailure,
+  emitWriteRetryEvent,
+  realWriteRetryClock,
+  writeRetryDelayMs,
+  writeRetryNoticeDue,
+  type WriteFailure,
+  type WriteRetryClock,
+  type WriteRetryNotice,
+} from './write-retry'
 
 /** QF9 (замечание 2 критика): открытие проекта на пути ЗАПИСИ журнала или секций. Не открылся —
  *  правка выброшена, и тост обёртки говорит «правка не записана» (getProjectForPath). */
@@ -41,36 +52,474 @@ export const UNDO_PUT_DEBOUNCE_MS = 250
 
 const currentProject = ref<ProjectInfo | null>(null)
 
-/** F-0013: забыть кэш проекта, если он исчез на сервере — следующий resolve создаст его заново
- *  (openProject идемпотентен). Держим отдельной функцией: чистить надо ровно тот проект, чей
- *  запрос упал, а не «текущий» вообще. */
-function forgetProjectCache(aProjectId: string): void {
-  if (currentProject.value?.id === aProjectId) currentProject.value = null
-}
 const openError = ref<string | null>(null)
-let currentOpen: { readonly path: string; readonly promise: Promise<ProjectInfo | null> } | null = null
+
+/** Открытие проекта ТЕКУЩЕГО файла (openProjectForFile или переоткрытие после «проект исчез»). */
+interface CurrentOpen {
+  readonly path: string
+  readonly promise: Promise<ProjectInfo | null>
+  /** QF9: номер этого открытия — ответ устаревшего ничего не перезаписывает. */
+  readonly seq: number
+  /** QF8 (F-0081): id, которым открытие разрешилось (null — ещё летит или не открылось). */
+  resolvedId: string | null
+}
+let currentOpen: CurrentOpen | null = null
 /** QF9: номер последнего открытия (или закрытия) — ответ более раннего открытия устарел. */
 let openSeq = 0
+/**
+ * QF8 (F-0081): проект ТЕКУЩЕГО файла исчез на сервере, а файл по-прежнему на экране. Следующий
+ * resolve этого пути открывает его заново КАК ТЕКУЩИЙ (getProjectForPath). Действителен, пока его
+ * номер — последний: смена файла или закрытие делают его устаревшим, как и любое открытие (QF9).
+ */
+let reopenAfterGone: { readonly path: string; readonly seq: number } | null = null
+
+/**
+ * F-0013: забыть кэш проекта, если он исчез на сервере — следующий resolve создаст его заново
+ * (openProject идемпотентен). Держим отдельной функцией: чистить надо ровно тот проект, чей
+ * запрос упал, а не «текущий» вообще.
+ *
+ * QF8 (F-0081): до этой правки забывался только `currentProject`, а `currentOpen` — открытие того же
+ * пути, уже разрешившееся ЭТИМ id, — оставался, и getProjectForPath отдавал из него мёртвый id снова
+ * (замер критика QF9 на настоящем коде: открытий 1, id p1) — следующая запись журнала и секций шла
+ * в несуществующий проект. Теперь забывается и открытие, а если это был проект файла на экране,
+ * следующий resolve его пути открывает проект заново как текущий.
+ */
+/** QF8: это проект файла на экране (текущий или открытие, разрешившееся им)? */
+function isCurrentProjectId(aProjectId: string): boolean {
+  return currentProject.value?.id === aProjectId || currentOpen?.resolvedId === aProjectId
+}
+
+function forgetProjectCache(aProjectId: string): void {
+  const open = currentOpen
+  if (currentProject.value?.id === aProjectId) currentProject.value = null
+  if (open === null || open.resolvedId !== aProjectId) return
+  currentOpen = null
+  if (open.seq === openSeq) reopenAfterGone = { path: open.path, seq: openSeq }
+}
 
 // Same-file check across path spellings (case, slash direction). POSIX dev paths contain no
 // backslashes, so the transform is a no-op there and plain lowercase comparison remains correct.
 const pathKey = (path: string): string => path.replace(/\//g, '\\').toLowerCase()
 
-interface PendingSectionWrite {
+/** Куда пишется секция. `path` — документ проекта: по нему проект находится заново, если исчез, и его
+ *  имя называет плашка (QF8, замечание 6 критика: служебный project.scp.json владельцу не говорит
+ *  ничего — он правит документ, а не его проект). */
+interface SectionTarget {
   readonly projectId: string
   readonly name: string
+  readonly path: string
+}
+
+interface PendingSectionWrite {
+  readonly target: SectionTarget
   readonly value: unknown
   readonly timer: ReturnType<typeof setTimeout>
 }
 
 // key = `${projectId}|${name}` — safe because "|" can never appear in a project id (slug strips it).
+const sectionKey = (aProjectId: string, aName: string): string => `${aProjectId}|${aName}`
 const pendingWrites = new Map<string, PendingSectionWrite>()
 
-function sendSection(projectId: string, name: string, value: unknown, keepalive = false): void {
-  void projectApi.putSection({ id: projectId, name, value }, undefined, keepalive).catch((error: unknown) => {
-    console.warn('[use-project] putSection failed:', error instanceof Error ? error.message : error)
-  })
+const sectionTargetOf = (aProject: ProjectInfo, aName: string, aPath: string): SectionTarget =>
+  ({ projectId: aProject.id, name: aName, path: aPath })
+
+// --- QF8 (F-0073): отказавшая запись секции повторяется -----------------------------------------
+//
+// Что было. Запись секции отвечала 500 «EPERM rename …project.scp.json.tmp-…» (3 из 22 прогонов np34,
+// QF4), а клиент только писал console.warn: раскладка дорожек, вид графиков, исключение из микса
+// терялись молча, повтора не было. Сервер теперь сам повторяет rename поверх занятого файла
+// (project-store.ts, renameOverBusyTarget), но его бюджет ограничен — держатель дольше 635 мс, сервер
+// не ответил, проект исчез — это снова дело клиента.
+//
+// Правило — ТО ЖЕ, что у записи документа (QF1, решение владельца QF-D1, write-retry.ts), второго
+// механизма нет: «занят» — 250 мс → удвоение → 5 с, плашка не раньше 3 с от первого отказа; прочее —
+// 1 с → 30 с, плашка сразу; плашка одна на серию и уходит после записи. Серия у секций своя
+// (`series: 'sections'`) и своими словами («настройки вида проекта…»): запись документа, кончившись
+// успехом, не снимает плашку незаписанных секций. Гарантии QF1 перенесены и сюда (замечание 7
+// критика): выход дописывает «занят» в пределах EXIT_BUSY_RETRY_BUDGET_MS, а «Сохранить как» и
+// «Переименовать» с недописанными секциями отказывают (unwrittenProjectSectionsFailure).
+//
+// Пишется ТЕКУЩЕЕ значение. Значение секции цельное (PR-D7, last-write-wins), поэтому повтор шлёт
+// последнее значение, которое подсистема просила записать, — и только если новее него ничего не
+// ушло и не ждёт дебаунса: решает исход ПОСЛЕДНЕЙ отправки ключа. У gtrackLanes и mixExcluded в
+// значении едет пометка шага журнала (QF2, `journalAt`) — повтор шлёт её вместе с тем значением, к
+// которому она снята, то есть актуальную: новее пометки без нового значения не бывает.
+//
+// Пока значение не записано, оно и есть самое свежее: чтение секции (readProjectSection*) отдаёт его,
+// а не устаревшее серверное, — иначе чтение-слияние-запись (состояние голосов) построило бы новое
+// значение на старом и затёрло бы недописанное.
+//
+// Значение принадлежит ПРОЕКТУ, а не ключу (замечание 2 критика): «Очистить» (reset-default) стирает
+// проект под тем же id, и недописанное значение стёртого проекта, долетев после сброса, легло бы в
+// чистый noname (исключение из микса, приглушение). Поэтому сброс приостанавливает серии на время
+// запроса и выбрасывает серии сброшенного проекта; удаление проекта — тоже; переименование переносит
+// их на новый id (onProjectLifecycle, project-api.ts).
+
+interface SectionRetry {
+  target: SectionTarget
+  /** Последнее значение, которое ещё не легло. */
+  value: unknown
+  /** Номер отправки, чей отказ завёл этот повтор; ушла новее — повтор вытеснен. */
+  sentSeq: number
+  readonly since: number
+  failures: number
+  failure: WriteFailure
+  timer: unknown
+  /** «Проекта нет» у файла на экране: повтор сначала открывает проект заново. */
+  reresolve: boolean
+  /** Цель найдена заново после «проекта нет»: второй такой отказ подряд — серия брошена. */
+  reresolved: boolean
+  /** Повтор пришёлся на сброс проекта — ждёт его исхода. */
+  deferred: boolean
 }
+
+/**
+ * Состояние серий секций. Одно на приложение. Замок подменяет его СВОИМ (isolateSectionWritesForTests):
+ * в общем прогоне `bun test` модуль один на все файлы, и серия, оставленная соседом, иначе поднимала бы
+ * общую плашку и счёт в чужом замке (замечание 3 критика: 6 красных от одной чужой серии). Подмена
+ * чужие серии не трогает: их таймеры и ответы живут в своём состоянии и в своё же возвращаются.
+ */
+interface SectionRegistry {
+  readonly retries: Map<string, SectionRetry>
+  readonly sendSeq: Map<string, number>
+  notice: WriteRetryNotice | null
+  readonly clock: WriteRetryClock
+}
+
+const newSectionRegistry = (aClock: WriteRetryClock = realWriteRetryClock): SectionRegistry =>
+  ({ retries: new Map(), sendSeq: new Map(), notice: null, clock: aClock })
+
+let sections = newSectionRegistry()
+/** Идёт сброс проекта (reset-default): повторы и дебаунс секций ждут его исхода. */
+let sectionWritesSuspended = 0
+
+/** Только для тестов: своё состояние серий секций со своими часами. Возвращает возврат прежнего. */
+export function isolateSectionWritesForTests(aClock: WriteRetryClock): () => void {
+  const parked = sections
+  sections = newSectionRegistry(aClock)
+  return () => {
+    sections = parked
+  }
+}
+
+/** Только для тестов: сколько секций ждут повтора (в текущем состоянии серий). */
+export function pendingSectionRetryCount(): number {
+  return sections.retries.size
+}
+
+/** Отказ записи секции свидетелю IW2.4 не сообщается: о нём говорит плашка серии, сообщение одно
+ *  (так QF1 выключил тост у записи документа). Правка в запросе есть — `carries: 'edit'`. */
+const SECTION_SERIES: ResilientRequestOptions = { carries: 'edit', reportFailure: false }
+
+const retryKeyOf = (aRetry: SectionRetry): string => sectionKey(aRetry.target.projectId, aRetry.target.name)
+
+function setSectionNotice(aReg: SectionRegistry, aNotice: WriteRetryNotice | null): void {
+  const shown = aReg.notice
+  if (aNotice === null ? shown === null : shown !== null && shown.kind === aNotice.kind && shown.cause === aNotice.cause
+    && shown.path === aNotice.path && shown.code === aNotice.code) return
+  aReg.notice = aNotice
+  emitWriteRetryEvent({ type: 'notice', notice: aNotice, series: 'sections' })
+}
+
+function clearSectionRetryTimer(aReg: SectionRegistry, aRetry: SectionRetry): void {
+  if (aRetry.timer !== null) aReg.clock.clearTimeout(aRetry.timer)
+  aRetry.timer = null
+}
+
+function armSectionRetry(aReg: SectionRegistry, aRetry: SectionRetry, aDelayMs: number): void {
+  clearSectionRetryTimer(aReg, aRetry)
+  aRetry.timer = aReg.clock.setTimeout(() => {
+    aRetry.timer = null
+    void fireSectionRetry(aReg, aRetry)
+  }, aDelayMs)
+}
+
+/** Ключ записан (или писать больше нечего): серия ключа кончилась; плашка уходит с последней. */
+function endSectionRetry(aReg: SectionRegistry, aKey: string): void {
+  const retry = aReg.retries.get(aKey)
+  if (retry === undefined) return
+  clearSectionRetryTimer(aReg, retry)
+  aReg.retries.delete(aKey)
+  if (aReg.retries.size === 0) {
+    setSectionNotice(aReg, null)
+    return
+  }
+  // Плашка называла этот документ — пусть назовёт тот, что ещё не записан.
+  if (aReg.notice !== null && aReg.notice.path === retry.target.path) {
+    const rest = [...aReg.retries.values()].find((aRest) => aRest.target.path !== retry.target.path)
+    if (rest !== undefined) {
+      setSectionNotice(aReg, { kind: rest.failure.kind, cause: rest.failure.cause, path: rest.target.path, code: rest.failure.code })
+    }
+  }
+}
+
+/** Серия брошена без записи: плашка не исчезает молча, будто записалось, — разовое сообщение. */
+function abandonSectionRetry(aReg: SectionRegistry, aKey: string, aWhy: string): void {
+  const retry = aReg.retries.get(aKey)
+  if (retry === undefined) return
+  console.warn(`[use-project] запись секции ${retry.target.name} брошена (${aWhy}): ${retry.failure.message}`)
+  endSectionRetry(aReg, aKey)
+  emitWriteRetryEvent({ type: 'abandoned', path: retry.target.path, cause: retry.failure.cause, series: 'sections' })
+}
+
+function noteSectionWritten(aReg: SectionRegistry, aKey: string, aSeq: number): void {
+  // Отказ, случившийся раньше этой отправки, ею и вылечен; более поздний — нет.
+  const retry = aReg.retries.get(aKey)
+  if (retry !== undefined && retry.sentSeq <= aSeq) endSectionRetry(aReg, aKey)
+}
+
+/** Отказ отправки: завести (или продолжить) серию. Возвращает отказ, если он ещё что-то решает. */
+function noteSectionFailure(aReg: SectionRegistry, aTarget: SectionTarget, aValue: unknown, aSeq: number, aError: unknown): WriteFailure | null {
+  const key = sectionKey(aTarget.projectId, aTarget.name)
+  const failure = describeWriteFailure(aError)
+  console.warn('[use-project] putSection failed:', failure.message)
+  // Исход решает ПОСЛЕДНЯЯ отправка ключа: ушла новее — её ответ и скажет, записано ли.
+  if (aReg.sendSeq.get(key) !== aSeq) return null
+  // «Проекта нет» (404 «Project not found»; с QF8 сервер отвечает им, ТОЛЬКО когда файла проекта нет —
+  // нечитаемый файл это 503 «занят», F-0082). Отсутствующий маршрут — не исчезнувший проект.
+  const gone = isProjectGoneError(aError) && !isApiRouteMissingError(aError)
+  let current = false
+  if (gone) {
+    current = isCurrentProjectId(aTarget.projectId)
+    forgetProjectCache(aTarget.projectId)
+    // F-0013 «переукоренить СРАЗУ» (замечание 5 критика): журнал файла на экране указывает в проект,
+    // которого нет, — без этого первая правка после переоткрытия получила бы 409 и выпала из журнала.
+    if (current) projectGoneHandler?.(aTarget.projectId)
+  }
+  const now = aReg.clock.now()
+  const previous = aReg.retries.get(key)
+  const retry: SectionRetry = previous ?? {
+    target: aTarget, value: aValue, sentSeq: aSeq, since: now, failures: 0, failure, timer: null,
+    reresolve: false, reresolved: false, deferred: false,
+  }
+  retry.target = aTarget
+  retry.value = aValue
+  retry.sentSeq = aSeq
+  retry.failures += 1
+  retry.failure = failure
+  aReg.retries.set(key, retry)
+  clearSectionRetryTimer(aReg, retry)
+  if (gone && !current) {
+    // Замечание 8 критика: проект документа, которого нет на экране, исчез — скорее всего, его удалил
+    // владелец. Заводить его заново ради одной секции нельзя: это воскресило бы удалённое. Сказать.
+    abandonSectionRetry(aReg, key, 'проект документа не на экране исчез')
+    return failure
+  }
+  if (gone && retry.reresolved) {
+    // Проект только что открыт заново — и снова «нет»: писать некуда, повтором это не лечится.
+    abandonSectionRetry(aReg, key, 'проект исчез сразу после переоткрытия')
+    return failure
+  }
+  retry.reresolve = gone
+  if (!gone) retry.reresolved = false
+  // «Проекта нет» у файла на экране плашку не поднимает: следующий шаг — переоткрытие, и обычно оно и
+  // лечит (проект заводится заново под тем же id). Не вылечило — серия брошена разовым сообщением.
+  if (!gone && (aReg.notice !== null || writeRetryNoticeDue(failure.kind, now - retry.since))) {
+    setSectionNotice(aReg, { kind: failure.kind, cause: failure.cause, path: aTarget.path, code: failure.code })
+  }
+  const delayMs = writeRetryDelayMs(failure.kind, retry.failures)
+  console.warn(`[use-project] запись секции ${aTarget.name} не прошла (попытка ${retry.failures}, ${failure.cause}) — повтор через ${delayMs} мс`)
+  armSectionRetry(aReg, retry, delayMs)
+  return failure
+}
+
+/** Повтор записи секции: текущее значение, в ту же или заново открытую цель. */
+async function fireSectionRetry(aReg: SectionRegistry, aRetry: SectionRetry): Promise<void> {
+  const key = retryKeyOf(aRetry)
+  if (aReg.retries.get(key) !== aRetry) return
+  // Новое значение ждёт дебаунса — оно и уйдёт; его исход решит судьбу серии.
+  if (pendingWrites.has(key)) return
+  // Идёт сброс проекта: его исход решит, писать ли вообще (onProjectLifecycle).
+  if (sectionWritesSuspended > 0) {
+    aRetry.deferred = true
+    return
+  }
+  if (!aRetry.reresolve) {
+    void sendSection(aRetry.target, aRetry.value, false, aReg)
+    return
+  }
+  const project = await getProjectForPath(aRetry.target.path, WRITE_PATH)
+  if (aReg.retries.get(key) !== aRetry || pendingWrites.has(key)) return
+  if (project === null) {
+    // Проект файла на экране не открылся заново (файла нет на диске, сервер отказал): об этом уже
+    // сказало сообщение «проект файла не открыт» (QF9) — оно и есть правда о потере, второго не надо.
+    const open = currentOpen
+    const toldByOpen = open !== null && open.resolvedId === null && openError.value !== null
+      && pathKey(open.path) === pathKey(aRetry.target.path)
+    if (toldByOpen) {
+      console.warn(`[use-project] запись секции ${aRetry.target.name} брошена: проект файла не открылся заново (сообщено)`)
+      endSectionRetry(aReg, key)
+    } else {
+      abandonSectionRetry(aReg, key, 'проект не открылся заново')
+    }
+    return
+  }
+  const target = sectionTargetOf(project, aRetry.target.name, aRetry.target.path)
+  const nextKey = sectionKey(target.projectId, target.name)
+  aRetry.reresolve = false
+  aRetry.reresolved = true
+  if (nextKey !== key) {
+    aReg.retries.delete(key)
+    // У новой цели своё значение уже в пути — оно новее нашего.
+    if (pendingWrites.has(nextKey) || aReg.retries.has(nextKey)) {
+      if (aReg.retries.size === 0) setSectionNotice(aReg, null)
+      return
+    }
+    aRetry.target = target
+    aReg.retries.set(nextKey, aRetry)
+  }
+  void sendSection(target, aRetry.value, false, aReg)
+}
+
+/** Отправить значение секции. Отказ заводит повтор по правилу QF1 (см. выше); keepalive — только у
+ *  флаша на уходе страницы (UC-D4). null — записано (или исход решит более поздняя отправка). */
+function sendSection(aTarget: SectionTarget, aValue: unknown, aKeepalive = false, aReg: SectionRegistry = sections): Promise<WriteFailure | null> {
+  const key = sectionKey(aTarget.projectId, aTarget.name)
+  const seq = (aReg.sendSeq.get(key) ?? 0) + 1
+  aReg.sendSeq.set(key, seq)
+  const retry = aReg.retries.get(key)
+  if (retry !== undefined) {
+    // Эта отправка несёт самое свежее значение: ждущий повтор ей больше не нужен.
+    clearSectionRetryTimer(aReg, retry)
+    retry.deferred = false
+    retry.value = aValue
+    retry.target = aTarget
+  }
+  return projectApi.putSection({ id: aTarget.projectId, name: aTarget.name, value: aValue }, undefined, aKeepalive, SECTION_SERIES).then(
+    () => {
+      noteSectionWritten(aReg, key, seq)
+      return null
+    },
+    (error: unknown) => noteSectionFailure(aReg, aTarget, aValue, seq, error),
+  )
+}
+
+/**
+ * QF8 (замечание 7 критика) — гарантия QF1 для выхода и операций: «занят» дописывается СЕЙЧАС, в
+ * пределах первых трёх пауз правила (EXIT_BUSY_RETRY_BUDGET_MS = 250 + 500 + 1000 мс) — той части
+ * серии, что и так прошла бы молча. После выхода повтора уже не будет: одна попытка с серверными
+ * 635 мс теряла бы секцию без слова. Не вышло — серия остаётся заведённой последним отказом.
+ */
+async function sendSectionWithinBusyBudget(aTarget: SectionTarget, aValue: unknown): Promise<WriteFailure | null> {
+  const reg = sections
+  const startedAt = reg.clock.now()
+  let target = aTarget
+  let value = aValue
+  for (let attempt = 1; ; attempt += 1) {
+    const failure = await sendSection(target, value, false, reg)
+    if (failure === null) return null
+    const key = sectionKey(target.projectId, target.name)
+    const retry = reg.retries.get(key)
+    const pause = writeRetryDelayMs('busy', attempt)
+    if (failure.kind !== 'busy' || retry === undefined || reg.clock.now() - startedAt + pause > EXIT_BUSY_RETRY_BUDGET_MS) return failure
+    clearSectionRetryTimer(reg, retry)
+    await new Promise<void>((aResolve) => {
+      reg.clock.setTimeout(aResolve, pause)
+    })
+    // За паузу значение могло лечь другой отправкой или смениться — пишется текущее.
+    if (reg.retries.get(key) !== retry) return null
+    target = retry.target
+    value = retry.value
+  }
+}
+
+/** Флаш: повторы, которые ждут своей паузы и ничем не вытеснены, — их значения уходят сейчас.
+ *  Повтор «проекта нет» сюда не идёт: ему сначала нужна новая цель, и найдёт её только он сам. */
+function retryingSectionsNow(): SectionRetry[] {
+  return [...sections.retries.entries()]
+    .filter(([key, retry]) => (retry.timer !== null || retry.deferred) && !retry.reresolve && !pendingWrites.has(key))
+    .map(([, retry]) => retry)
+}
+
+/** Самое свежее значение секции, ещё не записанное на сервер (дебаунс или повтор), — или undefined. */
+function unwrittenSectionValue(aKey: string): { readonly value: unknown } | undefined {
+  const pending = pendingWrites.get(aKey)
+  if (pending !== undefined) return { value: pending.value }
+  const retry = sections.retries.get(aKey)
+  return retry === undefined ? undefined : { value: retry.value }
+}
+
+/**
+ * QF8 (замечание 7 критика): у проекта остались незаписанные секции — отказ, который «Сохранить как» и
+ * «Переименовать» обязаны назвать, а не проглотить (как UnwrittenEditsError у документа). Копия
+ * читает секции С ДИСКА: без этой проверки она молча взяла бы старые, а повтор лёг бы потом в
+ * исходник — или, после переименования, в никуда. null — всё записано. Зовётся после флаша.
+ */
+export function unwrittenProjectSectionsFailure(aProjectId: string): WriteFailure | null {
+  for (const retry of sections.retries.values()) {
+    if (retry.target.projectId === aProjectId) return retry.failure
+  }
+  for (const pending of pendingWrites.values()) {
+    if (pending.target.projectId === aProjectId) {
+      return { kind: 'failed', cause: 'internal', code: null, message: `section ${pending.target.name} is still pending` }
+    }
+  }
+  return null
+}
+
+/** Выбросить недописанное проекта: его больше нет таким, каким его видели эти значения. */
+function discardSectionWritesFor(aProjectId: string, aWhy: string): void {
+  for (const [key, pending] of [...pendingWrites]) {
+    if (pending.target.projectId !== aProjectId) continue
+    clearTimeout(pending.timer)
+    pendingWrites.delete(key)
+    console.warn(`[use-project] отложенная запись секции ${pending.target.name} выброшена: ${aWhy}`)
+  }
+  for (const [key, retry] of [...sections.retries]) {
+    if (retry.target.projectId !== aProjectId) continue
+    console.warn(`[use-project] серия записи секции ${retry.target.name} закрыта: ${aWhy}`)
+    endSectionRetry(sections, key)
+  }
+}
+
+/** Переименование: тот же проект под новым id и путём — недописанное едет за ним. */
+function retargetSectionWrites(aFromId: string, aProject: ProjectInfo, aPath: string): void {
+  for (const [key, pending] of [...pendingWrites]) {
+    if (pending.target.projectId !== aFromId) continue
+    clearTimeout(pending.timer)
+    pendingWrites.delete(key)
+    queueSectionWrite(sectionTargetOf(aProject, pending.target.name, aPath), pending.value)
+  }
+  for (const [key, retry] of [...sections.retries]) {
+    if (retry.target.projectId !== aFromId) continue
+    const target = sectionTargetOf(aProject, retry.target.name, aPath)
+    const nextKey = sectionKey(target.projectId, target.name)
+    sections.retries.delete(key)
+    if (sections.retries.has(nextKey) || pendingWrites.has(nextKey)) {
+      clearSectionRetryTimer(sections, retry)
+      continue
+    }
+    retry.target = target
+    retry.reresolve = false
+    sections.retries.set(nextKey, retry)
+  }
+  if (sections.retries.size === 0) setSectionNotice(sections, null)
+}
+
+onProjectLifecycle((aEvent) => {
+  switch (aEvent.type) {
+    case 'reset-start':
+      sectionWritesSuspended += 1
+      return
+    case 'reset-end': {
+      sectionWritesSuspended = Math.max(0, sectionWritesSuspended - 1)
+      if (aEvent.project !== null) discardSectionWritesFor(aEvent.project.id, 'проект сброшен («Очистить»)')
+      if (sectionWritesSuspended > 0) return
+      // Сброс кончился (или не состоялся): отложенные им повторы идут своим чередом.
+      for (const retry of [...sections.retries.values()]) {
+        if (!retry.deferred) continue
+        retry.deferred = false
+        void fireSectionRetry(sections, retry)
+      }
+      return
+    }
+    case 'deleted':
+      discardSectionWritesFor(aEvent.projectId, 'проект удалён')
+      return
+    case 'renamed':
+      retargetSectionWrites(aEvent.fromId, aEvent.project, aEvent.path)
+  }
+})
 
 // undo-versioned-log VL4.4 (VL-D8) + undo-legacy-removal: the whole-journal v3 transport is
 // gone entirely — the undo history flows through the undo-log queue below.
@@ -119,9 +568,12 @@ let undoLogAppendResultHandler: ((projectId: string, result: ProjectUndoLogAppen
  *  ещё одну правку. */
 let projectGoneHandler: ((projectId: string) => void) | null = null
 
-/** The lanes layer registers here to track the synced tip and react to a 409 resync (VL4.2). */
-export function setProjectGoneHandler(handler: ((projectId: string) => void) | null): void {
+/** The lanes layer registers here to track the synced tip and react to a 409 resync (VL4.2).
+ *  QF8: returns the previous handler — a lock that installs its own puts the shared one back. */
+export function setProjectGoneHandler(handler: ((projectId: string) => void) | null): ((projectId: string) => void) | null {
+  const previous = projectGoneHandler
   projectGoneHandler = handler
+  return previous
 }
 
 export function setUndoLogAppendResultHandler(
@@ -176,9 +628,12 @@ async function sendUndoLogBatch(projectId: string): Promise<void> {
       // идемпотентен), и переукоренение в syncUndoLog вернёт журнал целиком.
       if (isProjectGoneError(error)) {
         console.warn('[use-project] проект исчез под нами — забываю кэш, журнал будет переукоренён')
+        // QF8 (замечание 4 критика): обработчик — слой дорожек, и переукореняет он журнал СВОЕГО файла,
+        // то есть файла на экране. Поздний 404 по проекту прежнего файла его журнал не касается.
+        const current = isCurrentProjectId(projectId)
         forgetProjectCache(projectId)
         state.commits = []
-        projectGoneHandler?.(projectId)
+        if (current) projectGoneHandler?.(projectId)
       } else {
         state.failures += 1
       }
@@ -492,9 +947,14 @@ export async function flushPendingProjectWritesAwaited(aTimeoutMs = 5000): Promi
 
   for (const pending of pendingWrites.values()) {
     clearTimeout(pending.timer)
-    inFlight.push(projectApi.putSection({ id: pending.projectId, name: pending.name, value: pending.value }).catch(() => undefined))
   }
+  const pendingNow = [...pendingWrites.values()]
   pendingWrites.clear()
+  // QF8: недописанное после отказа — тоже сейчас, не дожидаясь паузы повтора; «занят» — в бюджете
+  // выхода (sendSectionWithinBusyBudget, гарантия QF1).
+  for (const { target, value } of [...pendingNow, ...retryingSectionsNow()]) {
+    inFlight.push(sendSectionWithinBusyBudget(target, value))
+  }
 
   for (const [projectId, state] of pendingUndoLog) {
     if (state.timer !== null) {
@@ -522,9 +982,18 @@ export async function flushPendingProjectWritesAwaited(aTimeoutMs = 5000): Promi
 export function flushPendingProjectWrites(): void {
   for (const pending of pendingWrites.values()) {
     clearTimeout(pending.timer)
-    sendSection(pending.projectId, pending.name, pending.value, true) // UC-D4: keepalive only on the unload flush
   }
+  const pendingNow = [...pendingWrites.values()]
   pendingWrites.clear()
+  for (const pending of pendingNow) {
+    void sendSection(pending.target, pending.value, true) // UC-D4: keepalive only on the unload flush
+  }
+  // QF8: недописанное после отказа уходит тем же флашем. Страница живёт дальше (смена файла) — отказ
+  // заведёт повтор уже обычным запросом; это лечит и keepalive больше 64 КБ, который браузер
+  // отвергает (TypeError), — прежде такая секция на смене файла терялась молча.
+  for (const retry of retryingSectionsNow()) {
+    void sendSection(retry.target, retry.value, true)
+  }
 
   // undo-log (VL4.1): fire the keepalive-sized PREFIX of each pending batch and keep the queue
   // as-is — if the page survives (file switch), the normal debounce re-sends everything and the
@@ -556,7 +1025,12 @@ export function flushPendingProjectWrites(): void {
  *  file opening; the error is kept in openError for the UI. */
 export function openProjectForFile(path: string): Promise<ProjectInfo | null> {
   flushPendingProjectWrites()
+  return startCurrentOpen(path)
+}
 
+/** Открыть проект ТЕКУЩЕГО файла: выбор файла (openProjectForFile) и переоткрытие после «проект
+ *  исчез» (QF8, F-0081, getProjectForPath) — одно открытие, одни правила свежести и одно сообщение. */
+function startCurrentOpen(path: string): Promise<ProjectInfo | null> {
   // QF9 (QF-D9, гонка открытий): ответ открытия, которое уже сменили другим (или тем же — заново)
   // файлом либо закрыли, НИЧЕГО не перезаписывает — ни поздним успехом (текущим стал бы проект ЧУЖОГО
   // файла, и записи истории и вида открытого файла ушли бы туда), ни поздним отказом (текущий проект
@@ -564,11 +1038,20 @@ export function openProjectForFile(path: string): Promise<ProjectInfo | null> {
   // повторное открытие того же файла тоже делает прежнее устаревшим.
   const seq = ++openSeq
   const isLatest = (): boolean => seq === openSeq
+  reopenAfterGone = null
 
-  const promise = (async (): Promise<ProjectInfo | null> => {
+  const entry: { path: string; promise: Promise<ProjectInfo | null>; seq: number; resolvedId: string | null } = {
+    path,
+    promise: Promise.resolve(null),
+    seq,
+    resolvedId: null,
+  }
+  entry.promise = (async (): Promise<ProjectInfo | null> => {
     try {
       // QF9 (замечание 2 критика): об отказе говорит не тост обёртки, а своё сообщение ниже.
       const info = await projectApi.openProject(path, undefined, CALLER_TELLS)
+      // QF8 (F-0081): каким id разрешилось — по нему «проект исчез» узнаёт, чьё это открытие.
+      entry.resolvedId = info.id
       if (isLatest()) {
         currentProject.value = info
         openError.value = null
@@ -589,8 +1072,8 @@ export function openProjectForFile(path: string): Promise<ProjectInfo | null> {
     }
   })()
 
-  currentOpen = { path, promise }
-  return promise
+  currentOpen = entry
+  return entry.promise
 }
 
 /** Project info for a SPECIFIC file path (PR2.1): reuses the current project or the in-flight open
@@ -611,6 +1094,14 @@ export async function getProjectForPath(path: string, aResilience: ResilientRequ
     return currentOpen.promise
   }
 
+  // QF8 (F-0081): проект файла на экране исчез (forgetProjectCache) — открыть его заново КАК ТЕКУЩИЙ.
+  // Прямое открытие ниже вернуло бы проект, но не текущим: каждая следующая запись открывала бы его
+  // снова, а «Сохранить как»/«Переименовать» видели бы «проекта нет» до смены файла. Отказ
+  // переоткрытия говорит тем же сообщением «проект файла не открыт», что и первое открытие (QF9).
+  if (reopenAfterGone !== null && reopenAfterGone.seq === openSeq && pathKey(reopenAfterGone.path) === key) {
+    return startCurrentOpen(reopenAfterGone.path)
+  }
+
   try {
     return await projectApi.openProject(path, undefined, aResilience)
   } catch (error) {
@@ -622,22 +1113,25 @@ export async function getProjectForPath(path: string, aResilience: ResilientRequ
 export function closeCurrentProject(): void {
   flushPendingProjectWrites()
   // QF9: открытие, ещё летящее в момент закрытия, устарело — его поздний ответ проект не воскресит.
+  // QF8: и отложенное переоткрытие после «проект исчез» — тоже (его номер больше не последний).
   openSeq += 1
+  reopenAfterGone = null
   currentProject.value = null
   openError.value = null
 }
 
 /** Read a subsystem's section of the current project (null when absent / no project). A pending
- *  debounced write is the freshest value and short-circuits the server round-trip. */
+ *  debounced write is the freshest value and short-circuits the server round-trip — and so is a
+ *  value whose write failed and waits for its retry (QF8). */
 export async function readProjectSection<T>(name: string): Promise<T | null> {
   const project = currentProject.value
   if (project === null) {
     return null
   }
 
-  const pending = pendingWrites.get(`${project.id}|${name}`)
-  if (pending !== undefined) {
-    return (pending.value ?? null) as T | null
+  const unwritten = unwrittenSectionValue(sectionKey(project.id, name))
+  if (unwritten !== undefined) {
+    return (unwritten.value ?? null) as T | null
   }
 
   try {
@@ -649,20 +1143,34 @@ export async function readProjectSection<T>(name: string): Promise<T | null> {
   }
 }
 
-function queueSectionWrite(projectId: string, name: string, value: unknown): void {
-  const key = `${projectId}|${name}`
+function queueSectionWrite(target: SectionTarget, value: unknown): void {
+  const key = sectionKey(target.projectId, target.name)
   const existing = pendingWrites.get(key)
   if (existing !== undefined) {
     clearTimeout(existing.timer)
   }
 
   pendingWrites.set(key, {
-    projectId,
-    name,
+    target,
     value,
     timer: setTimeout(() => {
       pendingWrites.delete(key)
-      sendSection(projectId, name, value)
+      // QF8, правило QF1: пока ждём повтора «занят», новое значение своей отправки не заводит и паузу
+      // не сокращает — держатель лечится только временем. Его заберёт ждущий повтор: он пишет
+      // ТЕКУЩЕЕ значение. Прочий отказ от значения зависеть может — там оно уходит сразу.
+      // QF8 (замечание 2 критика): идёт сброс проекта — значение ждёт его исхода (сброс этого проекта
+      // его выбросит, иначе оно уйдёт следующим дебаунсом).
+      if (sectionWritesSuspended > 0) {
+        queueSectionWrite(target, value)
+        return
+      }
+      const retry = sections.retries.get(key)
+      if (retry !== undefined && retry.timer !== null && !retry.reresolve && retry.failure.kind === 'busy') {
+        retry.value = value
+        retry.target = target
+        return
+      }
+      void sendSection(target, value)
     }, SECTION_PUT_DEBOUNCE_MS),
   })
 }
@@ -674,7 +1182,7 @@ export function writeProjectSection(name: string, value: unknown): void {
     return
   }
 
-  queueSectionWrite(project.id, name, value)
+  queueSectionWrite(sectionTargetOf(project, name, project.source.path), value)
 }
 
 /** Path-addressed variants (PR2.1) for subsystems keyed by filePath rather than "the current file". */
@@ -684,9 +1192,9 @@ export async function readProjectSectionFor<T>(path: string, name: string): Prom
     return null
   }
 
-  const pending = pendingWrites.get(`${project.id}|${name}`)
-  if (pending !== undefined) {
-    return (pending.value ?? null) as T | null
+  const unwritten = unwrittenSectionValue(sectionKey(project.id, name))
+  if (unwritten !== undefined) {
+    return (unwritten.value ?? null) as T | null
   }
 
   try {
@@ -701,7 +1209,7 @@ export async function readProjectSectionFor<T>(path: string, name: string): Prom
 export function writeProjectSectionFor(path: string, name: string, value: unknown): void {
   void getProjectForPath(path, WRITE_PATH).then((project) => {
     if (project !== null) {
-      queueSectionWrite(project.id, name, value)
+      queueSectionWrite(sectionTargetOf(project, name, path), value)
     }
   })
 }
@@ -718,6 +1226,9 @@ export function writeProjectSectionFor(path: string, name: string, value: unknow
  * Any pending debounced write of the same section is cancelled: callers merge onto the pending value
  * (readProjectSectionFor is pending-aware), so letting the old timer fire would clobber this write
  * with the value it was built from.
+ *
+ * QF8: resolves after the FIRST attempt, as before (the render that follows must not wait seconds for
+ * a busy file); a refused write is not dropped — it joins the retry series of its section.
  */
 export async function writeProjectSectionNowFor(path: string, name: string, value: unknown): Promise<void> {
   const project = await getProjectForPath(path, WRITE_PATH)
@@ -725,18 +1236,14 @@ export async function writeProjectSectionNowFor(path: string, name: string, valu
     return
   }
 
-  const key = `${project.id}|${name}`
+  const key = sectionKey(project.id, name)
   const pending = pendingWrites.get(key)
   if (pending !== undefined) {
     clearTimeout(pending.timer)
     pendingWrites.delete(key)
   }
 
-  try {
-    await projectApi.putSection({ id: project.id, name, value })
-  } catch (error) {
-    console.warn('[use-project] putSection failed:', error instanceof Error ? error.message : error)
-  }
+  await sendSection(sectionTargetOf(project, name, path), value)
 }
 
 // Pending writes must survive a tab close: keepalive fetches issued here still complete.

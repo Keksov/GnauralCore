@@ -41,6 +41,7 @@ import { effectScope, nextTick, ref, type Ref } from 'vue'
 
 import type { GnauralScheduleData } from '@protocol'
 import { useGtrackLanes } from './use-gtrack-lanes'
+import { flushPendingProjectWritesAwaited } from './use-project'
 
 const FILE = 'C:/probe/qa-i08-reset.gnaural'
 const PROJECT_ID = 'qa-i08-project'
@@ -248,7 +249,12 @@ beforeAll(() => {
   }) as typeof fetch
 })
 
-afterAll(() => {
+afterAll(async () => {
+  // QF8: отложенная запись секции (voiceState слоя дорожек, дебаунс 500 мс) уходила ПОСЛЕ снятия стаба —
+  // в настоящий fetch, отказом, и с QF8 становилась вечной серией повторов, стучавшейся в стабы
+  // следующих файлов прогона (замечание 3 критика; найдено трассой fetch: id qa-i08-project). Дописать
+  // своё, пока стоит свой стаб.
+  await flushPendingProjectWritesAwaited(2000)
   globalThis.fetch = originalFetch
   console.info = originalInfo
   console.warn = originalWarn
