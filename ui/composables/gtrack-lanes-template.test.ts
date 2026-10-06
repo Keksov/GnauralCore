@@ -10,6 +10,11 @@
 //
 // Модуль чистый (ни Vue, ни хранилища, ни сети), поэтому все три части запираются здесь без единой
 // оснастки. Связку «метка дошла до дорожек» стережёт np56-noname-lanes.test.ts.
+//
+// QF10 (F-0076): «снята чужой перестройкой» больше не значит «noname получил умолчание» — раскладка
+// заготовки пишется в хранилища noname в момент рождения, и метка отвечает только за гонку на экране.
+// Поэтому её срок здесь прежний; что noname при любом порядке получает заготовку, стережёт
+// np56-noname-lanes.test.ts (describe «QF10 (F-0076)»).
 import { beforeEach, describe, expect, test } from 'bun:test'
 
 import { applyGtrackLanesTemplate, isGtrackLanesTemplatePending, takeGtrackLanesTemplate } from './gtrack-lanes-template'

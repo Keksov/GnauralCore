@@ -27,6 +27,11 @@
 // хранилища» (`storeNonameViewTemplate`), — а сам сброс с видом сведён в ОДНУ функцию
 // (`resetNonameWithView`): через неё идут и «Очистить», и «Сохранить как»/«Переименовать» у noname,
 // так что сбросить noname, забыв про его вид, больше негде.
+//
+// QF10 (F-0076) — «НА ЭКРАН» = «В ХРАНИЛИЩА» + МЕТКИ. Исполнение «на экран» теперь включает запись в
+// хранилища целиком, а метки добавляют к ней только то, чего хранилищам не успеть: показ на экране
+// раньше, чем доедет секция. Факт «родился из заготовки» больше не зависит от того, чья перестройка
+// случится первой (разбор — у `applyNonameViewTemplate`).
 import { projectApi } from '../project-api'
 import { applyGtrackLanesTemplate } from './gtrack-lanes-template'
 import { buildNonameTemplateSchedule, type NewProjectDefaults } from './noname-template'
@@ -38,15 +43,49 @@ import { NEW_VOICE_LANE } from './voice-actions'
  * NP-D9: документ по этому пути РОВНО СЕЙЧАС написан заготовкой — показать её вид и сделать его
  * принадлежностью проекта.
  *
- * Наружу не летит ничего: `applyOverallGraphsTemplate` ловит своё сам (бросок у старта оборвал бы
- * инициализацию страницы, память «Новая ручка ломает mounted»), а вторая половина — присваивание
- * одной переменной, которому бросать нечем.
+ * QF10 (F-0076): ПРИНАДЛЕЖНОСТЬЮ ПРОЕКТА ВИД СТАНОВИТСЯ ЗДЕСЬ ЖЕ, А НЕ ПОСЛЕ ПРИХОДА ДАМПА. Обе половины
+ * вида уходят в хранилища noname сразу, ТОЙ ЖЕ дорогой, что и вид «мимо экрана» (NP7.15): общие блоки
+ * так делали всегда (`applyOverallGraphsTemplate` пишет секцию сам), а дорожки до QF10 держали факт
+ * «родился из заготовки» только в метке. Метку снимает первая перестройка, чьим бы файлом она ни была,
+ * — и если владелец успел открыть свой файл раньше, чем дамп noname доехал до редактора, перестройка
+ * чужого файла уносила факт с собой: noname навсегда оставался с умолчанием, в том числе после
+ * перезапуска (`created: false`, меток нет). Теперь метке остаётся одна работа — гонка НА ЭКРАНЕ
+ * (ворота `buildModel` при содержимом, равном базе, NP-D30; секция и первая краска, описывающие
+ * прошлое этого пути), а за пределами одной перестройки факт живёт там, откуда его читает любое
+ * следующее открытие.
+ *
+ * `aDefaults` — ТЕ ЖЕ умолчания, с которыми сервер только что написал файл (тот же объект, что ушёл в
+ * `create-default`/`reset-default`): из них берутся голоса заготовки — своего представления о них
+ * здесь нет.
+ *
+ * Наружу не летит ничего: `applyOverallGraphsTemplate` и `storeNonameLanesTemplate` ловят своё сами
+ * (бросок у старта оборвал бы инициализацию страницы, память «Новая ручка ломает mounted»), а метка —
+ * присваивание одной переменной, которому бросать нечем.
  */
-export function applyNonameViewTemplate(aPath: string): void {
+export function applyNonameViewTemplate(aPath: string, aDefaults: NewProjectDefaults): void {
   // Дорожки — ПЕРВЫМИ: метка обязана стоять до того, как расписание заготовки доедет до редактора и
   // слой дорожек перестроит модель. Общие блоки своей гонки не боятся — они накладываются сразу.
   applyGtrackLanesTemplate(aPath, NEW_VOICE_LANE)
+  storeNonameLanesTemplate(aPath, aDefaults)
+  // Половина общих блоков пишет секцию сама — второй записи той же секции здесь не нужно.
   applyOverallGraphsTemplate(aPath)
+}
+
+/**
+ * Раскладка дорожек заготовки — в хранилища документа (per-path запись localStorage и секция). Одна
+ * запись на оба исполнения вида: «на экране» (рождение, QF10) и «в хранилища» (NP7.15).
+ *
+ * Голоса заготовки берутся из ТОГО ЖЕ описания, по которому сервер только что написал файл
+ * (`buildNonameTemplateSchedule` с теми же умолчаниями). Наружу не летит ничего: файл уже написан, и
+ * раскладка не стоит того, чтобы выдать его за отказ.
+ */
+function storeNonameLanesTemplate(aPath: string, aDefaults: NewProjectDefaults): void {
+  try {
+    const voiceIds = buildNonameTemplateSchedule(aDefaults).voices.map((aVoice) => aVoice.id)
+    storeTemplateLanesFor(aPath, voiceIds, NEW_VOICE_LANE)
+  } catch (error) {
+    console.warn('[noname-view-template] раскладка дорожек заготовки не записана:', error)
+  }
 }
 
 /**
@@ -54,19 +93,10 @@ export function applyNonameViewTemplate(aPath: string): void {
  * дорожки (per-path запись localStorage и секция) и общие блоки (секция). Ни экрана, ни меток: на
  * экране чужой документ (копия), и метку сняла бы его перестройка — а следующее открытие этого пути
  * (в сеансе или после перезапуска с `created: false`) найдёт заготовку там, откуда читает всегда.
- *
- * Голоса заготовки берутся из ТОГО ЖЕ описания, по которому сервер только что написал файл
- * (`buildNonameTemplateSchedule` с теми же умолчаниями): своего представления о нём здесь нет.
- * Наружу не летит ничего — по той же причине, что у `applyOverallGraphsTemplate`: сброс файла уже
- * состоялся, и раскладка не стоит того, чтобы выдать его за отказ.
+ * С QF10 это ровно та часть `applyNonameViewTemplate`, что остаётся без экрана.
  */
 export function storeNonameViewTemplate(aPath: string, aDefaults: NewProjectDefaults): void {
-  try {
-    const voiceIds = buildNonameTemplateSchedule(aDefaults).voices.map((aVoice) => aVoice.id)
-    storeTemplateLanesFor(aPath, voiceIds, NEW_VOICE_LANE)
-  } catch (error) {
-    console.warn('[noname-view-template] раскладка дорожек заготовки не записана:', error)
-  }
+  storeNonameLanesTemplate(aPath, aDefaults)
   storeOverallGraphsTemplate(aPath)
 }
 
@@ -82,9 +112,13 @@ export type NonameViewTarget = 'on-screen' | 'stored'
  * Возвращает путь, который назвал сервер (NP-D3: «путь и id остаются прежними»).
  */
 export async function resetNonameWithView(aDefaults: NewProjectDefaults, aTarget: NonameViewTarget): Promise<string> {
-  const path = (await projectApi.resetDefaultProject({ ...aDefaults })).path
-  if (aTarget === 'on-screen') applyNonameViewTemplate(path)
-  else storeNonameViewTemplate(path, aDefaults)
+  // Один снимок на запрос и на вид (QF10, как `sentDefaults` у старта): вызывающие передают живой
+  // прокси стора Настроек, а голоса вида обязаны быть голосами того файла, что сервер написал по
+  // ЭТОМУ телу, а не по значениям, успевшим поменяться за `await`.
+  const sent = { ...aDefaults }
+  const path = (await projectApi.resetDefaultProject(sent)).path
+  if (aTarget === 'on-screen') applyNonameViewTemplate(path, sent)
+  else storeNonameViewTemplate(path, sent)
 
   return path
 }

@@ -31,7 +31,7 @@ import {
   decideStartupDefaultProject,
   type StartupDefaultProjectSkipReason,
 } from '../composables/startup-default-project'
-import { applyNonameViewTemplate } from '../composables/noname-view-template'
+import { applyNonameViewTemplate, storeNonameViewTemplate } from '../composables/noname-view-template'
 import type { StartupFailureStage } from '../composables/startup-failure-notice'
 import { useAudioStore } from './audio'
 import { useNewProjectDefaultsStore } from './new-project-defaults'
@@ -101,12 +101,16 @@ export const useStartupProjectStore = defineStore('startup-project', () => {
     state.value = 'opening'
     failure.value = null
 
+    // QF10 (F-0076): снимок умолчаний — ОДИН объект на запрос и на вид заготовки ниже. Голоса
+    // заготовки, чью раскладку пишет `applyNonameViewTemplate`, обязаны быть голосами ТОГО файла,
+    // который сервер написал по этому телу, а не по значениям, успевшим поменяться за `await`.
+    const sentDefaults = { ...newProjectDefaults.defaults }
     let result
     try {
       // Умолчания уходят В ТЕЛЕ этого же запроса — сервер запоминает их прямо здесь
       // (server.ts: «умолчания запоминаются ЗДЕСЬ»). Поэтому ждать отдельной отправки NP3.1
       // (`PUT /api/new-project-defaults`) не надо и НЕЛЬЗЯ: это было бы второе условие на один факт.
-      result = await projectApi.createDefaultProject({ ...newProjectDefaults.defaults })
+      result = await projectApi.createDefaultProject(sentDefaults)
     } catch (error) {
       const parsed = describeProjectApiFailure(error)
       failure.value = parsed
@@ -123,6 +127,11 @@ export const useStartupProjectStore = defineStore('startup-project', () => {
     const vacancy = decideEditorVacancy({ selectedPath: audio.selectedPath, playbackBusy: audio.canStop })
     if (vacancy.kind === 'skip') {
       state.value = 'skipped'
+      // QF10 (F-0076, замечание 1 критика): файл noname сервер УЖЕ написал заготовкой — а экран занят
+      // владельцем. Экрана мы не трогаем (меток и наложения нет), но вид заготовки принадлежит самому
+      // noname и уходит в ЕГО хранилища тем же исполнением, что у «Сохранить как» (NP7.15): иначе
+      // следующий запуск (`created: false`, меток нет) открыл бы noname с умолчанием, а не заготовкой.
+      if (result.created) storeNonameViewTemplate(result.path, sentDefaults)
 
       return { kind: 'skipped', reason: vacancy.reason }
     }
@@ -139,9 +148,15 @@ export const useStartupProjectStore = defineStore('startup-project', () => {
     // глобальное предпочтение пользователя»).
     //
     // ПОСЛЕ второй сверки, а не до неё: пока летел запрос, владелец мог открыть свой файл — и тогда
-    // мы не открываем noname, а значит не имеем права менять то, что у него сейчас на экране.
+    // мы не открываем noname, а значит не имеем права менять то, что у него сейчас на экране. Это
+    // запрет на ЭКРАННУЮ половину (метки и наложение общих блоков); хранилищам noname экран владельца
+    // не мешает, и в ветке `skip` выше они получают вид заготовки (QF10).
+    //
+    // QF10 (F-0076): умолчания нужны виду, чтобы раскладка дорожек легла в хранилища noname СРАЗУ
+    // (per-path запись — ключ этого документа, а не общее предпочтение). Без неё владелец, открывший
+    // свой файл раньше, чем дамп noname доехал до редактора, навсегда оставлял noname с умолчанием.
     if (result.created) {
-      applyNonameViewTemplate(result.path)
+      applyNonameViewTemplate(result.path, sentDefaults)
     }
 
     try {

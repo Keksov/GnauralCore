@@ -31,12 +31,15 @@ import { effectScope, nextTick, ref } from 'vue'
 
 import type { GnauralScheduleData } from '@protocol'
 import { scheduleContentSignature } from './gtrack-model'
-import { applyNonameViewTemplate, storeNonameViewTemplate } from './noname-view-template'
-import { isGtrackLanesTemplatePending, takeGtrackLanesTemplate } from './gtrack-lanes-template'
+import { applyNonameViewTemplate, resetNonameWithView, storeNonameViewTemplate } from './noname-view-template'
+import { applyGtrackLanesTemplate, isGtrackLanesTemplatePending, takeGtrackLanesTemplate } from './gtrack-lanes-template'
+import { NEW_VOICE_LANE } from './voice-actions'
 import { DEFAULT_NEW_PROJECT_DEFAULTS } from '../stores/new-project-defaults'
+import { useStartupProjectStore } from '../stores/startup-project'
+import { useAudioStore } from '../stores/audio'
 import { useGtrackLanes } from './use-gtrack-lanes'
 import { readLanesSection } from './lifecycle-section-stamp'
-import { flushPendingProjectWritesAwaited } from './use-project'
+import { closeCurrentProject, flushPendingProjectWritesAwaited } from './use-project'
 
 /** `<userDataRoot>/documents/noname.gnaural` — то, что отдаёт `create-default` (NP-D1). */
 const NONAME = 'C:/probe/np56/documents/noname.gnaural'
@@ -106,6 +109,14 @@ const json = (aBody: unknown): Response =>
   new Response(JSON.stringify(aBody), { status: 200, headers: { 'content-type': 'application/json' } })
 
 let mtime = 1000
+
+/** Когда не null — ответы `/api/projects/open` копятся здесь, пока замок не отпустит их сам
+ *  (замок «УСТАРЕВШАЯ СЕКЦИЯ»: порядок, в котором записи и чтения узнают проект, ЗАДАЁТСЯ). */
+let heldOpens: Array<() => void> | null = null
+/** Сколько раз подставной сервер отдал вчерашнюю секцию дорожек (`volume` у заготовки не бывает). */
+let staleLaneReads = 0
+/** Когда не null — ответ `create-default` ждёт этого обещания (владелец успевает занять редактор). */
+let createDefaultGate: Promise<void> | null = null
 
 const projectInfo = (aPath: string): unknown => ({
   id: idForPath(aPath),
@@ -194,7 +205,15 @@ beforeAll(() => {
       mtime += 1
       return json({ filePath: NONAME, changed: true, modifiedAtMs: mtime })
     }
-    if (url.includes('/api/projects/open')) return json(projectInfo((body as { path: string }).path))
+    if (url.includes('/api/projects/open')) {
+      if (heldOpens !== null) await new Promise<void>((aRelease) => heldOpens!.push(aRelease))
+      return json(projectInfo((body as { path: string }).path))
+    }
+    // QF10: обе ручки рождения noname из заготовки — старт (`created: true`) и «Очистить».
+    if (url.includes('/api/projects/create-default') || url.includes('/api/projects/reset-default')) {
+      if (url.includes('/api/projects/create-default') && createDefaultGate !== null) await createDefaultGate
+      return json({ path: NONAME, project: projectInfo(NONAME), created: true })
+    }
     if (url.includes('/api/projects/shadow')) {
       return json({ id: 'np56', matchesSource: false, currentHash: 'np56hash', currentBytes: 900, shadow: null })
     }
@@ -224,6 +243,7 @@ beforeAll(() => {
       const params = new URLSearchParams(url.slice(url.indexOf('?') + 1))
       const id = params.get('id') ?? ''
       const name = params.get('name') ?? ''
+      if (name === SECTION_LANES && JSON.stringify(sections[id]?.[name] ?? null).includes('volume')) staleLaneReads++
       return json({ id, name, value: sections[id]?.[name] ?? null })
     }
     if (url === '/api/projects/section') {
@@ -252,6 +272,9 @@ beforeEach(() => {
   storage.clear()
   sections = {}
   ownCommits.length = 0
+  heldOpens = null
+  staleLaneReads = 0
+  createDefaultGate = null
   // Метка — переменная модуля на весь прогон: упавший на середине замок оставил бы её следующему.
   takeGtrackLanesTemplate(null)
 })
@@ -341,7 +364,7 @@ describe('NP5.6: голос ЗАГОТОВКИ получает дорожку b
 
     // А теперь тот же путь, но документ РОДИЛСЯ ИЗ ЗАГОТОВКИ прямо сейчас (настоящая точка входа —
     // её же зовут старт программы и «Очистить»).
-    applyNonameViewTemplate(NONAME)
+    applyNonameViewTemplate(NONAME, { ...DEFAULT_NEW_PROJECT_DEFAULTS })
     await h.open(NONAME, scheduleFixture(1, 210))
 
     expect(laneShapes(h)).toEqual([templateShape(0)])
@@ -349,7 +372,7 @@ describe('NP5.6: голос ЗАГОТОВКИ получает дорожку b
 
   test('раскладка заготовки СРАЗУ становится принадлежностью проекта: и секция, и per-path запись', async () => {
     const h = makeHarness()
-    applyNonameViewTemplate(NONAME)
+    applyNonameViewTemplate(NONAME, { ...DEFAULT_NEW_PROJECT_DEFAULTS })
     await h.open(NONAME, scheduleFixture(1, 200))
 
     expect(sectionModes(NONAME)).toEqual([['base', 'beat']])
@@ -365,18 +388,140 @@ describe('NP5.6: ЧУЖОЙ файл не задет (GT-D13 не меняетс
     expect(laneShapes(h)).toEqual([defaultShape(0), defaultShape(1)])
   })
 
+  // До QF10 этот замок требовал и обратного: «noname, открытый ПОСЛЕ чужого файла, получает
+  // умолчание». Это и была находка F-0076, запертая как правило, — её разбор и замки ниже.
   test('метка заготовки поставлена, а открыли ЧУЖОЙ файл — он получает умолчание, и метка гаснет', async () => {
     const h = makeHarness()
-    applyNonameViewTemplate(NONAME)
+    applyNonameViewTemplate(NONAME, { ...DEFAULT_NEW_PROJECT_DEFAULTS })
 
     // Владелец успел открыть свой файл раньше, чем заготовка доехала до редактора.
     await h.open(FOREIGN, scheduleFixture(2, 300))
     expect(laneShapes(h)).toEqual([defaultShape(0), defaultShape(1)])
+    // Заготовка не протекла в хранилища чужого файла (умолчание GT-D13 в проект не сеется, PR-D13)…
+    expect(storedFor(FOREIGN)).toBeNull()
+    expect(sectionModes(FOREIGN)).toBeNull()
+    // …и метка СНЯТА: пережившая свою перестройку, она однажды сработала бы не вовремя (NP5.6).
+    expect(isGtrackLanesTemplatePending(NONAME)).toBe(false)
+  })
+})
 
-    // И метка при этом СНЯТА: пережившая своё открытие, она перекроила бы noname при следующем
-    // обычном заходе в него.
-    await h.open(NONAME, scheduleFixture(1, 200))
-    expect(laneShapes(h)).toEqual([defaultShape(0)])
+// ── QF10 (F-0076): ФАЙЛ СМЕНИЛИ РАНЬШЕ, ЧЕМ ЗАГОТОВКА ДОЕХАЛА ДО РЕДАКТОРА ──────────────────────────
+//
+// Находка: старт с `created === true` ставит метку и открывает noname, но его дамп ещё в пути, а
+// владелец уже открыл свой файл. Первая перестройка с моделью — ЧУЖАЯ, и до QF10 метка была
+// ЕДИНСТВЕННЫМ носителем факта «noname родился из заготовки»: перестройка чужого файла её гасила, и
+// факт исчезал. noname навсегда оставался с умолчанием `[base]` — и в этом сеансе, и после
+// перезапуска (`created: false`, меток нет; детерминированная проба критика QF4).
+//
+// Правка — та, что уже стоит у общих блоков (`applyOverallGraphsTemplate`: метка + запись секции
+// сразу): вид заготовки уходит в хранилища noname В МОМЕНТ РОЖДЕНИЯ, той же дорогой NP7.15
+// (`storeTemplateLanesFor`), а метка остаётся только для гонки на экране. Поэтому срок метки прежний
+// — одна перестройка, чьим бы файлом она ни была (замок выше): гасить ей больше нечего.
+//
+// Обе точки рождения идут НАСТОЯЩИМ входом, а не вызовом `applyNonameViewTemplate` из замка: старт —
+// стором старта (`openDefaultProjectAtStartup`, ответ `create-default` с `created: true`), «Очистить» —
+// `resetNonameWithView(…, 'on-screen')`. Иначе пропавшая передача умолчаний у вызывающего оставила бы
+// замок зелёным, а владелец получил бы находку обратно. Порядок событий — как на живом старте: путь
+// noname выбран, расписание `null` (дамп в пути), и только потом открыт чужой файл.
+type BirthEntry = 'старт' | '«Очистить»'
+const BIRTH_ENTRIES: readonly BirthEntry[] = ['старт', '«Очистить»']
+
+describe('QF10 (F-0076): noname получает заготовку и тогда, когда владелец ушёл раньше дампа', () => {
+  async function bornThenLeft(aEntry: BirthEntry): Promise<Harness> {
+    const h = makeHarness()
+    /** Штатная точка открытия (`selectExternalPath`): путь выбран, дамп ещё в пути. */
+    const selectWhileDumpInFlight = (aPath: string): void => {
+      h.path.value = aPath
+      h.schedule.value = null
+    }
+
+    if (aEntry === 'старт') {
+      const outcome = await useStartupProjectStore().openDefaultProjectAtStartup({ openPath: selectWhileDumpInFlight })
+      expect(outcome).toEqual({ kind: 'opened', path: NONAME, created: true })
+      await settle()
+      // ПРЕДПОСЫЛКА: заготовка до экрана не доехала — модели нет, дорожек нет.
+      expect(h.g.model.value).toBeNull()
+      expect(h.g.lanes.value).toEqual([])
+    } else {
+      // «Очистить» у noname, открытого раньше без метки: на экране его прежняя раскладка-умолчание.
+      await h.open(NONAME, scheduleFixture(1, 200))
+      const before = h.g.model.value
+      expect(laneShapes(h)).toEqual([defaultShape(0)])
+      sections = {} // reset-default сносит папку проекта вместе с секциями
+      const path = await resetNonameWithView({ ...DEFAULT_NEW_PROJECT_DEFAULTS }, 'on-screen')
+      expect(path).toBe(NONAME)
+      await settle()
+      // ПРЕДПОСЫЛКА: перечитанная заготовка до экрана не доехала — на экране та же модель и та же
+      // раскладка, что до «Очистить».
+      expect(h.g.model.value).toBe(before)
+      expect(laneShapes(h)).toEqual([defaultShape(0)])
+    }
+
+    await h.open(FOREIGN, scheduleFixture(2, 300))
+    expect(laneShapes(h)).toEqual([defaultShape(0), defaultShape(1)])
+
+    return h
+  }
+
+  for (const entry of BIRTH_ENTRIES) {
+    test(`${entry}: возврат в noname в том же сеансе — раскладка заготовки`, async () => {
+      const h = await bornThenLeft(entry)
+
+      await h.open(NONAME, scheduleFixture(1, 210))
+
+      expect(laneShapes(h)).toEqual([templateShape(0)])
+    })
+
+    test(`${entry}: перезапуск окна (новый экземпляр слоя, меток нет) — раскладка заготовки`, async () => {
+      await bornThenLeft(entry)
+
+      const restarted = makeHarness()
+      await restarted.open(NONAME, scheduleFixture(1, 210))
+
+      expect(laneShapes(restarted)).toEqual([templateShape(0)])
+    })
+  }
+
+  // Замечание 1 критика QF10: окно короче дампа — время самого запроса `create-default`. Сервер уже
+  // написал noname заготовкой (`created: true`), а владелец за это время открыл свой файл: стор старта
+  // уходит по ветке `skip` второй сверки, и noname не открывается вовсе. Экран владельца не трогается
+  // (ни метки, ни наложения), но вид заготовки обязан лечь в хранилища noname — иначе следующий запуск
+  // (`created: false`) снова дал бы `[base]`.
+  test('старт: ответ create-default пришёл, когда редактор уже занят, — экран не тронут, noname после перезапуска с заготовкой', async () => {
+    const h = makeHarness()
+    const audio = useAudioStore()
+    let releaseCreateDefault: () => void = () => undefined
+    createDefaultGate = new Promise<void>((aRelease) => { releaseCreateDefault = aRelease })
+    const opened: string[] = []
+
+    const pending = useStartupProjectStore().openDefaultProjectAtStartup({ openPath: (aPath) => void opened.push(aPath) })
+    await drain()
+    // Владелец открыл свой файл, пока запрос летел (штатная точка открытия стора аудио). Она же
+    // открывает проект FOREIGN в общем синглтоне `use-project` — закрываем его в `finally`: открытый
+    // здесь проект — не проект соседних файлов набора.
+    audio.selectExternalPath(FOREIGN, 'gnaural')
+    try {
+      await h.open(FOREIGN, scheduleFixture(2, 300))
+      releaseCreateDefault()
+      const outcome = await pending
+      await settle()
+
+      // ПРЕДПОСЫЛКА: это ровно ветка `skip` — noname не открывали, на экране файл владельца с его
+      // умолчанием, меток нет.
+      expect(outcome).toEqual({ kind: 'skipped', reason: 'selection-taken' })
+      expect(opened).toEqual([])
+      expect(laneShapes(h)).toEqual([defaultShape(0), defaultShape(1)])
+      expect(isGtrackLanesTemplatePending(NONAME)).toBe(false)
+      expect(storedFor(FOREIGN)).toBeNull()
+
+      const restarted = makeHarness()
+      await restarted.open(NONAME, scheduleFixture(1, 210))
+
+      expect(laneShapes(restarted)).toEqual([templateShape(0)])
+    } finally {
+      releaseCreateDefault()
+      closeCurrentProject()
+    }
   })
 })
 
@@ -392,7 +537,7 @@ describe('NP5.6: после «Очистить» раскладка не нас�
 
     // «Очистить»: папка проекта снесена вместе с секциями, файл переписан заготовкой, ПУТЬ ТОТ ЖЕ.
     sections = {}
-    applyNonameViewTemplate(NONAME)
+    applyNonameViewTemplate(NONAME, { ...DEFAULT_NEW_PROJECT_DEFAULTS })
     await h.open(NONAME, scheduleFixture(1, 210))
 
     expect(laneShapes(h)).toEqual([templateShape(0)])
@@ -414,9 +559,37 @@ describe('NP5.6: после «Очистить» раскладка не нас�
     const h = makeHarness()
     sections[idForPath(NONAME)] = { [SECTION_LANES]: [STALE_LANE] }
 
-    applyNonameViewTemplate(NONAME)
-    await h.open(NONAME, scheduleFixture(1, 200))
+    // ПОРЯДОК ЗАДАЁТСЯ, А НЕ ВЫПАДАЕТ (QF10, замечание 2 критика). Без него замок сходился сам:
+    // `readProjectSectionFor` отвечает из очереди отложенных записей, если запись той же секции уже
+    // стоит в ней, — а записей заготовки там ДВЕ (рождение и `persist()` в `restoreOrDefault`), и обе
+    // встают раньше, чем чтение узнаёт проект. Вчерашняя секция с «сервера» не читалась ни разу, и
+    // мутант «ветка заготовки в `restoreFromProject` → `if (false)`» оставался зелёным (замерено и с
+    // `persist()`, и без него). Поэтому ответы `/api/projects/open` задерживаются и отпускаются в
+    // ОБРАТНОМ порядке: чтения восстановления узнают проект первыми, пока записей в очереди ещё нет.
+    // Порядок нарочно худший, а не частый: в продакшене чтение и `persist()` делят один запрос
+    // проекта и идут FIFO. Предмет замка — контракт ветки: «ответ секции описывает прошлое пути».
+    heldOpens = []
+    let held: Array<() => void> = []
+    try {
+      applyNonameViewTemplate(NONAME, { ...DEFAULT_NEW_PROJECT_DEFAULTS })
+      h.path.value = NONAME
+      h.schedule.value = scheduleFixture(1, 200) as GnauralScheduleData
+      await drain()
+      held = heldOpens.splice(0)
+      heldOpens = null
+      expect(held.length).toBeGreaterThan(0)
+      for (let i = held.length - 1; i >= 0; i--) {
+        held[i]!()
+        await drain()
+      }
+    } finally {
+      heldOpens = null
+    }
+    await settle()
 
+    // ПРЕДПОСЫЛКА: вчерашняя секция действительно доехала до `restoreFromProject` — иначе зелёное
+    // ниже снова ничего бы не значило (память «Assertions that pass by themselves»).
+    expect(staleLaneReads).toBeGreaterThan(0)
     expect(laneShapes(h)).toEqual([templateShape(0)])
     expect(sectionModes(NONAME)).toEqual([['base', 'beat']])
   })
@@ -431,11 +604,14 @@ describe('NP5.6: метка переживает окно «путь смени�
     const h = makeHarness()
     await h.open(FOREIGN, scheduleFixture(2, 300))
 
-    applyNonameViewTemplate(NONAME)
+    // QF10: ОДНА МЕТКА — запись вида при рождении подняла бы заготовку из хранилищ и тогда, когда
+    // метку съела пустая перестройка, и замок сошёлся бы сам. Предмет здесь — срок метки.
+    applyGtrackLanesTemplate(NONAME, NEW_VOICE_LANE)
     h.path.value = NONAME
     h.schedule.value = null
     await settle()
     expect(h.g.lanes.value).toEqual([])
+    expect(isGtrackLanesTemplatePending(NONAME)).toBe(true)
 
     h.schedule.value = scheduleFixture(1, 200) as GnauralScheduleData
     await settle()
@@ -472,7 +648,7 @@ describe('NP7.4 (NP-D30): «Очистить» возвращает раскла
    */
   async function customizedNoname(): Promise<Harness> {
     const h = makeHarness()
-    applyNonameViewTemplate(NONAME)
+    applyNonameViewTemplate(NONAME, { ...DEFAULT_NEW_PROJECT_DEFAULTS })
     await h.open(NONAME, scheduleFixture(1, 200))
     expect(laneShapes(h)).toEqual([templateShape(0)])
 
@@ -498,7 +674,7 @@ describe('NP7.4 (NP-D30): «Очистить» возвращает раскла
    *  файл перечитан — то же содержимое, НОВЫЙ объект (как отдаёт стор аудио). */
   async function clearToTemplate(aHarness: Harness): Promise<void> {
     sections = {}
-    applyNonameViewTemplate(NONAME)
+    applyNonameViewTemplate(NONAME, { ...DEFAULT_NEW_PROJECT_DEFAULTS })
     aHarness.g.forgetJournalAfterProjectDelete()
     aHarness.schedule.value = scheduleFixture(1, 200) as GnauralScheduleData
     await settle()
@@ -559,7 +735,9 @@ describe('NP7.4 (NP-D30): «Очистить» возвращает раскла
     h.g.toggleLaneMode(h.g.lanes.value[0]!.id, 'volume', true)
     await settle()
 
-    applyNonameViewTemplate(FOREIGN)
+    // Только метка: предмет — ворота, а продакшен вида заготовки на чужой путь не ставит никогда
+    // (запись в хранилища чужого файла здесь была бы лишней и ничего не стерегла бы).
+    applyGtrackLanesTemplate(FOREIGN, NEW_VOICE_LANE)
     h.schedule.value = scheduleFixture(1, 200) as GnauralScheduleData
     await settle()
 

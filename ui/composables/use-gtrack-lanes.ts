@@ -575,6 +575,12 @@ function writeStoredLanes(aPath: string, aSnapshot: StoredLane[], aJournalAt: st
  * (`mapStoredLanes`).
  *
  * QF2 (QF-D7): пометки позиции журнала нет — журнал noname сброс как раз забыл.
+ *
+ * QF10 (F-0076): второй потребитель — само рождение документа из заготовки (старт с `created === true`
+ * и «Очистить», `applyNonameViewTemplate`). Та же беда с другого конца: метку могла снять перестройка
+ * ЧУЖОГО файла, открытого раньше, чем дамп noname доехал до редактора, — и раскладка заготовки
+ * терялась. Запись здесь в момент рождения делает факт независимым от того, чья перестройка будет
+ * первой; метке остаётся гонка на экране.
  */
 export function storeTemplateLanesFor(aPath: string, aVoiceIds: readonly number[], aConfig: GTrackNewLaneConfig): void {
   writeStoredLanes(aPath, templateLanesFor(aVoiceIds, aConfig, 1).map(storedLaneSnapshot), null)
@@ -2926,6 +2932,10 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     // диске заготовка неотличима от файла, доведённого до того же содержимого, — значит метка,
     // пережившая своё открытие, однажды подставила бы раскладку заготовки ЧУЖОМУ документу.
     // Несовпадение пути гасит её здесь же: `takeGtrackLanesTemplate` отдаёт `null`.
+    //
+    // QF10 (F-0076): погашенная ЧУЖОЙ перестройкой, метка не уносит с собой раскладку noname — та уже
+    // лежит в его хранилищах с момента рождения (`applyNonameViewTemplate`), и следующее открытие
+    // noname, в сеансе или после перезапуска, поднимет её по ветке без метки.
     //
     // ПОСЛЕ выхода «модели нет», а не до него, и это условие работы метки. `schedule` — computed по
     // кэшу стора аудио: между «путь сменился» и «дамп приехал» он законно бывает `null`, и такая
