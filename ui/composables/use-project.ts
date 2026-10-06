@@ -383,7 +383,17 @@ export async function readProjectUndoLogChainFor(
     return null
   }
   try {
-    return await projectApi.fetchUndoLogChain(project.id, options)
+    const chain = await projectApi.fetchUndoLogChain(project.id, options)
+    // QF2 (замечание 3 критика): ответ БЕЗ формы цепочки — это «цепочки нет», а не цепочка. Потребитель
+    // (restoreFromProject) разыменовывает `refs` и `commits` сразу, и ответ `{}` (сервер другой версии,
+    // чужой стаб в общем прогоне) ронял всё восстановление TypeError'ом — класс «новая ручка ломает
+    // mounted». Здесь он становится тем же, чем и сбой запроса: null.
+    if (typeof chain !== 'object' || chain === null || !Array.isArray(chain.commits)
+      || typeof chain.refs !== 'object' || chain.refs === null) {
+      console.warn('[use-project] fetchUndoLogChain: ответ без формы цепочки — считаю, что цепочки нет')
+      return null
+    }
+    return chain
   } catch (error) {
     console.warn('[use-project] fetchUndoLogChain failed:', error instanceof Error ? error.message : error)
     return null

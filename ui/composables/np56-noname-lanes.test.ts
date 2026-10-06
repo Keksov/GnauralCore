@@ -35,6 +35,7 @@ import { applyNonameViewTemplate, storeNonameViewTemplate } from './noname-view-
 import { isGtrackLanesTemplatePending, takeGtrackLanesTemplate } from './gtrack-lanes-template'
 import { DEFAULT_NEW_PROJECT_DEFAULTS } from '../stores/new-project-defaults'
 import { useGtrackLanes } from './use-gtrack-lanes'
+import { readLanesSection } from './lifecycle-section-stamp'
 import { flushPendingProjectWritesAwaited } from './use-project'
 
 /** `<userDataRoot>/documents/noname.gnaural` — то, что отдаёт `create-default` (NP-D1). */
@@ -323,8 +324,9 @@ const storedFor = (aPath: string): unknown => {
 }
 const storedModes = (aPath: string): unknown =>
   (storedFor(aPath) as { modes?: unknown }[] | null)?.map((aLane) => aLane.modes) ?? null
+// QF2 (QF-D7): секция дорожек несёт пометку позиции журнала — разбор тем же чтением, что у продакшена.
 const sectionModes = (aPath: string): unknown =>
-  ((sections[idForPath(aPath)]?.[SECTION_LANES] as { modes?: unknown }[] | undefined) ?? null)
+  (readLanesSection(sections[idForPath(aPath)]?.[SECTION_LANES]).lanes as { modes?: unknown }[] | null)
     ?.map((aLane) => aLane.modes) ?? null
 
 // --- замки ------------------------------------------------------------------------------------------

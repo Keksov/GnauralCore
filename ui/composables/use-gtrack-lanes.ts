@@ -73,6 +73,17 @@ import { applyVoiceStateLifecycle, type VoiceStateEntry } from './use-voice-stat
 // NP7.6 (NP-D29): правило жизненного цикла для секции `mixExcluded` — двойник правила `voiceState`,
 // чистый и запертый юнитами там же.
 import { mixExcludedAfterLifecycleStep } from './voice-state-model'
+// QF2 (F-0068, QF-D7): секции дорожек и микса помечены позицией журнала — форма и путь от пометки.
+import {
+  historyMovesBetween,
+  journalPositionOf,
+  readLanesSection,
+  readMixSection,
+  stampLanesSection,
+  stampMixSection,
+  voicesDisappearingOn,
+  type LifecycleMove,
+} from './lifecycle-section-stamp'
 import { baseSharesPointIdentity, type IdentitySchedule } from './undo-log-sync'
 import { journalDiag, journalTripwire, resetJournalTripwire, sigDiff } from './journal-diag'
 // QF1 (F-0070, QF-D1): правило повтора отказавшей записи документа и плашки о ней — чистое, отдельно.
@@ -351,6 +362,15 @@ const SECTION_LINT_IGNORES = 'lintIgnores'
 const SECTION_LANE_SPECTRUM_RANGE = 'laneSpectrumRange'
 const SECTION_LANE_SPECTRUM_WINDOW = 'laneSpectrumWindow'
 
+/** QF2 (QF-D7): какие следы шага жизненного цикла переигрывать (`applyLifecycleStep`). Жест и журнал
+ *  в сеансе — все три; открытие — только секцию, чья пометка отстала, и никогда `voiceState`. */
+type LifecycleTrace = 'lanes' | 'voiceState' | 'mix'
+const LIFECYCLE_TRACE_ALL: ReadonlySet<LifecycleTrace> = new Set<LifecycleTrace>(['lanes', 'voiceState', 'mix'])
+const LIFECYCLE_TRACE_LANES: ReadonlySet<LifecycleTrace> = new Set<LifecycleTrace>(['lanes'])
+const LIFECYCLE_TRACE_MIX: ReadonlySet<LifecycleTrace> = new Set<LifecycleTrace>(['mix'])
+/** Живой жест: дорожки он раскладывает сам (снимок ДО транзакции, вставка запланированной дорожки). */
+const LIFECYCLE_TRACE_PROJECT: ReadonlySet<LifecycleTrace> = new Set<LifecycleTrace>(['voiceState', 'mix'])
+
 /** SA2.1 (SA-D2 rev): per-lane manual Y-range — only the fields the owner actually entered.
  *  A present field beats the auto range for that field; an absent one lets auto (or the
  *  inherited settings) through. */
@@ -522,8 +542,12 @@ export function templateLanesFor(
 
 /** Записать раскладку пути по ОБОИМ адресам — per-path запись localStorage (первая краска,
  *  страховка) и секция проекта (источник правды). Одна пара на `persist()` и на запись заготовки мимо
- *  экрана: разъехавшиеся адреса — это ровно «секция говорит одно, первая краска — другое». */
-function writeStoredLanes(aPath: string, aSnapshot: StoredLane[]): void {
+ *  экрана: разъехавшиеся адреса — это ровно «секция говорит одно, первая краска — другое».
+ *
+ *  QF2 (QF-D7): `aJournalAt` — позиция журнала, которой раскладка соответствует (null — не знаем, см.
+ *  lifecycle-section-stamp.ts). Пометку несёт только секция: localStorage — первая краска до журнала,
+ *  ей сверять не с чем, и её форма (массив под ключом пути) остаётся прежней. */
+function writeStoredLanes(aPath: string, aSnapshot: StoredLane[], aJournalAt: string | null): void {
   try {
     const all = loadAllStored()
     all[aPath] = aSnapshot
@@ -532,7 +556,7 @@ function writeStoredLanes(aPath: string, aSnapshot: StoredLane[]): void {
     // ignore
   }
   // PR2.1: the project section is the source of truth; localStorage above is the safety net.
-  writeProjectSectionFor(aPath, SECTION_LANES, aSnapshot)
+  writeProjectSectionFor(aPath, SECTION_LANES, stampLanesSection(aSnapshot, aJournalAt))
 }
 
 /**
@@ -549,9 +573,11 @@ function writeStoredLanes(aPath: string, aSnapshot: StoredLane[]): void {
  * `aVoiceIds` — голоса заготовки (`buildNonameTemplateSchedule`): на экране правило берёт их у модели,
  * здесь модели нет. Ids дорожек — с единицы: живой слой поднимает свой счётчик выше восстановленных
  * (`mapStoredLanes`).
+ *
+ * QF2 (QF-D7): пометки позиции журнала нет — журнал noname сброс как раз забыл.
  */
 export function storeTemplateLanesFor(aPath: string, aVoiceIds: readonly number[], aConfig: GTrackNewLaneConfig): void {
-  writeStoredLanes(aPath, templateLanesFor(aVoiceIds, aConfig, 1).map(storedLaneSnapshot))
+  writeStoredLanes(aPath, templateLanesFor(aVoiceIds, aConfig, 1).map(storedLaneSnapshot), null)
 }
 
 /** QF1 (F-0070): запросы записи документа не зовут тост IW2.4 — их отказ говорит плашка серии повторов. */
@@ -827,7 +853,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   function persist(): void {
     const key = filePath.value
     if (key === null) return
-    writeStoredLanes(key, storedLanesSnapshot())
+    writeStoredLanes(key, storedLanesSnapshot(), currentJournalAt())
   }
 
   // GT8.1 (GT-D19): per-lane spectrum-settings override, persisted per file. Absent -> the lane's
@@ -1030,7 +1056,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     } catch {
       // ignore
     }
-    writeProjectSectionFor(key, SECTION_MIX_EXCLUDED, [...excludedFromMix.value])
+    writeProjectSectionFor(key, SECTION_MIX_EXCLUDED, stampMixSection([...excludedFromMix.value], currentJournalAt()))
   }
   function isVoiceInMix(voiceId: number): boolean {
     return !excludedFromMix.value.has(voiceId)
@@ -1108,10 +1134,13 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   }
 
   /** Sanitize a persisted lane list (project section or localStorage) into live lanes; null when
-   *  the input holds nothing usable. Also advances nextLaneId past the restored ids. */
-  function mapStoredLanes(stored: unknown): GTrackLane[] | null {
+   *  the input holds nothing usable. Also advances nextLaneId past the restored ids.
+   *  QF2 (QF-D7): `aStillLeaving` — голоса, которых в модели уже нет, но которые уберёт сам шаг
+   *  журнала, переигрываемый следом (`voicesDisappearingOn`): вычищенный заранее, голос оставил бы
+   *  после себя пустую дорожку вместо удалённой. */
+  function mapStoredLanes(stored: unknown, aStillLeaving: ReadonlySet<number> = new Set()): GTrackLane[] | null {
     if (!Array.isArray(stored) || stored.length === 0) return null
-    const validIds = new Set(voices.value.map((v) => v.id))
+    const validIds = new Set([...voices.value.map((v) => v.id), ...aStillLeaving])
     const restored = (stored as StoredLane[]).map((s) => mapStoredLane(s, validIds))
     nextLaneId = Math.max(nextLaneId, ...restored.map((l) => l.id + 1))
     return restored
@@ -1232,7 +1261,9 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       // что он описывает лежащий сейчас на диске файл: сервер сверяет хеш байтов.
       readProjectShadowFor(key),
     ])
-    if (reqId !== projectRestoreReqId || key !== filePath.value) return
+    // QF2 (замечание 3 критика): экземпляр, чья область уже остановлена, не восстанавливает ничего —
+    // его ответы приходят из чужого времени (в общем прогоне bun — от стаба следующего файла).
+    if (layerDisposed || reqId !== projectRestoreReqId || key !== filePath.value) return
 
     // VL4.2 (VL-D5): adopt the history window from the commit log — the chain from head down to
     // the snapshot whose signature matches the freshly-loaded file; deltas above the anchor are
@@ -1303,7 +1334,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
           // VL5.2 round 2: the anchor may be a SIDE snapshot of a mid-history save — it lives
           // off the main line and is reachable only through the head ref.
           const headChain = await readProjectUndoLogChainFor(key, { from: 'head', limit: 50 })
-          if (reqId !== projectRestoreReqId || key !== filePath.value || m !== model.value) return
+          if (layerDisposed || reqId !== projectRestoreReqId || key !== filePath.value || m !== model.value) return
           if (headChain !== null && headChain.commits.length > 0) {
             plan = withReplayProbe(() => planUndoLogAdoption(undoChain.commits, m.currentSignature, headChain.commits))
           }
@@ -1533,12 +1564,24 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       // вчерашнюю дорожку в секцию нового документа. Молчание здесь — это и есть решение.
     } else if (storedLanes === null) {
       // No section yet -> one-time migration seeded from localStorage (already applied on screen).
+      // QF2 (QF-D7): засев — без пометки позиции журнала: localStorage её не знает.
       const local = loadAllStored()[key]
-      if (Array.isArray(local) && local.length > 0) writeProjectSectionFor(key, SECTION_LANES, local)
+      if (Array.isArray(local) && local.length > 0) writeProjectSectionFor(key, SECTION_LANES, stampLanesSection(local, null))
     } else {
-      const mappedLanes = mapStoredLanes(storedLanes)
-      if (mappedLanes !== null) lanes.value = mappedLanes
+      // QF2 (F-0068, QF-D7): секция сказала, какой позиции журнала она соответствует. Отстала от
+      // показанной (крах между отправкой журнала и отправкой секции — измерено) — её догоняет след тех
+      // же шагов, что прошёл курсор; совпала или пометки нет — поведение прежнее.
+      const stored = readLanesSection(storedLanes)
+      const moves = movesSinceJournalStamp(stored.journalAt)
+      const mappedLanes = mapStoredLanes(stored.lanes, voicesDisappearingOn(moves))
       // An existing-but-empty section means "no lanes stored": keep the defaults, do NOT reseed.
+      // QF2 (замечание 2 критика): след догоняет только раскладку, взятую ИЗ ЭТОЙ секции, — пометка
+      // говорит о ней, а не об умолчании или первой краске. Пустая/битая секция — как прежде: умолчание
+      // на экране, секция не перезаписывается (PR-D13: умолчания в проект не сеем).
+      if (mappedLanes !== null) {
+        lanes.value = mappedLanes
+        replaySectionLifecycle(SECTION_LANES, moves, LIFECYCLE_TRACE_LANES, stored.journalAt)
+      }
     }
 
     if (storedSpectrum !== null && typeof storedSpectrum === 'object') {
@@ -1581,9 +1624,14 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
 
     if (storedMix === null) {
       const local = loadAllMix()[key]
-      if (Array.isArray(local) && local.length > 0) writeProjectSectionFor(key, SECTION_MIX_EXCLUDED, local)
-    } else if (Array.isArray(storedMix)) {
-      excludedFromMix.value = new Set(storedMix.filter((n): n is number => typeof n === 'number'))
+      if (Array.isArray(local) && local.length > 0) writeProjectSectionFor(key, SECTION_MIX_EXCLUDED, stampMixSection(local, null))
+    } else {
+      // QF2 (QF-D7): то же, что у дорожек выше, — своей пометкой: секции пишутся порознь и отстают порознь.
+      const stored = readMixSection(storedMix)
+      if (stored.excluded !== null) {
+        excludedFromMix.value = new Set(stored.excluded.filter((n): n is number => typeof n === 'number'))
+        replaySectionLifecycle(SECTION_MIX_EXCLUDED, movesSinceJournalStamp(stored.journalAt), LIFECYCLE_TRACE_MIX, stored.journalAt)
+      }
     }
 
     // LP3.2: скрытия линта. Санитайзер строгий — правило сверяется со списком известных: файл
@@ -3414,8 +3462,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
    * журнала (отмена, повтор, откат): список секций, переписанный у каждого входа, расходится молча.
    */
   function applyLifecycleProjectState(aStep: GTrackUndoStep | undefined, aSide: LifecycleSide): void {
-    applyLifecycleVoiceState(aStep, aSide)
-    applyLifecycleMix(aStep, aSide)
+    // QF2: список секций живёт в ОДНОМ месте — applyLifecycleStep; здесь только его часть.
+    applyLifecycleStep(aStep, aSide, LIFECYCLE_TRACE_PROJECT)
   }
 
   /** NP5.5: шаг, который только что лёг в журнал, — источник дельт для правила выше. */
@@ -3542,10 +3590,68 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
    * три (отмена, повтор, откат журнала), и список из двух действий, переписанный трижды, — ровно та
    * пара, которая расходится молча. Переиграть половину следа — это «отмена сработала, голос на
    * месте», но приглушение у него чужое, и сказать об этом некому.
+   *
+   * QF2 (QF-D7): `aTraces` сужает след до части секций — его зовёт ЕЩЁ И открытие проекта
+   * (`replaySectionLifecycle`), четвёртый вход той же дороги. По умолчанию — все три, как всегда.
    */
-  function applyLifecycleStep(aStep: GTrackUndoStep | undefined, aSide: LifecycleSide): void {
-    applyLifecycleLanes(aStep, aSide)
-    applyLifecycleProjectState(aStep, aSide)
+  function applyLifecycleStep(
+    aStep: GTrackUndoStep | undefined,
+    aSide: LifecycleSide,
+    aTraces: ReadonlySet<LifecycleTrace> = LIFECYCLE_TRACE_ALL,
+  ): void {
+    if (aTraces.has('lanes')) applyLifecycleLanes(aStep, aSide)
+    if (aTraces.has('voiceState')) applyLifecycleVoiceState(aStep, aSide)
+    if (aTraces.has('mix')) applyLifecycleMix(aStep, aSide)
+  }
+
+  /**
+   * QF2 (F-0068, QF-D7): позиция журнала ПОКАЗАННОГО состояния — пометка, с которой пишутся секции
+   * `gtrackLanes` и `mixExcluded` (lifecycle-section-stamp.ts). Курсор к моменту записи уже стоит:
+   * живой жест пишет секцию после транзакции, отмена/повтор/откат — после хода (applyLifecycleStep),
+   * усыновление и догон — до разбора секций. null — позиция не синхронизирована с журналом (журнал
+   * не принят, «очищать при закрытии», дыра в карте): секция тогда честно говорит «не знаю».
+   */
+  function currentJournalAt(): string | null {
+    const m = model.value
+    return m === null ? null : undoLogPositions[m.historyCursor] ?? null
+  }
+
+  /** QF2: ходы курсора от позиции, названной пометкой секции, до показанной. Пусто — пометки нет,
+   *  или её нет в окне журнала (сборка мусора, журнал очищен, коммит так и не доехал): тогда секция
+   *  берётся как есть, ровно как до QF-D7. */
+  function movesSinceJournalStamp(aJournalAt: string | null): LifecycleMove[] {
+    const m = model.value
+    if (m === null || aJournalAt === null) return []
+    const at = journalPositionOf(aJournalAt, undoLogPositions, m.historySteps)
+    return at < 0 ? [] : historyMovesBetween(m.historySteps, at, m.historyCursor)
+  }
+
+  /**
+   * QF2 (F-0068, QF-D7): догнать ОДНУ секцию до показанной позиции журнала — тем же следом шага, что
+   * у отмены и повтора, и только ею.
+   *
+   * ПОЧЕМУ БЕЗ `voiceState`. Её след шага пишется НЕМЕДЛЕННО (`applyVoiceStateLifecycle` →
+   * `writeProjectSectionNowFor`), то есть уходит на сервер раньше коммита журнала с его дебаунсом:
+   * если журнал этот шаг знает, секция его уже знает тоже. Переиграть шаг поверх неё — значит
+   * повторить его ещё раз поверх правок, сделанных ПОСЛЕ него: появление голоса вычищает его запись
+   * (NP5.5), и приглушение, поставленное новому голосу до выхода, пропало бы. Замерено (QF2, случай A:
+   * выход с незаписанным файлом). Пометки у неё нет и быть не может без сервера — её форму читает
+   * сервер (`applyVoiceStateToDump`), — а сверять без пометки нечем.
+   */
+  function replaySectionLifecycle(
+    aSection: string,
+    aMoves: readonly LifecycleMove[],
+    aTraces: ReadonlySet<LifecycleTrace>,
+    aJournalAt: string | null,
+  ): void {
+    if (aMoves.length === 0) return
+    journalDiag('OPEN: секция догоняет журнал по своей пометке (F-0068, QF-D7)', {
+      section: aSection,
+      from: String(aJournalAt),
+      to: String(currentJournalAt()),
+      moves: aMoves.map((aMove) => `${aMove.side}:${aMove.step?.kind ?? '-'}`).join(','),
+    })
+    for (const move of aMoves) applyLifecycleStep(move.step, move.side, aTraces)
   }
 
   /** JF6.2 (JF-D16): «Циклическое расписание» — a DOCUMENT-level property, so it is not routed by
@@ -4400,7 +4506,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     // ниже, ПОСЛЕ syncSchedule: воссоздание дорожки поднимается через mapStoredLane, а тот отбросит
     // id голоса, которого в отражении расписания ещё нет. Условия циклов те же, что были: движение
     // прекращается на первом же отказе модели.
-    const walked: { readonly step: GTrackUndoStep | undefined; readonly side: LifecycleSide }[] = []
+    const walked: LifecycleMove[] = [] // QF2: та же пара, что и путь открытия от пометки секции
     while (m.historyCursor > clamped) {
       const step = m.historySteps[m.historyCursor - 1]
       if (!m.undo()) break

@@ -26,6 +26,7 @@ import { effectScope, nextTick, ref, type EffectScope } from 'vue'
 
 import type { GnauralScheduleData, ProjectUndoLogCommit } from '@protocol'
 import { GTrackModel, isLifecycleDelta, type GTrackVoiceSpec } from './gtrack-model'
+import { readMixSection } from './lifecycle-section-stamp'
 import { commitToStep } from './undo-log-adoption'
 import { flushPendingProjectWritesAwaited } from './use-project'
 import { useGtrackLanes } from './use-gtrack-lanes'
@@ -211,10 +212,11 @@ const until = async (aCond: () => boolean, aWhat: string, aMs = 3000): Promise<v
   }
 }
 
-/** Секция `mixExcluded` такой, какой её видит ПРОЕКТ (переоткрытие читает именно её). */
+/** Секция `mixExcluded` такой, какой её видит ПРОЕКТ (переоткрытие читает именно её). QF2 (QF-D7):
+ *  форма секции с пометкой позиции журнала — разбирается тем же чтением, что и у продакшена. */
 const sectionMix = (): number[] | null => {
-  const value = sections.get(MIX_SECTION)
-  return Array.isArray(value) ? [...(value as number[])].sort((a, b) => a - b) : null
+  const value = readMixSection(sections.get(MIX_SECTION)).excluded
+  return value === null ? null : [...(value as number[])].sort((a, b) => a - b)
 }
 const sameIds = (aActual: number[] | null, aExpected: number[]): boolean =>
   aActual !== null && aActual.length === aExpected.length && aActual.every((id, i) => id === aExpected[i])

@@ -127,6 +127,8 @@ const { isGtrackLanesTemplatePending } = await import('../composables/gtrack-lan
 const { PER_PATH_STORAGE_KEYS } = await import('../composables/per-path-storage')
 const { UnwrittenEditsError } = await import('../composables/write-retry')
 const { DEFAULT_NEW_PROJECT_DEFAULTS } = await import('./new-project-defaults')
+// QF2 (QF-D7): секция дорожек несёт пометку позиции журнала — разбор тем же чтением, что у продакшена.
+const { readLanesSection } = await import('../composables/lifecycle-section-stamp')
 
 type ProjectNameStore = ReturnType<typeof useProjectNameStore>
 type AudioStore = ReturnType<typeof useAudioStore>
@@ -605,7 +607,7 @@ describe('NP7.15 (NP-D44): «Сохранить как…»/«Переимено
         // ГЛАВНОЕ: вид noname — заготовка, в обоих адресах дорожек и в секции общих блоков.
         expect(lanesModes(NONAME_PATH)).toEqual([['base', 'beat']])
         const nonameId = idForPath(NONAME_PATH)
-        expect((lastSection(nonameId, 'gtrackLanes') as { modes: unknown }[] | null)?.map((aLane) => aLane.modes))
+        expect((readLanesSection(lastSection(nonameId, 'gtrackLanes')).lanes as { modes: unknown }[] | null)?.map((aLane) => aLane.modes))
           .toEqual([['base', 'beat']])
         expect(lastSection(nonameId, 'overallGraphs')).toEqual(OVERALL_GRAPHS_TEMPLATE)
         // Копия не задета ни в одном хранилище, экран (копии) — тоже, и меток нет.

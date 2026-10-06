@@ -190,6 +190,8 @@ const json = (aBody: unknown, aStatus = 200): Response =>
   new Response(JSON.stringify(aBody), { status: aStatus, headers: { 'content-type': 'application/json' } })
 
 const originalFetch = globalThis.fetch
+/** Запросы, ещё не получившие ответа своего стаба (QF2: дождаться их в afterAll). */
+let ownFetchInFlight = 0
 const originalInfo = console.info
 const originalWarn = console.warn
 const originalError = console.error
@@ -214,7 +216,7 @@ beforeAll(() => {
     const ownClear = path === null && lastShown?.type === 'notice' && lastShown.notice !== null
     if (path === FILE || ownClear) noticeEvents.push(aEvent)
   })
-  globalThis.fetch = (async (aInput: unknown, aInit?: { method?: string; body?: string }) => {
+  const ownFetch = (async (aInput: unknown, aInit?: { method?: string; body?: string }) => {
     const url = typeof aInput === 'string' ? aInput : String((aInput as { url?: string })?.url ?? '')
     const own = url.includes(encodeURIComponent(FILE))
     if (url.includes('/api/audio/editor/save')) {
@@ -250,12 +252,28 @@ beforeAll(() => {
       return json({ filePath: FILE, content: disk.content, modifiedAtMs: disk.mtime })
     }
     if (url.includes('/api/audio/schedule')) return json(scheduleJson)
+    // QF2 (замечание 3 критика): проекта у замка нет — и это ОТВЕТ, а не обрыв. Обрыв уходил в повторы
+    // resilient-request, восстановление слоя дорожек (`restoreFromProject`) переживало этот файл и
+    // дочитывало журнал из стаба СЛЕДУЮЩЕГО (`{}` → TypeError на `undoChain.refs`; замерено критиком
+    // на чистом HEAD в паре со startup-project.test.ts). 404 отвечается сразу, без повторов.
+    if (url.includes('/api/projects')) return json({ error: 'f0070-write-retry.test: project API absent' }, 404)
     throw new Error('f0070-write-retry.test: network disabled')
+  })
+  globalThis.fetch = (async (aInput: unknown, aInit?: { method?: string; body?: string }) => {
+    ownFetchInFlight += 1
+    try {
+      return await ownFetch(aInput, aInit)
+    } finally {
+      ownFetchInFlight -= 1
+    }
   }) as typeof fetch
 })
 
-afterAll(() => {
+afterAll(async () => {
   lanesScope?.stop()
+  // QF2 (замечание 3 критика): свои запросы доигрывают на СВОЁМ стабе — до того, как его снимем.
+  // Остановленный слой (`layerDisposed`) их ответы уже не применит; важно, чтобы они не ушли к соседу.
+  await until(() => ownFetchInFlight === 0, 3000)
   offRequestFailure?.()
   offWriteRetry?.()
   globalThis.fetch = originalFetch
