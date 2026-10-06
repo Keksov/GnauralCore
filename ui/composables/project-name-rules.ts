@@ -524,16 +524,23 @@ const conflictReason = (aMessage: string): ProjectApiFailureReason => {
   return { reasonKey: 'audio.projectNameReasonConflict', params: {} }
 }
 
+/** Код ошибки файловой системы в тексте отказа: `E` и хотя бы две заглавные — коды libuv бывают
+ *  короткими (EIO). Без флага `g`, поэтому `test`/`exec` не хранят `lastIndex`. Одна регулярка на
+ *  оба разбора — форму имени и вкладку Настроек (QF9). */
+export const FS_ERROR_CODE_RE = /\b(E[A-Z]{2,})\b/
+
 /**
  * Ошибки ФАЙЛОВОЙ СИСТЕМЫ, которые сервер не завернул в свой отказ: голый `fs`-сбой доезжает до
  * клиента пятисоткой со своим текстом («ENOENT: no such file or directory, mkdir 'Z:\'»). Именно
  * сюда приходят «путь на несуществующий диск» и «запись туда, куда нельзя» при полном пути в поле.
  * Код ошибки — единственная часть такого текста, пригодная для различения, и единственная, которую
  * не стыдно показать: это не английская фраза, а имя, по которому ищут.
+ *
+ * QF9 (F-0074): экспортирован для вкладки Настроек — сбой переноса проектов в новую папку
+ * (`copyProjectsTree`) приходит оттуда голым `fs`-текстом под 400, и причина у него та же.
  */
-const fileSystemReason = (aMessage: string): ProjectApiFailureReason => {
-  // `E` и хотя бы две заглавные: коды libuv бывают короткими (EIO).
-  const code = /\b(E[A-Z]{2,})\b/.exec(aMessage)?.[1]
+export const fileSystemReason = (aMessage: string): ProjectApiFailureReason => {
+  const code = FS_ERROR_CODE_RE.exec(aMessage)?.[1]
   switch (code) {
     case undefined:
       return { reasonKey: 'audio.projectNameReasonOther', params: {} }

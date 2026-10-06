@@ -154,6 +154,8 @@ const overallGraphs = useOverallGraphs()
 // литерала (память «Call the real function in probes»).
 const { takeGtrackLanesTemplate } = await import('../composables/gtrack-lanes-template')
 const { NEW_VOICE_LANE } = await import('../composables/voice-actions')
+// QF9 (F-0075): НАСТОЯЩИЙ свидетель отказов IW2.4 — тот, что показывает тост.
+const { onRequestFailure } = await import('../resilient-request')
 
 /** Развернуть оба общих блока — состояние, ОТЛИЧНОЕ от заготовки NP-D9 (волна свёрнута). Без явного
  *  сброса проверка «волна свёрнута» могла бы пройти сама собой: синглтон один на весь прогон. */
@@ -365,6 +367,44 @@ describe('NP3.2: отказ ручки не рвёт инициализацию'
 
     expect(second).toEqual({ kind: 'skipped', reason: 'already-attempted' })
     expect(createDefaultCalls()).toHaveLength(1)
+    expect(startup.state).toBe('failed')
+  })
+})
+
+// QF9 (F-0075) — СБОЙ СТАРТА: ОДНО СООБЩЕНИЕ, И НЕ ПРО ПРАВКУ. Замерено пробой QF9: на обрыве
+// create-default владелец получал тост IW2.4 «правка не записана… повторите правку» И сообщение
+// старта. Здесь — живой путь стора: настоящие requestJson и обёртка, настоящий свидетель. Текст
+// сообщения старта заперт в composables/startup-failure-notice.test.ts; сюда — то, чего чистая
+// функция не знает: что свидетель молчит и что исход несёт, ГДЕ оборвался старт.
+describe('QF9 (F-0075): сбой старта не будит тост «правка не записана»', () => {
+  test('сервер не слушает: свидетель IW2.4 молчит, исход — failed на запросе', async () => {
+    globalThis.fetch = deadFetch()
+    const { startup, opened } = freshRun()
+    const heard: string[] = []
+    const off = onRequestFailure((aFailure) => {
+      if (aFailure.label === CREATE_DEFAULT_URL) heard.push(`${aFailure.reason}:${aFailure.carries}`)
+    })
+
+    const outcome = await startup.openDefaultProjectAtStartup({ openPath: openPathSpy(opened) }).finally(off)
+
+    expect(outcome.kind === 'failed' ? [outcome.failure.kind, outcome.stage] : null).toEqual(['network', 'request'])
+    // Ручку действительно звали, и обёртка честно отповторила: молчание свидетеля — не от того,
+    // что до сети не дошло.
+    expect(createDefaultCalls().length).toBeGreaterThan(1)
+    expect(heard).toEqual([])
+  })
+
+  test('путь получен, но открыть его не вышло — исход failed на открытии, а не «сбой сервера»', async () => {
+    created = false // заготовка не нужна: предмет — открытие, а не вид
+    const { startup } = freshRun()
+
+    const outcome = await startup.openDefaultProjectAtStartup({
+      openPath: () => {
+        throw new Error('QF9: поломка открытия')
+      },
+    })
+
+    expect(outcome.kind === 'failed' ? outcome.stage : null).toBe('open')
     expect(startup.state).toBe('failed')
   })
 })

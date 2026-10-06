@@ -14,9 +14,8 @@
 // на её месте разовое сообщение, что правки в файл не легли (замечание критика 5).
 import { Notify, type QNotifyCreateOptions } from 'quasar'
 
+import type { UiTranslate } from '../i18n'
 import { onWriteRetryEvent, writeFailureCauseKey, type WriteRetryNotice } from './write-retry'
-
-export type WriteRetryTranslate = (aKey: string, aParams?: Record<string, string>) => string
 
 type NotifyUpdater = (aProps?: QNotifyCreateOptions) => void
 
@@ -25,7 +24,7 @@ let installed = false
 const fileName = (aPath: string): string => aPath.split(/[\\/]/).pop() ?? aPath
 
 /** Текст плашки: заголовок словами владельца («занят») или с причиной; вторая строка — файл и код. */
-export function writeRetryNoticeText(aNotice: WriteRetryNotice, aT: WriteRetryTranslate): { readonly message: string; readonly caption: string } {
+export function writeRetryNoticeText(aNotice: WriteRetryNotice, aT: UiTranslate): { readonly message: string; readonly caption: string } {
   const message = aNotice.kind === 'busy'
     ? aT('audio.writeRetryBusy')
     : aT('audio.writeRetryFailed', { cause: aT(writeFailureCauseKey(aNotice.cause)) })
@@ -37,7 +36,7 @@ export function writeRetryNoticeText(aNotice: WriteRetryNotice, aT: WriteRetryTr
  * Ставится один раз при старте приложения (plugin.ts). Возвращает отписку — она нужна замку, не
  * приложению. `aT` — переводчик приложения, читается в момент показа (текущий язык).
  */
-export function installWriteRetryNotice(aT: WriteRetryTranslate): () => void {
+export function installWriteRetryNotice(aT: UiTranslate): () => void {
   if (installed) return () => undefined
   installed = true
   let update: NotifyUpdater | null = null

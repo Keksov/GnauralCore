@@ -1,7 +1,7 @@
 import type { BrowserMessage, SpectrogramClientMessage, SpectrogramServerMessage } from '@protocol'
 import type { InjectionKey, Plugin, Ref } from 'vue'
 
-import { installRequestFailureNotice } from './composables/request-failure-notice'
+import { installProjectOpenFailureNotice, installRequestFailureNotice } from './composables/request-failure-notice'
 import { installWriteRetryNotice } from './composables/write-retry-notice'
 
 export type GnauralConnectionState = 'connecting' | 'connected' | 'disconnected'
@@ -36,16 +36,22 @@ export function createGnauralPlugin(options: { readonly ws: GnauralWsService }):
   return {
     install(app) {
       app.provide(GNAURAL_WS_KEY, options.ws)
-      // IW2.4 (F-0026): отказ записи обязан становиться видимым. Ставится здесь, а не в компоненте:
-      // потерять правку можно и на экране, где ни одного нашего компонента не смонтировано.
-      installRequestFailureNotice()
-      // QF1 (F-0070, QF-D1): плашка «правки не записаны — повторяю…» — тоже здесь и по той же причине:
-      // слой дорожек повторяет запись на любой странице. Переводчик приложения (vue-i18n ставится
-      // загрузкой `i18n` раньше этого плагина) берётся в момент показа — язык мог смениться.
-      installWriteRetryNotice((aKey, aParams) => {
+      // Переводчик приложения (vue-i18n ставится загрузкой `i18n` раньше этого плагина) берётся в
+      // момент показа — язык мог смениться. Общий у обоих признаков ниже.
+      const translate = (aKey: string, aParams?: Record<string, string>): string => {
         const t = (app.config.globalProperties as { $t?: (aKey: string, aParams?: Record<string, string>) => string }).$t
         return typeof t === 'function' ? t(aKey, aParams ?? {}) : aKey
-      })
+      }
+      // IW2.4 (F-0026): отказ записи обязан становиться видимым. Ставится здесь, а не в компоненте:
+      // потерять правку можно и на экране, где ни одного нашего компонента не смонтировано.
+      // QF9 (F-0075): слова тоста — из локалей, и что не удалось, он говорит по объявлению запроса.
+      installRequestFailureNotice(translate)
+      // QF9 (замечание 2 критика): проект файла не открылся — история правок и вид не пишутся до
+      // переоткрытия; одно сообщение на неудачное открытие, по той же причине и в том же месте.
+      installProjectOpenFailureNotice(translate)
+      // QF1 (F-0070, QF-D1): плашка «правки не записаны — повторяю…» — тоже здесь и по той же причине:
+      // слой дорожек повторяет запись на любой странице.
+      installWriteRetryNotice(translate)
     },
   }
 }

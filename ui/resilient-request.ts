@@ -38,6 +38,17 @@ const RETRY_DELAY_MS = 150
 /** Сервер не слушает вовсе (остановлен, порт занят) — повторять тут почти нечего. */
 const CONNECT_ERROR_ATTEMPTS = 3
 
+/**
+ * QF9 (F-0075): ЧТО теряет владелец, если запрос так и не получил ответа. Обёртка видит только путь,
+ * а путь не говорит, что в нём едет, — поэтому это объявляет метод API (project-api.ts, audio-api.ts).
+ *   * 'edit' — запрос несёт правку владельца (документ, журнал, его ссылки, секции, тень): отказ —
+ *     это «правка не записана» (IW-D5).
+ *   * 'request' — чтение или служебный запрос, правки в нём нет: о нём свидетель говорит только то,
+ *     что знает наверняка, — «сервер не ответил, запрос не выполнен». До QF9 он и здесь говорил
+ *     «правка не записана… повторите правку», в том числе на старте, когда правок нет вовсе.
+ */
+export type RequestCarries = 'edit' | 'request'
+
 export interface ResilientRequestOptions {
   /** Срок первой попытки. Длинным операциям (валидация, рендер) его стоит поднимать явно. */
   readonly firstTimeoutMs?: number
@@ -50,8 +61,18 @@ export interface ResilientRequestOptions {
    * запись документа: у неё своя плашка «правки не записаны — повторяю…», и тост «повторите правку»
    * рядом с ней был бы вторым, противоречащим сообщением о том же отказе — и рождался бы заново на
    * каждом повторе серии. По умолчанию — сообщать (IW-D5).
+   *
+   * QF9 (F-0075) — то же правило для ВСЕХ запросов: false ставит тот, чей вызывающий сам говорит
+   * владельцу об отказе СЛОВАМИ ИНТЕРФЕЙСА (старт, форма имени, Настройки…) — одно сообщение, не два.
+   * Вызывающий, который показывает сырой текст сбоя или молчит, свидетеля не выключает.
    */
   readonly reportFailure?: boolean
+  /**
+   * QF9: что несёт запрос (см. `RequestCarries`). Умолчание — 'edit', а не наоборот: забытое
+   * объявление обязано дать громкое сообщение (IW-D5), а не тихое. Что ни один метод API его не
+   * забыл, сверяет замок `request-failure-voice.test.ts` — по каждому методу, настоящим вызовом.
+   */
+  readonly carries?: RequestCarries
 }
 
 export interface RequestFailure {
@@ -60,15 +81,27 @@ export interface RequestFailure {
   readonly elapsedMs: number
   readonly reason: 'timeout' | 'network'
   readonly message: string
+  /** QF9: что несёт запрос — от этого зависит, что свидетель вправе сказать владельцу. */
+  readonly carries: RequestCarries
 }
+
+// QF9 (F-0075) — ДВА ОБЪЯВЛЕНИЯ, КОТОРЫМИ МЕТОДЫ API ГОВОРЯТ, ЧТО ЗНАЧИТ ИХ ОТКАЗ (project-api.ts,
+// audio-api.ts). Запрос с правкой не объявляет ничего — его голос «правка не записана» по умолчанию.
+/** Правки в запросе нет (чтение, служебный запрос, действие, о котором вызывающий говорит сырым
+ *  текстом или молчит): свидетель говорит «запрос не выполнен». */
+export const NO_EDIT: ResilientRequestOptions = { carries: 'request' }
+/** Вызывающий САМ говорит владельцу об отказе словами интерфейса: свидетель молчит — сообщение одно,
+ *  а не два. Где именно стоит и кто говорит вместо свидетеля — опись в request-failure-voice.test.ts. */
+export const CALLER_TELLS: ResilientRequestOptions = { carries: 'request', reportFailure: false }
 
 type FailureListener = (aFailure: RequestFailure) => void
 
 const failureListeners = new Set<FailureListener>()
 
 /**
- * IW-D5: молчание недопустимо. Слой UI подписывается сюда и показывает признак «правка не
- * записана» — программа не имеет права вести себя так, будто всё сохранено.
+ * IW-D5: молчание недопустимо. Слой UI подписывается сюда и показывает признак отказа — «правка не
+ * записана», если запрос нёс правку, иначе «запрос не выполнен» (QF9, `carries`) — программа не
+ * имеет права вести себя так, будто всё сохранено.
  */
 export function onRequestFailure(aListener: FailureListener): () => void {
   failureListeners.add(aListener)
@@ -176,6 +209,7 @@ export async function resilientFetch(
     elapsedMs: Date.now() - startedAt,
     reason: lastReason,
     message: lastError instanceof Error ? lastError.message : String(lastError),
+    carries: aOptions?.carries ?? 'edit',
   }
   console.error(
     `[resilient-request] ${label}: отказ после ${failure.attempts} попыток за ${failure.elapsedMs} мс (${failure.reason})`,

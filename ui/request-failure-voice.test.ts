@@ -1,0 +1,374 @@
+// ЗАМОК QF9 (F-0075) — ТОСТ «ПРАВКА НЕ ЗАПИСАНА» ТОЛЬКО У ЗАПРОСА, КОТОРЫЙ НЁС ПРАВКУ.
+//
+// ЗАЧЕМ ОН. Сбой `create-default` на старте (замерено пробой QF9 на собранном приложении) давал
+// владельцу тост «Сервер не отвечает: правка не записана (/api/projects/create-default). Повторите
+// правку…» — правок на старте нет, — и рядом второе сообщение, собственное сообщение старта. Причина
+// общая для всех ручек: свидетель отказа IW2.4 слышал КАЖДЫЙ запрос обоих `requestJson`
+// (project-api.ts, audio-api.ts) и про каждый говорил одно и то же.
+//
+// ПРАВИЛО (одно на все ручки, объявлено у каждого метода API):
+//   * 'edit'    — запрос несёт правку: свидетель говорит «правка не записана» (IW-D5);
+//   * 'request' — правки в запросе нет: свидетель говорит «запрос не выполнен»;
+//   * 'silent'  — вызывающий сам говорит об отказе словами интерфейса: свидетель молчит, сообщение
+//                 одно, а не два (так QF1 выключил его у записи документа).
+//
+// КАК УСТРОЕН. Настоящие методы `projectApi` и `audioApi`, настоящая обёртка, настоящий свидетель
+// (`onRequestFailure`); подменён только `fetch` — он отвергает соединение, как остановленный сервер.
+// Методы зовутся ВСЕ РАЗОМ, а отказ привязывается к методу через AsyncLocalStorage: стаб знает, чей
+// это вызов, и кладёт имя метода в текст ошибки, который обёртка отдаёт свидетелю. Так нет ни
+// подсчёта по времени, ни путаницы одинаковых путей (GET и POST секции — один путь).
+//
+// ЗАМОК НЕ ПРОХОДИТ САМ ПО СЕБЕ. Таблица ниже обязана покрыть КАЖДУЮ функцию обоих объектов API:
+// новый метод без объявления краснеет здесь, а не тихо получает умолчание обёртки.
+//
+// ЧУЖОЙ ТРАФИК. `bun test` делит модули между файлами, и таймеры соседа (очередь журнала, секции)
+// могут выстрелить в наш `fetch` (память «Стаб fetch собирает чужой трафик»). Вызов без нашего
+// контекста уходит в прежний `fetch` нетронутым, а свидетель считает только отказы с нашей меткой.
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+
+import { audioApi } from './audio-api'
+import { projectApi } from './project-api'
+import { onRequestFailure, type RequestFailure } from './resilient-request'
+
+type Voice = 'edit' | 'request' | 'silent'
+
+const MARK = 'qf9-voice:'
+const caller = new AsyncLocalStorage<string>()
+
+const DEFAULTS = {
+  baseFreq: 200,
+  beatFreq: 10,
+  volume: 0.5,
+  balance: 0,
+  durationSec: 60,
+  loops: 1,
+}
+
+type ProjectApi = typeof projectApi
+type AudioApi = typeof audioApi
+
+/** Каждый метод — настоящий вызов с правдоподобными аргументами и ожидаемый голос свидетеля. */
+const PROJECT_CASES: Readonly<Record<keyof ProjectApi, readonly [Voice, (aApi: ProjectApi) => Promise<unknown>]>> = {
+  openProject: ['request', (a) => a.openProject('C:\\qf9\\a.gnaural')],
+  fetchProjects: ['request', (a) => a.fetchProjects()],
+  fetchProject: ['request', (a) => a.fetchProject('qf9')],
+  fetchSection: ['request', (a) => a.fetchSection('qf9', 'gtrackLanes')],
+  putSection: ['edit', (a) => a.putSection({ id: 'qf9', name: 'gtrackLanes', value: {} })],
+  fetchShadow: ['request', (a) => a.fetchShadow('qf9')],
+  putShadow: ['edit', (a) => a.putShadow({ id: 'qf9', schedule: {} } as never)],
+  fetchUndoLogChain: ['request', (a) => a.fetchUndoLogChain('qf9')],
+  appendUndoLog: ['edit', (a) => a.appendUndoLog({ id: 'qf9', commits: [] } as never)],
+  putUndoLogRefs: ['edit', (a) => a.putUndoLogRefs({ id: 'qf9' } as never)],
+  clearUndoLog: ['request', (a) => a.clearUndoLog('qf9')],
+  fetchUndoLogBranches: ['request', (a) => a.fetchUndoLogBranches('qf9')],
+  deleteUndoLogBranch: ['silent', (a) => a.deleteUndoLogBranch({ id: 'qf9', tip: 'c1' })],
+  relinkProject: ['request', (a) => a.relinkProject({ id: 'qf9', path: 'C:\\qf9\\b.gnaural' })],
+  putNewProjectDefaults: ['request', (a) => a.putNewProjectDefaults(DEFAULTS as never)],
+  // Главный случай находки: сбой старта говорит СВОИМ сообщением, тоста про правку нет.
+  createDefaultProject: ['silent', (a) => a.createDefaultProject(DEFAULTS as never)],
+  resetDefaultProject: ['silent', (a) => a.resetDefaultProject(DEFAULTS as never)],
+  copyProject: ['silent', (a) => a.copyProject('qf9', 'C:\\qf9\\copy.gnaural')],
+  renameProject: ['silent', (a) => a.renameProject('qf9', 'new.gnaural')],
+  deleteProject: ['request', (a) => a.deleteProject('qf9')],
+  exportProject: ['request', (a) => a.exportProject('qf9')],
+  importProject: ['request', (a) => a.importProject({}, false)],
+  revealProject: ['request', (a) => a.revealProject('qf9')],
+  // F-0074: оба отказа вкладка Настроек называет словами интерфейса.
+  fetchProjectSettings: ['silent', (a) => a.fetchProjectSettings()],
+  updateProjectSettings: ['silent', (a) => a.updateProjectSettings({ userDataRoot: 'C:\\qf9', migrate: false })],
+}
+
+const AUDIO_CASES: Readonly<Record<Exclude<keyof AudioApi, 'getFileUrl'>, readonly [Voice, (aApi: AudioApi) => Promise<unknown>]>> = {
+  fetchSchedule: ['request', (a) => a.fetchSchedule('C:\\qf9\\a.gnaural')],
+  fetchAudioCacheSummary: ['request', (a) => a.fetchAudioCacheSummary()],
+  deleteAudioCache: ['request', (a) => a.deleteAudioCache({ cacheFile: 'qf9.wav' })],
+  fetchEditorDocument: ['request', (a) => a.fetchEditorDocument('C:\\qf9\\a.gnaural')],
+  saveEditorDocument: ['edit', (a) => a.saveEditorDocument({ path: 'C:\\qf9\\a.gnaural', content: '' } as never)],
+  validateEditorDocument: ['request', (a) => a.validateEditorDocument({ path: 'C:\\qf9\\a.gnaural', content: '' } as never)],
+  applyLiveVoiceMute: ['request', (a) => a.applyLiveVoiceMute('C:\\qf9\\a.gnaural', [{ voiceIndex: 0, muted: true }])],
+  patchScheduleVoiceState: ['edit', (a) => a.patchScheduleVoiceState({ path: 'C:\\qf9\\a.gnaural' } as never)],
+  patchScheduleVoiceStates: ['edit', (a) => a.patchScheduleVoiceStates('C:\\qf9\\a.gnaural', [{ voiceId: 0, muted: true }])],
+  // Блоб звука идёт голым fetch, мимо обёртки: свидетель его не слышит и не слышал.
+  fetchAudioFileBlob: ['silent', (a) => a.fetchAudioFileBlob('C:\\qf9\\a.wav')],
+}
+
+/** QF1: место вызова выключает свидетеля у записи документа — правило QF9 этого не отменяет. */
+const CALL_SITE_CASES: Readonly<Record<string, readonly [Voice, () => Promise<unknown>]>> = {
+  'fetchEditorDocument@write': ['silent', () => audioApi.fetchEditorDocument('C:\\qf9\\a.gnaural', undefined, { reportFailure: false })],
+  'saveEditorDocument@write': ['silent', () => audioApi.saveEditorDocument({ path: 'C:\\qf9\\a.gnaural', content: '' } as never, undefined, { reportFailure: false })],
+}
+
+const originalFetch = globalThis.fetch
+const heard: RequestFailure[] = []
+/** Сколько раз каждый вызов дошёл до подменённого сервера. «Свидетель молчал» засчитывается только
+ *  вызову, который ДОШЁЛ (замечание 3 критика): иначе потерянный контекст AsyncLocalStorage увёл бы
+ *  запрос в прежний `fetch`, отказ пришёл бы без метки — и пять «молчащих» методов зеленели бы сами. */
+const reached = new Map<string, number>()
+let offFailure: (() => void) | null = null
+
+beforeAll(() => {
+  globalThis.fetch = (async (aInput: unknown, aInit?: RequestInit): Promise<Response> => {
+    const who = caller.getStore()
+    // Чужой вызов (таймер соседнего файла) — не наш: пусть его обслужит тот fetch, что стоял до нас.
+    if (who === undefined) return await originalFetch(aInput as RequestInfo, aInit)
+    reached.set(who, (reached.get(who) ?? 0) + 1)
+    // Сервер не слушает: соединение отвергнуто — обёртка отповторит своё и сдастся.
+    throw new TypeError(`${MARK}${who}`)
+  }) as unknown as typeof fetch
+  offFailure = onRequestFailure((aFailure) => {
+    if (aFailure.message.startsWith(MARK)) heard.push(aFailure)
+  })
+})
+
+afterAll(() => {
+  offFailure?.()
+  globalThis.fetch = originalFetch
+})
+
+/** Голос свидетеля для каждого вызова: что он сказал (по `carries`) или что промолчал. */
+async function voices(aCases: Readonly<Record<string, readonly [Voice, () => Promise<unknown>]>>): Promise<Record<string, string>> {
+  heard.length = 0
+  reached.clear()
+  await Promise.all(Object.entries(aCases).map(async ([name, [, call]]) => {
+    await caller.run(name, async () => {
+      await call().then(
+        () => { throw new Error(`${name}: вызов не отказал — стаб не сработал`) },
+        () => undefined,
+      )
+    })
+  }))
+  const result: Record<string, string> = {}
+  for (const name of Object.keys(aCases)) {
+    const mine = heard.filter((aFailure) => aFailure.message === `${MARK}${name}`)
+    if ((reached.get(name) ?? 0) === 0) {
+      // Запрос до сервера не дошёл — о голосе свидетеля этот прогон не говорит ничего.
+      result[name] = 'не дошёл до сервера'
+      continue
+    }
+    // Больше одного голоса на вызов — тоже дефект: значит, обёртка сообщает на каждой попытке.
+    result[name] = mine.length === 0 ? 'silent' : mine.map((aFailure) => aFailure.carries).join('+')
+  }
+  return result
+}
+
+const expected = (aCases: Readonly<Record<string, readonly [Voice, unknown]>>): Record<string, string> =>
+  Object.fromEntries(Object.entries(aCases).map(([name, [voice]]) => [name, voice]))
+
+describe('QF9 (F-0075): свидетель отказа говорит правду о том, что нёс запрос', () => {
+  test('таблица покрывает каждую функцию projectApi и audioApi — новый метод без объявления краснеет', () => {
+    const functions = (aApi: object): string[] =>
+      Object.entries(aApi).filter(([, aValue]) => typeof aValue === 'function').map(([aName]) => aName).sort()
+    expect({
+      project: functions(projectApi),
+      audio: functions(audioApi).filter((aName) => aName !== 'getFileUrl'),
+    }).toEqual({
+      project: Object.keys(PROJECT_CASES).sort(),
+      audio: Object.keys(AUDIO_CASES).sort(),
+    })
+  })
+
+  test('projectApi: «правка не записана» — только у записей правки; старт, форма имени и Настройки — молча', async () => {
+    const cases = Object.fromEntries(
+      Object.entries(PROJECT_CASES).map(([name, [voice, call]]) => [name, [voice, () => call(projectApi)] as const]),
+    )
+    expect(await voices(cases)).toEqual(expected(PROJECT_CASES))
+  })
+
+  test('audioApi: «правка не записана» — только у записи документа и состояния голосов в файле', async () => {
+    const cases = Object.fromEntries(
+      Object.entries(AUDIO_CASES).map(([name, [voice, call]]) => [name, [voice, () => call(audioApi)] as const]),
+    )
+    expect(await voices(cases)).toEqual(expected(AUDIO_CASES))
+  })
+
+  test('QF1 цел: запись документа с `reportFailure: false` свидетелю не сообщает', async () => {
+    expect(await voices(CALL_SITE_CASES)).toEqual(expected(CALL_SITE_CASES))
+  })
+})
+
+// ОПИСЬ МЕСТ ВЫЗОВА `CALLER_TELLS` (замечание 3 критика QF9). Свидетель у метода выключен потому, что
+// говорит ВЫЗЫВАЮЩИЙ, — а это свойство мест вызова, не метода. Новое место вызова такого метода
+// (или его обёрток, через которые идёт голос) краснеет здесь, пока его не внесут в опись: с тем, кто
+// говорит владельцу, и с замком, который это доказывает настоящим вызовом.
+//
+// Граница проверки названа: места ищутся по тексту исходников (комментарии вырезаны), как в
+// key-references.test.ts; доказательство голоса — существующий тест с настоящим вызовом, на который
+// опись ссылается по файлу и началу названия (их существование проверяется здесь же).
+
+/** Методы API с выключенным свидетелем — выводятся из таблицы выше, а не перечисляются заново.
+ *  `fetchAudioFileBlob` молчит по другой причине: он идёт мимо обёртки. */
+const CALLER_TELLS_METHODS: readonly string[] = Object.entries(PROJECT_CASES)
+  .filter(([, [voice]]) => voice === 'silent')
+  .map(([name]) => name)
+  .sort()
+
+/** Обёртки, сквозь которые голос метода доходит до экрана: их места вызова описываются так же. */
+const VOICE_WRAPPERS: Readonly<Record<string, string>> = {
+  resetNonameWithView: 'resetDefaultProject',
+  deleteProjectUndoLogBranchFor: 'deleteUndoLogBranch',
+  deleteUndoBranch: 'deleteUndoLogBranch',
+}
+
+interface CallerSite {
+  /** `<файл относительно GnauralCore/ui>:<вызываемое>`. */
+  readonly site: string
+  /** Кто и как говорит владельцу об отказе. */
+  readonly voice: string
+  /** Замок с настоящим вызовом: файл и начало названия теста. */
+  readonly guard: readonly [string, string]
+}
+
+const CALLER_SITES: readonly CallerSite[] = [
+  {
+    site: 'stores/startup-project.ts:createDefaultProject',
+    voice: 'исход failed → AudioPage.vue, startupFailureMessage → $q.notify',
+    guard: ['stores/startup-project.test.ts', 'сервер не слушает: свидетель IW2.4 молчит'],
+  },
+  {
+    site: 'composables/noname-view-template.ts:resetDefaultProject',
+    voice: 'resetNonameWithView бросает отказ наружу — говорят его вызывающие (две строки ниже)',
+    guard: ['stores/project-new.test.ts', 'reset-default отказал: форма ОСТАЁТСЯ'],
+  },
+  {
+    site: 'stores/project-new.ts:resetNonameWithView',
+    voice: 'clear-failed → диалог «Новый» и плашка AudioPage (describeProjectApiFailureReason)',
+    guard: ['stores/project-new.test.ts', 'reset-default отказал: форма ОСТАЁТСЯ'],
+  },
+  {
+    site: 'stores/project-name.ts:resetNonameWithView',
+    voice: 'resetFailure → плашка AudioPage «копия легла, сброс не удался»',
+    guard: ['stores/project-name.test.ts', 'сброс не удался — копия всё равно СОСТОЯЛАСЬ'],
+  },
+  {
+    site: 'stores/project-name.ts:copyProject',
+    voice: 'форма имени, describeProjectNameFailure (NP7.3)',
+    guard: ['stores/project-name.test.ts', '409 «имя занято»: форма ОСТАЁТСЯ открытой'],
+  },
+  {
+    site: 'stores/project-name.ts:renameProject',
+    voice: 'форма имени, describeProjectNameFailure (NP7.3)',
+    guard: ['stores/project-name.test.ts', 'кросс-томный перенос (EXDEV) назван своей причиной'],
+  },
+  {
+    site: 'composables/use-project.ts:deleteUndoLogBranch',
+    voice: 'deleteProjectUndoLogBranchFor отдаёт { error } — дальше слой дорожек (строка ниже)',
+    guard: ['composables/request-failure-notice.test.ts', 'сервер не слушает: deleteProjectUndoLogBranchFor отдаёт { error }'],
+  },
+  {
+    site: 'composables/use-gtrack-lanes.ts:deleteProjectUndoLogBranchFor',
+    voice: 'deleteUndoBranch → \'failed\' → панель журнала (строка ниже)',
+    guard: ['composables/request-failure-notice.test.ts', 'сервер не слушает: deleteProjectUndoLogBranchFor отдаёт { error }'],
+  },
+  {
+    site: 'components/UndoJournalPanel.vue:deleteUndoBranch',
+    voice: "не 'ok' и не 'tagged' → Notify audio.undoBranchDeleteFailed (проверено ниже по исходнику)",
+    guard: ['request-failure-voice.test.ts', 'панель журнала говорит об отказе удаления ветки сама'],
+  },
+  {
+    site: 'settings/GnauralSettingsTab.vue:fetchProjectSettings',
+    voice: 'поле «Папка пользовательских данных», projectSettingsFailureMessage (F-0074)',
+    guard: ['settings/project-settings-failure.test.ts', 'загрузка и сохранение настройки папки — через projectSettingsFailureMessage'],
+  },
+  {
+    site: 'settings/GnauralSettingsTab.vue:updateProjectSettings',
+    voice: 'поле «Папка пользовательских данных», projectSettingsFailureMessage (F-0074)',
+    guard: ['settings/project-settings-failure.test.ts', 'загрузка и сохранение настройки папки — через projectSettingsFailureMessage'],
+  },
+]
+
+const UI_ROOT = resolve(import.meta.dir)
+
+/** Комментарии — вон: иначе опись читала бы прозу (объяснения цитируют вызовы). Приём QA-I66. */
+const withoutComments = (aText: string): string =>
+  aText.replace(/\/\*[\s\S]*?\*\//gu, ' ').replace(/(^|[^:])\/\/[^\n]*/gu, '$1').replace(/<!--[\s\S]*?-->/gu, ' ')
+
+function sourceFiles(aDir: string, aSink: string[] = []): string[] {
+  for (const entry of readdirSync(aDir, { withFileTypes: true })) {
+    if (entry.name === 'node_modules') continue
+    const path = join(aDir, entry.name)
+    if (entry.isDirectory()) sourceFiles(path, aSink)
+    else if ((path.endsWith('.ts') || path.endsWith('.vue')) && !path.endsWith('.test.ts')) aSink.push(path)
+  }
+  return aSink
+}
+
+describe('QF9: свидетель выключен только там, где вызывающий говорит сам (опись мест вызова)', () => {
+  test('метод с выключенным свидетелем и его обёртки зовутся ровно в описанных местах', () => {
+    const tracked = [...CALLER_TELLS_METHODS, ...Object.keys(VOICE_WRAPPERS)]
+    // Вызов — `.имя(` или `имя(`, но не объявление (`function имя(`, `имя(…): Promise` в объекте API).
+    const callRe = new RegExp(`(?<![A-Za-z0-9_$])(?<!function\\s)(${tracked.join('|')})\\s*\\(`, 'gu')
+    const found = new Set<string>()
+    for (const file of sourceFiles(UI_ROOT)) {
+      const rel = file.slice(UI_ROOT.length + 1).replace(/\\/gu, '/')
+      // Объект API объявляет методы, а не зовёт их.
+      if (rel === 'project-api.ts' || rel === 'audio-api.ts') continue
+      const text = withoutComments(readFileSync(file, 'utf8'))
+      for (const match of text.matchAll(callRe)) {
+        // Объявление метода в объекте (`async deleteUndoBranch(tip: string)` и т. п.) — не вызов.
+        const lineStart = text.lastIndexOf('\n', match.index ?? 0) + 1
+        const head = text.slice(lineStart, match.index ?? 0)
+        if (/^\s*(export\s+)?(async\s+)?(function\s+)?$/u.test(head)) continue
+        found.add(`${rel}:${match[1]}`)
+      }
+    }
+    expect([...found].sort()).toEqual(CALLER_SITES.map((aSite) => aSite.site).sort())
+  })
+
+  test('у каждой строки описи есть замок с настоящим вызовом — файл и тест существуют', () => {
+    const missing = CALLER_SITES.filter(({ guard: [file, title] }) => {
+      try {
+        return !readFileSync(join(UI_ROOT, file), 'utf8').includes(`test('${title}`)
+      } catch {
+        return true
+      }
+    }).map(({ site, guard }) => `${site} → ${guard.join(' :: ')}`)
+    expect(missing).toEqual([])
+  })
+
+  test('опись не проходит сама по себе: у каждого метода без свидетеля есть хоть одно место вызова', () => {
+    const described = new Set(CALLER_SITES.map(({ site }) => site.slice(site.lastIndexOf(':') + 1)))
+    const voiced = (aName: string): boolean =>
+      described.has(aName) || Object.entries(VOICE_WRAPPERS).some(([wrapper, method]) => method === aName && described.has(wrapper))
+    expect(CALLER_TELLS_METHODS.filter((aName) => !voiced(aName))).toEqual([])
+    expect(CALLER_TELLS_METHODS.length).toBeGreaterThan(5)
+  })
+
+  // Объявление `CALLER_TELLS` ставят и места вызова (use-project: открытие файла и удаление ветки), а
+  // не только методы API. Каждое такое место — тоже в описи, со своим голосом и замком.
+  test('`CALLER_TELLS` вне объекта API — ровно в описанных местах', () => {
+    const SITES: Readonly<Record<string, { readonly count: number; readonly voice: string; readonly guard: readonly [string, string] }>> = {
+      'composables/use-project.ts': {
+        count: 2,
+        voice: 'openProjectForFile → сообщение «проект файла не открыт» (installProjectOpenFailureNotice); '
+          + 'deleteProjectUndoLogBranchFor → { error } → панель журнала',
+        guard: ['composables/request-failure-notice.test.ts', '(б) открытие файла не удалось — ОДНО сообщение'],
+      },
+    }
+    const found: Record<string, number> = {}
+    for (const file of sourceFiles(UI_ROOT)) {
+      const rel = file.slice(UI_ROOT.length + 1).replace(/\\/gu, '/')
+      if (rel === 'resilient-request.ts' || rel === 'project-api.ts') continue
+      const text = withoutComments(readFileSync(file, 'utf8')).split('\n').filter((aLine) => !/^\s*import\b/u.test(aLine)).join('\n')
+      const count = text.match(/\bCALLER_TELLS\b/gu)?.length ?? 0
+      if (count > 0) found[rel] = count
+    }
+    expect(found).toEqual(Object.fromEntries(Object.entries(SITES).map(([rel, { count }]) => [rel, count])))
+    for (const { guard: [file, title] } of Object.values(SITES)) {
+      expect(`${file} :: ${readFileSync(join(UI_ROOT, file), 'utf8').includes(`test('${title}`)}`).toBe(`${file} :: true`)
+    }
+  })
+
+  // Последнее звено голоса удаления ветки — SFC, в `bun test` не монтируется: проверяется его исходник.
+  test('панель журнала говорит об отказе удаления ветки сама', () => {
+    const panel = withoutComments(readFileSync(join(UI_ROOT, 'components', 'UndoJournalPanel.vue'), 'utf8'))
+    const handler = panel.slice(panel.indexOf('async function deleteBranch('), panel.indexOf('async function deleteBranch(') + 800)
+    expect({
+      callsLanes: handler.includes('source.deleteUndoBranch(tip)'),
+      saysFailed: /else\s*\{\s*Notify\.create\(\{\s*type:\s*'negative',\s*message:\s*t\('audio\.undoBranchDeleteFailed'\)/u.test(handler),
+    }).toEqual({ callsLanes: true, saysFailed: true })
+  })
+})

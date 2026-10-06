@@ -25,7 +25,7 @@ import type {
 import { perfLog, perfNow } from './composables/perf-log'
 // NP3.3: шесть умолчаний нового проекта объявлены там, где живёт правило заготовки, — см. ниже.
 import type { NewProjectDefaults } from './composables/noname-template'
-import { resilientFetch } from './resilient-request'
+import { CALLER_TELLS, NO_EDIT, resilientFetch, type ResilientRequestOptions } from './resilient-request'
 
 const isRecord = (value: unknown): value is Record<string, unknown> => {
   return typeof value === 'object' && value !== null
@@ -205,7 +205,18 @@ function parseJsonText(text: string, errorMessage: string): unknown {
   }
 }
 
-async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+// QF9 (F-0075) — ЧТО ЗНАЧИТ ОТКАЗ ЗАПРОСА, НА КОТОРЫЙ СЕРВЕР ТАК И НЕ ОТВЕТИЛ. Одно правило на все
+// ручки, объявленное у каждого метода ниже (resilient-request.ts, `carries` и `reportFailure`):
+//   * запрос несёт правку (секции, тень, журнал и его ссылки) — умолчание обёртки: свидетель IW2.4
+//     говорит «правка не записана»;
+//   * правки в запросе нет (чтение, служебный запрос, действие, о котором вызывающий говорит сырым
+//     текстом или молчит) — `NO_EDIT`: свидетель говорит «сервер не ответил, запрос не выполнен»;
+//   * вызывающий САМ говорит владельцу об отказе словами интерфейса — `CALLER_TELLS`: свидетель
+//     молчит, сообщение одно, а не два (так QF1 выключил его у записи документа).
+// До QF9 тост на ЛЮБОЙ из них говорил «правка не записана… повторите правку» — и на старте, где
+// правок нет вовсе, стоял рядом с собственным сообщением старта (F-0075).
+
+async function requestJson<T>(path: string, init?: RequestInit, aResilience?: ResilientRequestOptions): Promise<T> {
   const perfStart = perfNow()
   // F-0026 (IW2.2): через обёртку со сроком и повтором — см. resilient-request.ts. Срок у дописки
   // журнала (F-0024) остаётся своим: вызывающий передаёт его сигналом, и обёртка его уважает.
@@ -215,7 +226,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
       'content-type': 'application/json',
       ...(init?.headers ?? {}),
     },
-  })
+  }, aResilience)
 
   const text = await response.text()
   perfLog(`fetch ${init?.method ?? 'GET'} ${path}`, perfStart, { status: response.status, resBytes: text.length })
@@ -235,17 +246,21 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const projectApi = {
-  /** Find-or-create the project for a source file; provisions the folder server-side. */
-  openProject(path: string, signal?: AbortSignal): Promise<ProjectInfo> {
+  /** Find-or-create the project for a source file; provisions the folder server-side.
+   *  QF9 (замечание 2 критика): что значит отказ, решает ВЫЗЫВАЮЩИЙ — у открытия файла своё сообщение
+   *  (`CALLER_TELLS`), на пути записи журнала и секций отказ выбрасывает правку («правка не записана»),
+   *  у чтений — `NO_EDIT` (use-project.ts, getProjectForPath / openProjectForFile). */
+  openProject(path: string, signal?: AbortSignal, aResilience: ResilientRequestOptions = NO_EDIT): Promise<ProjectInfo> {
     return requestJson<ProjectInfo>('/api/projects/open', {
       method: 'POST',
       body: JSON.stringify({ path }),
       signal,
-    })
+    }, aResilience)
   },
 
+  // Вкладка Настроек показывает отказ списка сырым текстом — свидетель остаётся (QF9).
   fetchProjects(signal?: AbortSignal): Promise<ProjectListResponse> {
-    return requestJson<ProjectListResponse>('/api/projects', { method: 'GET', cache: 'no-store', signal })
+    return requestJson<ProjectListResponse>('/api/projects', { method: 'GET', cache: 'no-store', signal }, NO_EDIT)
   },
 
   fetchProject(id: string, signal?: AbortSignal): Promise<ProjectInfo> {
@@ -253,7 +268,7 @@ export const projectApi = {
       method: 'GET',
       cache: 'no-store',
       signal,
-    })
+    }, NO_EDIT)
   },
 
   fetchSection(id: string, name: string, signal?: AbortSignal): Promise<ProjectSectionResponse> {
@@ -262,7 +277,7 @@ export const projectApi = {
       method: 'GET',
       cache: 'no-store',
       signal,
-    })
+    }, NO_EDIT)
   },
 
   /** value: null removes the section. keepalive only for the unload flush — a >64 KB keepalive body is
@@ -283,7 +298,7 @@ export const projectApi = {
       method: 'GET',
       cache: 'no-store',
       signal,
-    })
+    }, NO_EDIT)
   },
 
   /** keepalive only on the unload flush, like putSection — a shadow written after the window is
@@ -317,7 +332,7 @@ export const projectApi = {
       method: 'GET',
       cache: 'no-store',
       signal,
-    })
+    }, NO_EDIT)
   },
 
   /** A 409 (batch cut at rejectedFrom, S3) carries the same body and is RETURNED, not thrown —
@@ -386,12 +401,13 @@ export const projectApi = {
 
   /** JF4.2: the project has ONE undo log; the `log` selector died with the draft journals. The
    *  different directories, so clearing the main history never drops unapplied drafts. */
+  // QF9: очистка журнала — не правка (её зовут настройка «очищать при закрытии» и сброс истории).
   async clearUndoLog(id: string, signal?: AbortSignal): Promise<void> {
     await requestJson<null>('/api/projects/undo-log/clear', {
       method: 'POST',
       body: JSON.stringify({ id }),
       signal,
-    })
+    }, NO_EDIT)
   },
 
   // undo-orphan-branches (OB-D5): abandoned lines of the log — list and targeted deletion.
@@ -401,16 +417,17 @@ export const projectApi = {
       method: 'GET',
       cache: 'no-store',
       signal,
-    })
+    }, NO_EDIT)
   },
 
-  /** 409 (not a tip / tagged branch) is THROWN with the server's message — the panel notifies. */
+  /** 409 (not a tip / tagged branch) is THROWN with the server's message — the panel notifies.
+   *  QF9: панель журнала говорит об отказе своими словами (`audio.undoBranchDeleteFailed`). */
   deleteUndoLogBranch(request: ProjectUndoLogDeleteBranchRequest, signal?: AbortSignal): Promise<ProjectUndoLogDeleteBranchResponse> {
     return requestJson<ProjectUndoLogDeleteBranchResponse>('/api/projects/undo-log/delete-branch', {
       method: 'POST',
       body: JSON.stringify(request),
       signal,
-    })
+    }, CALLER_TELLS)
   },
 
   relinkProject(request: ProjectRelinkRequest, signal?: AbortSignal): Promise<ProjectInfo> {
@@ -418,7 +435,7 @@ export const projectApi = {
       method: 'POST',
       body: JSON.stringify(request),
       signal,
-    })
+    }, NO_EDIT)
   },
 
   // --- new-project NP2.4/NP3.1: пять ручек NP2.1-NP2.3 и NP2.5 ---------------------------------
@@ -442,27 +459,30 @@ export const projectApi = {
       method: 'PUT',
       body: JSON.stringify({ defaults }),
       signal,
-    })
+    }, NO_EDIT)
   },
 
   /** NP-D2: проект по умолчанию — создаётся из заготовки, если файла нет; если есть, возвращается
-   *  его путь и файл НЕ трогается. Умолчания приходят из Настроек (NP-D16), своих у сервера нет. */
+   *  его путь и файл НЕ трогается. Умолчания приходят из Настроек (NP-D16), своих у сервера нет.
+   *  QF9 (F-0075): об отказе говорит сообщение старта (AudioPage, `startupFailureMessage`) — тост
+   *  «правка не записана» рядом с ним был и вторым сообщением, и неправдой: правок на старте нет. */
   createDefaultProject(defaults: NewProjectDefaults, signal?: AbortSignal): Promise<DefaultProjectResult> {
     return requestJson<DefaultProjectResult>('/api/projects/create-default', {
       method: 'POST',
       body: JSON.stringify({ defaults }),
       signal,
-    })
+    }, CALLER_TELLS)
   },
 
   /** NP-D3 «Очистить»: папка проекта сносится вместе с журналом, файл переписывается той же
-   *  заготовкой. Путь и id остаются прежними — это тот же проект без истории. Диалог — NP3.3. */
+   *  заготовкой. Путь и id остаются прежними — это тот же проект без истории. Диалог — NP3.3.
+   *  QF9: отказ показывают диалог «Новый» и форма имени — словами интерфейса (NP7.3). */
   resetDefaultProject(defaults: NewProjectDefaults, signal?: AbortSignal): Promise<DefaultProjectResetResult> {
     return requestJson<DefaultProjectResetResult>('/api/projects/reset-default', {
       method: 'POST',
       body: JSON.stringify({ defaults }),
       signal,
-    })
+    }, CALLER_TELLS)
   },
 
   /** NP-D4 «Сохранить как»: копия документа И папки проекта под новым путём. `targetPath` —
@@ -473,7 +493,7 @@ export const projectApi = {
       method: 'POST',
       body: JSON.stringify({ id, targetPath }),
       signal,
-    })
+    }, CALLER_TELLS) // QF9: отказ — в форме имени, словами интерфейса (NP7.3)
   },
 
   /** NP-D5 «Переименовать»: документ и папка проекта одной серверной операцией. `newName` — ИМЯ
@@ -486,11 +506,13 @@ export const projectApi = {
       method: 'POST',
       body: JSON.stringify({ id, newName }),
       signal,
-    })
+    }, CALLER_TELLS) // QF9: отказ — в форме имени, словами интерфейса (NP7.3)
   },
 
+  // QF9: удаление, экспорт, импорт и «показать папку» вкладка Настроек сопровождает сырым текстом
+  // сбоя (или молчит — сборка сирот) — свидетель у них остаётся, с честным «запрос не выполнен».
   async deleteProject(id: string, signal?: AbortSignal): Promise<void> {
-    await requestJson<null>(`/api/projects?id=${encodeURIComponent(id)}`, { method: 'DELETE', signal })
+    await requestJson<null>(`/api/projects?id=${encodeURIComponent(id)}`, { method: 'DELETE', signal }, NO_EDIT)
   },
 
   // PR5.1/PR5.2 (PR-D10): one-file text bundle export/import.
@@ -499,7 +521,7 @@ export const projectApi = {
       method: 'GET',
       cache: 'no-store',
       signal,
-    })
+    }, NO_EDIT)
   },
 
   importProject(bundle: unknown, overwrite: boolean, signal?: AbortSignal): Promise<ProjectInfo> {
@@ -507,7 +529,7 @@ export const projectApi = {
       method: 'POST',
       body: JSON.stringify({ bundle, overwrite }),
       signal,
-    })
+    }, NO_EDIT)
   },
 
   // PR4.3: open the project folder in the OS file manager (Windows desktop host).
@@ -516,12 +538,13 @@ export const projectApi = {
       method: 'POST',
       body: JSON.stringify({ id }),
       signal,
-    })
+    }, NO_EDIT)
   },
 
-  // PR3.1 (PR-D6): the user-data root setting.
+  // PR3.1 (PR-D6): the user-data root setting. QF9 (F-0074): оба отказа вкладка Настроек называет
+  // словами интерфейса (settings/project-settings-failure.ts) — свидетелю тут говорить нечего.
   fetchProjectSettings(signal?: AbortSignal): Promise<ProjectSettingsResponse> {
-    return requestJson<ProjectSettingsResponse>('/api/project-settings', { method: 'GET', cache: 'no-store', signal })
+    return requestJson<ProjectSettingsResponse>('/api/project-settings', { method: 'GET', cache: 'no-store', signal }, CALLER_TELLS)
   },
 
   updateProjectSettings(request: ProjectSettingsPatchRequest, signal?: AbortSignal): Promise<ProjectSettingsResponse> {
@@ -529,6 +552,6 @@ export const projectApi = {
       method: 'PATCH',
       body: JSON.stringify(request),
       signal,
-    })
+    }, CALLER_TELLS)
   },
 } as const

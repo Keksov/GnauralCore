@@ -45,6 +45,8 @@ const HOST_LOCALES_DIR = resolve(import.meta.dir, '..', '..', '..', 'MindWaveCor
 const HOST_OWNED_KEY = 'panel.tracksArea'
 /** Подписи этого шага: notify страницы Аудио, а не подписи формы Настроек. */
 const NP32_KEYS = ['audio.newProjectStartupFailed', 'audio.newProjectStartupRouteMissing'] as const
+/** QF9: где с F-0075 живёт выбор подписи сбоя старта (страница зовёт его). */
+const STARTUP_RULE_FILE = 'composables/startup-failure-notice.ts'
 
 function readHostLocale(aLocale: string): Tree {
   const path = join(HOST_LOCALES_DIR, `${aLocale}.json`)
@@ -157,12 +159,20 @@ describe('ссылки на подписи: ключ из кода обязан 
 
   // Проводка обязана ссылаться на них САМА — иначе тест выше остался бы зелёным и тогда, когда
   // AudioPage зовёт совсем другие ключи, а эти лежат сиротами.
-  test('NP3.2: на обе подписи ссылается проводка старта в AudioPage.vue', () => {
-    const fromAudioPage = new Set(
-      staticReferences.filter(({ file }) => file === 'pages/AudioPage.vue').map(({ key }) => key),
+  //
+  // QF9 (F-0075): выбор подписи переехал из AudioPage в чистое правило
+  // `composables/startup-failure-notice.ts` (его запирает юнит над обеими локалями), а страница зовёт
+  // правило. Поэтому проводка — ДВА звена, и проверяются оба: правило ссылается на обе подписи,
+  // страница зовёт правило. Без второго звена правило могло бы лежать сиротой рядом с прежним `t(…)`.
+  test('NP3.2: на обе подписи ссылается правило старта, а AudioPage.vue зовёт это правило', () => {
+    const fromStartupRule = new Set(
+      staticReferences.filter(({ file }) => file === STARTUP_RULE_FILE).map(({ key }) => key),
     )
+    const audioPage = readFileSync(join(UI_ROOT, 'pages', 'AudioPage.vue'), 'utf8')
 
-    expect([...NP32_KEYS].filter((aKey) => !fromAudioPage.has(aKey))).toEqual([])
+    expect([...NP32_KEYS].filter((aKey) => !fromStartupRule.has(aKey))).toEqual([])
+    expect(audioPage.includes("from '../composables/startup-failure-notice'")).toBe(true)
+    expect(/\bstartupFailureMessage\(\s*outcome\.failure\s*,\s*outcome\.stage\b/.test(audioPage)).toBe(true)
   })
 })
 

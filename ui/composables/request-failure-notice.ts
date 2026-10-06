@@ -8,49 +8,95 @@
 // Сообщение НЕ ИСЧЕЗАЕТ само (timeout: 0): исчезающий тост на секунду — это почти то же молчание,
 // а речь о потерянной работе. Закрыть его должен человек, прочитав.
 //
-// Схлопывание по имени запроса: путь правки бьётся об одну и ту же беду сразу несколькими запросами
-// (документ, сохранение, журнал, секции), и восемь одинаковых тостов подряд сказали бы ровно то же,
-// что один.
+// Схлопывание по имени запроса (с QF9 — по паре «что несёт | путь», см. `cooldownKey`): путь правки
+// бьётся об одну и ту же беду сразу несколькими запросами (документ, сохранение, журнал, секции), и
+// восемь одинаковых тостов подряд сказали бы ровно то же, что один.
+//
+// QF9 (F-0075): свидетель говорит ПРАВДУ О ТОМ, ЧТО ЗНАЕТ. Через обёртку ходят не только записи
+// правки, но и чтения, и операции (старт, Настройки, обозреватель проектов), — а до QF9 тост про
+// любой из них говорил «правка не записана… повторите правку», в том числе на старте программы, где
+// правок нет вовсе. Теперь текст выбирает объявление запроса (`carries`, resilient-request.ts):
+// у записи правки — «правка не записана», у остального — «запрос не выполнен». И слова — из локалей
+// (обе), а не русские строки в коде: тост видит и владелец английского интерфейса.
 import { Notify } from 'quasar'
 
+import type { UiTranslate } from '../i18n'
 import { onRequestFailure, type RequestFailure } from '../resilient-request'
+import { onProjectOpenFailure, type ProjectOpenFailure } from './project-open-failure'
+import { describeProjectApiFailureReason, projectFileName } from './project-name-rules'
 
 const NOTICE_COOLDOWN_MS = 5_000
+
+// Переводчик в функциях ниже назван `t` нарочно: так замок `key-references.test.ts` видит ключи
+// этого файла как статические ссылки и сверяет их с обеими локалями.
 
 let installed = false
 const lastShownAt = new Map<string, number>()
 
-const describe = (aFailure: RequestFailure): string => {
-  const seconds = Math.round(aFailure.elapsedMs / 100) / 10
-  return aFailure.reason === 'network'
-    ? `Сервер не отвечает: правка не записана (${aFailure.label}).`
-    : `Правка не записана: сервер молчал ${seconds} с, ${aFailure.attempts} попыток (${aFailure.label}).`
+/**
+ * Ключ схлопывания — ПАРА «что несёт запрос | путь», а не один путь (QF9, замечание 1 критика).
+ * У чтения и записи одной секции путь общий (`/api/projects/section`, у тени — `/api/projects/shadow`),
+ * и на живом пути mute/hide/цвета голоса (`writeVoiceStatePatches`: GET секции, затем POST) тост
+ * «запрос не выполнен» от чтения глушил бы следующий за ним «правка не записана» от записи: правка
+ * потеряна, а владелец узнал бы только, что «запрос не выполнен». Схлопываются одинаковые тосты, а
+ * не разные: тост про правку не гасит никто, кроме тоста про правку на том же пути.
+ */
+const cooldownKey = (aFailure: RequestFailure): string => `${aFailure.carries}|${aFailure.label}`
+
+/** Текст тоста: что не удалось (по `carries`) и как (сервер не слушает / молчал), вторая строка — совет. */
+export function requestFailureNoticeText(
+  aFailure: RequestFailure,
+  t: UiTranslate,
+): { readonly message: string; readonly caption: string } {
+  const params = {
+    label: aFailure.label,
+    seconds: String(Math.round(aFailure.elapsedMs / 100) / 10),
+    attempts: String(aFailure.attempts),
+  }
+  if (aFailure.carries === 'edit') {
+    return {
+      message: aFailure.reason === 'network'
+        ? t('audio.requestFailureEditNoAnswer', params)
+        : t('audio.requestFailureEditSilent', params),
+      caption: t('audio.requestFailureEditHint'),
+    }
+  }
+
+  return {
+    message: aFailure.reason === 'network'
+      ? t('audio.requestFailureNoAnswer', params)
+      : t('audio.requestFailureSilent', params),
+    caption: t('audio.requestFailureHint'),
+  }
 }
 
 /**
  * Ставится один раз при старте приложения. Возвращает отписку — она нужна тестам, а не приложению:
- * в приложении признак живёт столько же, сколько окно.
+ * в приложении признак живёт столько же, сколько окно. `t` — переводчик приложения, читается в
+ * момент показа (язык мог смениться), как у плашки повторов записи (write-retry-notice.ts).
  */
-export function installRequestFailureNotice(): () => void {
+export function installRequestFailureNotice(t: UiTranslate): () => void {
   if (installed) {
     return () => undefined
   }
   installed = true
   const off = onRequestFailure((aFailure) => {
     const now = Date.now()
-    const previous = lastShownAt.get(aFailure.label) ?? 0
+    const key = cooldownKey(aFailure)
+    const previous = lastShownAt.get(key) ?? 0
     if (now - previous < NOTICE_COOLDOWN_MS) {
       return
     }
-    lastShownAt.set(aFailure.label, now)
+    lastShownAt.set(key, now)
+    const { message, caption } = requestFailureNoticeText(aFailure, t)
     Notify.create({
       type: 'negative',
-      message: describe(aFailure),
-      caption: 'Повторите правку; если не помогает — перезапустите программу.',
+      message,
+      caption,
       timeout: 0,
       multiLine: true,
       position: 'top',
-      actions: [{ label: 'Понятно', color: 'white' }],
+      actions: [{ label: t('audio.requestFailureOk'), color: 'white' }],
       // Признак ищется пробой по этому классу: приёмка IW2.4 обязана видеть его в DOM, а не верить
       // на слово, что «где-то показалось».
       classes: 'request-failure-notice',
@@ -60,5 +106,53 @@ export function installRequestFailureNotice(): () => void {
     off()
     installed = false
     lastShownAt.clear()
+  }
+}
+
+// --- QF9 (замечание 2 критика): проект файла не открылся --------------------------------------
+//
+// Тот же признак, что и выше, — и по той же причине: отказ, который молча стоит владельцу работы.
+// Не открылся проект — история правок и вид файла не пишутся до его переоткрытия (канал и разбор —
+// project-open-failure.ts). Сообщение ОДНО на неудачное открытие; тост обёртки у этого запроса
+// выключен (`openProjectForFile` идёт с `CALLER_TELLS`), чтобы сообщений не было два.
+
+let openNoticeInstalled = false
+
+/** Фраза сервера (project-store.ts, `ProjectStoreError(404, …)` при `stat` исходника) — ДОСЛОВНО,
+ *  сверяет замок. На открытии 404 значит «файла нет на диске», а не «проекта больше нет». */
+export const SOURCE_FILE_NOT_FOUND = 'Source file not found'
+
+/** Текст сообщения: какой файл, почему (общий разбор отказов ручек проектов, NP7.3) и что это значит.
+ *  Одно исключение из общего разбора (второй проход критика): пропавший ИСХОДНЫЙ ФАЙЛ — своя причина. */
+export function projectOpenFailureText(aOpen: ProjectOpenFailure, t: UiTranslate): string {
+  const reason = aOpen.failure.kind === 'gone' && aOpen.failure.message === SOURCE_FILE_NOT_FOUND
+    ? { reasonKey: 'audio.projectOpenReasonFileMissing', params: {} }
+    : describeProjectApiFailureReason(aOpen.failure)
+  return t('audio.projectOpenFailed', {
+    file: projectFileName(aOpen.path),
+    reason: t(reason.reasonKey, reason.params),
+  })
+}
+
+/** Ставится один раз при старте приложения (plugin.ts), рядом со свидетелем IW2.4. */
+export function installProjectOpenFailureNotice(t: UiTranslate): () => void {
+  if (openNoticeInstalled) {
+    return () => undefined
+  }
+  openNoticeInstalled = true
+  const off = onProjectOpenFailure((aOpen) => {
+    Notify.create({
+      type: 'negative',
+      message: projectOpenFailureText(aOpen, t),
+      timeout: 0,
+      multiLine: true,
+      position: 'top',
+      actions: [{ label: t('audio.requestFailureOk'), color: 'white' }],
+      classes: 'project-open-failure-notice',
+    })
+  })
+  return () => {
+    off()
+    openNoticeInstalled = false
   }
 }

@@ -173,7 +173,8 @@ import { computed, onMounted, ref } from 'vue'
 import { useQuasar } from 'quasar'
 import { useI18n } from 'vue-i18n'
 import { audioApi, type AudioCacheSummary } from '../audio-api'
-import { projectApi } from '../project-api'
+import { describeProjectApiFailure, projectApi } from '../project-api'
+import { projectSettingsFailureMessage } from './project-settings-failure'
 import { useUndoJournalSettings, type UndoJournalSettings } from '../composables/use-undo-journal-settings'
 import { useSharedGtrackLanes } from '../composables/use-gtrack-lanes'
 import { useAudioStore } from '../stores/audio'
@@ -199,13 +200,24 @@ const userDataRoot = ref('')
 const projectsSaving = ref(false)
 const projectsError = ref<string | null>(null)
 
+/**
+ * QF9 (F-0074): отказ ручки — словами интерфейса на языке интерфейса (разбор и его замок —
+ * settings/project-settings-failure.ts). Текст сервера уходит в консоль: для разбора он нужен, а
+ * владельцу он — английская фраза с именем поля протокола. `info`, а не `warn`: ворота консоли
+ * uitest падают на любом предупреждении, а отказ здесь бывает нарочным (несуществующая папка).
+ */
+function projectSettingsError(aError: unknown, aOperation: 'load' | 'save'): string {
+  console.info(`[settings] отказ project-settings (${aOperation}):`, describeProjectApiFailure(aError).message)
+  return projectSettingsFailureMessage(aError, aOperation, (aKey, aParams) => t(aKey, aParams ?? {}))
+}
+
 async function loadProjectSettings(): Promise<void> {
   try {
     projectSettings.value = await projectApi.fetchProjectSettings()
     userDataRoot.value = projectSettings.value.userDataRoot
     projectsError.value = null
   } catch (error) {
-    projectsError.value = error instanceof Error ? error.message : 'Failed to load the project settings.'
+    projectsError.value = projectSettingsError(error, 'load')
   }
 }
 
@@ -240,7 +252,7 @@ async function doSaveProjectSettings(migrate: boolean): Promise<void> {
         : t('settings.projectsRootSaved'),
     })
   } catch (error) {
-    projectsError.value = error instanceof Error ? error.message : 'Failed to save the project settings.'
+    projectsError.value = projectSettingsError(error, 'save')
   } finally {
     projectsSaving.value = false
   }

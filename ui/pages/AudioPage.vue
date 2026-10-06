@@ -359,6 +359,7 @@ import {
 import { useAudioStore } from '../stores/audio'
 import { useNewProjectDefaultsStore } from '../stores/new-project-defaults'
 import { useStartupProjectStore } from '../stores/startup-project'
+import { startupFailureMessage } from '../composables/startup-failure-notice'
 import PanelDock from '@panel/PanelDock.vue'
 import PanelWindow from '@panel/PanelWindow.vue'
 import { usePanelLayout } from '@panel/use-panel-layout'
@@ -540,12 +541,13 @@ void startupProject
   .then((outcome) => {
     if (outcome.kind !== 'failed') return
 
+    // QF9 (F-0075): это ЕДИНСТВЕННОЕ сообщение о сбое старта (тост IW2.4 у create-default выключен,
+    // project-api.ts) — и в нём нет ни слова сервера или браузера: что не удалось и почему, решает
+    // `startupFailureMessage`, запертое юнитом над обеими локалями.
     $q.notify({
       type: 'negative',
       timeout: 10_000,
-      message: outcome.failure.kind === 'route-missing'
-        ? t('audio.newProjectStartupRouteMissing')
-        : t('audio.newProjectStartupFailed', { message: outcome.failure.message }),
+      message: startupFailureMessage(outcome.failure, outcome.stage, (aKey, aParams) => t(aKey, aParams ?? {})),
     })
   })
 

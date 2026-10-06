@@ -32,6 +32,7 @@ import {
   type StartupDefaultProjectSkipReason,
 } from '../composables/startup-default-project'
 import { applyNonameViewTemplate } from '../composables/noname-view-template'
+import type { StartupFailureStage } from '../composables/startup-failure-notice'
 import { useAudioStore } from './audio'
 import { useNewProjectDefaultsStore } from './new-project-defaults'
 
@@ -47,7 +48,9 @@ export interface StartupDefaultProjectOptions {
 export type StartupDefaultProjectOutcome =
   | { readonly kind: 'opened'; readonly path: string; readonly created: boolean }
   | { readonly kind: 'skipped'; readonly reason: StartupDefaultProjectSkipReason }
-  | { readonly kind: 'failed'; readonly failure: ProjectApiFailure }
+  /** `stage` (QF9): отказ ручки (`request`) и поломка открытия (`open`) — разные беды, и сообщение
+   *  старта (composables/startup-failure-notice.ts) не имеет права выдать вторую за сбой сервера. */
+  | { readonly kind: 'failed'; readonly failure: ProjectApiFailure; readonly stage: StartupFailureStage }
 
 /** `idle` — попытки ещё не было; `skipped` — был возврат на вкладку или занятый редактор. */
 export type StartupProjectState = 'idle' | 'opening' | 'opened' | 'skipped' | 'failed'
@@ -110,7 +113,7 @@ export const useStartupProjectStore = defineStore('startup-project', () => {
       state.value = 'failed'
       console.warn('[startup-project] проект по умолчанию не получен:', parsed.message)
 
-      return { kind: 'failed', failure: parsed }
+      return { kind: 'failed', failure: parsed, stage: 'request' }
     }
 
     defaultProjectPath.value = result.path
@@ -157,7 +160,7 @@ export const useStartupProjectStore = defineStore('startup-project', () => {
       state.value = 'failed'
       console.warn('[startup-project] проект по умолчанию не открылся:', parsed.message)
 
-      return { kind: 'failed', failure: parsed }
+      return { kind: 'failed', failure: parsed, stage: 'open' }
     }
 
     state.value = 'opened'

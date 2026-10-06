@@ -58,7 +58,7 @@ interface AudioFileRequestOptions {
   readonly singleLoop?: boolean
 }
 
-import { resilientFetch, type ResilientRequestOptions } from './resilient-request'
+import { NO_EDIT, resilientFetch, type ResilientRequestOptions } from './resilient-request'
 
 /**
  * QF1 (F-0070): отказ, на который сервер ОТВЕТИЛ, — с HTTP-статусом. Текст прежний (тот же
@@ -121,6 +121,10 @@ export interface AudioEditorRequestOptions {
   readonly reportFailure?: boolean
 }
 
+// QF9 (F-0075): `NO_EDIT` — правки в запросе нет, тост IW2.4 скажет «запрос не выполнен», а не
+// «правка не записана». Правило целиком — в project-api.ts у `requestJson`; запись документа и правка
+// состояния голосов в файле (`patchScheduleVoiceState*`) несут правку и идут по умолчанию обёртки.
+
 function buildAudioFileUrl(filePath: string, options?: AudioFileRequestOptions): string {
   const params = new URLSearchParams({ path: filePath })
   if (options?.format !== undefined) {
@@ -139,27 +143,29 @@ export const audioApi = {
       method: 'GET',
       cache: 'no-store',
       signal,
-    })
+    }, NO_EDIT)
   },
 
   // GT6.2 (owner req. 13, GT-D11): audio output cache management.
   fetchAudioCacheSummary(signal?: AbortSignal): Promise<AudioCacheSummary> {
-    return requestJson<AudioCacheSummary>('/api/audio/cache', { method: 'GET', cache: 'no-store', signal })
+    return requestJson<AudioCacheSummary>('/api/audio/cache', { method: 'GET', cache: 'no-store', signal }, NO_EDIT)
   },
   deleteAudioCache(query: { all?: boolean; source?: string; cacheFile?: string }, signal?: AbortSignal): Promise<{ deleted: number }> {
     const params = new URLSearchParams()
     if (query.all === true) params.set('all', '1')
     if (query.source !== undefined) params.set('source', query.source)
     if (query.cacheFile !== undefined) params.set('cacheFile', query.cacheFile)
-    return requestJson<{ deleted: number }>(`/api/audio/cache?${params.toString()}`, { method: 'DELETE', signal })
+    return requestJson<{ deleted: number }>(`/api/audio/cache?${params.toString()}`, { method: 'DELETE', signal }, NO_EDIT)
   },
 
+  // QF9: само чтение документа правки не несёт. В автозаписи оно — часть записи, но там свидетель и
+  // так выключен (QF1, `reportFailure: false`): об отказе говорит плашка серии повторов.
   fetchEditorDocument(filePath: string, signal?: AbortSignal, options?: AudioEditorRequestOptions): Promise<AudioEditorDocumentResponse> {
     return requestJson<AudioEditorDocumentResponse>(`/api/audio/editor?path=${encodeURIComponent(filePath)}`, {
       method: 'GET',
       cache: 'no-store',
       signal,
-    }, { reportFailure: options?.reportFailure })
+    }, { ...NO_EDIT, reportFailure: options?.reportFailure })
   },
 
   saveEditorDocument(request: AudioEditorSaveRequest, signal?: AbortSignal, options?: AudioEditorRequestOptions): Promise<AudioEditorSaveResponse> {
@@ -179,7 +185,7 @@ export const audioApi = {
       method: 'POST',
       body: JSON.stringify(request),
       signal,
-    })
+    }, NO_EDIT)
   },
 
   // project-store PR2.4: live mute for the RUNNING engine only — persistence lives in the
@@ -194,11 +200,12 @@ export const audioApi = {
     items: readonly { readonly voiceIndex: number; readonly voiceId?: number; readonly muted: boolean }[],
     signal?: AbortSignal,
   ): Promise<{ readonly applied: number }> {
+    // QF9: живой mute играющего движка — не правка: правка голоса уходит в секцию voiceState.
     return requestJson<{ readonly applied: number }>('/api/audio/voice-mute', {
       method: 'POST',
       body: JSON.stringify({ path: filePath, items }),
       signal,
-    })
+    }, NO_EDIT)
   },
 
   /** @deprecated project-store PR2.4: the UI no longer writes voice state into the .gnaural. */

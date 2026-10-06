@@ -16,13 +16,19 @@ import type {
   ProjectUndoLogCommitType,
   ProjectUndoLogGcPolicy,
 } from '@protocol'
-import { isProjectGoneError, projectApi } from '../project-api'
+import { describeProjectApiFailure, isProjectGoneError, projectApi } from '../project-api'
+import { CALLER_TELLS, NO_EDIT, type ResilientRequestOptions } from '../resilient-request'
+import { reportProjectOpenFailure } from './project-open-failure'
 import {
   dropAcknowledgedUndoLogCommits,
   mergeUndoLogRefsPatch,
   planKeepaliveUndoLogBatch,
   type UndoLogRefsPatch,
 } from './undo-log-sync'
+
+/** QF9 (замечание 2 критика): открытие проекта на пути ЗАПИСИ журнала или секций. Не открылся —
+ *  правка выброшена, и тост обёртки говорит «правка не записана» (getProjectForPath). */
+const WRITE_PATH: ResilientRequestOptions = { carries: 'edit' }
 
 const SECTION_PUT_DEBOUNCE_MS = 500
 // PR2.2 (PR-D8): the undo journal used to be heavier than a section (v1 snapshots) — hence a long
@@ -43,6 +49,8 @@ function forgetProjectCache(aProjectId: string): void {
 }
 const openError = ref<string | null>(null)
 let currentOpen: { readonly path: string; readonly promise: Promise<ProjectInfo | null> } | null = null
+/** QF9: номер последнего открытия (или закрытия) — ответ более раннего открытия устарел. */
+let openSeq = 0
 
 // Same-file check across path spellings (case, slash direction). POSIX dev paths contain no
 // backslashes, so the transform is a no-op there and plain lowercase comparison remains correct.
@@ -235,7 +243,7 @@ async function flushPendingUndoLogCommits(projectId: string): Promise<void> {
 /** Awaitable drain of the pending batch — the mid-history save snapshot must not race the
  *  deltas it chains onto (VL5.2 round 2). */
 export async function flushProjectUndoLogFor(path: string): Promise<void> {
-  const project = await getProjectForPath(path)
+  const project = await getProjectForPath(path, WRITE_PATH)
   if (project === null) {
     return
   }
@@ -260,7 +268,7 @@ export function queueProjectUndoLogCommitsFor(
   commits: readonly ProjectUndoLogCommitInput[],
   options: { gc?: ProjectUndoLogGcPolicy; flush?: boolean; head?: string } = {},
 ): void {
-  void getProjectForPath(path).then((project) => {
+  void getProjectForPath(path, WRITE_PATH).then((project) => {
     if (project === null) {
       return
     }
@@ -294,7 +302,7 @@ export async function appendProjectUndoLogNowFor(
   commits: readonly ProjectUndoLogCommitInput[],
   options: { advanceMain?: boolean } = {},
 ): Promise<ProjectUndoLogAppendResponse | null> {
-  const project = await getProjectForPath(path)
+  const project = await getProjectForPath(path, WRITE_PATH)
   if (project === null) {
     return null
   }
@@ -308,7 +316,7 @@ export async function appendProjectUndoLogNowFor(
 
 /** Debounced last-write-wins refs update (head on undo/redo, tags from the panel). */
 export function queueProjectUndoLogRefsFor(path: string, patch: UndoLogRefsPatch): void {
-  void getProjectForPath(path).then((project) => {
+  void getProjectForPath(path, WRITE_PATH).then((project) => {
     if (project === null) {
       return
     }
@@ -348,7 +356,7 @@ export function queueProjectUndoLogRefsFor(path: string, patch: UndoLogRefsPatch
 
 /** Записать тень для текущего состояния файла. Молча пропускает, если проекта нет. */
 export async function writeProjectShadowFor(path: string, schedule: unknown): Promise<string | null> {
-  const project = await getProjectForPath(path)
+  const project = await getProjectForPath(path, WRITE_PATH)
   if (project === null) {
     return null
   }
@@ -420,7 +428,7 @@ export async function deleteProjectUndoLogBranchFor(
   path: string,
   tip: string,
 ): Promise<{ deleted: number } | { error: string } | null> {
-  const project = await getProjectForPath(path)
+  const project = await getProjectForPath(path, CALLER_TELLS)
   if (project === null) {
     return null
   }
@@ -549,16 +557,34 @@ export function flushPendingProjectWrites(): void {
 export function openProjectForFile(path: string): Promise<ProjectInfo | null> {
   flushPendingProjectWrites()
 
+  // QF9 (QF-D9, гонка открытий): ответ открытия, которое уже сменили другим (или тем же — заново)
+  // файлом либо закрыли, НИЧЕГО не перезаписывает — ни поздним успехом (текущим стал бы проект ЧУЖОГО
+  // файла, и записи истории и вида открытого файла ушли бы туда), ни поздним отказом (текущий проект
+  // обнулился бы, и записи выбрасывались бы молча). Свежесть — по номеру открытия, а не по пути:
+  // повторное открытие того же файла тоже делает прежнее устаревшим.
+  const seq = ++openSeq
+  const isLatest = (): boolean => seq === openSeq
+
   const promise = (async (): Promise<ProjectInfo | null> => {
     try {
-      const info = await projectApi.openProject(path)
-      currentProject.value = info
-      openError.value = null
+      // QF9 (замечание 2 критика): об отказе говорит не тост обёртки, а своё сообщение ниже.
+      const info = await projectApi.openProject(path, undefined, CALLER_TELLS)
+      if (isLatest()) {
+        currentProject.value = info
+        openError.value = null
+      }
       return info
     } catch (error) {
+      const message = error instanceof Error ? error.message : 'Failed to open the project'
+      console.warn('[use-project] openProject failed:', message)
+      if (!isLatest()) return null
       currentProject.value = null
-      openError.value = error instanceof Error ? error.message : 'Failed to open the project'
-      console.warn('[use-project] openProject failed:', openError.value)
+      openError.value = message
+      // QF9: до переоткрытия файла все записи истории и вида выбрасываются без запроса (getProjectForPath
+      // отдаёт этот же кэшированный null) — значит, сказать об этом надо сейчас и ОДИН раз, а не на
+      // каждой выброшенной записи. Устаревшее открытие молчит: его записи больше никому не нужны, а
+      // сообщение назвало бы файл, которого на экране нет.
+      reportProjectOpenFailure({ path, failure: describeProjectApiFailure(error) })
       return null
     }
   })()
@@ -569,8 +595,12 @@ export function openProjectForFile(path: string): Promise<ProjectInfo | null> {
 
 /** Project info for a SPECIFIC file path (PR2.1): reuses the current project or the in-flight open
  *  when the path matches, otherwise find-or-creates directly (openProject is idempotent). Lets
- *  per-file subsystems (lanes, undo, view) resolve their project without racing the store's open. */
-export async function getProjectForPath(path: string): Promise<ProjectInfo | null> {
+ *  per-file subsystems (lanes, undo, view) resolve their project without racing the store's open.
+ *
+ *  QF9 (замечание 2 критика): `aResilience` — что значит отказ СОБСТВЕННОГО открытия здесь. У записи
+ *  журнала и секций это `WRITE_PATH` — не открылся проект, значит правка выброшена, и тост обязан
+ *  сказать «правка не записана», а не «запрос не выполнен». У чтений — умолчание (`NO_EDIT`). */
+export async function getProjectForPath(path: string, aResilience: ResilientRequestOptions = NO_EDIT): Promise<ProjectInfo | null> {
   const key = pathKey(path)
   const current = currentProject.value
   if (current !== null && pathKey(current.source.path) === key) {
@@ -582,7 +612,7 @@ export async function getProjectForPath(path: string): Promise<ProjectInfo | nul
   }
 
   try {
-    return await projectApi.openProject(path)
+    return await projectApi.openProject(path, undefined, aResilience)
   } catch (error) {
     console.warn('[use-project] openProject failed:', error instanceof Error ? error.message : error)
     return null
@@ -591,6 +621,8 @@ export async function getProjectForPath(path: string): Promise<ProjectInfo | nul
 
 export function closeCurrentProject(): void {
   flushPendingProjectWrites()
+  // QF9: открытие, ещё летящее в момент закрытия, устарело — его поздний ответ проект не воскресит.
+  openSeq += 1
   currentProject.value = null
   openError.value = null
 }
@@ -667,7 +699,7 @@ export async function readProjectSectionFor<T>(path: string, name: string): Prom
 }
 
 export function writeProjectSectionFor(path: string, name: string, value: unknown): void {
-  void getProjectForPath(path).then((project) => {
+  void getProjectForPath(path, WRITE_PATH).then((project) => {
     if (project !== null) {
       queueSectionWrite(project.id, name, value)
     }
@@ -688,7 +720,7 @@ export function writeProjectSectionFor(path: string, name: string, value: unknow
  * with the value it was built from.
  */
 export async function writeProjectSectionNowFor(path: string, name: string, value: unknown): Promise<void> {
-  const project = await getProjectForPath(path)
+  const project = await getProjectForPath(path, WRITE_PATH)
   if (project === null) {
     return
   }
