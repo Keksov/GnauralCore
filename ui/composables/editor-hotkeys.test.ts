@@ -34,8 +34,8 @@ const NO_FACTS: HotkeyTargetFacts = {
 }
 
 /** TE4.6: focus on the main surface — what every pre-surface test meant by its bare target. */
-const main = (target: HotkeyTarget): HotkeyFocus => ({ target, surface: 'main' })
-const inEditor = (target: HotkeyTarget): HotkeyFocus => ({ target, surface: 'track-editor' })
+const main = (target: HotkeyTarget): HotkeyFocus => ({ target, surface: 'main', inOverlay: false })
+const inEditor = (target: HotkeyTarget): HotkeyFocus => ({ target, surface: 'track-editor', inOverlay: false })
 
 describe('matchHotkey', () => {
   test('letter matches by physical code in a non-latin layout (AH-D8)', () => {

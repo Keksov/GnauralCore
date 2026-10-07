@@ -429,7 +429,7 @@ describe('NP7.4 (NP-D27): «Сохранить как» из формы «Нов
     // Форма имени подтверждается ТЕМИ ЖЕ портами страницы (`openPath` штатной точки и флаш).
     await useProjectNameStore().commit('Вечер', h.ports)
 
-    const expected = { kind: 'copied-and-cleared', copyPath: COPY_PATH, path: NONAME_PATH }
+    const expected = { kind: 'copied-and-cleared', copyPath: COPY_PATH, path: NONAME_PATH } as const
     expect(await saveAsPromise).toEqual(expected)
     expect(await promise).toEqual(expected)
     // ГЛАВНОЕ: копия НЕ открыта — открыт (перечитан) noname.

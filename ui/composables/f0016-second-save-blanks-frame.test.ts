@@ -40,31 +40,40 @@ function analysisInfo(): SpectrogramAnalysisInfo {
     durationSec: 92.9,
     channelCount: 1,
     data: 'magnitude',
-    fscale: 'linear',
-    scale: 'db',
+    fscale: 'lin',
+    scale: 'log',
     startHz: 0,
     stopHz: 22050,
-    mode: 'mix',
-  } as SpectrogramAnalysisInfo
+    mode: 'combined',
+  }
 }
 
 function tileFor(aRequest: SpectrogramClientMessage & { readonly type: 'spectrogram:get-tile' }): SpectrogramTile {
   const binCount = aRequest.viewBinCount ?? 64
+  // Запрос плитки говорит ВРЕМЕНЕМ (timeStartSec/timeEndSec), а плитка отвечает КАДРАМИ — обратный
+  // перевод тем же шагом, каким use-spectrogram перевёл кадры во время (durationSec / frameCount).
+  // Раньше здесь читались несуществующие поля запроса frameStart/frameCount, и у плиток не было
+  // геометрии вовсе (undefined): разметка устаревших по окнам правки их просто не видела.
+  const info = analysisInfo()
+  const secPerFrame = info.durationSec / info.frameCount
+  const frameStart = Math.round(aRequest.timeStartSec / secPerFrame)
   return {
     analysisId: ANALYSIS_ID,
-    frameStart: aRequest.frameStart,
-    frameCount: aRequest.frameCount,
+    frameStart,
+    frameCount: Math.round(aRequest.timeEndSec / secPerFrame) - frameStart,
     emittedFrameCount: 1,
-    zoom: aRequest.zoom,
+    zoom: aRequest.zoom ?? 0,
     binStart: 0,
     binCount,
     data: 'magnitude',
-    fscale: 'linear',
+    fscale: 'lin',
     viewStartHz: 0,
     viewStopHz: 22050,
     binFrequenciesHz: Array.from({ length: binCount }, (unused, i) => (i * 22050) / binCount),
-    values: [Array.from({ length: binCount }, () => 0.5)],
-  } as unknown as SpectrogramTile
+    // Пикселей замок не рисует — он считает плитки в кадре. Пустая строка — протокольное «бинов нет»
+    // (поле binsB64 в spectrogram-protocol.ts), а не выдуманное поле, мимо которого шло приведение.
+    binsB64: '',
+  }
 }
 
 /** Фальшивый WS: отвечает сразу на всё, КРОМЕ open-ов, помеченных как «держать в полёте». */

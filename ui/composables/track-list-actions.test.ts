@@ -14,6 +14,7 @@ function makeCtx(fixResult = true): { ctx: TrackListActionContext; calls: unknow
       mergeAllIntoOneLane: rec('mergeAllIntoOneLane'),
       spreadPerVoiceLanes: rec('spreadPerVoiceLanes'),
       showAllModesPerVoice: rec('showAllModesPerVoice'),
+      allModesOneLanePerVoice: rec('allModesOneLanePerVoice'),
       setAllLanesHidden: rec('setAllLanesHidden'),
       setAllLanesMode: rec('setAllLanesMode'),
       setVoiceMode: rec('setVoiceMode'),
@@ -39,6 +40,9 @@ describe('applyTrackListAction (PW5.7b)', () => {
     [{ kind: 'merge-all' }, ['mergeAllIntoOneLane']],
     [{ kind: 'spread-all' }, ['spreadPerVoiceLanes']],
     [{ kind: 'show-all-modes' }, ['showAllModesPerVoice']],
+    // VS4.1 добавил ручку в контракт, а в двойник и в таблицу — нет: ветка applier-а ехала без замка,
+    // и вскрыла это только проверка типов теста (F-0066).
+    [{ kind: 'show-all-modes-stacked' }, ['allModesOneLanePerVoice']],
     [{ kind: 'set-all-hidden', hidden: true }, ['setAllLanesHidden', true]],
     [{ kind: 'set-all-mode', mode: 'beat' }, ['setAllLanesMode', 'beat']],
     [{ kind: 'set-voice-mode', voiceId: 7, mode: 'base' }, ['setVoiceMode', 7, 'base']],

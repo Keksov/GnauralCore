@@ -19,6 +19,10 @@ function settings(gain: number): SpectrogramSettings {
   return { ...DEFAULT_SPECTROGRAM_SETTINGS, gain }
 }
 
+/** Настройки у модуля readonly, но объект ВЫЗЫВАЮЩЕГО может быть изменяемым (форма, реактив) —
+ *  тест клонирования ровно это и проверяет: правка источника после set* не протекает внутрь. */
+type MutableSettings = { -readonly [K in keyof SpectrogramSettings]: SpectrogramSettings[K] }
+
 describe('overall-spectrum-overrides (SG3.1)', () => {
   test('empty = both channels inherit the program level', () => {
     const o = emptyOverrides()
@@ -53,11 +57,11 @@ describe('overall-spectrum-overrides (SG3.1)', () => {
   })
 
   test('setChannel/setBoth clone the settings (no shared reference)', () => {
-    const src = settings(3)
+    const src: MutableSettings = settings(3)
     const o = setChannelOverride(emptyOverrides(), 0, src)
     src.gain = 99
     expect(channelOverride(o, 0)?.gain).toBe(3)
-    const src2 = settings(4)
+    const src2: MutableSettings = settings(4)
     const o2 = setBothOverride(emptyOverrides(), src2)
     src2.gain = 99
     expect(bothOverride(o2)?.gain).toBe(4)

@@ -40,8 +40,8 @@ import {
 const voice = (aId: number, aDescription: string, aPointCount: number): RemovableVoice => ({
   id: aId,
   description: aDescription,
-  points: Array.from({ length: aPointCount }, () => ({
-    id: 0, serial: 0, timeSec: 0, baseFreq: 100, beatFreqHalf: 5, volL: 0.5, volR: 0.5,
+  points: Array.from({ length: aPointCount }, (aUnused, aIndex) => ({
+    id: `v${aId}-p${aIndex}`, serial: aIndex + 1, timeSec: 0, baseFreq: 100, beatFreqHalf: 5, volL: 0.5, volR: 0.5,
   })),
 })
 

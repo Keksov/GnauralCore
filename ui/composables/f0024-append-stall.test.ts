@@ -22,6 +22,7 @@
 //
 // На коде ДО починки замок красный: 0 pass / 2 fail — второй батч не уходит никогда.
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import type { ProjectUndoLogCommitInput } from '@protocol'
 
 import { queueProjectUndoLogCommitsFor, setUndoLogAppendTimeoutMs } from './use-project'
 
@@ -65,10 +66,11 @@ const stubFetch = async (aInput: unknown, aInit?: RequestInit): Promise<Response
   return jsonResponse({})
 }
 
-const commit = (aCid: string): { cid: string; parent: null; type: 'delta'; payload: Record<string, unknown> } => ({
+const commit = (aCid: string): ProjectUndoLogCommitInput => ({
   cid: aCid,
   parent: null,
   type: 'delta',
+  atMs: 0,
   payload: { kind: 'point-move', voices: [] },
 })
 

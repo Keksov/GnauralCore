@@ -256,7 +256,7 @@ describe('NP-D21: одноточечный голос в снимке журна
 })
 
 describe('gtrack derived axes (GT-D6)', () => {
-  const p: GTrackPoint = { timeSec: 0, baseFreq: 200, beatFreqHalf: 5, volL: 0.25, volR: 0.75 }
+  const p: GTrackPoint = { id: 'p0', timeSec: 0, baseFreq: 200, beatFreqHalf: 5, volL: 0.25, volR: 0.75 }
   test('beat = 2*half, volume = mean, balance from L/R', () => {
     expect(pointBeatFreq(p)).toBe(10)
     expect(pointVolume(p)).toBeCloseTo(0.5, 9)
@@ -917,9 +917,9 @@ describe('gtrack cross-graph synchronicity invariant (GT-D16, owner req. 17/19)'
 
 describe('clampPointTime (standalone, GT3.2 reuse)', () => {
   const pts: GTrackPoint[] = [
-    { timeSec: 0, baseFreq: 0, beatFreqHalf: 0, volL: 0, volR: 0 },
-    { timeSec: 10, baseFreq: 0, beatFreqHalf: 0, volL: 0, volR: 0 },
-    { timeSec: 20, baseFreq: 0, beatFreqHalf: 0, volL: 0, volR: 0 },
+    { id: 'p0', timeSec: 0, baseFreq: 0, beatFreqHalf: 0, volL: 0, volR: 0 },
+    { id: 'p1', timeSec: 10, baseFreq: 0, beatFreqHalf: 0, volL: 0, volR: 0 },
+    { id: 'p2', timeSec: 20, baseFreq: 0, beatFreqHalf: 0, volL: 0, volR: 0 },
   ]
   test('endpoints bounded by one neighbour; middle by both', () => {
     expect(clampPointTime(pts, 0, -5)).toBe(-5) // first point: no lower bound

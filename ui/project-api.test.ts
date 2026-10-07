@@ -16,6 +16,7 @@
 // уже загруженным синглтонам чужих файлов (память «GnauralCore/ui boots in bun test»). Через fetch
 // работает настоящий resilient-request и настоящий requestJson — то, что и надо запереть.
 import { afterEach, describe, expect, test } from 'bun:test'
+import type { ProjectInfo } from '@protocol'
 
 import {
   describeProjectApiFailure,
@@ -46,13 +47,18 @@ const DEFAULTS: NewProjectDefaults = {
   voiceTypeIndex: 3,
 }
 
-const projectFixture = (aId: string, aPath: string): Record<string, unknown> => ({
+/** Полная форма ProjectInfo, а не «что-то с id»: ответ ручки типизирован ею, и фикстура другой
+ *  формы проверяла бы сквозную передачу на объекте, какого сервер не шлёт. */
+const projectFixture = (aId: string, aPath: string): ProjectInfo => ({
   id: aId,
-  name: aId,
   dir: `C:/var/projects/${aId}`,
-  source: { path: aPath },
-  createdAt: 1,
-  updatedAt: 2,
+  source: { path: aPath, sizeBytes: 900, modifiedAtMs: 1 },
+  sourceStatus: 'ok',
+  createdAt: '2026-09-15T00:00:00.000Z',
+  updatedAt: '2026-09-15T00:00:01.000Z',
+  sections: [],
+  undoJournalBytes: null,
+  projectBytes: 0,
 })
 
 /** Отвечает заданным телом и статусом, записывая запрос. */

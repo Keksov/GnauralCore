@@ -20,7 +20,12 @@ const voice = (aId: number, aBaseFreq: number, aName = `v${aId}`): GnauralSchedu
   totalDurationSec: 60,
   entryCount: 1,
   entries: [
-    { durationSec: 60, baseFreq: aBaseFreq, beatFreq: 10, volumeLeft: 0.5, volumeRight: 0.5 },
+    {
+      startSec: 0, endSec: 60, durationSec: 60,
+      baseFreqStart: aBaseFreq, baseFreqEnd: aBaseFreq,
+      beatFreqHalfStart: 5, beatFreqHalfEnd: 5,
+      volLStart: 0.5, volLEnd: 0.5, volRStart: 0.5, volREnd: 0.5,
+    },
   ],
 })
 

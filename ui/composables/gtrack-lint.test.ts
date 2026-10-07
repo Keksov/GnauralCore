@@ -5,8 +5,11 @@ import type { GnauralScheduleData } from '@protocol'
 import { GTrackModel, quantizeGnauralValue, type GTrackPoint, type GTrackSchedule, type GTrackVoice } from './gtrack-model'
 import { applyEndClickFix, applyLoopClickFix, applyLoopClickFixReverse, applyZeroRunFix, filterIgnored, lintSchedule, type GTrackLintRule } from './gtrack-lint'
 
+// Линтер точки по id не адресует, но тип точки без id не бывает: свой счётчик файла, а не
+// newPointId() модели, — чтобы не двигать общий синглтон соседних файлов набора.
+let ptSeq = 0
 function pt(timeSec: number, volL: number, volR: number, baseFreq = 200, beatFreqHalf = 5): GTrackPoint {
-  return { timeSec, volL, volR, baseFreq, beatFreqHalf }
+  return { id: `lint-${ptSeq++}`, timeSec, volL, volR, baseFreq, beatFreqHalf }
 }
 
 function voice(id: number, points: GTrackPoint[], extra: Partial<GTrackVoice> = {}): GTrackVoice {
@@ -18,7 +21,7 @@ function voice(id: number, points: GTrackPoint[], extra: Partial<GTrackVoice> = 
 
 function sched(voices: GTrackVoice[], loopCount = 1): GTrackSchedule {
   return { title: '', author: '', description: '', totalTimeSec: 100, loopCount,
-    overallVolL: 1, overallVolR: 1, stereoSwap: false, voices }
+    overallVolL: 1, overallVolR: 1, stereoSwap: false, cyclic: true, voices }
 }
 
 const rules = (s: GTrackSchedule): GTrackLintRule[] => lintSchedule(s).map((d) => d.rule)

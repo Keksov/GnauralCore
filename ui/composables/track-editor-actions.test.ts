@@ -17,6 +17,7 @@ function makeApi(): { api: TrackEditorApi; calls: unknown[][] } {
     redo: rec('redo'),
     toggleHistory: rec('toggleHistory'),
     closePanel: rec('closePanel'),
+    pickAudioFile: rec('pickAudioFile'),
   }
   return { api, calls }
 }
@@ -36,6 +37,9 @@ describe('applyTrackEditorAction (TD1.1)', () => {
     [{ kind: 'redo' }, ['redo']],
     [{ kind: 'toggle-history' }, ['toggleHistory']],
     [{ kind: 'close-panel' }, ['closePanel']],
+    // PVF4.2 (F-0036) добавил ручку в контракт, а в двойник и в таблицу — нет: ветка applier-а ехала
+    // без замка, и вскрыла это только проверка типов теста (F-0066).
+    [{ kind: 'pick-audio-file', voiceId: 3 }, ['pickAudioFile', 3]],
   ]
 
   for (const [action, expected] of cases) {

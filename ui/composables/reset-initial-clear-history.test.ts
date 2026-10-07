@@ -414,8 +414,10 @@ describe('QA-I08: «Исходное состояние» возвращает �
       edit: (aMutator: () => void, aKind?: string) => void
       inTransaction: boolean
     }
-    let insideTransaction: boolean | null = null
-    let refusedInside: boolean | null = null
+    // `null as …`, а не аннотация: присваивание внутри замыкания компилятор не видит и сузил бы
+    // аннотированную переменную до `null` — тогда `.toBe(true)` ниже не проходит проверку типов.
+    let insideTransaction = null as boolean | null
+    let refusedInside = null as boolean | null
     model.edit(() => {
       insideTransaction = model.inTransaction
       refusedInside = h.gtracks.resetToInitialAndClearHistory()

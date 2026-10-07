@@ -14,8 +14,10 @@ describe('AUDIO_VIEW_MODES', () => {
   test('every mode has a ru + en label (audio.viewMode_<m>)', () => {
     for (const m of AUDIO_VIEW_MODES) {
       const key = `viewMode_${m}` as const
-      expect((ru.audio as Record<string, string>)[key], `ru ${key}`).toBeTruthy()
-      expect((en.audio as Record<string, string>)[key], `en ${key}`).toBeTruthy()
+      // `unknown`, не `string`: в словаре audio есть и вложенные объекты (подписи вариантов списков),
+      // так что Record<string, string> был ложью — компилятор отвергает такое приведение (TS2352).
+      expect((ru.audio as Record<string, unknown>)[key], `ru ${key}`).toBeTruthy()
+      expect((en.audio as Record<string, unknown>)[key], `en ${key}`).toBeTruthy()
     }
   })
 

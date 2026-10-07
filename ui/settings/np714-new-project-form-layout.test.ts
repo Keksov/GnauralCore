@@ -26,7 +26,8 @@ import { compileScript, parse } from 'vue/compiler-sfc'
 import { renderToString } from 'vue/server-renderer'
 
 import { VOICE_TYPES } from '../composables/voice-types'
-import { DEFAULT_NEW_PROJECT_DEFAULTS, type NewProjectDefaults } from '../stores/new-project-defaults'
+import type { NewProjectDefaults } from '../project-api'
+import { DEFAULT_NEW_PROJECT_DEFAULTS } from '../stores/new-project-defaults'
 
 const SETTINGS_DIR = import.meta.dir
 const UI_ROOT = resolve(SETTINGS_DIR, '..')

@@ -20,7 +20,7 @@ const voice = (id: number, points: GTrackPoint[], preparse = false): GTrackVoice
 }
 
 const schedule = (...voices: GTrackVoice[]): GTrackSchedule => {
-  return { title: 'T', author: '', description: '', totalTimeSec: 100, loopCount: 1, overallVolL: 1, overallVolR: 1, stereoSwap: false, voices }
+  return { title: 'T', author: '', description: '', totalTimeSec: 100, loopCount: 1, overallVolL: 1, overallVolR: 1, stereoSwap: false, cyclic: true, voices }
 }
 
 const clone = (s: GTrackSchedule): GTrackSchedule => JSON.parse(JSON.stringify(s)) as GTrackSchedule

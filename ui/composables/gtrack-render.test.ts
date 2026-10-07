@@ -3,8 +3,9 @@ import { describe, expect, test } from 'bun:test'
 import type { GTrackPoint, GTrackVoice } from './gtrack-model'
 import { GTRACK_MODES, axisWithRange, balanceEdgeToBalance, clampFieldValue, ctrlStepValue, gtrackAxis, pointValue, stepFieldValue, unitToValue, valuePatchForMode, valueToUnit, type GTrackAxis } from './gtrack-render'
 
+let ptSeq = 0
 function pt(over: Partial<GTrackPoint>): GTrackPoint {
-  return { timeSec: 0, baseFreq: 200, beatFreqHalf: 5, volL: 0.5, volR: 0.5, ...over }
+  return { id: `render-${ptSeq++}`, timeSec: 0, baseFreq: 200, beatFreqHalf: 5, volL: 0.5, volR: 0.5, ...over }
 }
 function voice(points: GTrackPoint[]): GTrackVoice {
   return {
