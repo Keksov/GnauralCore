@@ -518,7 +518,8 @@ export const useProjectNameStore = defineStore('project-name', () => {
     let resetFailure: ProjectApiFailure | null = null
     if (resetNoname) {
       try {
-        await resetNonameWithView(newProjectDefaults.defaults, 'stored')
+        // QF12: `resetNoname` — только у копии САМОГО noname, его путь и есть исходник (на случай без ответа).
+        await resetNonameWithView(newProjectDefaults.defaults, 'stored', pending.sourcePath)
         nonameReset = true
       } catch (error) {
         // Копия уже состоялась — это НЕ отказ операции: владелец получил, что просил, а noname

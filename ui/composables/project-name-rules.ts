@@ -477,7 +477,12 @@ export function checkProjectTarget(
  * «не удалось переименовать» ≠ «не удалось сохранить копию», а причина у них общая.
  */
 export interface ProjectNameFailureNotice {
-  readonly titleKey: 'audio.projectNameCopyFailed' | 'audio.projectNameRenameFailed'
+  /** QF12: «…NoAnswer» — исход неизвестен (неидемпотентная операция без ответа); фраза без «не удалось». */
+  readonly titleKey:
+    | 'audio.projectNameCopyFailed'
+    | 'audio.projectNameRenameFailed'
+    | 'audio.projectNameCopyNoAnswer'
+    | 'audio.projectNameRenameNoAnswer'
   readonly reasonKey: string
   readonly params: Readonly<Record<string, string>>
 }
@@ -587,7 +592,11 @@ export function describeProjectApiFailureReason(aFailure: ProjectApiFailure): Pr
       // английская подробность сервера владельцу его не объяснит — она уходит в консоль.
       return { reasonKey: 'audio.projectNameReasonBadRequest', params: {} }
     case 'network':
-      return { reasonKey: 'audio.projectNameReasonNetwork', params: {} }
+      // QF12 (F-0080): неидемпотентный запрос без ответа не повторялся, и выполнил ли его сервер,
+      // неизвестно — «повторите» тут было бы советом повторить, возможно, уже сделанное.
+      return aFailure.outcomeUnknown === true
+        ? { reasonKey: 'audio.projectNameReasonNoAnswer', params: {} }
+        : { reasonKey: 'audio.projectNameReasonNetwork', params: {} }
     default:
       return fileSystemReason(aFailure.message)
   }
@@ -597,6 +606,18 @@ export function describeProjectNameFailure(
   aFailure: ProjectApiFailure,
   aOperation: ProjectNameOperation,
 ): ProjectNameFailureNotice {
+  // QF12 (F-0080, замечание 1 критика): ответа нет, а копия и переименование неидемпотентны и не
+  // повторялись — исход НЕИЗВЕСТЕН. Заголовок «не удалось…» утверждал бы отказ, которого могло не быть
+  // (копия ложится позже срока); у такого исхода своя фраза на действие, и она не утверждает ни отказа,
+  // ни успеха. Причина в ней не подставляется: что сказать, фраза знает сама.
+  if (aFailure.kind === 'network' && aFailure.outcomeUnknown === true) {
+    return {
+      titleKey: aOperation === 'copy' ? 'audio.projectNameCopyNoAnswer' : 'audio.projectNameRenameNoAnswer',
+      reasonKey: 'audio.projectNameReasonNoAnswer',
+      params: {},
+    }
+  }
+
   const titleKey = aOperation === 'copy' ? 'audio.projectNameCopyFailed' : 'audio.projectNameRenameFailed'
   const reason = describeProjectApiFailureReason(aFailure)
 
@@ -616,6 +637,39 @@ export function describeProjectNameFailure(
   }
 
   return { titleKey, ...reason }
+}
+
+/** QF12: где сброс noname отказал — у каждого места свой заголовок (а причина общая). */
+export type NonameClearContext =
+  /** «Очистить» формы «Новый» и плашка AudioPage. */
+  | 'clear'
+  /** «Сохранить как» из формы «Новый»: копия легла, очистка — нет (AudioPage). */
+  | 'saved-as-copy'
+  /** «Сохранить как» самого noname из меню: копия легла, возврат noname к заготовке — нет (AudioPage). */
+  | 'copy-reset'
+
+const NONAME_CLEAR_TITLES = {
+  clear: { failed: 'audio.projectNewClearFailed', noAnswer: 'audio.projectNewClearNoAnswer' },
+  'saved-as-copy': { failed: 'audio.projectNewSavedAsCopyClearFailed', noAnswer: 'audio.projectNewSavedAsCopyClearNoAnswer' },
+  'copy-reset': { failed: 'audio.projectNameNonameResetFailed', noAnswer: 'audio.projectNameNonameResetNoAnswer' },
+} as const
+
+/**
+ * QF12 (F-0080): отказ сброса noname (reset-default) — заголовок и причина. Сброс неидемпотентен и без ответа
+ * не повторяется: тогда исход неизвестен, и «не удалось очистить noname» было бы неправдой о, возможно,
+ * состоявшемся сбросе — своя фраза, как у копии (замечание 1 критика). Иначе — прежний заголовок места с
+ * общей причиной (NP3.3). Рендер: `t(titleKey, { reason: t(reasonKey, params), …подстановки места })`.
+ */
+export function describeProjectClearFailure(aFailure: ProjectApiFailure, aContext: NonameClearContext = 'clear'): {
+  readonly titleKey: (typeof NONAME_CLEAR_TITLES)[NonameClearContext]['failed' | 'noAnswer']
+  readonly reasonKey: string
+  readonly params: Readonly<Record<string, string>>
+} {
+  const titles = NONAME_CLEAR_TITLES[aContext]
+  if (aFailure.kind === 'network' && aFailure.outcomeUnknown === true) {
+    return { titleKey: titles.noAnswer, reasonKey: 'audio.projectNameReasonNoAnswer', params: {} }
+  }
+  return { titleKey: titles.failed, ...describeProjectApiFailureReason(aFailure) }
 }
 
 /** Ключ подписи для негодного имени. Отдельной функцией, а не картой в компоненте: набор причин

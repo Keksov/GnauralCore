@@ -388,9 +388,10 @@ describe('QF9 (F-0075): сбой старта не будит тост «пра�
     const outcome = await startup.openDefaultProjectAtStartup({ openPath: openPathSpy(opened) }).finally(off)
 
     expect(outcome.kind === 'failed' ? [outcome.failure.kind, outcome.stage] : null).toEqual(['network', 'request'])
-    // Ручку действительно звали, и обёртка честно отповторила: молчание свидетеля — не от того,
-    // что до сети не дошло.
-    expect(createDefaultCalls().length).toBeGreaterThan(1)
+    // Ручку действительно звали: молчание свидетеля — не от того, что до сети не дошло. QF12 (F-0080):
+    // ровно ОДИН раз — create-default неидемпотентен по ответу (повтор после удавшейся первой попытки
+    // ответил бы `created: false`, и вид заготовки не встал бы), обёртка его не повторяет.
+    expect(createDefaultCalls()).toHaveLength(1)
     expect(heard).toEqual([])
   })
 

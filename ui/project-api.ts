@@ -25,7 +25,16 @@ import type {
 import { perfLog, perfNow } from './composables/perf-log'
 // NP3.3: шесть умолчаний нового проекта объявлены там, где живёт правило заготовки, — см. ниже.
 import type { NewProjectDefaults } from './composables/noname-template'
-import { CALLER_TELLS, NO_EDIT, resilientFetch, type ResilientRequestOptions } from './resilient-request'
+import {
+  CALLER_TELLS,
+  idempotent,
+  longWork,
+  NO_EDIT,
+  notIdempotent,
+  OutcomeUnknownError,
+  resilientFetch,
+  type ResilientRequestOptions,
+} from './resilient-request'
 
 const isRecord = (value: unknown): value is Record<string, unknown> => {
   return typeof value === 'object' && value !== null
@@ -65,6 +74,19 @@ const API_ROUTE_NOT_FOUND_MESSAGE = 'API route not found'
 export const isApiRouteMissingError = (aError: unknown): boolean =>
   aError instanceof ProjectApiError && aError.status === 404 && aError.message === API_ROUTE_NOT_FOUND_MESSAGE
 
+/** Начало отказа журнала «такого коммита нет» — ДОСЛОВНО из version-log-store.ts (`Unknown commit: ${…}`,
+ *  сверяет замок с исходником сервера). */
+export const SERVER_UNKNOWN_COMMIT_PREFIX = 'Unknown commit: '
+
+/**
+ * QF12 (замечание 3 критика): отказ удаления ветки значит «ветки с этой верхушкой уже нет» — удалили
+ * (в том числе первой попыткой, ответ на которую не дошёл), съела сборка мусора, список устарел. Для
+ * удаления это достигнутая цель, а не отказ. Только 404 и только про ЭТУ верхушку: «Project not found»
+ * (тоже 404) — другое.
+ */
+export const isUndoBranchGoneError = (aError: unknown, aTip: string): boolean =>
+  aError instanceof ProjectApiError && aError.status === 404 && aError.message === `${SERVER_UNKNOWN_COMMIT_PREFIX}${aTip}`
+
 export type ProjectApiFailureKind =
   /** Ручки нет на этом сервере (старая сборка) — «обнови программу», а не «проект сломан». */
   | 'route-missing'
@@ -83,6 +105,13 @@ export interface ProjectApiFailure {
   readonly kind: ProjectApiFailureKind
   /** Сообщение сервера (или текст сбоя сети) — уже человеческое, английское, как у всего стора. */
   readonly message: string
+  /**
+   * QF12 (F-0080): только у `network` — запрос НЕИДЕМПОТЕНТЕН и ответа не было, поэтому неизвестно,
+   * выполнил ли его сервер (копия могла лечь, файл — переименоваться). Повтора не было. Владельцу
+   * говорится «действие могло выполниться — проверьте», а не «повторите»
+   * (project-name-rules.ts, `describeProjectApiFailureReason`).
+   */
+  readonly outcomeUnknown?: true
 }
 
 /**
@@ -95,6 +124,11 @@ export interface ProjectApiFailure {
  * и сообщение сервера, которое вызывающий может показать подробностью.
  */
 export const describeProjectApiFailure = (aError: unknown): ProjectApiFailure => {
+  // QF12: неидемпотентный запрос без ответа — тоже «сеть» (для всех, кто различает молчание сервера:
+  // не перечитывать после него и т. п.), но с пометкой «исход неизвестен».
+  if (aError instanceof OutcomeUnknownError) {
+    return { kind: 'network', message: aError.message, outcomeUnknown: true }
+  }
   if (!(aError instanceof ProjectApiError)) {
     // Сюда приходит и обрыв по сроку, и отвергнутое соединение: `resilientFetch` бросает исходную
     // ошибку после всех своих попыток, и ProjectApiError она не является по построению.
@@ -202,8 +236,16 @@ export interface ProjectRenameResult {
  */
 export type ProjectLifecycleEvent =
   | { readonly type: 'reset-start' }
-  /** `project` — сброшенный проект; null — сброс не состоялся. */
-  | { readonly type: 'reset-end'; readonly project: ProjectInfo | null }
+  /** `project` — сброшенный проект; null — сброс не состоялся ИЛИ (QF12) его исход неизвестен:
+   *  `outcomeUnknown` — сервер не ответил, а сброс неидемпотентен и не повторялся, так что noname мог
+   *  быть стёрт; `path` — путь noname, как его знает вызывающий (по нему выбрасываются недописанные
+   *  секции стёртого, может быть, проекта — id без ответа сервера не узнать). */
+  | {
+      readonly type: 'reset-end'
+      readonly project: ProjectInfo | null
+      readonly outcomeUnknown?: true
+      readonly path?: string | null
+    }
   | { readonly type: 'deleted'; readonly projectId: string }
   | { readonly type: 'renamed'; readonly fromId: string; readonly project: ProjectInfo; readonly path: string }
 
@@ -246,6 +288,12 @@ function parseJsonText(text: string, errorMessage: string): unknown {
 //     молчит, сообщение одно, а не два (так QF1 выключил его у записи документа).
 // До QF9 тост на ЛЮБОЙ из них говорил «правка не записана… повторите правку» — и на старте, где
 // правок нет вовсе, стоял рядом с собственным сообщением старта (F-0075).
+//
+// QF12 (F-0080) — ВТОРОЕ ОБЪЯВЛЕНИЕ У КАЖДОГО МЕТОДА: БЕЗОПАСЕН ЛИ ПОВТОР. `idempotent(…)` — второй
+// приход того же запроса сервер обрабатывает без вреда и вызывающий понимает ответ правильно;
+// `notIdempotent(…)` — нет, и обёртка не повторяет его ни по сроку, ни по обрыву (resilient-request.ts).
+// Причина у каждого метода — одной строкой рядом, сверено с сервером (MindWaveCore/server: server.ts,
+// project-store.ts, version-log-store.ts); опись с настоящими вызовами — request-idempotency.test.ts.
 
 async function requestJson<T>(path: string, init?: RequestInit, aResilience?: ResilientRequestOptions): Promise<T> {
   const perfStart = perfNow()
@@ -286,13 +334,13 @@ export const projectApi = {
       method: 'POST',
       body: JSON.stringify({ path }),
       signal,
-    }, aResilience)
+    }, idempotent(aResilience)) // QF12: find-or-create в очереди проекта — повтор находит заведённое
   },
 
   // QF11 (F-0077): отказ списка вкладка Настроек называет словами интерфейса на месте списка
   // (settings/project-settings-failure.ts) — свидетелю тут говорить нечего.
   fetchProjects(signal?: AbortSignal): Promise<ProjectListResponse> {
-    return requestJson<ProjectListResponse>('/api/projects', { method: 'GET', cache: 'no-store', signal }, CALLER_TELLS)
+    return requestJson<ProjectListResponse>('/api/projects', { method: 'GET', cache: 'no-store', signal }, idempotent(CALLER_TELLS))
   },
 
   fetchProject(id: string, signal?: AbortSignal): Promise<ProjectInfo> {
@@ -300,16 +348,19 @@ export const projectApi = {
       method: 'GET',
       cache: 'no-store',
       signal,
-    }, NO_EDIT)
+    }, idempotent(NO_EDIT))
   },
 
-  fetchSection(id: string, name: string, signal?: AbortSignal): Promise<ProjectSectionResponse> {
+  /** QF12 (п. 8, замечание критика QF13): `aResilience` — у чтения, которое ведёт серия записи секции
+   *  (база изменений, QF13 F-0086), об отказе говорит плашка серии, и свидетель там выключен; умолчание —
+   *  обычное чтение (`NO_EDIT`), как прежде. */
+  fetchSection(id: string, name: string, signal?: AbortSignal, aResilience: ResilientRequestOptions = NO_EDIT): Promise<ProjectSectionResponse> {
     const search = new URLSearchParams({ id, name })
     return requestJson<ProjectSectionResponse>(`/api/projects/section?${search.toString()}`, {
       method: 'GET',
       cache: 'no-store',
       signal,
-    }, NO_EDIT)
+    }, idempotent(aResilience))
   },
 
   /** value: null removes the section. keepalive only for the unload flush — a >64 KB keepalive body is
@@ -327,7 +378,7 @@ export const projectApi = {
       body: JSON.stringify(request),
       keepalive,
       signal,
-    }, aResilience)
+    }, idempotent(aResilience)) // QF12: секция пишется целиком (или снимается) — повтор кладёт то же
   },
 
   // shadow-model SM2.1: the schedule shadow (ids + the source hash they belong to).
@@ -337,7 +388,7 @@ export const projectApi = {
       method: 'GET',
       cache: 'no-store',
       signal,
-    }, NO_EDIT)
+    }, idempotent(NO_EDIT))
   },
 
   /** keepalive only on the unload flush, like putSection — a shadow written after the window is
@@ -348,7 +399,7 @@ export const projectApi = {
       body: JSON.stringify(request),
       keepalive,
       signal,
-    })
+    }, idempotent()) // QF12: тень пишется целиком (или снимается) — повтор кладёт то же
   },
 
   // undo-versioned-log VL4.1 (VL-D4): the append-only commit log transport (/api/projects/undo-log*).
@@ -371,7 +422,7 @@ export const projectApi = {
       method: 'GET',
       cache: 'no-store',
       signal,
-    }, NO_EDIT)
+    }, idempotent(NO_EDIT))
   },
 
   /** A 409 (batch cut at rejectedFrom, S3) carries the same body and is RETURNED, not thrown —
@@ -397,14 +448,16 @@ export const projectApi = {
         keepalive,
         signal,
       },
-      timeoutMs === undefined
+      // QF12: дубликат отсеивается сервером по cid (version-log-store, append: `skipped`), а ответ на
+      // повтор — тот же успех с теми же refs.
+      idempotent(timeoutMs === undefined
         ? { label: 'undo-log/append' }
         : {
             label: 'undo-log/append',
             firstTimeoutMs: timeoutMs,
             // Повтор не может быть длиннее первой попытки: в тестах срок нарочно мал.
             retryTimeoutMs: Math.min(3_000, timeoutMs),
-          },
+          }),
     )
     const text = await response.text()
     perfLog('appendUndoLog', perfStart, {
@@ -435,7 +488,7 @@ export const projectApi = {
       body: JSON.stringify(request),
       keepalive,
       signal,
-    })
+    }, idempotent()) // QF12: ссылки ставятся значениями (putRefs), а не сдвигаются — повтор ставит те же
   },
 
   /** JF4.2: the project has ONE undo log; the `log` selector died with the draft journals. The
@@ -446,7 +499,7 @@ export const projectApi = {
       method: 'POST',
       body: JSON.stringify({ id }),
       signal,
-    }, NO_EDIT)
+    }, idempotent(NO_EDIT)) // QF12: очистка пустого журнала — тот же 204 и то же пустое место
   },
 
   // undo-orphan-branches (OB-D5): abandoned lines of the log — list and targeted deletion.
@@ -456,26 +509,31 @@ export const projectApi = {
       method: 'GET',
       cache: 'no-store',
       signal,
-    }, NO_EDIT)
+    }, idempotent(NO_EDIT))
   },
 
   /** 409 (not a tip / tagged branch) is THROWN with the server's message — the panel notifies.
-   *  QF9: панель журнала говорит об отказе своими словами (`audio.undoBranchDeleteFailed`). */
+   *  QF9: панель журнала говорит об отказе своими словами (`audio.undoBranchDeleteFailed`).
+   *  QF12: идемпотентно ПО ИСХОДУ (замечание 3 критика QF12), как удаление проекта: удаление идёт в
+   *  очереди каталога журнала, повтор встаёт за первой попыткой и после её удачи за миллисекунды получает
+   *  404 «Unknown commit: <tip>» — ветки нет, цель достигнута. Это узнаёт вызывающий
+   *  (`isUndoBranchGoneError`, use-project.ts → панель перечитывает ветки); 409 на повторе — тот же 409. */
   deleteUndoLogBranch(request: ProjectUndoLogDeleteBranchRequest, signal?: AbortSignal): Promise<ProjectUndoLogDeleteBranchResponse> {
     return requestJson<ProjectUndoLogDeleteBranchResponse>('/api/projects/undo-log/delete-branch', {
       method: 'POST',
       body: JSON.stringify(request),
       signal,
-    }, CALLER_TELLS)
+    }, idempotent(CALLER_TELLS))
   },
 
   // QF11: отказ привязки — сообщение вкладки Настроек словами интерфейса.
+  // QF12: идемпотентно — проекту ставится отпечаток того же файла; повтор ставит тот же и отвечает тем же.
   relinkProject(request: ProjectRelinkRequest, signal?: AbortSignal): Promise<ProjectInfo> {
     return requestJson<ProjectInfo>('/api/projects/relink', {
       method: 'POST',
       body: JSON.stringify(request),
       signal,
-    }, CALLER_TELLS)
+    }, idempotent(CALLER_TELLS))
   },
 
   // --- new-project NP2.4/NP3.1: пять ручек NP2.1-NP2.3 и NP2.5 ---------------------------------
@@ -506,62 +564,84 @@ export const projectApi = {
       method: 'PUT',
       body: JSON.stringify({ defaults }),
       signal,
-    }, NO_EDIT)
+    }, idempotent(NO_EDIT)) // QF12: умолчания запоминаются значением — повтор запоминает те же
   },
 
   /** NP-D2: проект по умолчанию — создаётся из заготовки, если файла нет; если есть, возвращается
    *  его путь и файл НЕ трогается. Умолчания приходят из Настроек (NP-D16), своих у сервера нет.
    *  QF9 (F-0075): об отказе говорит сообщение старта (AudioPage, `startupFailureMessage`) — тост
-   *  «правка не записана» рядом с ним был и вторым сообщением, и неправдой: правок на старте нет. */
+   *  «правка не записана» рядом с ним был и вторым сообщением, и неправдой: правок на старте нет.
+   *  QF12: НЕ идемпотентно ПО ОТВЕТУ — файл на диске повтор не тронет, но ответит `created: false`
+   *  («файл уже лежал»), хотя его написала первая попытка: старт не поставил бы вид заготовки noname
+   *  (stores/startup-project.ts, `result.created`). */
   createDefaultProject(defaults: NewProjectDefaults, signal?: AbortSignal): Promise<DefaultProjectResult> {
     return requestJson<DefaultProjectResult>('/api/projects/create-default', {
       method: 'POST',
       body: JSON.stringify({ defaults }),
       signal,
-    }, CALLER_TELLS)
+    }, notIdempotent(CALLER_TELLS))
   },
 
   /** NP-D3 «Очистить»: папка проекта сносится вместе с журналом, файл переписывается той же
    *  заготовкой. Путь и id остаются прежними — это тот же проект без истории. Диалог — NP3.3.
    *  QF9: отказ показывают диалог «Новый» и форма имени — словами интерфейса (NP7.3). */
-  async resetDefaultProject(defaults: NewProjectDefaults, signal?: AbortSignal): Promise<DefaultProjectResetResult> {
+  //
+  // QF12 (замечание 2 критика): `aNonamePath` — путь noname у вызывающего. Нужен ровно на случай, когда
+  // ответа нет: тогда `reset-end` несёт «исход неизвестен» и этот путь, а use-project выбрасывает
+  // недописанное noname, как при удачном сбросе, — не пускает вид стёртого noname в, может быть, чистый.
+  async resetDefaultProject(defaults: NewProjectDefaults, signal?: AbortSignal, aNonamePath?: string): Promise<DefaultProjectResetResult> {
     // QF8: на время запроса недописанные секции ждут; после — секции сброшенного проекта выброшены.
     emitProjectLifecycle({ type: 'reset-start' })
     let result: DefaultProjectResetResult | null = null
+    let outcomeUnknown = false
     try {
+      // QF12: НЕ идемпотентно, хотя повторный сброс и даёт ту же заготовку. Сброс долог (сносит журнал),
+      // а повтор идёт со сроком 3 с и встаёт в очередь noname ЗА первой попыткой: ни один повтор не
+      // успевает ответить, и владелец получал «не удалось очистить» при состоявшемся сбросе, а сервер
+      // потом выполнял сброс ещё до семи раз — уже после отказа, когда владелец снова работает в noname,
+      // и правки, легшие в журнал и файл мимо очереди проекта, стирались бы поздним повтором.
       result = await requestJson<DefaultProjectResetResult>('/api/projects/reset-default', {
         method: 'POST',
         body: JSON.stringify({ defaults }),
         signal,
-      }, CALLER_TELLS)
+      }, notIdempotent(CALLER_TELLS))
       return result
+    } catch (error) {
+      outcomeUnknown = error instanceof OutcomeUnknownError
+      throw error
     } finally {
-      emitProjectLifecycle({ type: 'reset-end', project: result?.project ?? null })
+      emitProjectLifecycle(outcomeUnknown
+        ? { type: 'reset-end', project: null, outcomeUnknown: true, path: aNonamePath ?? null }
+        : { type: 'reset-end', project: result?.project ?? null })
     }
   },
 
   /** NP-D4 «Сохранить как»: копия документа И папки проекта под новым путём. `targetPath` —
    *  АБСОЛЮТНЫЙ путь с расширением `.gnaural` (каталог по умолчанию предлагает клиент, NP-D1);
-   *  исходный проект не меняется, а работа продолжается в копии — её открывают по `path`. */
+   *  исходный проект не меняется, а работа продолжается в копии — её открывают по `path`.
+   *  QF12 (F-0080): НЕ идемпотентно — повтор после легшей копии получает 409 «a file already exists»
+   *  (project-store.ts, copyProject), и форма сказала бы «имя занято» о собственной копии. */
   copyProject(id: string, targetPath: string, signal?: AbortSignal): Promise<ProjectCopyResult> {
     return requestJson<ProjectCopyResult>('/api/projects/copy', {
       method: 'POST',
       body: JSON.stringify({ id, targetPath }),
       signal,
-    }, CALLER_TELLS) // QF9: отказ — в форме имени, словами интерфейса (NP7.3)
+    }, notIdempotent(CALLER_TELLS)) // QF9: отказ — в форме имени, словами интерфейса (NP7.3)
   },
 
   /** NP-D5 «Переименовать»: документ и папка проекта одной серверной операцией. `newName` — ИМЯ
    *  ФАЙЛА С РАСШИРЕНИЕМ (сервер его требует, а не дописывает): вызывающий пропускает набранное
    *  владельцем через `ensureGnauralExtension`. После успеха клиенту остаётся своё — перенести
    *  per-path ключи (`composables/per-path-storage`), поправить `recentFiles` и переоткрыть новый
-   *  путь штатным `selectExternalPath`. */
+   *  путь штатным `selectExternalPath`.
+   *  QF12 (F-0080): НЕ идемпотентно — после удавшегося переименования старого id нет, и повтор получает
+   *  404 «Project not found»: форма сказала бы «проекта больше нет» о переименованном проекте. */
   async renameProject(id: string, newName: string, signal?: AbortSignal): Promise<ProjectRenameResult> {
     const result = await requestJson<ProjectRenameResult>('/api/projects/rename', {
       method: 'POST',
       body: JSON.stringify({ id, newName }),
       signal,
-    }, CALLER_TELLS) // QF9: отказ — в форме имени, словами интерфейса (NP7.3)
+    }, notIdempotent(CALLER_TELLS)) // QF9: отказ — в форме имени, словами интерфейса (NP7.3)
     // QF8: недописанное старого id едет за проектом под новый.
     emitProjectLifecycle({ type: 'renamed', fromId: id, project: result.project, path: result.path })
     return result
@@ -570,9 +650,13 @@ export const projectApi = {
   // QF11 (F-0077, F-0078): удаление (и сборку сирот), экспорт, импорт и «Открыть папку» вкладка
   // Настроек сопровождает своим сообщением словами интерфейса — свидетель молчит, сообщение одно.
   // До QF11 он оставался, потому что вкладка показывала сырой текст сбоя или молчала (QF9).
+  //
+  // QF12: удаление ИДЕМПОТЕНТНО ПО ИСХОДУ — повтор после удавшегося удаления получает 404 «Project not
+  // found» (project-store.ts, deleteProject: только когда папки нет, F-0083), и это узнаётся как удаление:
+  // здесь — событием 'deleted' ниже, у вкладки Настроек — `isProjectAlreadyGone` (QF11).
   async deleteProject(id: string, signal?: AbortSignal): Promise<void> {
     try {
-      await requestJson<null>(`/api/projects?id=${encodeURIComponent(id)}`, { method: 'DELETE', signal }, CALLER_TELLS)
+      await requestJson<null>(`/api/projects?id=${encodeURIComponent(id)}`, { method: 'DELETE', signal }, idempotent(CALLER_TELLS))
     } catch (error) {
       // QF8: 404 — папки проекта уже нет (с QF8 сервер отвечает им ТОЛЬКО так, F-0083): для недописанных
       // секций это то же удаление.
@@ -585,41 +669,56 @@ export const projectApi = {
 
   // PR5.1/PR5.2 (PR-D10): one-file text bundle export/import.
   exportProject(id: string, signal?: AbortSignal): Promise<unknown> {
+    // QF12 (F-0088): чтение, но долгое — сервер на каждом приходе собирает и сериализует бандл со всем
+    // журналом (server.ts, export); повтор не успел бы, а работу проделал бы заново. Одна попытка.
     return requestJson<unknown>(`/api/projects/export?id=${encodeURIComponent(id)}`, {
       method: 'GET',
       cache: 'no-store',
       signal,
-    }, CALLER_TELLS)
+    }, longWork(CALLER_TELLS))
   },
 
+  /** QF12: НЕ идемпотентно. Без `overwrite` повтор после удавшегося импорта получает 409 «A project for
+   *  this source file already exists», и вкладка спросила бы «заменить?» о только что импортированном
+   *  проекте. С `overwrite` повтор даёт тот же исход, но импорт долог (переписывает журнал), и повторы
+   *  встают в очередь проекта за первой попыткой — как у сброса noname: ни один не отвечает вовремя,
+   *  владелец получает отказ при состоявшемся импорте, а сервер потом переписывает проект ещё раз,
+   *  уже поверх того, что владелец в нём успел сделать. */
   importProject(bundle: unknown, overwrite: boolean, signal?: AbortSignal): Promise<ProjectInfo> {
     return requestJson<ProjectInfo>('/api/projects/import', {
       method: 'POST',
       body: JSON.stringify({ bundle, overwrite }),
       signal,
-    }, CALLER_TELLS)
+    }, notIdempotent(CALLER_TELLS))
   },
 
   // PR4.3: open the project folder in the OS file manager (Windows desktop host).
+  // QF12: НЕ идемпотентно — каждый приход открывает окно Проводника (server.ts, reveal): повтор — второе.
   async revealProject(id: string, signal?: AbortSignal): Promise<void> {
     await requestJson<null>('/api/projects/reveal', {
       method: 'POST',
       body: JSON.stringify({ id }),
       signal,
-    }, CALLER_TELLS)
+    }, notIdempotent(CALLER_TELLS))
   },
 
   // PR3.1 (PR-D6): the user-data root setting. QF9 (F-0074): оба отказа вкладка Настроек называет
   // словами интерфейса (settings/project-settings-failure.ts) — свидетелю тут говорить нечего.
   fetchProjectSettings(signal?: AbortSignal): Promise<ProjectSettingsResponse> {
-    return requestJson<ProjectSettingsResponse>('/api/project-settings', { method: 'GET', cache: 'no-store', signal }, CALLER_TELLS)
+    return requestJson<ProjectSettingsResponse>('/api/project-settings', { method: 'GET', cache: 'no-store', signal }, idempotent(CALLER_TELLS))
   },
 
+  /** QF12: идемпотентность ЗАВИСИТ ОТ `migrate`. Без переноса ставится значение настройки — повтор ставит
+   *  то же. С переносом у PATCH нет очереди (server.ts, project-settings), и повтор неправдив при любом
+   *  исходе первой попытки: если она ЗАКОНЧИЛАСЬ, текущий корень уже новый, и повтор отвечает
+   *  `migrated: {copied: 0, skipped: 0}` («перенесено 0» о перенесённых проектах); если она ЕЩЁ ИДЁТ,
+   *  повтор копирует то же дерево параллельно в тот же новый корень — другие числа или fs-отказ
+   *  («Папка не сохранена: EBUSY…»), хотя настройку сохранит первая попытка. */
   updateProjectSettings(request: ProjectSettingsPatchRequest, signal?: AbortSignal): Promise<ProjectSettingsResponse> {
     return requestJson<ProjectSettingsResponse>('/api/project-settings', {
       method: 'PATCH',
       body: JSON.stringify(request),
       signal,
-    }, CALLER_TELLS)
+    }, request.migrate === true ? notIdempotent(CALLER_TELLS) : idempotent(CALLER_TELLS))
   },
 } as const

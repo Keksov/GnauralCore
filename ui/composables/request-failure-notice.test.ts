@@ -261,13 +261,15 @@ describe('QF9: тост «правка не записана» не гаситс
         .filter((aText) => aText.includes('/api/projects/section'))
       const plaques = notifies.filter((aOptions) => aOptions.classes === 'write-retry-notice-sections')
         .map((aOptions) => String(aOptions.message ?? ''))
-      const read = locale === 'ru' ? /запрос не выполнен/iu : /the request failed/iu
       const edit = locale === 'ru' ? /настройки вида проекта не сохранены/iu : /project view settings are not saved/iu
+      // QF12 (п. 8, замечание критика QF13): чтение секции здесь — база, на которой серия строит запись
+      // (QF13, F-0086), и его отказ ведёт та же серия с той же плашкой. Тост «запрос не выполнен» рядом с ней
+      // был вторым сообщением о той же беде — его больше нет; сообщение одно, и оно про правку.
       expect({
         locale,
-        readToast: toasts.length === 1 && read.test(toasts[0]!),
+        readToasts: toasts,
         editToldOwner: plaques.length === 1 && edit.test(plaques[0]!),
-      }).toEqual({ locale, readToast: true, editToldOwner: true })
+      }).toEqual({ locale, readToasts: [], editToldOwner: true })
     }
   })
 

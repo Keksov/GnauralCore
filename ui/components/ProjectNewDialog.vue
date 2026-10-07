@@ -43,7 +43,7 @@
       <!-- Отказ ручки показывается ЗДЕСЬ, а не плашкой вместо формы: у владельца на руках второй
            законный выход — «Сохранить как», и закрывать форму ради сообщения нельзя. -->
       <q-banner v-if="failure !== null" dense class="bg-negative text-white q-mt-sm">
-        {{ t('audio.projectNewClearFailed', { reason: t(reason.reasonKey, reason.params) }) }}
+        {{ t(notice.titleKey, { reason: t(notice.reasonKey, notice.params) }) }}
       </q-banner>
     </div>
 
@@ -89,10 +89,7 @@ import { computed, onBeforeUnmount, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import PanelWindow from '@panel/PanelWindow.vue'
 
-import {
-  describeProjectApiFailureReason,
-  type ProjectApiFailureReason,
-} from '../composables/project-name-rules'
+import { describeProjectClearFailure } from '../composables/project-name-rules'
 import { projectNewDialogLines, type ProjectNewDialogLines } from '../composables/project-new-rules'
 import { useProjectNewStore } from '../stores/project-new'
 import { useProjectNewPanelState } from '../stores/project-new-panel'
@@ -119,12 +116,13 @@ const lines = computed<ProjectNewDialogLines>(() => projectNewDialogLines(reques
 /**
  * Причина отказа берётся ОБЩИМ разбором (NP3.4 `describeProjectApiFailureReason`): вид отказа у
  * ручек проектов один и тот же, и вторые семь подписей о том же были бы вторым словарём.
- * Заголовок при этом свой — «не удалось очистить noname» ≠ «не удалось переименовать».
+ * Заголовок при этом свой — «не удалось очистить noname» ≠ «не удалось переименовать». QF12 (F-0080):
+ * сервер не ответил — исход неизвестен, и заголовок другой, без «не удалось» (`describeProjectClearFailure`).
  */
-const reason = computed<ProjectApiFailureReason>(() =>
+const notice = computed(() =>
   failure.value === null
-    ? { reasonKey: 'audio.projectNameReasonOther', params: {} }
-    : describeProjectApiFailureReason(failure.value))
+    ? { titleKey: 'audio.projectNewClearFailed', reasonKey: 'audio.projectNameReasonOther', params: {} }
+    : describeProjectClearFailure(failure.value))
 
 // Панель @panel показывает содержимое только пока `open`; решение «форма нужна» принимает стор
 // (страница монтирует нас по `request !== null`), поэтому здесь `open` просто следует за жизнью

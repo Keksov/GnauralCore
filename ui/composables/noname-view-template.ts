@@ -111,12 +111,17 @@ export type NonameViewTarget = 'on-screen' | 'stored'
  *
  * Возвращает путь, который назвал сервер (NP-D3: «путь и id остаются прежними»).
  */
-export async function resetNonameWithView(aDefaults: NewProjectDefaults, aTarget: NonameViewTarget): Promise<string> {
+export async function resetNonameWithView(
+  aDefaults: NewProjectDefaults,
+  aTarget: NonameViewTarget,
+  /** QF12: путь noname у вызывающего — на случай, когда сервер не ответит (project-api, resetDefaultProject). */
+  aNonamePath?: string,
+): Promise<string> {
   // Один снимок на запрос и на вид (QF10, как `sentDefaults` у старта): вызывающие передают живой
   // прокси стора Настроек, а голоса вида обязаны быть голосами того файла, что сервер написал по
   // ЭТОМУ телу, а не по значениям, успевшим поменяться за `await`.
   const sent = { ...aDefaults }
-  const path = (await projectApi.resetDefaultProject(sent)).path
+  const path = (await projectApi.resetDefaultProject(sent, undefined, aNonamePath)).path
   if (aTarget === 'on-screen') applyNonameViewTemplate(path, sent)
   else storeNonameViewTemplate(path, sent)
 

@@ -16,7 +16,14 @@ import type {
   ProjectUndoLogCommitType,
   ProjectUndoLogGcPolicy,
 } from '@protocol'
-import { describeProjectApiFailure, isApiRouteMissingError, isProjectGoneError, onProjectLifecycle, projectApi } from '../project-api'
+import {
+  describeProjectApiFailure,
+  isApiRouteMissingError,
+  isProjectGoneError,
+  isUndoBranchGoneError,
+  onProjectLifecycle,
+  projectApi,
+} from '../project-api'
 import { CALLER_TELLS, NO_EDIT, type ResilientRequestOptions } from '../resilient-request'
 import { reportProjectOpenFailure, reportProjectOpenNoticeWithdrawn } from './project-open-failure'
 import {
@@ -271,6 +278,10 @@ export function pendingSectionRetryCount(): number {
 /** Отказ записи секции свидетелю IW2.4 не сообщается: о нём говорит плашка серии, сообщение одно
  *  (так QF1 выключил тост у записи документа). Правка в запросе есть — `carries: 'edit'`. */
 const SECTION_SERIES: ResilientRequestOptions = { carries: 'edit', reportFailure: false }
+/** QF12 (п. 8, замечание критика QF13): чтение БАЗЫ, на которой серия строит запись (QF13, F-0086), —
+ *  шаг той же серии: его отказ продолжает её, и говорит о нём та же плашка. Тост свидетеля рядом с ней
+ *  («запрос не выполнен») был бы вторым сообщением о той же беде. */
+const SECTION_SERIES_READ: ResilientRequestOptions = { carries: 'request', reportFailure: false }
 
 const retryKeyOf = (aRetry: SectionRetry): string => sectionKey(aRetry.target.projectId, aRetry.target.name)
 
@@ -477,7 +488,7 @@ async function settleSectionUpdates(aReg: SectionRegistry, aRetry: SectionRetry)
   const read = aRetry.target
   let base: unknown
   try {
-    base = (await projectApi.fetchSection(read.projectId, read.name)).value ?? null
+    base = (await projectApi.fetchSection(read.projectId, read.name, undefined, SECTION_SERIES_READ)).value ?? null
   } catch (error) {
     if (aReg.retries.get(retryKeyOf(aRetry)) !== aRetry || aRetry.updates === null) return false
     const failure = describeWriteFailure(error)
@@ -678,6 +689,14 @@ function discardSectionWritesFor(aProjectId: string, aWhy: string): void {
   }
 }
 
+/** QF12: то же по ПУТИ документа — когда id проекта неизвестен (сброс без ответа сервера). */
+function discardSectionWritesForPath(aPath: string, aWhy: string): void {
+  const ids = new Set<string>()
+  for (const pending of pendingWrites.values()) if (pathKey(pending.target.path) === pathKey(aPath)) ids.add(pending.target.projectId)
+  for (const retry of sections.retries.values()) if (pathKey(retry.target.path) === pathKey(aPath)) ids.add(retry.target.projectId)
+  for (const id of ids) discardSectionWritesFor(id, aWhy)
+}
+
 /** Переименование: тот же проект под новым id и путём — недописанное едет за ним. QF13 (F-0084): и копия,
  *  в которой продолжается работа, — когда исходник принять недописанное не может (writeUnwrittenSectionsTo). */
 function retargetSectionWrites(aFromId: string, aProject: ProjectInfo, aPath: string): void {
@@ -716,6 +735,19 @@ onProjectLifecycle((aEvent) => {
     case 'reset-end': {
       sectionWritesSuspended = Math.max(0, sectionWritesSuspended - 1)
       if (aEvent.project !== null) discardSectionWritesFor(aEvent.project.id, 'проект сброшен («Очистить»)')
+      // QF12 (замечание 2 критика): сервер не ответил на сброс — исход неизвестен, noname мог быть стёрт (сброс
+      // доделывается и после обрыва). Пустить отложенное noname дальше значило бы, может быть, положить вид
+      // стёртого проекта в чистый — ровно то, что QF8 запретил. Выбрасываем, как при удачном сбросе: владелец
+      // велел очистить, и если сброс всё же не прошёл, потерян только вид, который он и так стирал. Ждать
+      // подтверждения не выбрано: его нечем получить — повтор неидемпотентного сброса запрещён (F-0080), а
+      // чтение папки noname исхода не доказывает (сброс мог ещё идти). Проект — по пути: id без ответа не узнать.
+      if (aEvent.outcomeUnknown === true) {
+        if (typeof aEvent.path === 'string') {
+          discardSectionWritesForPath(aEvent.path, 'сервер не ответил на «Очистить» — noname мог быть стёрт')
+        } else {
+          console.warn('[use-project] сброс без ответа, а путь noname не передан — недописанное noname не опознать')
+        }
+      }
       if (sectionWritesSuspended > 0) return
       // Сброс кончился (или не состоялся): отложенные им повторы идут своим чередом.
       for (const retry of [...sections.retries.values()]) {
@@ -1103,6 +1135,12 @@ export async function deleteProjectUndoLogBranchFor(
     const response = await projectApi.deleteUndoLogBranch({ id: project.id, tip })
     return { deleted: response.deleted }
   } catch (error) {
+    // QF12 (замечание 3 критика): 404 «Unknown commit: <tip>» — ветки уже нет (удалила первая попытка, ответ
+    // на которую не дошёл, или список панели устарел). Это не отказ: панель перечитает ветки, как после удаления.
+    if (isUndoBranchGoneError(error, tip)) {
+      console.info(`[use-project] deleteUndoLogBranch: ветки ${tip} уже нет — считаю удалённой`)
+      return { deleted: 0 }
+    }
     const message = error instanceof Error ? error.message : String(error)
     console.warn('[use-project] deleteUndoLogBranch failed:', message)
     return { error: message }
@@ -1668,7 +1706,8 @@ export async function updateProjectSectionNowFor(path: string, name: string, upd
   let unwritten = unwrittenSectionValue(key)
   if (unwritten === undefined) {
     try {
-      const read = (await projectApi.fetchSection(project.id, name)).value ?? null
+      // Отказ чтения заводит серию (waitForSectionBase) с её плашкой — свидетель молчит (QF12, п. 8).
+      const read = (await projectApi.fetchSection(project.id, name, undefined, SECTION_SERIES_READ)).value ?? null
       // За время чтения у секции могло появиться недописанное — тогда база оно, а не прочитанное.
       unwritten = unwrittenSectionValue(key) ?? { value: read }
     } catch (error) {

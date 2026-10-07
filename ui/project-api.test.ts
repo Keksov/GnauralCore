@@ -194,9 +194,27 @@ describe('NP2.4: разбор отказа (память «Новая ручка
   })
 
   test('сервер не ответил вовсе — «сеть», а не ProjectApiError', async () => {
-    // resilient-request отповторяет своё (для отвергнутого соединения — три попытки) и бросает
-    // ИСХОДНУЮ ошибку: ProjectApiError она не является, и разбор обязан это выдержать.
+    // Идемпотентный запрос: resilient-request отповторяет своё (для отвергнутого соединения — три
+    // попытки) и бросает ИСХОДНУЮ ошибку: ProjectApiError она не является, и разбор обязан это выдержать.
     globalThis.fetch = (async () => {
+      throw new Error('connection refused')
+    }) as unknown as typeof fetch
+
+    const error = await projectApi.fetchProject('src-1').then(
+      () => null,
+      (aError: unknown) => aError,
+    )
+
+    expect(isApiRouteMissingError(error)).toBe(false)
+    expect(describeProjectApiFailure(error)).toEqual({ kind: 'network', message: 'connection refused' })
+  })
+
+  test('QF12: неидемпотентный запрос без ответа — «сеть», и исход неизвестен (повтора не было)', async () => {
+    // Переименование не повторяется (F-0080): после удавшегося первого старого id нет, и повтор сказал
+    // бы «проекта больше нет». Отказ — `OutcomeUnknownError`; текст исходного сбоя сохранён для консоли.
+    let requests = 0
+    globalThis.fetch = (async () => {
+      requests += 1
       throw new Error('connection refused')
     }) as unknown as typeof fetch
 
@@ -205,8 +223,8 @@ describe('NP2.4: разбор отказа (память «Новая ручка
       (aError: unknown) => aError,
     )
 
-    expect(isApiRouteMissingError(error)).toBe(false)
-    expect(describeProjectApiFailure(error)).toEqual({ kind: 'network', message: 'connection refused' })
+    expect({ requests, failure: describeProjectApiFailure(error) })
+      .toEqual({ requests: 1, failure: { kind: 'network', message: 'connection refused', outcomeUnknown: true } })
   })
 })
 

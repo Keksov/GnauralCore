@@ -390,7 +390,7 @@ import ProjectNameDialog from '../components/ProjectNameDialog.vue'
 import { useProjectNamePanelState } from '../stores/project-name-panel'
 import { projectNameViewCarriedText, useProjectNameStore } from '../stores/project-name'
 import {
-  describeProjectApiFailureReason,
+  describeProjectClearFailure,
   projectDirectory,
   projectFileName,
   projectNameProblemKey,
@@ -613,12 +613,13 @@ async function handleProjectNameConfirm(name: string): Promise<void> {
   // объявлять её отказом операции нельзя, владелец получил то, что просил.
   if (outcome.resetFailure !== null) {
     // NP7.3: причина — тем же общим разбором, что у отказа самой операции, а не сырой текст сервера
-    // (владелец дословно: «сообщение на двух языках»).
-    const reason = describeProjectApiFailureReason(outcome.resetFailure)
+    // (владелец дословно: «сообщение на двух языках»). QF12 (F-0080): сервер не ответил на сброс —
+    // исход неизвестен, и заголовок свой, без «не удалось» (describeProjectClearFailure).
+    const notice = describeProjectClearFailure(outcome.resetFailure, 'copy-reset')
     $q.notify({
       type: 'warning',
       timeout: 10_000,
-      message: t('audio.projectNameNonameResetFailed', { reason: t(reason.reasonKey, reason.params) }),
+      message: t(notice.titleKey, { reason: t(notice.reasonKey, notice.params) }),
     })
   }
   // QF13 (F-0084): настройки вида, которые исходный проект не принял, уехали в копию — исходник без них.
@@ -762,12 +763,13 @@ async function runProjectNewClear(): Promise<void> {
 
   // Плашка ЗДЕСЬ дублирует ту, что форма показывает в своём теле, — нарочно: форма могла уехать в
   // док или под другое окно, а отказ обязан быть замечен. Причина разбирается ОБЩИМ разбором
-  // (NP3.4), заголовок — свой: «не удалось очистить noname» ≠ «не удалось переименовать».
-  const reason = describeProjectApiFailureReason(outcome.failure)
+  // (NP3.4), заголовок — свой: «не удалось очистить noname» ≠ «не удалось переименовать». QF12: без ответа
+  // сервера — «сервер не ответил на «Очистить»», тем же разбором, что и тело формы (ProjectNewDialog).
+  const notice = describeProjectClearFailure(outcome.failure)
   $q.notify({
     type: 'negative',
     timeout: 10_000,
-    message: t('audio.projectNewClearFailed', { reason: t(reason.reasonKey, reason.params) }),
+    message: t(notice.titleKey, { reason: t(notice.reasonKey, notice.params) }),
   })
 }
 
@@ -796,14 +798,15 @@ async function runProjectNewSaveAs(): Promise<void> {
   }
   if (outcome.kind === 'copied-clear-failed') {
     // Копия СОСТОЯЛАСЬ — это не отказ операции; не вышла только очистка, и открыт прежний noname.
-    const reason = describeProjectApiFailureReason(outcome.failure)
+    // QF12: без ответа сервера исход очистки неизвестен — своя фраза, без «не удалось» и без «открыт прежний».
+    const notice = describeProjectClearFailure(outcome.failure, 'saved-as-copy')
     $q.notify({
       type: 'warning',
       timeout: 10_000,
-      message: t('audio.projectNewSavedAsCopyClearFailed', {
+      message: t(notice.titleKey, {
         name: projectFileName(outcome.copyPath),
         folder: projectDirectory(outcome.copyPath),
-        reason: t(reason.reasonKey, reason.params),
+        reason: t(notice.reasonKey, notice.params),
       }),
     })
   }

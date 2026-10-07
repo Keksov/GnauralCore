@@ -90,6 +90,12 @@ const SERVER_FAILURES: readonly ServerFailure[] = [
   failure('bad-request', 'targetPath must be an absolute path', 'BadRequest'),
   failure('bad-request', 'newName must be a file name, not a path: D:\\x\\Вечер.gnaural', 'BadRequest'),
   failure('network', 'Unable to connect. Is the computer able to access the url?', 'Network'),
+  // QF12 (F-0080): копия и переименование неидемпотентны и не повторяются; без ответа исход неизвестен —
+  // «повторите» тут посоветовало бы повторить, возможно, уже сделанное (`OutcomeUnknownError`, project-api.ts).
+  {
+    failure: { kind: 'network', message: 'Unable to connect. Is the computer able to access the url?', outcomeUnknown: true },
+    reasonKey: 'audio.projectNameReasonNoAnswer',
+  },
   failure('other', "ENOENT: no such file or directory, mkdir 'Z:\\'", 'NotFound'),
   failure('other', "ENOTDIR: not a directory, mkdir 'C:\\docs\\a.txt\\b'", 'NotFolder'),
   failure('other', "EACCES: permission denied, open 'C:\\Windows\\.Вечер.gnaural.tmp-1'", 'Access'),
@@ -213,9 +219,11 @@ describe('NP7.3: заголовки и причины отказа живут в
   })
 
   test('замок не проходит сам по себе: каталог отказов покрывает все причины разбора', () => {
-    // 2 заголовка операций + 18 причин: 17 из разбора и «имя не изменилось» у переименования.
+    // 4 заголовка операций (QF12: у копии и переименования — ещё и «исход неизвестен», без «не удалось»)
+    // + 19 причин: 18 из разбора (QF12: «исход неизвестен») и «имя не изменилось» у переименования.
     expect(referenced()).toEqual([
       'audio.projectNameCopyFailed',
+      'audio.projectNameCopyNoAnswer',
       'audio.projectNameReasonAccess',
       'audio.projectNameReasonBadRequest',
       'audio.projectNameReasonBusy',
@@ -224,6 +232,7 @@ describe('NP7.3: заголовки и причины отказа живут в
       'audio.projectNameReasonExists',
       'audio.projectNameReasonGone',
       'audio.projectNameReasonNetwork',
+      'audio.projectNameReasonNoAnswer',
       'audio.projectNameReasonNoSpace',
       'audio.projectNameReasonNotFolder',
       'audio.projectNameReasonNotFound',
@@ -235,6 +244,7 @@ describe('NP7.3: заголовки и причины отказа живут в
       'audio.projectNameReasonSameName',
       'audio.projectNameReasonSelf',
       'audio.projectNameRenameFailed',
+      'audio.projectNameRenameNoAnswer',
     ])
   })
 })

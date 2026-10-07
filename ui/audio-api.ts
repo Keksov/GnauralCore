@@ -64,7 +64,7 @@ interface AudioFileRequestOptions {
   readonly singleLoop?: boolean
 }
 
-import { CALLER_TELLS, NO_EDIT, resilientFetch, type ResilientRequestOptions } from './resilient-request'
+import { CALLER_TELLS, idempotent, longWork, NO_EDIT, resilientFetch, type ResilientRequestOptions } from './resilient-request'
 
 /**
  * QF1 (F-0070): отказ, на который сервер ОТВЕТИЛ, — с HTTP-статусом. Текст прежний (тот же
@@ -130,6 +130,13 @@ export interface AudioEditorRequestOptions {
 // QF9 (F-0075): `NO_EDIT` — правки в запросе нет, тост IW2.4 скажет «запрос не выполнен», а не
 // «правка не записана». Правило целиком — в project-api.ts у `requestJson`; запись документа и правка
 // состояния голосов в файле (`patchScheduleVoiceState*`) несут правку и идут по умолчанию обёртки.
+//
+// QF12 (F-0080): повтор безопасен у КАЖДОЙ ручки этого объекта, и каждая это объявляет (`idempotent`,
+// правило — в project-api.ts у `requestJson`, опись — request-idempotency.test.ts): чтения ничего не
+// меняют, состояние голосов и mute ставятся значениями, удаление кэша — `rm` с force (повтор по уже
+// удалённому — тот же успех, а вкладка числа не показывает и перечитывает сводку), запись документа
+// идёт с ожидаемым mtime, и 409 на её повторе клиент узнаёт как свою запись (NP7.13). Разбор и проверка
+// расписания долги (процесс Gnaural.exe на каждый приход) — им `longWork`: одна попытка со сроком серии.
 
 function buildAudioFileUrl(filePath: string, options?: AudioFileRequestOptions): string {
   const params = new URLSearchParams({ path: filePath })
@@ -145,18 +152,20 @@ function buildAudioFileUrl(filePath: string, options?: AudioFileRequestOptions):
 
 export const audioApi = {
   fetchSchedule(filePath: string, signal?: AbortSignal): Promise<GnauralScheduleData> {
+    // QF12 (F-0088): чтение, но долгое — каждый приход запускает Gnaural.exe `--dump-schedule`
+    // (server.ts, dumpGnauralSchedule); повтор со сроком 3 с не успел бы. Одна попытка со сроком серии.
     return requestJson<GnauralScheduleData>(`/api/audio/schedule?path=${encodeURIComponent(filePath)}`, {
       method: 'GET',
       cache: 'no-store',
       signal,
-    }, NO_EDIT)
+    }, longWork(NO_EDIT))
   },
 
   // GT6.2 (owner req. 13, GT-D11): audio output cache management.
   // QF11 (F-0077, F-0078): оба отказа вкладка Настроек называет словами интерфейса (сводку — на месте,
   // удаление — сообщением) — свидетель молчит, сообщение одно.
   fetchAudioCacheSummary(signal?: AbortSignal): Promise<AudioCacheSummary> {
-    return requestJson<AudioCacheSummary>('/api/audio/cache', { method: 'GET', cache: 'no-store', signal }, CALLER_TELLS)
+    return requestJson<AudioCacheSummary>('/api/audio/cache', { method: 'GET', cache: 'no-store', signal }, idempotent(CALLER_TELLS))
   },
   // QF11 (F-0078): ответ — что удаление СДЕЛАЛО на самом деле (MindWaveCore/server/audio-cache-manifest.ts,
   // `CacheDeleteResult`): файлы, которые держит другая программа, перечислены в `failed` с кодом fs.
@@ -166,7 +175,7 @@ export const audioApi = {
     if (query.all === true) params.set('all', '1')
     if (query.source !== undefined) params.set('source', query.source)
     if (query.cacheFile !== undefined) params.set('cacheFile', query.cacheFile)
-    return requestJson<AudioCacheDeleteResult>(`/api/audio/cache?${params.toString()}`, { method: 'DELETE', signal }, CALLER_TELLS)
+    return requestJson<AudioCacheDeleteResult>(`/api/audio/cache?${params.toString()}`, { method: 'DELETE', signal }, idempotent(CALLER_TELLS))
   },
 
   // QF9: само чтение документа правки не несёт. В автозаписи оно — часть записи, но там свидетель и
@@ -176,15 +185,17 @@ export const audioApi = {
       method: 'GET',
       cache: 'no-store',
       signal,
-    }, { ...NO_EDIT, reportFailure: options?.reportFailure })
+    }, idempotent({ ...NO_EDIT, reportFailure: options?.reportFailure }))
   },
 
   saveEditorDocument(request: AudioEditorSaveRequest, signal?: AbortSignal, options?: AudioEditorRequestOptions): Promise<AudioEditorSaveResponse> {
+    // QF12: повтор после записи, дошедшей до диска, получает 409 (ожидаемый mtime уже не тот), и клиент
+    // узнаёт в нём свою запись — сверкой с диском (use-gtrack-lanes, замок np713-own-write-race.test.ts).
     return requestJson<AudioEditorSaveResponse>('/api/audio/editor/save', {
       method: 'POST',
       body: JSON.stringify(request),
       signal,
-    }, { reportFailure: options?.reportFailure })
+    }, idempotent({ reportFailure: options?.reportFailure }))
   },
 
   // track-editor TE5.1/TE5.5: ask Gnaural whether a CANDIDATE document is acceptable, without writing
@@ -196,7 +207,7 @@ export const audioApi = {
       method: 'POST',
       body: JSON.stringify(request),
       signal,
-    }, NO_EDIT)
+    }, longWork(NO_EDIT)) // QF12: ничего не пишет, но каждый приход — процесс Gnaural.exe (F-0088): одна попытка
   },
 
   // project-store PR2.4: live mute for the RUNNING engine only — persistence lives in the
@@ -212,11 +223,12 @@ export const audioApi = {
     signal?: AbortSignal,
   ): Promise<{ readonly applied: number }> {
     // QF9: живой mute играющего движка — не правка: правка голоса уходит в секцию voiceState.
+    // QF12: mute ставится значением (setVoiceMute), а не переключается — повтор ставит то же.
     return requestJson<{ readonly applied: number }>('/api/audio/voice-mute', {
       method: 'POST',
       body: JSON.stringify({ path: filePath, items }),
       signal,
-    }, NO_EDIT)
+    }, idempotent(NO_EDIT))
   },
 
   /** @deprecated project-store PR2.4: the UI no longer writes voice state into the .gnaural. */
@@ -225,7 +237,7 @@ export const audioApi = {
       method: 'POST',
       body: JSON.stringify(request),
       signal,
-    })
+    }, idempotent()) // QF12: hidden/muted/color ставятся значениями
   },
 
   patchScheduleVoiceStates(
@@ -240,7 +252,7 @@ export const audioApi = {
         patches,
       }),
       signal,
-    })
+    }, idempotent()) // QF12: hidden/muted/color ставятся значениями
   },
 
   async fetchAudioFileBlob(

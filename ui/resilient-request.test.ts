@@ -8,9 +8,11 @@
 //      обёртка воевала бы с собственным приложением.
 // Плюс: ответ сервера любого кода — это ОТВЕТ, повторять его нельзя (иначе 404 превратится в
 // восемь 404 и вчетверо больше следа).
+// QF12 (F-0080): всё это — про запрос, объявленный идемпотентным (`idempotent: true`); неидемпотентный
+// идёт одной попыткой — его свойства в конце файла.
 import { afterEach, describe, expect, test } from 'bun:test'
 
-import { onRequestFailure, resilientFetch } from './resilient-request'
+import { idempotent, longWork, onRequestFailure, OutcomeUnknownError, resilientFetch, singleAttemptTimeoutMs } from './resilient-request'
 
 const originalFetch = globalThis.fetch
 
@@ -62,6 +64,7 @@ describe('F-0026: обёртка пути правки не даёт запро�
         firstTimeoutMs: 60,
         retryTimeoutMs: 30,
         label: 'audio/editor',
+        idempotent: true,
       }),
     ).rejects.toThrow()
     off()
@@ -78,7 +81,7 @@ describe('F-0026: обёртка пути правки не даёт запро�
 
   test('повтор доходит до живого соединения — как на замере, где успешной была шестая попытка', async () => {
     globalThis.fetch = hangUntilAttempt(6) as unknown as typeof fetch
-    const response = await resilientFetch('/api/projects', undefined, { firstTimeoutMs: 60, retryTimeoutMs: 30 })
+    const response = await resilientFetch('/api/projects', undefined, { firstTimeoutMs: 60, retryTimeoutMs: 30, idempotent: true })
     expect(response.status).toBe(200)
     expect(calls.length).toBe(6)
   })
@@ -89,6 +92,7 @@ describe('F-0026: обёртка пути правки не даёт запро�
     const promise = resilientFetch('/api/projects/section?name=x', { signal: controller.signal }, {
       firstTimeoutMs: 5000,
       retryTimeoutMs: 5000,
+      idempotent: true,
     })
     setTimeout(() => controller.abort(new DOMException('Ушли со страницы', 'AbortError')), 50)
     await expect(promise).rejects.toThrow()
@@ -100,7 +104,7 @@ describe('F-0026: обёртка пути правки не даёт запро�
       calls.push({ url: String(aInput), signal: null })
       return new Response('{"error":"Project not found"}', { status: 404 })
     }) as unknown as typeof fetch
-    const response = await resilientFetch('/api/projects/info?id=dead')
+    const response = await resilientFetch('/api/projects/info?id=dead', undefined, { idempotent: true })
     expect(response.status).toBe(404)
     expect(calls.length).toBe(1)
   })
@@ -112,11 +116,105 @@ describe('F-0026: обёртка пути правки не даёт запро�
     }) as unknown as typeof fetch
     const failures: string[] = []
     const off = onRequestFailure((aFailure) => failures.push(aFailure.reason))
-    await expect(resilientFetch('/api/projects')).rejects.toThrow()
+    await expect(resilientFetch('/api/projects', undefined, { idempotent: true })).rejects.toThrow()
     off()
     // Мёртвый сервер отвечает отказом сразу, и молотить по нему восемь раз незачем — это другой
     // случай, чем молчащее соединение, и он обязан различаться в следе.
     expect(calls.length).toBe(3)
     expect(failures).toEqual(['network'])
+  })
+})
+
+// QF12 (F-0080): повтор — только у запроса, объявленного идемпотентным. Здесь — свойства самой обёртки на
+// коротких сроках; по каждому методу API настоящим вызовом — request-idempotency.test.ts.
+describe('QF12 (F-0080): неидемпотентный запрос идёт одной попыткой', () => {
+  const SHORT = { firstTimeoutMs: 60, retryTimeoutMs: 30 } as const
+
+  test('молчание: одна попытка со сроком всей серии, отказ — «исход неизвестен», свидетель извещён', async () => {
+    globalThis.fetch = hangingFetch as unknown as typeof fetch
+    const failures: string[] = []
+    const off = onRequestFailure((aFailure) => failures.push(`${aFailure.attempts}:${aFailure.reason}`))
+    const started = Date.now()
+    const error = await resilientFetch('/api/projects/copy', { method: 'POST' }, SHORT).then(() => null, (aError: unknown) => aError)
+    const elapsed = Date.now() - started
+    off()
+
+    expect({ calls: calls.length, unknown: error instanceof OutcomeUnknownError, reason: (error as OutcomeUnknownError | null)?.reason, failures })
+      .toEqual({ calls: 1, unknown: true, reason: 'timeout', failures: ['1:timeout'] })
+    // Срок попытки — не первый срок серии, а вся серия: столько ждал бы владелец и идемпотентного запроса.
+    const budget = singleAttemptTimeoutMs(SHORT)
+    expect(budget).toBeGreaterThan(SHORT.firstTimeoutMs)
+    expect(calls[0]!.signal).not.toBeNull()
+    expect(elapsed).toBeGreaterThanOrEqual(budget - 20)
+    expect(elapsed).toBeLessThan(5000)
+  })
+
+  test('ответ позже срока первой попытки, но в пределах серии — доходит до вызывающего, второго запроса нет', async () => {
+    // Именно случай находки: занятый сервер выполнил запрос и ответил поздно.
+    const lateMs = SHORT.firstTimeoutMs * 3
+    expect(lateMs).toBeLessThan(singleAttemptTimeoutMs(SHORT))
+    globalThis.fetch = (async (aInput: unknown, aInit?: RequestInit): Promise<Response> => {
+      calls.push({ url: String(aInput), signal: aInit?.signal ?? null })
+      return await new Promise<Response>((aResolve, aReject) => {
+        const timer = setTimeout(() => aResolve(new Response('{"path":"C:/x.gnaural"}', { status: 200 })), lateMs)
+        aInit?.signal?.addEventListener('abort', () => {
+          clearTimeout(timer)
+          aReject(aInit.signal!.reason)
+        })
+      })
+    }) as unknown as typeof fetch
+
+    const response = await resilientFetch('/api/projects/copy', { method: 'POST' }, SHORT)
+    expect({ status: response.status, calls: calls.length }).toEqual({ status: 200, calls: 1 })
+  })
+
+  test('обрыв: одна попытка, отказ — «исход неизвестен»; у идемпотентного тот же обрыв повторяется', async () => {
+    globalThis.fetch = (async (aInput: unknown): Promise<Response> => {
+      calls.push({ url: String(aInput), signal: null })
+      throw new TypeError('Failed to fetch')
+    }) as unknown as typeof fetch
+    const once = await resilientFetch('/api/projects/rename', { method: 'POST' }).then(() => null, (aError: unknown) => aError)
+    const onceCalls = calls.length
+    calls.length = 0
+    const repeated = await resilientFetch('/api/projects/section', { method: 'POST' }, { idempotent: true }).then(() => null, (aError: unknown) => aError)
+
+    expect({
+      once: [onceCalls, once instanceof OutcomeUnknownError, (once as OutcomeUnknownError | null)?.reason],
+      // Идемпотентный отказ — прежнего типа: правило повтора записи (write-retry.ts) различает его по TypeError.
+      repeated: [calls.length, repeated instanceof TypeError],
+    }).toEqual({ once: [1, true, 'network'], repeated: [3, true] })
+  })
+
+  test('F-0088: долгая работа (`longWork`) — одна попытка со сроком серии, отказ обычный, а не «исход неизвестен»', async () => {
+    globalThis.fetch = hangingFetch as unknown as typeof fetch
+    const started = Date.now()
+    const error = await resilientFetch('/api/audio/schedule?path=x', undefined, longWork(SHORT)).then(() => null, (aError: unknown) => aError)
+    const elapsed = Date.now() - started
+    expect({ calls: calls.length, unknown: error instanceof OutcomeUnknownError, timeout: error instanceof DOMException && error.name === 'TimeoutError' })
+      .toEqual({ calls: 1, unknown: false, timeout: true })
+    expect(elapsed).toBeGreaterThanOrEqual(singleAttemptTimeoutMs(SHORT) - 20)
+  })
+
+  test('F-0088 (замечание 8 критика QF12): обрыв соединения у долгой работы повторяется, как у идемпотентной', async () => {
+    globalThis.fetch = (async (aInput: unknown): Promise<Response> => {
+      calls.push({ url: String(aInput), signal: null })
+      throw new TypeError('Failed to fetch')
+    }) as unknown as typeof fetch
+    const long = await resilientFetch('/api/audio/schedule?path=x', undefined, longWork(SHORT)).then(() => null, (aError: unknown) => aError)
+    const longCalls = calls.length
+    calls.length = 0
+    await resilientFetch('/api/audio/schedule?path=x', undefined, idempotent(SHORT)).catch(() => undefined)
+    // Отвергнутое соединение долгую работу не начинало: повтор на новом сокете ей безопасен и полезен.
+    expect({ long: longCalls, idempotent: calls.length, type: long instanceof TypeError }).toEqual({ long: calls.length, idempotent: 3, type: true })
+  })
+
+  test('отмена вызывающим — не «исход неизвестен», а его собственная отмена, как прежде', async () => {
+    globalThis.fetch = hangingFetch as unknown as typeof fetch
+    const controller = new AbortController()
+    const promise = resilientFetch('/api/projects/copy', { method: 'POST', signal: controller.signal }, { firstTimeoutMs: 5000 })
+    const reason = new DOMException('Ушли со страницы', 'AbortError')
+    setTimeout(() => controller.abort(reason), 50)
+    const error = await promise.then(() => null, (aError: unknown) => aError)
+    expect({ calls: calls.length, unknown: error instanceof OutcomeUnknownError }).toEqual({ calls: 1, unknown: false })
   })
 })

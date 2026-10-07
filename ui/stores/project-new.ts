@@ -272,7 +272,8 @@ export const useProjectNewStore = defineStore('project-new', () => {
     // как…» пункта меню; там noname не на экране, и вид уходит в его хранилища.
     let path: string
     try {
-      path = await resetNonameWithView(newProjectDefaults.defaults, 'on-screen')
+      // QF12: путь noname — на случай, когда сервер не ответит: его недописанное тогда выбрасывается.
+      path = await resetNonameWithView(newProjectDefaults.defaults, 'on-screen', request.value?.nonamePath)
     } catch (error) {
       return { ok: false, failure: describeProjectApiFailure(error) }
     }

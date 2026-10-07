@@ -67,6 +67,9 @@ export function projectSettingsFailureMessage(
   aOperation: 'load' | 'save',
   t: UiTranslate,
 ): string {
+  // QF12 (F-0080): сохранение С ПЕРЕНОСОМ неидемпотентно и без ответа не повторялось — исход неизвестен,
+  // и «Папка не сохранена» могло бы быть неправдой (настройку сохраняет и переносит первая попытка).
+  if (aOperation === 'save' && settingsFailure(aError).outcomeUnknown === true) return t('settings.projectsRootSaveNoAnswer')
   const reason = projectSettingsFailureReason(aError)
   const text = t(reason.reasonKey, reason.params)
 
@@ -152,6 +155,11 @@ export type ProjectRowAction = 'relink' | 'delete' | 'export' | 'reveal'
 // Переводчик ниже везде назван `t` нарочно — key-references.test.ts видит ключи как статические.
 
 export function projectRowFailureMessage(aError: unknown, aAction: ProjectRowAction, aName: string, t: UiTranslate): string {
+  // QF12 (F-0080): исход неизвестен бывает только у неидемпотентного «Открыть папку» (привязка, удаление и
+  // экспорт идемпотентны и отказывают обычным «сеть»). «Не открыта» тут было бы неправдой: окно могло открыться.
+  if (aAction === 'reveal' && settingsFailure(aError).outcomeUnknown === true) {
+    return t('settings.projectsRevealNoAnswer', { name: aName })
+  }
   const reason = settingsActionFailureReason(aError)
   const params = { name: aName, reason: t(reason.reasonKey, reason.params) }
   switch (aAction) {
@@ -174,6 +182,8 @@ export function projectsListFailureMessage(aError: unknown, t: UiTranslate): str
 /** Импорт: файл, который не экспорт проекта, называется так же, как при разборе на клиенте. */
 export function projectImportFailureMessage(aError: unknown, t: UiTranslate): string {
   const failure = settingsFailure(aError)
+  // QF12 (F-0080): импорт неидемпотентен и без ответа не повторялся — проект мог импортироваться.
+  if (failure.outcomeUnknown === true) return t('settings.projectsImportNoAnswer')
   if (failure.kind === 'bad-request' && failure.message === SERVER_NOT_A_BUNDLE_PHRASE) {
     return t('settings.projectsImportInvalid')
   }

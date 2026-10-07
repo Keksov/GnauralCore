@@ -389,15 +389,18 @@ describe('QF11 (F-0077): отказ действия вкладки — одно
       witness: [],
     })
 
-    // «Открыть папку»: сервер не слушает.
+    // «Открыть папку»: сервер не слушает. QF12 (F-0080): reveal неидемпотентен (каждый приход — окно
+    // Проводника) и не повторяется, а значит и не знает, не открылось ли окно, — так и говорит, без «не
+    // открыта» (замечание 1 критика QF12); запрос один.
     tab = freshTab('ru')
     route = refused
     act(() => tab.revealProject(OTHER_PROJECT))
     await until(() => harness.notes.length > 0, 'сообщение отказа «Открыть папку»')
     await settle()
-    expect({ notes: messages(), witness: witness() }).toEqual({
-      notes: ['negative: Папка проекта «other.gnaural» не открыта: сервер не ответил — проверьте, что программа запущена, и повторите'],
+    expect({ notes: messages(), witness: witness(), requests: [...requests] }).toEqual({
+      notes: ['negative: Сервер не ответил на открытие папки проекта «other.gnaural» — окно Проводника могло всё же открыться'],
       witness: [],
+      requests: ['POST /api/projects/reveal'],
     })
 
     const pick = (aText: string): Event =>
