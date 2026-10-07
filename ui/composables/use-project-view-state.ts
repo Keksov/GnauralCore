@@ -41,7 +41,23 @@ function parseFreqWindow(value: unknown): FreqWindowLike | null {
 /** Wire a surface's shared time/freq windows to a project section. Call during component setup,
  *  AFTER the surface's own "reset on file change" watch is registered: within one flush the order
  *  is then reset -> restorePending=true -> save-watch (skipped), so the null reset never clobbers
- *  the stored section before the async restore lands. */
+ *  the stored section before the async restore lands.
+ *
+ *  QF13 (замечание 5 критика QF13): пока восстановление ждёт (с QF13 — и повтор открытия проекта по
+ *  «занят», секунды), правка владельца НЕ выбрасывается и поздним восстановлением НЕ перекрывается:
+ *  окно, которое он сдвинул за это время, остаётся его (как dirtyPath в use-graph-layout.ts), а
+ *  записывается, когда восстановление кончится.
+ *
+ *  ЧТО СЧИТАЕТСЯ ПРАВКОЙ (второй проход критика QF13, R2-1). Окно ВРЕМЕНИ ставит и сама поверхность:
+ *  сброс на смене файла даёт null, а следом GTrackView/WaveformView/SpectrogramView, узнав длительность,
+ *  ставят «весь вид» — но ТОЛЬКО поверх null (`shared.view === null`). Это инициализация, а не жест, и
+ *  принятая за правку она затирала записанное окно файла при обычной смене A → B → A (замер критика в
+ *  приложении). Поэтому правка времени — только переход окно → окно: жест владельца (зум, сдвиг, «весь
+ *  вид» двойным щелчком) идёт по уже показанному окну. Пометка в местах жестов (как dirtyPath в
+ *  use-graph-layout.ts) была бы точнее, но жестов окна — десяток в четырёх компонентах, и забытый
+ *  новый снова стал бы тихой потерей; правило перехода держится одним местом.
+ *  Окно ЧАСТОТЫ поверхность не ставит никогда (null значит «вся полоса», геттер сам берёт её), поэтому
+ *  любая непустая его смена — жест владельца, в том числе первая, из null. */
 export function bindProjectViewState(options: {
   readonly sectionName: string
   readonly filePath: () => string | null
@@ -51,12 +67,17 @@ export function bindProjectViewState(options: {
   let applying = false
   let restorePending = false
   let restoreReqId = 0
+  /** QF13: окно времени / частоты, которое владелец тронул, пока восстановление ждало. */
+  let editedTime = false
+  let editedFreq = false
 
   watch(
     () => options.filePath(),
     (path) => {
       const reqId = ++restoreReqId
       restorePending = true
+      editedTime = false
+      editedFreq = false
       if (path === null) {
         restorePending = false
         return
@@ -65,22 +86,35 @@ export function bindProjectViewState(options: {
       void readProjectSectionFor<PersistedViewState>(path, options.sectionName).then((stored) => {
         if (reqId !== restoreReqId || path !== options.filePath()) return
         restorePending = false
-        const time = stored === null ? null : parseTimeWindow(stored.time)
-        const freq = stored === null ? null : parseFreqWindow(stored.freq)
-        if (time === null && freq === null) return
-        applying = true
-        try {
-          if (time !== null) options.view.value = time
-          if (freq !== null) options.freqView.value = freq
-        } finally {
-          applying = false
+        // QF13: тронутое владельцем за время ожидания — его, записанное прежде не накладывается.
+        const time = stored === null || editedTime ? null : parseTimeWindow(stored.time)
+        const freq = stored === null || editedFreq ? null : parseFreqWindow(stored.freq)
+        const owned = editedTime || editedFreq
+        editedTime = false
+        editedFreq = false
+        if (time !== null || freq !== null) {
+          applying = true
+          try {
+            if (time !== null) options.view.value = time
+            if (freq !== null) options.freqView.value = freq
+          } finally {
+            applying = false
+          }
         }
+        // Правка владельца не записалась, пока ждали, — записать её сейчас (вместе с восстановленным).
+        if (owned) writeProjectSectionFor(path, options.sectionName, { time: options.view.value, freq: options.freqView.value })
       })
     },
   )
 
-  watch([options.view, options.freqView], () => {
-    if (applying || restorePending) return
+  watch([options.view, options.freqView], ([aTime, aFreq], [aPrevTime, aPrevFreq]) => {
+    if (applying) return
+    if (restorePending) {
+      // QF13: не выбросить — запомнить; запишется, когда восстановление кончится (см. выше).
+      if (aTime !== aPrevTime && aTime !== null && aPrevTime !== null) editedTime = true
+      if (aFreq !== aPrevFreq && aFreq !== null) editedFreq = true
+      return
+    }
     const path = options.filePath()
     if (path === null) return
     const payload: PersistedViewState = { time: options.view.value, freq: options.freqView.value }

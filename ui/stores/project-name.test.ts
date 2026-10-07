@@ -23,6 +23,11 @@
 // соседние сторы шлют сюда же свои запросы (память «Стаб fetch собирает чужой трафик»).
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
 import { createPinia, setActivePinia } from 'pinia'
+import { createI18n } from 'vue-i18n'
+
+import en from '../i18n/en.json'
+import ru from '../i18n/ru.json'
+import type { UiTranslate } from '../i18n'
 
 const OPEN_URL = '/api/projects/open'
 const SECTION_URL = '/api/projects/section'
@@ -71,6 +76,12 @@ let responses: Record<string, () => Response> = {}
 let trace: string[] = []
 /** QF8: сколько следующих записей секций своего проекта отвергнуть «занят» (EPERM rename). */
 let sectionBusyRefusals = 0
+/** QF13 (F-0084): отказ записи секций проекта `id`, который сам не пройдёт (403 «только для чтения»,
+ *  500) — пока не null. Записи прочих id (копии, переименованного) проходят. */
+let sectionStuckRefusal: { readonly id: string; readonly status: number; readonly error: string } | null = null
+/** Id проектов, которые отдают ручки copy/rename по умолчанию (beforeEach). */
+const COPY_ID = 'вечер-1'
+const RENAMED_ID = 'вечер-2'
 
 const ourCalls = (aUrl: string): RecordedCall[] => calls.filter((aCall) => aCall.url === aUrl)
 
@@ -109,10 +120,16 @@ const stubFetch = (async (aInput: unknown, aInit?: RequestInit): Promise<Respons
   // собирает чужой трафик»: очередь секций общая на весь прогон `bun test`).
   if (url === SECTION_URL && body !== null) {
     sectionPuts.push(body as SectionPut)
-    if (sectionBusyRefusals > 0 && (body as SectionPut).id === idForPath(OWNER_PATH)) {
+    const id = (body as SectionPut).id
+    if (sectionBusyRefusals > 0 && id === idForPath(OWNER_PATH)) {
       sectionBusyRefusals -= 1
       return json({ error: "EPERM: operation not permitted, rename '…\.project.scp.json.tmp-1' -> '…\project.scp.json'" }, 500)
     }
+    if (sectionStuckRefusal !== null && id === sectionStuckRefusal.id) {
+      return json({ error: sectionStuckRefusal.error }, sectionStuckRefusal.status)
+    }
+    // QF13: запись в копию (или в переименованный) — в общий порядок шагов: она обязана лечь ДО открытия.
+    if (id === COPY_ID || id === RENAMED_ID) trace.push(`section:${id}`)
     return json({})
   }
 
@@ -124,8 +141,11 @@ globalThis.fetch = stubFetch
 
 const { useAudioStore } = await import('./audio')
 const { useStartupProjectStore } = await import('./startup-project')
-const { useProjectNameStore } = await import('./project-name')
-const { openProjectForFile, closeCurrentProject, flushPendingProjectWritesAwaited, pendingSectionRetryCount, writeProjectSectionNowFor } = await import('../composables/use-project')
+const { projectNameViewCarriedText, useProjectNameStore } = await import('./project-name')
+const {
+  openProjectForFile, closeCurrentProject, flushPendingProjectWritesAwaited, pendingSectionRetryCount, unwrittenProjectSectionsFailure,
+  writeProjectSectionNowFor,
+} = await import('../composables/use-project')
 // NP7.15 (NP-D44): вид заготовки noname — НАСТОЯЩИЕ значения и настоящие синглтоны, а не литералы.
 const { OVERALL_GRAPHS_TEMPLATE } = await import('../composables/overall-graphs-state')
 const { useOverallGraphs } = await import('../composables/use-overall-graphs')
@@ -191,11 +211,12 @@ beforeEach(() => {
   calls = []
   sectionPuts = []
   sectionBusyRefusals = 0
+  sectionStuckRefusal = null
   trace = []
   closeCurrentProject()
   responses = {
-    [COPY_URL]: () => json({ path: `${DOCUMENTS_DIR}Вечер.gnaural`, project: projectInfo('вечер-1', `${DOCUMENTS_DIR}Вечер.gnaural`) }),
-    [RENAME_URL]: () => json({ path: 'D:\\music\\Вечер.gnaural', project: projectInfo('вечер-2', 'D:\\music\\Вечер.gnaural') }),
+    [COPY_URL]: () => json({ path: `${DOCUMENTS_DIR}Вечер.gnaural`, project: projectInfo(COPY_ID, `${DOCUMENTS_DIR}Вечер.gnaural`) }),
+    [RENAME_URL]: () => json({ path: 'D:\\music\\Вечер.gnaural', project: projectInfo(RENAMED_ID, 'D:\\music\\Вечер.gnaural') }),
     [RESET_URL]: () => json({ path: NONAME_PATH, project: projectInfo('noname-1', NONAME_PATH) }),
   }
 })
@@ -344,6 +365,103 @@ describe('QF8: недописанные секции проекта — «Сох
     const again = await h.store.commit('Вечер', h.ports)
     expect(again.kind).toBe('done')
     expect(ourCalls(COPY_URL)).toHaveLength(1)
+  })
+})
+
+// QF13 (F-0084, решение координатора по QF-D9). Серия записи секций с причиной, которая сама не пройдёт
+// (403 «только для чтения», 500), блокировала «Сохранить как»/«Переименовать» НАВСЕГДА с советом
+// «дождитесь» — замер qf13/repro-client.test.ts: отказ дважды, копий 0. А «Сохранить как» в другое место
+// и есть выход из проекта, файл которого только для чтения. Теперь при таком отказе операция идёт, а
+// недописанное ложится туда, где продолжается работа, — до открытия; «занят» отказывает, как прежде
+// (замок QF8 выше). Настоящий стор формы, настоящая серия секций use-project, отказ — ответ сервера.
+describe('QF13 (F-0084): серия, которая сама не кончится, не блокирует «Сохранить как»/«Переименовать»', () => {
+  const READ_ONLY = { status: 403, error: 'project.scp.json is read-only — clear the read-only attribute to save (EPERM)' }
+  const COPY_PATH = `${DOCUMENTS_DIR}Вечер.gnaural`
+  const VIEW = { 1: { muted: true } }
+  const sectionsOf = (aId: string): { name: string; value: unknown }[] =>
+    sectionPuts.filter((aPut) => aPut.id === aId).map((aPut) => ({ name: aPut.name, value: aPut.value }))
+
+  function translator(aLocale: 'ru' | 'en'): UiTranslate {
+    const i18n = createI18n({ locale: aLocale, fallbackLocale: 'en', legacy: false, missingWarn: false, fallbackWarn: false, messages: { en, ru } as Record<string, any> })
+    const global = i18n.global as unknown as { t: UiTranslate }
+    return (aKey, aParams) => (aParams === undefined ? global.t(aKey) : global.t(aKey, aParams))
+  }
+
+  test('403 «только для чтения»: копия делается, вид записан В КОПИЮ до её открытия, серия исходника погасла, сообщение правдиво', async () => {
+    const h = freshRun()
+    await openCurrent(OWNER_PATH)
+    tellNonamePath(NONAME_PATH)
+    const ownerId = idForPath(OWNER_PATH)
+    sectionStuckRefusal = { id: ownerId, ...READ_ONLY }
+    await writeProjectSectionNowFor(OWNER_PATH, 'voiceState', VIEW)
+    // Предпосылка: серия жива, и причина — не «занят» (иначе это замок QF8 выше).
+    expect(unwrittenProjectSectionsFailure(ownerId)).toMatchObject({ kind: 'failed', cause: 'readonly' })
+
+    void h.store.requestSaveAs()
+    const now = await h.store.commit('Вечер', h.ports)
+
+    expect(now).toEqual({
+      kind: 'done',
+      operation: 'copy',
+      path: COPY_PATH,
+      nonameReset: false,
+      resetFailure: null,
+      viewCarried: { cause: 'readonly', copyCause: null },
+    })
+    // Недописанное — в КОПИИ, и легло ДО её открытия (читающие копию увидят его сразу).
+    expect(sectionsOf(COPY_ID)).toEqual([{ name: 'voiceState', value: VIEW }])
+    expect(trace).toEqual(['flush', COPY_URL, `section:${COPY_ID}`, 'openPath'])
+    // Серия исходника погасла: повторять в него больше нечего, и плашка не висит.
+    // (Счёт — по своим id: серии модуля общие на весь прогон `bun test`.)
+    expect({ source: unwrittenProjectSectionsFailure(ownerId), copy: unwrittenProjectSectionsFailure(COPY_ID) })
+      .toEqual({ source: null, copy: null })
+    // Сообщение после операции: исходник остался без этих настроек — и почему (ru и en).
+    const carried = now.kind === 'done' ? now.viewCarried : undefined
+    expect(carried).toBeDefined()
+    expect(projectNameViewCarriedText(carried!, translator('ru')))
+      .toBe('Настройки вида, которые не удалось сохранить в исходном проекте (файл только для чтения или нет прав на запись), сохранены в копии — в исходном проекте их нет.')
+    expect(projectNameViewCarriedText(carried!, translator('en'))).toContain('the source project does not have them')
+    expect(projectNameViewCarriedText({ cause: 'readonly', copyCause: 'offline' }, translator('ru'))).toContain('и там пока не сохранены (сервер не отвечает)')
+  })
+
+  test('отказ не «занят» у «Переименовать»: переименование идёт, вид пишется сразу под новым id — без сообщения про исходник', async () => {
+    const h = freshRun()
+    await openCurrent(OWNER_PATH)
+    tellNonamePath(NONAME_PATH)
+    const ownerId = idForPath(OWNER_PATH)
+    // Сбой сервера, у которого нет признака занятости: повтор «failed» (1 с → 30 с), операцию не держит.
+    sectionStuckRefusal = { id: ownerId, status: 500, error: 'Unexpected failure while writing the project' }
+    await writeProjectSectionNowFor(OWNER_PATH, 'gtrackLanes', { lanes: ['x'] })
+    expect(unwrittenProjectSectionsFailure(ownerId)).toMatchObject({ kind: 'failed', cause: 'server' })
+
+    void h.store.requestRename()
+    const now = await h.store.commit('Вечер', h.ports)
+
+    expect(now.kind).toBe('done')
+    // Проект тот же — его вид при нём: сказать «исходник без них» было бы неправдой.
+    expect(now.kind === 'done' && 'viewCarried' in now).toBe(false)
+    expect(sectionsOf(RENAMED_ID)).toEqual([{ name: 'gtrackLanes', value: { lanes: ['x'] } }])
+    expect(trace).toEqual(['flush', RENAME_URL, `section:${RENAMED_ID}`, 'openPath'])
+    expect({ source: unwrittenProjectSectionsFailure(ownerId), renamed: unwrittenProjectSectionsFailure(RENAMED_ID) })
+      .toEqual({ source: null, renamed: null })
+  })
+
+  test('noname, «Сохранить как» из формы «Новый» (hand-over): вид уезжает в копию до передачи разговора', async () => {
+    const h = freshRun()
+    await openCurrent(NONAME_PATH)
+    tellNonamePath(NONAME_PATH)
+    sectionStuckRefusal = { id: idForPath(NONAME_PATH), ...READ_ONLY }
+    await writeProjectSectionNowFor(NONAME_PATH, 'voiceState', VIEW)
+
+    void h.store.requestSaveAs('hand-over')
+    const now = await h.store.commit('Вечер', h.ports)
+
+    // noname сейчас очистит вызывающий: «исходник без них» тут не новость — сообщения нет.
+    expect(now).toEqual({ kind: 'copied', path: COPY_PATH })
+    expect(sectionsOf(COPY_ID)).toEqual([{ name: 'voiceState', value: VIEW }])
+    expect(trace).toEqual(['flush', COPY_URL, `section:${COPY_ID}`])
+    expect({ source: unwrittenProjectSectionsFailure(idForPath(NONAME_PATH)), copy: unwrittenProjectSectionsFailure(COPY_ID) })
+      .toEqual({ source: null, copy: null })
   })
 })
 

@@ -22,7 +22,7 @@ import { Notify } from 'quasar'
 
 import type { UiTranslate } from '../i18n'
 import { onRequestFailure, type RequestFailure } from '../resilient-request'
-import { onProjectOpenFailure, type ProjectOpenFailure } from './project-open-failure'
+import { onProjectOpenFailure, onProjectOpenNoticeWithdrawn, type ProjectOpenFailure } from './project-open-failure'
 import { describeProjectApiFailureReason, projectFileName } from './project-name-rules'
 
 const NOTICE_COOLDOWN_MS = 5_000
@@ -122,37 +122,73 @@ let openNoticeInstalled = false
  *  сверяет замок. На открытии 404 значит «файла нет на диске», а не «проекта больше нет». */
 export const SOURCE_FILE_NOT_FOUND = 'Source file not found'
 
+/** QF13: фраза сервера (project-store.ts, readJsonFileTolerant) при запрете чтения файла проекта —
+ *  ДОСЛОВНО, сверяет замок по исходнику сервера. */
+export const PROJECT_FILE_NO_ACCESS = 'cannot be read — no access'
+
 /** Текст сообщения: какой файл, почему (общий разбор отказов ручек проектов, NP7.3) и что это значит.
- *  Одно исключение из общего разбора (второй проход критика): пропавший ИСХОДНЫЙ ФАЙЛ — своя причина. */
+ *  Одно исключение из общего разбора (второй проход критика): пропавший ИСХОДНЫЙ ФАЙЛ — своя причина.
+ *  QF13 (F-0085): отказ «занят», который повторяется сам, — свой текст: совет общего разбора («остановите
+ *  воспроизведение и повторите») тут неправда — повторяет программа, а держит файл проекта не она. */
 export function projectOpenFailureText(aOpen: ProjectOpenFailure, t: UiTranslate): string {
+  if (aOpen.retrying === true) {
+    return t('audio.projectOpenRetrying', { file: projectFileName(aOpen.path) })
+  }
+  // QF13 (замечание 2 критика QF13): запрет ЧТЕНИЯ файла проекта (ACL) — 403 «no access»; общий разбор
+  // назвал бы его «нет доступа на ЗАПИСЬ… или занята другой программой», а дело в правах на чтение.
   const reason = aOpen.failure.kind === 'gone' && aOpen.failure.message === SOURCE_FILE_NOT_FOUND
     ? { reasonKey: 'audio.projectOpenReasonFileMissing', params: {} }
-    : describeProjectApiFailureReason(aOpen.failure)
+    : aOpen.failure.message.includes(PROJECT_FILE_NO_ACCESS)
+      ? { reasonKey: 'audio.projectOpenReasonNoAccess', params: {} }
+      : describeProjectApiFailureReason(aOpen.failure)
   return t('audio.projectOpenFailed', {
     file: projectFileName(aOpen.path),
     reason: t(reason.reasonKey, reason.params),
   })
 }
 
-/** Ставится один раз при старте приложения (plugin.ts), рядом со свидетелем IW2.4. */
+/** Ставится один раз при старте приложения (plugin.ts), рядом со свидетелем IW2.4.
+ *
+ *  QF13 (F-0085): сообщение про файл ОДНО и снимается, когда оно перестало быть правдой: проект этого
+ *  файла открылся (повтор «занят» дождался держателя, файл открыли заново) — `onProjectOpenNoticeWithdrawn`.
+ *  Новое сообщение про тот же файл заменяет прежнее, а не встаёт рядом. */
 export function installProjectOpenFailureNotice(t: UiTranslate): () => void {
   if (openNoticeInstalled) {
     return () => undefined
   }
   openNoticeInstalled = true
+  /** Показанные сообщения: путь (без регистра и направления разделителя) → снять. */
+  const shown = new Map<string, () => void>()
+  const keyOf = (aPath: string): string => aPath.replace(/\//g, '\\').toLowerCase()
+  const dismiss = (aPath: string): void => {
+    const key = keyOf(aPath)
+    const close = shown.get(key)
+    if (close === undefined) return
+    shown.delete(key)
+    close()
+  }
   const off = onProjectOpenFailure((aOpen) => {
-    Notify.create({
+    dismiss(aOpen.path)
+    const close = Notify.create({
       type: 'negative',
       message: projectOpenFailureText(aOpen, t),
       timeout: 0,
       multiLine: true,
       position: 'top',
+      // Не группировать: снимается ровно это сообщение, а не все с тем же текстом (их Quasar сводит в одно).
+      group: false,
       actions: [{ label: t('audio.requestFailureOk'), color: 'white' }],
       classes: 'project-open-failure-notice',
-    })
+    }) as unknown
+    if (typeof close === 'function') shown.set(keyOf(aOpen.path), () => (close as () => void)())
+  })
+  const offWithdrawn = onProjectOpenNoticeWithdrawn((aWithdrawal) => {
+    dismiss(aWithdrawal.path)
   })
   return () => {
     off()
+    offWithdrawn()
+    shown.clear()
     openNoticeInstalled = false
   }
 }

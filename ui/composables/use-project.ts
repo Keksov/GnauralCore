@@ -18,7 +18,7 @@ import type {
 } from '@protocol'
 import { describeProjectApiFailure, isApiRouteMissingError, isProjectGoneError, onProjectLifecycle, projectApi } from '../project-api'
 import { CALLER_TELLS, NO_EDIT, type ResilientRequestOptions } from '../resilient-request'
-import { reportProjectOpenFailure } from './project-open-failure'
+import { reportProjectOpenFailure, reportProjectOpenNoticeWithdrawn } from './project-open-failure'
 import {
   dropAcknowledgedUndoLogCommits,
   mergeUndoLogRefsPatch,
@@ -62,10 +62,35 @@ interface CurrentOpen {
   readonly seq: number
   /** QF8 (F-0081): id, которым открытие разрешилось (null — ещё летит или не открылось). */
   resolvedId: string | null
+  /** QF13 (замечание 2 критика): обещание уже разрешилось (проектом или null). */
+  settled: boolean
+  /**
+   * QF13 (замечание 2 критика): изменения секций, пришедшие, пока открытие не разрешилось (летит или
+   * повторяет «занят»), — по имени секции, по порядку. Их автор (mute на странице) не ждёт открытия: на
+   * открытии они встают в серии секций уже нового проекта (queueSectionUpdates) и пишутся поверх
+   * прочитанной базы; не открылся — выбрасываются со словами (abandoned) или под сообщением открытия.
+   */
+  readonly waiting: Map<string, SectionUpdate[]>
+  /** QF13: записи ждавших изменений после открытия — их дожидается флаш выхода. */
+  drained: Promise<void>
 }
 let currentOpen: CurrentOpen | null = null
 /** QF9: номер последнего открытия (или закрытия) — ответ более раннего открытия устарел. */
 let openSeq = 0
+/** QF13 (F-0085): часы паузы повтора открытия «занят». Замок ставит свои (setProjectOpenRetryClockForTests). */
+let openRetryClock: WriteRetryClock = realWriteRetryClock
+/** QF13 (F-0085): разбудить открытие, ждущее паузы повтора, — его сменили или закрыли, ждать нечего. */
+let wakeOpenRetry: (() => void) | null = null
+
+/** Только для тестов: свои часы паузы повтора открытия. Возвращает возврат прежних. */
+export function setProjectOpenRetryClockForTests(aClock: WriteRetryClock): () => void {
+  const parked = openRetryClock
+  openRetryClock = aClock
+  return () => {
+    openRetryClock = parked
+  }
+}
+
 /**
  * QF8 (F-0081): проект ТЕКУЩЕГО файла исчез на сервере, а файл по-прежнему на экране. Следующий
  * resolve этого пути открывает его заново КАК ТЕКУЩИЙ (getProjectForPath). Действителен, пока его
@@ -137,7 +162,15 @@ const sectionTargetOf = (aProject: ProjectInfo, aName: string, aPath: string): S
 // (`series: 'sections'`) и своими словами («настройки вида проекта…»): запись документа, кончившись
 // успехом, не снимает плашку незаписанных секций. Гарантии QF1 перенесены и сюда (замечание 7
 // критика): выход дописывает «занят» в пределах EXIT_BUSY_RETRY_BUDGET_MS, а «Сохранить как» и
-// «Переименовать» с недописанными секциями отказывают (unwrittenProjectSectionsFailure).
+// «Переименовать» с недописанными секциями отказывают (unwrittenProjectSectionsFailure) — с QF13
+// (F-0084, решение координатора по QF-D9) только при «занят»: прочие отказы сами не кончаются (403
+// «только для чтения», 400), и операция идёт, а недописанное уезжает за ней (writeUnwrittenSectionsTo).
+//
+// QF13 (F-0086): «прочитать — изменить — записать» (updateProjectSectionNowFor, состояние голосов) НЕ
+// строится на неудачном чтении. Прежде отказ чтения значил «секции нет», и запись собиралась из
+// затравки — записи удалённых голосов (NP5.5: их ждёт отмена удаления) пропадали. Теперь изменение
+// ждёт своей базы в той же серии: повтор сначала читает секцию и накладывает на неё ВСЕ ждущие
+// изменения по порядку, потом пишет.
 //
 // Пишется ТЕКУЩЕЕ значение. Значение секции цельное (PR-D7, last-write-wins), поэтому повтор шлёт
 // последнее значение, которое подсистема просила записать, — и только если новее него ничего не
@@ -155,10 +188,38 @@ const sectionTargetOf = (aProject: ProjectInfo, aName: string, aPath: string): S
 // запроса и выбрасывает серии сброшенного проекта; удаление проекта — тоже; переименование переносит
 // их на новый id (onProjectLifecycle, project-api.ts).
 
+/** QF13 (F-0086): «изменение ничего не меняет — писать нечего» (ответ SectionUpdate). */
+export const SECTION_UNCHANGED: unique symbol = Symbol('section-unchanged')
+
+/**
+ * QF13 (F-0086): изменение секции поверх ЗАПИСАННОГО её значения. `aStored` — значение секции (null —
+ * секции нет); ответ — новое значение целиком или SECTION_UNCHANGED. Зовётся только с прочитанной
+ * базой: неудачное чтение — не «секции нет».
+ */
+export type SectionUpdate = (aStored: unknown) => unknown
+
+/** Наложить ждущие изменения по порядку. SECTION_UNCHANGED — ни одно ничего не изменило. */
+function applySectionUpdates(aBase: unknown, aUpdates: readonly SectionUpdate[]): unknown {
+  let current = aBase
+  let changed = false
+  for (const update of aUpdates) {
+    const next = update(current)
+    if (next === SECTION_UNCHANGED) continue
+    current = next
+    changed = true
+  }
+  return changed ? current : SECTION_UNCHANGED
+}
+
 interface SectionRetry {
   target: SectionTarget
   /** Последнее значение, которое ещё не легло. */
   value: unknown
+  /**
+   * QF13 (F-0086): не null — значение НЕИЗВЕСТНО: чтение базы не удалось, и эти изменения ждут её по
+   * порядку (`value` тогда не значит ничего). Повтор сначала читает секцию.
+   */
+  updates: SectionUpdate[] | null
   /** Номер отправки, чей отказ завёл этот повтор; ушла новее — повтор вытеснен. */
   sentSeq: number
   readonly since: number
@@ -264,8 +325,10 @@ function abandonSectionRetry(aReg: SectionRegistry, aKey: string, aWhy: string):
 
 function noteSectionWritten(aReg: SectionRegistry, aKey: string, aSeq: number): void {
   // Отказ, случившийся раньше этой отправки, ею и вылечен; более поздний — нет.
+  // QF13 (F-0086): изменения, ждущие базы, этой отправкой не записаны — они пришли ПОСЛЕ неё (любая
+  // отправка новее снимает их сама, sendSection); повтор прочтёт базу, где она уже лежит.
   const retry = aReg.retries.get(aKey)
-  if (retry !== undefined && retry.sentSeq <= aSeq) endSectionRetry(aReg, aKey)
+  if (retry !== undefined && retry.updates === null && retry.sentSeq <= aSeq) endSectionRetry(aReg, aKey)
 }
 
 /** Отказ отправки: завести (или продолжить) серию. Возвращает отказ, если он ещё что-то решает. */
@@ -275,6 +338,31 @@ function noteSectionFailure(aReg: SectionRegistry, aTarget: SectionTarget, aValu
   console.warn('[use-project] putSection failed:', failure.message)
   // Исход решает ПОСЛЕДНЯЯ отправка ключа: ушла новее — её ответ и скажет, записано ли.
   if (aReg.sendSeq.get(key) !== aSeq) return null
+  return continueSectionSeries(aReg, aTarget, aError, failure, (aRetry) => {
+    // QF13 (F-0086): изменения, ждавшие базы, пока летела эта отправка, ложатся поверх её значения —
+    // оно самое свежее, и теперь серия снова знает, что писать.
+    const waiting = aRetry.updates
+    const merged = waiting === null ? SECTION_UNCHANGED : applySectionUpdates(aValue, waiting)
+    aRetry.updates = null
+    aRetry.value = merged === SECTION_UNCHANGED ? aValue : merged
+    aRetry.sentSeq = aSeq
+  })
+}
+
+/**
+ * Отказ записи (или, с QF13, чтения базы ждущих изменений): завести либо продолжить серию ключа —
+ * правило QF1, «проекта нет», плашка, пауза. `aRecord` вносит в серию то, что знает именно этот
+ * отказ (значение и номер отправки у записи; у чтения — ничего).
+ */
+function continueSectionSeries(
+  aReg: SectionRegistry,
+  aTarget: SectionTarget,
+  aError: unknown,
+  aFailure: WriteFailure,
+  aRecord: (aRetry: SectionRetry) => void,
+): WriteFailure {
+  const key = sectionKey(aTarget.projectId, aTarget.name)
+  const failure = aFailure
   // «Проекта нет» (404 «Project not found»; с QF8 сервер отвечает им, ТОЛЬКО когда файла проекта нет —
   // нечитаемый файл это 503 «занят», F-0082). Отсутствующий маршрут — не исчезнувший проект.
   const gone = isProjectGoneError(aError) && !isApiRouteMissingError(aError)
@@ -289,12 +377,11 @@ function noteSectionFailure(aReg: SectionRegistry, aTarget: SectionTarget, aValu
   const now = aReg.clock.now()
   const previous = aReg.retries.get(key)
   const retry: SectionRetry = previous ?? {
-    target: aTarget, value: aValue, sentSeq: aSeq, since: now, failures: 0, failure, timer: null,
+    target: aTarget, value: undefined, updates: null, sentSeq: 0, since: now, failures: 0, failure, timer: null,
     reresolve: false, reresolved: false, deferred: false,
   }
   retry.target = aTarget
-  retry.value = aValue
-  retry.sentSeq = aSeq
+  aRecord(retry)
   retry.failures += 1
   retry.failure = failure
   aReg.retries.set(key, retry)
@@ -323,7 +410,8 @@ function noteSectionFailure(aReg: SectionRegistry, aTarget: SectionTarget, aValu
   return failure
 }
 
-/** Повтор записи секции: текущее значение, в ту же или заново открытую цель. */
+/** Повтор записи секции: текущее значение, в ту же или заново открытую цель. QF13: значения нет
+ *  (изменения ждут базы) — сначала прочитать базу. */
 async function fireSectionRetry(aReg: SectionRegistry, aRetry: SectionRetry): Promise<void> {
   const key = retryKeyOf(aRetry)
   if (aReg.retries.get(key) !== aRetry) return
@@ -334,12 +422,17 @@ async function fireSectionRetry(aReg: SectionRegistry, aRetry: SectionRetry): Pr
     aRetry.deferred = true
     return
   }
-  if (!aRetry.reresolve) {
-    void sendSection(aRetry.target, aRetry.value, false, aReg)
-    return
-  }
+  if (aRetry.reresolve && !(await reresolveSectionTarget(aReg, aRetry, key))) return
+  if (aRetry.updates !== null && !(await settleSectionUpdates(aReg, aRetry))) return
+  await sendSection(aRetry.target, aRetry.value, false, aReg)
+}
+
+/** Повтор «проекта нет» у файла на экране: найти цель заново (проект открывается как текущий, F-0081).
+ *  false — писать некуда или незачем (серия кончилась или ушла к новее). */
+async function reresolveSectionTarget(aReg: SectionRegistry, aRetry: SectionRetry, aKey: string): Promise<boolean> {
+  const key = aKey
   const project = await getProjectForPath(aRetry.target.path, WRITE_PATH)
-  if (aReg.retries.get(key) !== aRetry || pendingWrites.has(key)) return
+  if (aReg.retries.get(key) !== aRetry || pendingWrites.has(key)) return false
   if (project === null) {
     // Проект файла на экране не открылся заново (файла нет на диске, сервер отказал): об этом уже
     // сказало сообщение «проект файла не открыт» (QF9) — оно и есть правда о потере, второго не надо.
@@ -352,7 +445,7 @@ async function fireSectionRetry(aReg: SectionRegistry, aRetry: SectionRetry): Pr
     } else {
       abandonSectionRetry(aReg, key, 'проект не открылся заново')
     }
-    return
+    return false
   }
   const target = sectionTargetOf(project, aRetry.target.name, aRetry.target.path)
   const nextKey = sectionKey(target.projectId, target.name)
@@ -363,12 +456,47 @@ async function fireSectionRetry(aReg: SectionRegistry, aRetry: SectionRetry): Pr
     // У новой цели своё значение уже в пути — оно новее нашего.
     if (pendingWrites.has(nextKey) || aReg.retries.has(nextKey)) {
       if (aReg.retries.size === 0) setSectionNotice(aReg, null)
-      return
+      return false
     }
-    aRetry.target = target
+    // QF13 (замечание 4 критика): номер отправки — свой у каждого ключа (как в retargetSectionWrites):
+    // со старым номером успех первой записи под новым id серию не кончал — зомби без таймера, с плашкой
+    // и с ложным «не приняли» для «Сохранить как» (проба критика C3).
+    aRetry.sentSeq = aReg.sendSeq.get(nextKey) ?? 0
     aReg.retries.set(nextKey, aRetry)
   }
-  void sendSection(target, aRetry.value, false, aReg)
+  aRetry.target = target
+  return true
+}
+
+/**
+ * QF13 (F-0086): изменения серии ждут базы — прочитать секцию и наложить их по порядку. true — значение
+ * серии теперь известно, его пора отправить. Чтение снова не удалось — та же серия, следующая пауза
+ * (правило QF1, плашка). Изменения ничего не меняют — писать нечего, серия кончилась.
+ */
+async function settleSectionUpdates(aReg: SectionRegistry, aRetry: SectionRetry): Promise<boolean> {
+  const read = aRetry.target
+  let base: unknown
+  try {
+    base = (await projectApi.fetchSection(read.projectId, read.name)).value ?? null
+  } catch (error) {
+    if (aReg.retries.get(retryKeyOf(aRetry)) !== aRetry || aRetry.updates === null) return false
+    const failure = describeWriteFailure(error)
+    console.warn(`[use-project] чтение секции ${read.name} не удалось — изменения ждут её (${failure.cause}):`, failure.message)
+    continueSectionSeries(aReg, aRetry.target, error, failure, () => undefined)
+    return false
+  }
+  const key = retryKeyOf(aRetry)
+  // За время чтения серию сменило целое значение (оно новее — PR-D7), кончили или ждёт дебаунс новое.
+  if (aReg.retries.get(key) !== aRetry || aRetry.updates === null || pendingWrites.has(key)) return false
+  const next = applySectionUpdates(base, aRetry.updates)
+  aRetry.updates = null
+  if (next === SECTION_UNCHANGED) {
+    console.warn(`[use-project] секция ${read.name}: ждавшие изменения ничего не меняют — писать нечего`)
+    endSectionRetry(aReg, key)
+    return false
+  }
+  aRetry.value = next
+  return true
 }
 
 /** Отправить значение секции. Отказ заводит повтор по правилу QF1 (см. выше); keepalive — только у
@@ -379,10 +507,12 @@ function sendSection(aTarget: SectionTarget, aValue: unknown, aKeepalive = false
   aReg.sendSeq.set(key, seq)
   const retry = aReg.retries.get(key)
   if (retry !== undefined) {
-    // Эта отправка несёт самое свежее значение: ждущий повтор ей больше не нужен.
+    // Эта отправка несёт самое свежее значение: ждущий повтор ей больше не нужен. QF13: и изменения,
+    // ждавшие базы, — целое значение новее их (PR-D7, последняя запись решает).
     clearSectionRetryTimer(aReg, retry)
     retry.deferred = false
     retry.value = aValue
+    retry.updates = null
     retry.target = aTarget
   }
   return projectApi.putSection({ id: aTarget.projectId, name: aTarget.name, value: aValue }, undefined, aKeepalive, SECTION_SERIES).then(
@@ -424,19 +554,23 @@ async function sendSectionWithinBusyBudget(aTarget: SectionTarget, aValue: unkno
 }
 
 /** Флаш: повторы, которые ждут своей паузы и ничем не вытеснены, — их значения уходят сейчас.
- *  Повтор «проекта нет» сюда не идёт: ему сначала нужна новая цель, и найдёт её только он сам. */
-function retryingSectionsNow(): SectionRetry[] {
+ *  Повтор «проекта нет» сюда не идёт: ему сначала нужна новая цель, и найдёт её только он сам.
+ *  `aWaitingBase` — QF13: повторы, чьи изменения ждут базы (значения нет — сначала чтение), или прочие. */
+function retryingSectionsNow(aWaitingBase = false): SectionRetry[] {
   return [...sections.retries.entries()]
-    .filter(([key, retry]) => (retry.timer !== null || retry.deferred) && !retry.reresolve && !pendingWrites.has(key))
+    .filter(([key, retry]) => (retry.timer !== null || retry.deferred) && !retry.reresolve && !pendingWrites.has(key)
+      && (retry.updates !== null) === aWaitingBase)
     .map(([, retry]) => retry)
 }
 
-/** Самое свежее значение секции, ещё не записанное на сервер (дебаунс или повтор), — или undefined. */
-function unwrittenSectionValue(aKey: string): { readonly value: unknown } | undefined {
+/** Самое свежее значение секции, ещё не записанное на сервер (дебаунс или повтор), — или undefined.
+ *  QF13 (F-0086): `updates` — значение неизвестно, а эти изменения ждут базы с сервера. */
+function unwrittenSectionValue(aKey: string): { readonly value: unknown } | { readonly updates: readonly SectionUpdate[] } | undefined {
   const pending = pendingWrites.get(aKey)
   if (pending !== undefined) return { value: pending.value }
   const retry = sections.retries.get(aKey)
-  return retry === undefined ? undefined : { value: retry.value }
+  if (retry === undefined) return undefined
+  return retry.updates !== null ? { updates: retry.updates } : { value: retry.value }
 }
 
 /**
@@ -444,17 +578,89 @@ function unwrittenSectionValue(aKey: string): { readonly value: unknown } | unde
  * «Переименовать» обязаны назвать, а не проглотить (как UnwrittenEditsError у документа). Копия
  * читает секции С ДИСКА: без этой проверки она молча взяла бы старые, а повтор лёг бы потом в
  * исходник — или, после переименования, в никуда. null — всё записано. Зовётся после флаша.
+ *
+ * QF13 (F-0084): «занят» — первым, если он есть хоть у одной секции: только он и отказывает операцию
+ * (запись, вероятно, вот-вот ляжет); прочее операция переносит за собой (writeUnwrittenSectionsTo).
  */
 export function unwrittenProjectSectionsFailure(aProjectId: string): WriteFailure | null {
+  let first: WriteFailure | null = null
   for (const retry of sections.retries.values()) {
-    if (retry.target.projectId === aProjectId) return retry.failure
+    if (retry.target.projectId !== aProjectId) continue
+    if (retry.failure.kind === 'busy') return retry.failure
+    first ??= retry.failure
   }
+  if (first !== null) return first
   for (const pending of pendingWrites.values()) {
     if (pending.target.projectId === aProjectId) {
       return { kind: 'failed', cause: 'internal', code: null, message: `section ${pending.target.name} is still pending` }
     }
   }
   return null
+}
+
+/** QF13: повтор, чьи изменения ждут базы, — прочитать её и записать сейчас (в бюджете «занят»). Отказ —
+ *  серия продолжается своим порядком; null — записано или писать нечего. */
+async function settleAndSendWithinBusyBudget(aRetry: SectionRetry): Promise<WriteFailure | null> {
+  clearSectionRetryTimer(sections, aRetry)
+  aRetry.deferred = false
+  if (!(await settleSectionUpdates(sections, aRetry))) {
+    return sections.retries.get(retryKeyOf(aRetry)) === aRetry ? aRetry.failure : null
+  }
+  return sendSectionWithinBusyBudget(aRetry.target, aRetry.value)
+}
+
+/**
+ * QF13 (F-0084, решение координатора по QF-D9): недописанное проекта `aFromId` — в проект `aProject`, СЕЙЧАС.
+ *
+ * Что было. «Сохранить как» и «Переименовать» отказывали, пока у проекта жила серия записи секций, —
+ * а серию с причиной, которая сама не проходит (403 «только для чтения», 400), ничто не кончало: операция
+ * была заблокирована навсегда с советом «дождитесь», хотя «Сохранить как» в другое место и есть выход из
+ * проекта, файл которого только для чтения. Теперь при таком отказе операция идёт, а недописанные
+ * значения ложатся туда, где работа продолжается:
+ *   * копия — новый проект: серии и отложенные записи переезжают на его id и путь, серия исходника
+ *     гаснет (исходник этих значений не получит — об этом говорит сообщение после операции);
+ *   * переименование — тот же проект под новым id: серии уже переехали ('renamed', project-api), здесь
+ *     они только пишутся сейчас, а не через паузу до 30 с.
+ * Изменения, ждавшие базы (QF13, F-0086), читают её уже у цели: у копии там лежат секции исходника.
+ */
+export async function writeUnwrittenSectionsTo(aFromId: string, aProject: ProjectInfo, aPath: string): Promise<UnwrittenSectionsMove> {
+  // Чем исходник отказал — до переезда, пока серии ещё его (у переименования они уже переехали).
+  let refused: WriteFailure | null = null
+  for (const retry of sections.retries.values()) {
+    if (retry.target.projectId === aFromId || retry.target.projectId === aProject.id) {
+      refused = retry.failure
+      break
+    }
+  }
+  if (aFromId !== aProject.id) retargetSectionWrites(aFromId, aProject, aPath)
+  const work: Promise<WriteFailure | null>[] = []
+  for (const [key, pending] of [...pendingWrites]) {
+    if (pending.target.projectId !== aProject.id) continue
+    clearTimeout(pending.timer)
+    pendingWrites.delete(key)
+    work.push(sendSectionWithinBusyBudget(pending.target, pending.value))
+  }
+  for (const retry of [...sections.retries.values()]) {
+    if (retry.target.projectId !== aProject.id || retry.reresolve) continue
+    if (retry.updates !== null) {
+      work.push(settleAndSendWithinBusyBudget(retry))
+      continue
+    }
+    clearSectionRetryTimer(sections, retry)
+    retry.deferred = false
+    work.push(sendSectionWithinBusyBudget(retry.target, retry.value))
+  }
+  const failures = (await Promise.all(work)).filter((aFailure): aFailure is WriteFailure => aFailure !== null)
+  return { refused, failure: failures[0] ?? null }
+}
+
+/** Итог writeUnwrittenSectionsTo — для правдивого сообщения после операции. */
+export interface UnwrittenSectionsMove {
+  /** Чем исходный проект отказал этим значениям (его серия) — или null: отказа не было, ждал лишь
+   *  дебаунс, и исходнику сказать про них нечего. */
+  readonly refused: WriteFailure | null
+  /** Отказ записи у цели (серия продолжается там, со своей плашкой) — или null: всё легло. */
+  readonly failure: WriteFailure | null
 }
 
 /** Выбросить недописанное проекта: его больше нет таким, каким его видели эти значения. */
@@ -472,7 +678,8 @@ function discardSectionWritesFor(aProjectId: string, aWhy: string): void {
   }
 }
 
-/** Переименование: тот же проект под новым id и путём — недописанное едет за ним. */
+/** Переименование: тот же проект под новым id и путём — недописанное едет за ним. QF13 (F-0084): и копия,
+ *  в которой продолжается работа, — когда исходник принять недописанное не может (writeUnwrittenSectionsTo). */
 function retargetSectionWrites(aFromId: string, aProject: ProjectInfo, aPath: string): void {
   for (const [key, pending] of [...pendingWrites]) {
     if (pending.target.projectId !== aFromId) continue
@@ -491,6 +698,11 @@ function retargetSectionWrites(aFromId: string, aProject: ProjectInfo, aPath: st
     }
     retry.target = target
     retry.reresolve = false
+    // QF13: номер отправки — СВОЙ у каждого ключа. Номер отказа со старого ключа под новым ничего не
+    // значит: больше номера первой отправки нового ключа, он не дал бы её успеху кончить серию — серия
+    // висела бы без таймера, с плашкой и с отказом для «Сохранить как» (замок QF13 в project-name.test.ts
+    // краснел так в полном прогоне файла). Под новым ключом отказ «случился до» любой его отправки.
+    retry.sentSeq = sections.sendSeq.get(nextKey) ?? 0
     sections.retries.set(nextKey, retry)
   }
   if (sections.retries.size === 0) setSectionNotice(sections, null)
@@ -955,6 +1167,16 @@ export async function flushPendingProjectWritesAwaited(aTimeoutMs = 5000): Promi
   for (const { target, value } of [...pendingNow, ...retryingSectionsNow()]) {
     inFlight.push(sendSectionWithinBusyBudget(target, value))
   }
+  // QF13 (F-0086): изменения, ждущие базы, — одно чтение сейчас; прочиталась — запись в том же бюджете.
+  for (const retry of retryingSectionsNow(true)) {
+    inFlight.push(settleAndSendWithinBusyBudget(retry))
+  }
+  // QF13 (замечание 2 критика): изменения, ждущие открытия проекта, — дождаться его (в общем сроке выхода)
+  // и их записи: без проекта писать некуда, но держатель мог уже уйти.
+  const opening = currentOpen
+  if (opening !== null && !opening.settled && opening.waiting.size > 0) {
+    inFlight.push(opening.promise.then(() => opening.drained))
+  }
 
   for (const [projectId, state] of pendingUndoLog) {
     if (state.timer !== null) {
@@ -991,6 +1213,8 @@ export function flushPendingProjectWrites(): void {
   // QF8: недописанное после отказа уходит тем же флашем. Страница живёт дальше (смена файла) — отказ
   // заведёт повтор уже обычным запросом; это лечит и keepalive больше 64 КБ, который браузер
   // отвергает (TypeError), — прежде такая секция на смене файла терялась молча.
+  // QF13: изменения, ждущие базы, здесь не отправить (сначала нужно чтение) — их серия идёт дальше своим
+  // таймером; при уходе страницы их дописывает только дожидаемый флаш выхода.
   for (const retry of retryingSectionsNow()) {
     void sendSection(retry.target, retry.value, true)
   }
@@ -1039,36 +1263,118 @@ function startCurrentOpen(path: string): Promise<ProjectInfo | null> {
   const seq = ++openSeq
   const isLatest = (): boolean => seq === openSeq
   reopenAfterGone = null
+  // QF13 (F-0085): прежнее открытие, ждущее паузы повтора, устарело — пусть кончится сейчас, а не через
+  // паузу: его ждут записи прежнего файла, и ждать им больше нечего.
+  wakeOpenRetry?.()
 
-  const entry: { path: string; promise: Promise<ProjectInfo | null>; seq: number; resolvedId: string | null } = {
+  const entry: CurrentOpen & { promise: Promise<ProjectInfo | null> } = {
     path,
     promise: Promise.resolve(null),
     seq,
     resolvedId: null,
+    settled: false,
+    waiting: new Map(),
+    drained: Promise.resolve(),
   }
   entry.promise = (async (): Promise<ProjectInfo | null> => {
-    try {
-      // QF9 (замечание 2 критика): об отказе говорит не тост обёртки, а своё сообщение ниже.
-      const info = await projectApi.openProject(path, undefined, CALLER_TELLS)
-      // QF8 (F-0081): каким id разрешилось — по нему «проект исчез» узнаёт, чьё это открытие.
-      entry.resolvedId = info.id
-      if (isLatest()) {
-        currentProject.value = info
-        openError.value = null
-      }
-      return info
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to open the project'
-      console.warn('[use-project] openProject failed:', message)
-      if (!isLatest()) return null
-      currentProject.value = null
-      openError.value = message
-      // QF9: до переоткрытия файла все записи истории и вида выбрасываются без запроса (getProjectForPath
-      // отдаёт этот же кэшированный null) — значит, сказать об этом надо сейчас и ОДИН раз, а не на
-      // каждой выброшенной записи. Устаревшее открытие молчит: его записи больше никому не нужны, а
-      // сообщение назвало бы файл, которого на экране нет.
-      reportProjectOpenFailure({ path, failure: describeProjectApiFailure(error) })
+    // QF13 (F-0085) — «занят» на открытии повторяется по правилу QF1 (решение владельца QF-D1,
+    // write-retry.ts): пауза 250 мс → удвоение → 5 с, сообщение не раньше 3 с от первого отказа, и после
+    // открытия оно снимается. Прежде 503 «held by another process» (держатель project.scp.json без общего
+    // чтения дольше 635 мс серверного повтора, F-0082; с QF13 — и занятый кандидат обхода, F-0087)
+    // кэшировался как «не открыт» до смены файла, хотя по смыслу это «повторите».
+    //
+    // ПОКА ПОВТОРЯЕТСЯ, ОТКРЫТИЕ НЕ РАЗРЕШАЕТСЯ: всё, что ждёт проект этого файла (getProjectForPath —
+    // восстановление журнала и вида, записи секций, mute), ждёт его открытия, а не получает «проекта нет»
+    // и не выбрасывается. Держатель отпустил — открытие разрешается проектом, и ждавшие идут своим
+    // чередом, как после медленного ответа сервера. Сменили файл или закрыли — разрешается null сразу
+    // (wakeOpenRetry): устаревшее открытие ничего не перезаписывает (QF9).
+    const clock = openRetryClock
+    let busySince: number | null = null
+    let busyAttempts = 0
+    let toldRetrying = false
+    /** Последний отказ «занят» — им ждавшие изменения встанут в серию (Save-as тогда откажет «занят»). */
+    let lastBusy: WriteFailure | null = null
+    /** Последний отказ открытия любого вида — им названа причина брошенных изменений (R2-3 критика). */
+    let lastFailure: WriteFailure | null = null
+    /** Открытие кончилось ничем: ждавшие изменения писать некуда. */
+    const dropWaiting = (aWhy: string, aTell: boolean): void => {
+      if (entry.waiting.size === 0) return
+      console.warn(`[use-project] изменения секций ${[...entry.waiting.keys()].join(', ')} выброшены: ${aWhy}`)
+      entry.waiting.clear()
+      // QF13: у устаревшего открытия (файл сменили) владельцу о них не сказал никто — сказать, как о
+      // брошенной серии секций (тем же сообщением и словами). Отказ открытия сказал о них сам (QF9).
+      if (aTell) emitWriteRetryEvent({ type: 'abandoned', path, cause: lastFailure?.cause ?? 'busy', series: 'sections' })
+    }
+    const giveUpStale = (): null => {
+      if (toldRetrying) reportProjectOpenNoticeWithdrawn({ path })
+      dropWaiting('открытие сменили другим файлом или закрыли', true)
       return null
+    }
+    try {
+      for (;;) {
+        try {
+          // QF9 (замечание 2 критика): об отказе говорит не тост обёртки, а своё сообщение ниже.
+          const info = await projectApi.openProject(path, undefined, CALLER_TELLS)
+          // QF8 (F-0081): каким id разрешилось — по нему «проект исчез» узнаёт, чьё это открытие.
+          entry.resolvedId = info.id
+          if (isLatest()) {
+            currentProject.value = info
+            openError.value = null
+            // QF13 (F-0085): проект файла открыт — сообщение «не открыт» про этот файл больше не правда.
+            reportProjectOpenNoticeWithdrawn({ path })
+          } else if (toldRetrying) {
+            // QF13 (замечание 3 критика): файл сменили, пока последняя попытка летела, — а она удалась.
+            // Повторять больше некому: плашка «повторяю…» не имеет права остаться висеть.
+            reportProjectOpenNoticeWithdrawn({ path })
+          }
+          // QF13 (замечание 2 критика): ждавшие изменения — в серии секций проекта, ДО того как
+          // разрешение открытия пустит тех, кто ждёт его (они увидят эти изменения недописанными).
+          // И у устаревшего открытия: проект есть, его изменения законны (как у серии чужого файла).
+          entry.drained = queueWaitingSectionUpdates(entry.waiting, info, path, lastBusy)
+          entry.waiting.clear()
+          return info
+        } catch (error) {
+          const message = error instanceof Error ? error.message : 'Failed to open the project'
+          console.warn('[use-project] openProject failed:', message)
+          const failure = describeWriteFailure(error)
+          lastFailure = failure
+          if (!isLatest()) return giveUpStale()
+          currentProject.value = null
+          openError.value = message
+          if (failure.kind !== 'busy') {
+            // QF9: до переоткрытия файла все записи истории и вида выбрасываются без запроса (getProjectForPath
+            // отдаёт этот же кэшированный null) — значит, сказать об этом надо сейчас и ОДИН раз, а не на
+            // каждой выброшенной записи. Устаревшее открытие молчит: его записи больше никому не нужны, а
+            // сообщение назвало бы файл, которого на экране нет.
+            reportProjectOpenFailure({ path, failure: describeProjectApiFailure(error) })
+            dropWaiting('проект файла не открылся (сообщено)', false)
+            return null
+          }
+          lastBusy = failure
+          const now = clock.now()
+          busySince ??= now
+          busyAttempts += 1
+          if (!toldRetrying && writeRetryNoticeDue('busy', now - busySince)) {
+            toldRetrying = true
+            reportProjectOpenFailure({ path, failure: describeProjectApiFailure(error), retrying: true })
+          }
+          const delayMs = writeRetryDelayMs('busy', busyAttempts)
+          console.warn(`[use-project] проект файла занят — повтор открытия через ${delayMs} мс (попытка ${busyAttempts})`)
+          let wake: (() => void) | null = null
+          await new Promise<void>((aResolve) => {
+            const handle = clock.setTimeout(aResolve, delayMs)
+            wake = (): void => {
+              clock.clearTimeout(handle)
+              aResolve()
+            }
+            wakeOpenRetry = wake
+          })
+          if (wakeOpenRetry === wake) wakeOpenRetry = null
+          if (!isLatest()) return giveUpStale()
+        }
+      }
+    } finally {
+      entry.settled = true
     }
   })()
 
@@ -1116,6 +1422,8 @@ export function closeCurrentProject(): void {
   // QF8: и отложенное переоткрытие после «проект исчез» — тоже (его номер больше не последний).
   openSeq += 1
   reopenAfterGone = null
+  // QF13 (F-0085): открытие, ждущее паузы повтора «занят», кончается сейчас (null, сообщение снято).
+  wakeOpenRetry?.()
   currentProject.value = null
   openError.value = null
 }
@@ -1129,18 +1437,37 @@ export async function readProjectSection<T>(name: string): Promise<T | null> {
     return null
   }
 
-  const unwritten = unwrittenSectionValue(sectionKey(project.id, name))
-  if (unwritten !== undefined) {
-    return (unwritten.value ?? null) as T | null
+  return (await readSectionOf(project.id, name)) as T | null
+}
+
+/**
+ * Значение секции проекта: недописанное (дебаунс, повтор) — оно самое свежее; иначе — с сервера. null —
+ * секции нет ИЛИ чтение не удалось (так было всегда; кто строит запись на прочитанном, тот зовёт
+ * updateProjectSectionNowFor — там неудачное чтение «секцией нет» не становится, QF13).
+ * QF13 (F-0086): у секции ждут базы изменения — сервер отдаёт базу, а изменения ложатся поверх.
+ */
+async function readSectionOf(aProjectId: string, aName: string): Promise<unknown> {
+  const key = sectionKey(aProjectId, aName)
+  const unwritten = unwrittenSectionValue(key)
+  if (unwritten !== undefined && 'value' in unwritten) {
+    return unwritten.value ?? null
   }
 
+  let base: unknown
   try {
-    const response = await projectApi.fetchSection(project.id, name)
-    return (response.value ?? null) as T | null
+    base = (await projectApi.fetchSection(aProjectId, aName)).value ?? null
   } catch (error) {
     console.warn('[use-project] fetchSection failed:', error instanceof Error ? error.message : error)
     return null
   }
+  if (unwritten === undefined) return base
+  // Поверх базы — изменения, какие ждут её СЕЙЧАС (за время чтения их могло стать больше, а серия —
+  // узнать значение сама).
+  const now = unwrittenSectionValue(key)
+  if (now === undefined) return base
+  if ('value' in now) return now.value ?? null
+  const merged = applySectionUpdates(base, now.updates)
+  return merged === SECTION_UNCHANGED ? base : merged
 }
 
 function queueSectionWrite(target: SectionTarget, value: unknown): void {
@@ -1167,6 +1494,7 @@ function queueSectionWrite(target: SectionTarget, value: unknown): void {
       const retry = sections.retries.get(key)
       if (retry !== undefined && retry.timer !== null && !retry.reresolve && retry.failure.kind === 'busy') {
         retry.value = value
+        retry.updates = null // QF13: целое значение новее изменений, ждавших базы (PR-D7)
         retry.target = target
         return
       }
@@ -1192,18 +1520,7 @@ export async function readProjectSectionFor<T>(path: string, name: string): Prom
     return null
   }
 
-  const unwritten = unwrittenSectionValue(sectionKey(project.id, name))
-  if (unwritten !== undefined) {
-    return (unwritten.value ?? null) as T | null
-  }
-
-  try {
-    const response = await projectApi.fetchSection(project.id, name)
-    return (response.value ?? null) as T | null
-  } catch (error) {
-    console.warn('[use-project] fetchSection failed:', error instanceof Error ? error.message : error)
-    return null
-  }
+  return (await readSectionOf(project.id, name)) as T | null
 }
 
 export function writeProjectSectionFor(path: string, name: string, value: unknown): void {
@@ -1231,6 +1548,12 @@ export function writeProjectSectionFor(path: string, name: string, value: unknow
  * a busy file); a refused write is not dropped — it joins the retry series of its section.
  */
 export async function writeProjectSectionNowFor(path: string, name: string, value: unknown): Promise<void> {
+  // QF13 (замечание 2 критика): так же, как updateProjectSectionNowFor, — целое значение тоже не ждёт
+  // открытия, а встаёт в его очередь (последняя запись решает: изменение, игнорирующее базу).
+  if (unsettledOpenFor(path) !== null) {
+    await updateProjectSectionNowFor(path, name, () => value)
+    return
+  }
   const project = await getProjectForPath(path, WRITE_PATH)
   if (project === null) {
     return
@@ -1244,6 +1567,149 @@ export async function writeProjectSectionNowFor(path: string, name: string, valu
   }
 
   await sendSection(sectionTargetOf(project, name, path), value)
+}
+
+/** QF13 (замечание 2 критика): открытие проекта ЭТОГО файла как текущего ещё не разрешилось — летит или
+ *  повторяет «занят». null — проект есть (или открытия нет вовсе): ждать нечего. */
+function unsettledOpenFor(aPath: string): CurrentOpen | null {
+  const open = currentOpen
+  if (open === null || open.settled || pathKey(open.path) !== pathKey(aPath)) return null
+  const current = currentProject.value
+  if (current !== null && pathKey(current.source.path) === pathKey(aPath)) return null
+  return open
+}
+
+/** Отказ, которым ждавшие открытия изменения встают в серию, если самого отказа «занят» не было (открытие
+ *  просто ещё летело): «занят» — запись вот-вот ляжет, «Сохранить как» пусть подождёт её. */
+const OPENING_FAILURE: WriteFailure = { kind: 'busy', cause: 'busy', code: null, message: 'the project of the file was still opening' }
+
+/** QF13 (замечание 2 критика): изменения, ждавшие открытия, — в серии секций открывшегося проекта, по
+ *  порядку, поверх прочитанной базы. Ответ — когда их записи кончатся (флаш выхода ждёт его). */
+function queueWaitingSectionUpdates(
+  aWaiting: ReadonlyMap<string, readonly SectionUpdate[]>,
+  aProject: ProjectInfo,
+  aPath: string,
+  aFailure: WriteFailure | null,
+): Promise<void> {
+  const fired: Promise<void>[] = []
+  for (const [name, updates] of aWaiting) {
+    if (updates.length > 0) fired.push(queueSectionUpdates(sections, sectionTargetOf(aProject, name, aPath), updates, aFailure ?? OPENING_FAILURE))
+  }
+  return Promise.all(fired).then(() => undefined)
+}
+
+/** Встать изменениями в серию ключа и выстрелить её сейчас: к недописанному — поверх него; иначе новой
+ *  серией, которая сперва читает базу (settleSectionUpdates). */
+function queueSectionUpdates(aReg: SectionRegistry, aTarget: SectionTarget, aUpdates: readonly SectionUpdate[], aFailure: WriteFailure): Promise<void> {
+  const key = sectionKey(aTarget.projectId, aTarget.name)
+  const pending = pendingWrites.get(key)
+  if (pending !== undefined) {
+    const next = applySectionUpdates(pending.value ?? null, aUpdates)
+    if (next !== SECTION_UNCHANGED) queueSectionWrite(pending.target, next)
+    return Promise.resolve()
+  }
+  const existing = aReg.retries.get(key)
+  if (existing !== undefined) {
+    if (existing.updates !== null) {
+      existing.updates.push(...aUpdates)
+    } else {
+      const next = applySectionUpdates(existing.value ?? null, aUpdates)
+      if (next !== SECTION_UNCHANGED) existing.value = next
+    }
+    clearSectionRetryTimer(aReg, existing)
+    return fireSectionRetry(aReg, existing)
+  }
+  const retry: SectionRetry = {
+    target: aTarget, value: undefined, updates: [...aUpdates], sentSeq: aReg.sendSeq.get(key) ?? 0, since: aReg.clock.now(),
+    failures: 0, failure: aFailure, timer: null, reresolve: false, reresolved: false, deferred: false,
+  }
+  aReg.retries.set(key, retry)
+  return fireSectionRetry(aReg, retry)
+}
+
+/**
+ * QF13 (F-0086): «прочитать — изменить — записать» секции, где неудачное чтение — НЕ «секции нет».
+ *
+ * Что было. Состояние голосов (use-voice-state.ts) читало секцию через readProjectSectionFor, а та на
+ * любой отказ чтения отвечала null — тем же, что «секции нет». Запись тогда собиралась из затравки
+ * расписания: цвет и приглушение видимых голосов дамп ещё знал, а записи УДАЛЁННЫХ голосов (NP5.5:
+ * их возвращает отмена удаления) пропадали — замер qf13/repro-client.test.ts на этом модуле: после mute
+ * при занятом чтении на диске остался только голос 1.
+ *
+ * Теперь база — записанное значение: недописанное (дебаунс, повтор) или прочитанное с сервера. Чтение не
+ * удалось — изменение ждёт базы в серии этой секции (правило QF1, плашка серии): повтор читает секцию и
+ * накладывает на неё все ждущие изменения ПО ПОРЯДКУ, потом пишет. Пока ждёт, следующие изменения
+ * встают за ним, не читая сервер: значение всё равно неизвестно.
+ *
+ * Разрешается, как writeProjectSectionNowFor, после ПЕРВОЙ попытки — записи или неудачного чтения: тот,
+ * кто ждёт (mute на странице), не должен стоять, пока держатель держит файл; изменение не теряется.
+ */
+export async function updateProjectSectionNowFor(path: string, name: string, update: SectionUpdate): Promise<void> {
+  // QF13 (замечание 2 критика): открытие проекта этого файла ещё не разрешилось (летит или повторяет
+  // «занят») — изменение ждёт его, а тот, кто его прислал, — нет. Прежде здесь стоял await открытия, и
+  // mute на странице висел, пока держатель держал файл (а trackStateBusy молча глотал следующие клики):
+  // замер критика C1 — 133 с без разрешения. Порядок изменений сохраняется: они встают в очередь
+  // открытия и на открытии ложатся в серию секции одним списком.
+  const opening = unsettledOpenFor(path)
+  if (opening !== null) {
+    const queue = opening.waiting.get(name) ?? []
+    queue.push(update)
+    opening.waiting.set(name, queue)
+    return
+  }
+  const project = await getProjectForPath(path, WRITE_PATH)
+  if (project === null) {
+    return
+  }
+
+  const reg = sections
+  const target = sectionTargetOf(project, name, path)
+  const key = sectionKey(project.id, name)
+  let unwritten = unwrittenSectionValue(key)
+  if (unwritten === undefined) {
+    try {
+      const read = (await projectApi.fetchSection(project.id, name)).value ?? null
+      // За время чтения у секции могло появиться недописанное — тогда база оно, а не прочитанное.
+      unwritten = unwrittenSectionValue(key) ?? { value: read }
+    } catch (error) {
+      unwritten = unwrittenSectionValue(key)
+      if (unwritten === undefined) {
+        waitForSectionBase(reg, target, update, error)
+        return
+      }
+    }
+  }
+  if ('updates' in unwritten) {
+    // Базы ещё нет: встать в очередь ждущих изменений.
+    reg.retries.get(key)?.updates?.push(update)
+    return
+  }
+
+  const next = update(unwritten.value ?? null)
+  if (next === SECTION_UNCHANGED) {
+    return
+  }
+  const pending = pendingWrites.get(key)
+  if (pending !== undefined) {
+    clearTimeout(pending.timer)
+    pendingWrites.delete(key)
+  }
+  await sendSection(target, next, false, reg)
+}
+
+/** QF13 (F-0086): чтение базы не удалось, а недописанного у ключа нет — изменение заводит серию ключа и
+ *  ждёт базы в ней. */
+function waitForSectionBase(aReg: SectionRegistry, aTarget: SectionTarget, aUpdate: SectionUpdate, aError: unknown): void {
+  const key = sectionKey(aTarget.projectId, aTarget.name)
+  const failure = describeWriteFailure(aError)
+  console.warn(`[use-project] чтение секции ${aTarget.name} не удалось — изменение ждёт её (${failure.cause}):`, failure.message)
+  continueSectionSeries(aReg, aTarget, aError, failure, (aRetry) => {
+    aRetry.updates = [aUpdate]
+    aRetry.value = undefined
+    // Отправка, ещё летящая по этому ключу, — не исход серии: её успех ждущих изменений не пишет
+    // (noteSectionWritten), а отказ становится их базой (noteSectionFailure).
+    aRetry.sentSeq = aReg.sendSeq.get(key) ?? 0
+  })
 }
 
 // Pending writes must survive a tab close: keepalive fetches issued here still complete.

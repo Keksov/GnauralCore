@@ -388,7 +388,7 @@ import { useLintProblemsPanelState } from '../stores/lint-problems-panel'
 // ЗАПРОС, а не окно, — поэтому и точка входа для чужого диалога NP3.3 живёт в нём, а не здесь.
 import ProjectNameDialog from '../components/ProjectNameDialog.vue'
 import { useProjectNamePanelState } from '../stores/project-name-panel'
-import { useProjectNameStore } from '../stores/project-name'
+import { projectNameViewCarriedText, useProjectNameStore } from '../stores/project-name'
 import {
   describeProjectApiFailureReason,
   projectDirectory,
@@ -619,6 +619,14 @@ async function handleProjectNameConfirm(name: string): Promise<void> {
       type: 'warning',
       timeout: 10_000,
       message: t('audio.projectNameNonameResetFailed', { reason: t(reason.reasonKey, reason.params) }),
+    })
+  }
+  // QF13 (F-0084): настройки вида, которые исходный проект не принял, уехали в копию — исходник без них.
+  if (outcome.viewCarried !== undefined) {
+    $q.notify({
+      type: 'warning',
+      timeout: 10_000,
+      message: projectNameViewCarriedText(outcome.viewCarried, (aKey, aParams) => t(aKey, aParams ?? {})),
     })
   }
 }
@@ -1484,9 +1492,23 @@ function handleTracksTogglePlay(): void {
   }
 }
 
+/**
+ * QF13 (замечание 2 критика QF13): правки состояния голосов, пришедшие, пока предыдущая ещё пишется, —
+ * НЕ выбрасываются. Прежде `trackStateBusy` молча глотал второй и следующие клики «Без звука»/цвет/
+ * скрыть: на экране ничего, в проекте ничего, сообщения нет. Теперь они ждут своей очереди и уходят
+ * следом — для того же файла (сменился файл — правки чужого файла не применяются к новому).
+ */
+let deferredVoiceStatePatches: { readonly filePath: string; readonly patches: ScheduleVoiceStatePatch[] } | null = null
+
 async function applyScheduleVoiceStatePatches(aPatches: readonly ScheduleVoiceStatePatch[]): Promise<void> {
   const filePath = audio.displayFilePath
-  if (trackStateBusy.value || audio.displayMode !== 'gnaural' || filePath === null) {
+  if (audio.displayMode !== 'gnaural' || filePath === null) {
+    return
+  }
+  if (trackStateBusy.value) {
+    deferredVoiceStatePatches = deferredVoiceStatePatches !== null && deferredVoiceStatePatches.filePath === filePath
+      ? { filePath, patches: [...deferredVoiceStatePatches.patches, ...aPatches] }
+      : { filePath, patches: [...aPatches] }
     return
   }
 
@@ -1532,6 +1554,9 @@ async function applyScheduleVoiceStatePatches(aPatches: readonly ScheduleVoiceSt
     $q.notify({ type: 'negative', message })
   } finally {
     trackStateBusy.value = false
+    const deferred = deferredVoiceStatePatches
+    deferredVoiceStatePatches = null
+    if (deferred !== null && deferred.filePath === audio.displayFilePath) void applyScheduleVoiceStatePatches(deferred.patches)
   }
 }
 

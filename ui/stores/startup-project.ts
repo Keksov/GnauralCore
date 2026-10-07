@@ -33,6 +33,13 @@ import {
 } from '../composables/startup-default-project'
 import { applyNonameViewTemplate, storeNonameViewTemplate } from '../composables/noname-view-template'
 import type { StartupFailureStage } from '../composables/startup-failure-notice'
+import {
+  WRITE_BUSY_NOTICE_AFTER_MS,
+  describeWriteFailure,
+  realWriteRetryClock,
+  writeRetryDelayMs,
+  type WriteRetryClock,
+} from '../composables/write-retry'
 import { useAudioStore } from './audio'
 import { useNewProjectDefaultsStore } from './new-project-defaults'
 
@@ -54,6 +61,44 @@ export type StartupDefaultProjectOutcome =
 
 /** `idle` — попытки ещё не было; `skipped` — был возврат на вкладку или занятый редактор. */
 export type StartupProjectState = 'idle' | 'opening' | 'opened' | 'skipped' | 'failed'
+
+/** QF13: часы паузы повтора create-default по «занят». Замок ставит свои. */
+let startupBusyRetryClock: WriteRetryClock = realWriteRetryClock
+
+/** Только для тестов: свои часы паузы повтора старта. Возвращает возврат прежних. */
+export function setStartupBusyRetryClockForTests(aClock: WriteRetryClock): () => void {
+  const parked = startupBusyRetryClock
+  startupBusyRetryClock = aClock
+  return () => {
+    startupBusyRetryClock = parked
+  }
+}
+
+/**
+ * QF13 (nit 6 критика QF13, решение координатора): create-default отвечает «занят» не только когда
+ * держат сам noname (409 «held by another process»), но и, с QF13 (F-0087), когда при поиске его
+ * проекта занят файл ДРУГОГО проекта (503 «held by another process (EBUSY)»). Это определённый отказ,
+ * а не неизвестный исход (QF12: без ответа повтор запрещён — тот приходит не сюда): сервер ничего не
+ * записал, повтор безопасен. Повтор — по правилу QF1, в его МОЛЧАЛИВОЙ части (250 → 500 → 1000 мс, пока
+ * правило не велело бы сказать): держатель, переживший её, — уже программа, и о нём говорит сообщение
+ * старта (у старта нет плашки «повторяю», а висеть без слова он не имеет права).
+ */
+async function createDefaultProjectRetryingBusy(aDefaults: Parameters<typeof projectApi.createDefaultProject>[0]) {
+  const clock = startupBusyRetryClock
+  const since = clock.now()
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await projectApi.createDefaultProject(aDefaults)
+    } catch (error) {
+      const pause = writeRetryDelayMs('busy', attempt)
+      if (describeWriteFailure(error).kind !== 'busy' || clock.now() - since + pause > WRITE_BUSY_NOTICE_AFTER_MS) throw error
+      console.warn(`[startup-project] проект по умолчанию: занят — повтор через ${pause} мс (попытка ${attempt})`)
+      await new Promise<void>((aResolve) => {
+        clock.setTimeout(aResolve, pause)
+      })
+    }
+  }
+}
 
 export const useStartupProjectStore = defineStore('startup-project', () => {
   const state = ref<StartupProjectState>('idle')
@@ -110,7 +155,7 @@ export const useStartupProjectStore = defineStore('startup-project', () => {
       // Умолчания уходят В ТЕЛЕ этого же запроса — сервер запоминает их прямо здесь
       // (server.ts: «умолчания запоминаются ЗДЕСЬ»). Поэтому ждать отдельной отправки NP3.1
       // (`PUT /api/new-project-defaults`) не надо и НЕЛЬЗЯ: это было бы второе условие на один факт.
-      result = await projectApi.createDefaultProject(sentDefaults)
+      result = await createDefaultProjectRetryingBusy(sentDefaults)
     } catch (error) {
       const parsed = describeProjectApiFailure(error)
       failure.value = parsed

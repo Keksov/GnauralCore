@@ -455,3 +455,32 @@ describe('NP7.15 (NP-D44) — заготовка в секцию докумен�
     expect(shown()).toEqual(snap(true, false))
   })
 })
+
+// QF13 (замечание 5 критика QF13): пока восстановление ждёт ответа открытия (с QF13 открытие по «занят»
+// повторяется секунды), переключение владельца выбрасывалось — писать нельзя, — а позднее восстановление
+// накладывало записанное прежде поверх: скачок назад. Теперь поле владельца остаётся его, прочие
+// восстанавливаются, итог пишется в оба адреса, как любая его правка.
+describe('QF13 — правка владельца, пока восстановление ждёт открытия, не откатывается', () => {
+  test('волну свернули в окне ожидания: она свёрнута и после восстановления; спектр — из секции; записано', async () => {
+    sections[idForPath(FILE_A)] = { [SECTION]: snap(false, true) }
+    await open(FILE_B) // без своего значения — умолчание: (false, false)
+    expect(shown()).toEqual(snap(false, false))
+
+    holdOpens = true
+    heldOpens.length = 0
+    openPath.value = FILE_A
+    await drain()
+    expect(heldOpens.length).toBe(1) // восстановление ждёт ответа открытия
+
+    overall.toggleWaveFolded() // жест владельца в окне ожидания
+    await drain()
+
+    holdOpens = false
+    for (const release of heldOpens.splice(0)) release()
+    await settle()
+
+    expect(shown()).toEqual(snap(true, true))
+    expect(sectionOf(FILE_A)).toEqual(snap(true, true))
+    expect(storedPreference()).toEqual(snap(true, true))
+  })
+})

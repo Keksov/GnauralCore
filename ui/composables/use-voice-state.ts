@@ -9,8 +9,14 @@
 // in-memory overlay. The merge now happens server-side; this module keeps the seed and the writes.
 //
 // The pure seed/patch logic lives in voice-state-model.ts (unit-tested there).
+//
+// QF13 (F-0086): все три записи секции — «прочитать — изменить — записать» — идут через
+// updateProjectSectionNowFor. Прежде они читали readProjectSectionFor, а тот на ЛЮБОЙ отказ чтения
+// отвечает null — «секции нет»: mute собирал секцию из затравки (записи удалённых голосов пропадали),
+// след шага журнала молча пропускался, а засев переписал бы секцию значениями файла. Теперь неудачное
+// чтение — не «секции нет»: изменение ждёт базы в серии записи секции и ложится поверх неё.
 import type { GnauralScheduleData } from '@protocol'
-import { readProjectSectionFor, writeProjectSectionFor, writeProjectSectionNowFor } from './use-project'
+import { SECTION_UNCHANGED, updateProjectSectionNowFor } from './use-project'
 import {
   VOICE_STATE_SECTION,
   mergeVoiceStatePatchesInto,
@@ -38,19 +44,23 @@ export { VOICE_STATE_SECTION } from './voice-state-model'
  * business inventing project data. It reads the section first, so a project that already has one is
  * never overwritten — including the case where the dump it seeds from was itself already overlaid.
  */
-export async function seedProjectVoiceState(path: string, data: GnauralScheduleData): Promise<void> {
-  const stored = await readProjectSectionFor<VoiceStateSection>(path, VOICE_STATE_SECTION)
-  if (stored === null || typeof stored !== 'object') {
-    writeProjectSectionFor(path, VOICE_STATE_SECTION, seedVoiceStateFromSchedule(data))
-  }
+export function seedProjectVoiceState(path: string, data: GnauralScheduleData): Promise<void> {
+  // QF13 (F-0086): «секции нет» — только по прочитанному. Не прочиталась — засев ждёт базы: найдётся
+  // секция — он ничего не пишет. Прежде отказ чтения засевал секцию значениями ФАЙЛА поверх проектных.
+  // В общей очереди: засев, mute и след шага журнала строят запись на одной базе по очереди (NP5.5).
+  return queued(() => updateProjectSectionNowFor(path, VOICE_STATE_SECTION, (stored) =>
+    isVoiceStateSection(stored) ? SECTION_UNCHANGED : seedVoiceStateFromSchedule(data)))
 }
+
+/** Секция — объект записей; всё прочее (секции нет, мусор) читается как «секции нет». */
+const isVoiceStateSection = (aValue: unknown): aValue is VoiceStateSection => aValue !== null && typeof aValue === 'object'
 
 /**
  * NP5.5: КАЖДАЯ запись секции идёт по очереди, одна за другой.
  *
  * Обе записи ниже устроены как «прочитать — слить — записать», и с NP5.5 их стало возможно завести
  * одновременно: откат журнала через несколько шагов переигрывает их пачкой, а поверх может идти
- * правка цвета. Две такие пары внахлёст читают ОДНУ базу и записывают каждая своё — вторая молча
+ * правка цвета (с QF13 так устроен и засев выше, и он стоит в той же очереди). Две такие пары внахлёст читают ОДНУ базу и записывают каждая своё — вторая молча
  * отменяет первую. Очередь делает это невыразимым; ждать в ней нечего (запись редкая и короткая).
  *
  * Отказ одной записи не рвёт очередь: хвост всегда «успешен», ошибку получает тот, кто ждал СВОЮ.
@@ -75,15 +85,17 @@ export function writeVoiceStatePatches(
   patches: readonly VoiceStatePatch[],
   seedFallback: GnauralScheduleData | null,
 ): Promise<void> {
-  return queued(async () => {
-    const stored = await readProjectSectionFor<VoiceStateSection>(path, VOICE_STATE_SECTION)
-    const base: VoiceStateSection = stored !== null && typeof stored === 'object'
+  // QF13 (F-0086): база — ЗАПИСАННАЯ секция. Затравка из расписания — только когда секции правда нет;
+  // не прочиталась — патч ждёт её (updateProjectSectionNowFor), а не строится на затравке: в ней нет
+  // записей удалённых голосов, которые хранит секция (NP5.5).
+  return queued(() => updateProjectSectionNowFor(path, VOICE_STATE_SECTION, (stored) => {
+    const base: VoiceStateSection = isVoiceStateSection(stored)
       ? stored
       : seedFallback !== null
         ? seedVoiceStateFromSchedule(seedFallback)
         : {}
-    await writeProjectSectionNowFor(path, VOICE_STATE_SECTION, mergeVoiceStatePatchesInto(base, patches))
-  })
+    return mergeVoiceStatePatchesInto(base, patches)
+  }))
 }
 
 /**
@@ -105,11 +117,10 @@ export function applyVoiceStateLifecycle(
   step: Pick<GTrackUndoStep, 'voices'> | undefined,
   side: LifecycleSide,
 ): Promise<void> {
-  return queued(async () => {
-    const stored = await readProjectSectionFor<VoiceStateSection>(path, VOICE_STATE_SECTION)
-    if (stored === null || typeof stored !== 'object') return
-    const next = voiceStateAfterLifecycleStep(stored, step, side)
-    if (next === null) return
-    await writeProjectSectionNowFor(path, VOICE_STATE_SECTION, next)
-  })
+  // QF13 (F-0086): «секции нет» — только по прочитанному; не прочиталась — след шага ждёт её, а не
+  // пропускается молча.
+  return queued(() => updateProjectSectionNowFor(path, VOICE_STATE_SECTION, (stored) => {
+    if (!isVoiceStateSection(stored)) return SECTION_UNCHANGED
+    return voiceStateAfterLifecycleStep(stored, step, side) ?? SECTION_UNCHANGED
+  }))
 }

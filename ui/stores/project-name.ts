@@ -27,11 +27,12 @@
 import { ref } from 'vue'
 import { defineStore } from 'pinia'
 
-import type { AudioFileKind } from '@protocol'
+import type { AudioFileKind, ProjectInfo } from '@protocol'
+import type { UiTranslate } from '../i18n'
 import { describeProjectApiFailure, projectApi, type ProjectApiFailure } from '../project-api'
 import { resetNonameWithView } from '../composables/noname-view-template'
 import { renameStoredFileKeys } from '../composables/per-path-storage'
-import { unwrittenProjectSectionsFailure, useProject } from '../composables/use-project'
+import { unwrittenProjectSectionsFailure, useProject, writeUnwrittenSectionsTo } from '../composables/use-project'
 import {
   checkProjectTarget,
   describeProjectNameFailure,
@@ -47,7 +48,7 @@ import {
   type ProjectNamePlan,
   type ProjectNameProblem,
 } from '../composables/project-name-rules'
-import { isUnwrittenEditsError } from '../composables/write-retry'
+import { isUnwrittenEditsError, writeFailureCauseKey, type WriteFailureCause } from '../composables/write-retry'
 import { useAudioStore } from './audio'
 import { useNewProjectDefaultsStore } from './new-project-defaults'
 import { useStartupProjectStore } from './startup-project'
@@ -119,6 +120,12 @@ export type ProjectNameOutcome =
     readonly nonameReset: boolean
     /** Сброс noname был нужен, но не удался: копия при этом СОСТОЯЛАСЬ. */
     readonly resetFailure: ProjectApiFailure | null
+    /**
+     * QF13 (F-0084): у КОПИИ — настройки вида, которые исходный проект принять не смог, уехали в копию,
+     * а исходник (он живёт дальше) остался без них. Сказать владельцу (`projectNameViewCarriedText`).
+     * Нет поля — говорить не о чем.
+     */
+    readonly viewCarried?: ProjectNameViewCarried
   }
   /**
    * NP-D27 (`afterCopy: 'hand-over'`): копия ЛЕГЛА на диск, а открывать и сбрасывать — вызывающему.
@@ -130,6 +137,23 @@ export type ProjectNameOutcome =
   | { readonly kind: 'failed'; readonly notice: ProjectNameFailureNotice }
   | { readonly kind: 'invalid-name'; readonly problem: ProjectNameProblem; readonly detail: string }
   | { readonly kind: 'unavailable'; readonly reason: ProjectNameUnavailableReason }
+
+/** QF13 (F-0084): настройки вида, не легшие в исходный проект, — в копии. */
+export interface ProjectNameViewCarried {
+  /** Почему их не принял исходный проект (причина последнего отказа его серии). */
+  readonly cause: WriteFailureCause
+  /** Почему они не легли и в копию (серия продолжается уже там) — или null: легли. */
+  readonly copyCause: WriteFailureCause | null
+}
+
+/** QF13 (F-0084): сообщение после копии про перенесённые настройки вида — словами интерфейса. Переводчик
+ *  назван `t`, чтобы замок key-references видел ключи этой функции как статические ссылки. */
+export function projectNameViewCarriedText(aCarried: ProjectNameViewCarried, t: UiTranslate): string {
+  const cause = t(writeFailureCauseKey(aCarried.cause))
+  return aCarried.copyCause === null
+    ? t('audio.projectNameViewCarried', { cause })
+    : t('audio.projectNameViewCarriedUnsaved', { cause, copyCause: t(writeFailureCauseKey(aCarried.copyCause)) })
+}
 
 /**
  * Всё, чего стор не умеет сам, — портами от страницы. Оба ОБЯЗАТЕЛЬНЫ: необязательный порт это
@@ -395,10 +419,15 @@ export const useProjectNameStore = defineStore('project-name', () => {
     // QF8 (замечание 7 критика) — та же гарантия для СЕКЦИЙ проекта (вид: раскладка дорожек,
     // приглушение, исключение из микса). Копия берёт секции исходника С ДИСКА: недописанная в неё не
     // попала бы, а её повтор лёг бы потом в исходник; у переименования — ушёл бы за проектом, но
-    // операция тогда открыла бы его без неё. Флаш выше уже дописывал их (с бюджетом «занят»); остались —
-    // операция отказывает с причиной, форма остаётся.
+    // операция тогда открыла бы его без неё. Флаш выше уже дописывал их (с бюджетом «занят»).
+    //
+    // QF13 (F-0084, решение координатора по QF-D9): отказывать — ТОЛЬКО при «занят»: такая запись,
+    // вероятно, вот-вот ляжет, и совет «дождитесь» правдив. Прочие отказы (403 «только для чтения»,
+    // 400) повтором не лечатся, и прежний отказ блокировал операцию навсегда — хотя «Сохранить как» в
+    // другое место и есть выход из такого проекта. Тогда операция идёт, а недописанное уезжает туда,
+    // где продолжается работа (writeUnwrittenSectionsTo ниже).
     const unsavedView = unwrittenProjectSectionsFailure(pending.projectId)
-    if (unsavedView !== null) {
+    if (unsavedView !== null && unsavedView.kind === 'busy') {
       const notice: ProjectNameFailureNotice = {
         titleKey: operation === 'copy' ? 'audio.projectNameCopyFailed' : 'audio.projectNameRenameFailed',
         reasonKey: 'audio.projectNameReasonUnsavedView',
@@ -411,15 +440,16 @@ export const useProjectNameStore = defineStore('project-name', () => {
     }
 
     let path: string
+    let target: ProjectInfo
     try {
-      if (operation === 'copy') {
-        // `targetPath` — АБСОЛЮТНЫЙ путь: папка — из поля или выбранная кнопкой (по умолчанию
-        // каталог образца, NP-D1), имя — у владельца.
-        path = (await projectApi.copyProject(pending.projectId, check.path)).path
-      } else {
-        // `newName` — ИМЯ ФАЙЛА С РАСШИРЕНИЕМ: сервер его требует и не дописывает (project-api.ts).
-        path = (await projectApi.renameProject(pending.projectId, check.fileName)).path
-      }
+      // `targetPath` — АБСОЛЮТНЫЙ путь: папка — из поля или выбранная кнопкой (по умолчанию каталог
+      // образца, NP-D1), имя — у владельца. `newName` — ИМЯ ФАЙЛА С РАСШИРЕНИЕМ: сервер его требует и
+      // не дописывает (project-api.ts).
+      const result = operation === 'copy'
+        ? await projectApi.copyProject(pending.projectId, check.path)
+        : await projectApi.renameProject(pending.projectId, check.fileName)
+      path = result.path
+      target = result.project
     } catch (error) {
       const apiFailure = describeProjectApiFailure(error)
       const notice = describeProjectNameFailure(apiFailure, operation)
@@ -432,6 +462,16 @@ export const useProjectNameStore = defineStore('project-name', () => {
       busy.value = false
 
       return { kind: 'failed', notice }
+    }
+
+    // QF13 (F-0084): недописанное исходником — туда, где продолжается работа, СЕЙЧАС, до открытия: копия
+    // (новый проект) получает значения, которые исходник не принял, а его серия гаснет; у переименования
+    // серии уже переехали за проектом (project-api, 'renamed') и здесь только пишутся без паузы.
+    // Изменения, ждавшие базы (F-0086), читают её у цели — у копии это секции исходника с диска.
+    let viewCarried: ProjectNameViewCarried | null = null
+    if (unsavedView !== null) {
+      const moved = await writeUnwrittenSectionsTo(pending.projectId, target, path)
+      if (moved.refused !== null) viewCarried = { cause: moved.refused.cause, copyCause: moved.failure?.cause ?? null }
     }
 
     // КЛИЕНТСКАЯ ПОЛОВИНА ПЕРЕИМЕНОВАНИЯ, и только его. Копия исходный документ не трогает: он
@@ -487,7 +527,11 @@ export const useProjectNameStore = defineStore('project-name', () => {
       }
     }
 
-    return finish({ kind: 'done', operation, path, nonameReset, resetFailure })
+    // QF13 (F-0084): сказать, что исходник остался без настроек вида, есть смысл, только если он живёт
+    // дальше: у копии — да, а сброшенный noname их и так лишился (заготовка). У переименования проект тот
+    // же: значения при нём (не легли сейчас — их серия продолжается со своей плашкой).
+    const tell = operation === 'copy' && viewCarried !== null && !nonameReset ? { viewCarried } : {}
+    return finish({ kind: 'done', operation, path, nonameReset, resetFailure, ...tell })
   }
 
   return {
