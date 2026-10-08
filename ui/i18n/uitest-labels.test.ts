@@ -71,10 +71,16 @@ const WORKSPACE_ROOT = resolve(import.meta.dir, '..', '..', '..')
 const HOST_UI_SRC = join(WORKSPACE_ROOT, 'MindWaveCore', 'ui', 'src')
 /** Локали хоста: в рантайме они склеены с нашими (MindWaveCore/ui/src/i18n/index.ts). */
 const HOST_LOCALES_DIR = join(HOST_UI_SRC, 'i18n', 'locales')
-/** Разметка оболочки: каркас панелей @panel и подсказки @tooltip живут в HostKitCore с GCY1.3. */
+/**
+ * Разметка оболочки: каркас панелей @panel и подсказки @tooltip живут в HostKitCore с GCY1.3, сервисы
+ * оболочки (голый макет, «Bun-действия», индикатор связи, выбор языка) — с GCY1.5.
+ */
 const SHELL_UI_ROOT = join(WORKSPACE_ROOT, 'HostKitCore', 'ui')
-/** Локали каркаса панелей — склеены в рантайме вслед за хостовыми (там же, index.ts хоста). */
-const SHELL_LOCALES_DIR = join(SHELL_UI_ROOT, 'panel', 'locales')
+/**
+ * Локали оболочки — склеены в рантайме вслед за хостовыми, в этом порядке
+ * (`HostKitCore/ui/app/app-messages.ts`): сервисы оболочки (GCY1.5), затем каркас панелей (GCY1.3).
+ */
+const SHELL_LOCALES_DIRS = [join(SHELL_UI_ROOT, 'shell', 'locales'), join(SHELL_UI_ROOT, 'panel', 'locales')] as const
 /** Тесты интерфейса — чужой репозиторий, ради связи с которым замок и существует. */
 const UITEST_SRC = join(WORKSPACE_ROOT, 'MindWaveCore', 'uitest', 'src')
 
@@ -109,9 +115,12 @@ function mergeTrees(aTarget: Tree, aSource: Tree): Tree {
   return result
 }
 
-/** В том же порядке, что в рантайме: хост, оболочка, модуль. */
+/** В том же порядке, что в рантайме: хост, оболочка (все её наборы), модуль. */
 const MESSAGES_RU: Tree = mergeTrees(
-  mergeTrees(readLocale(HOST_LOCALES_DIR, 'хоста', 'ru'), readLocale(SHELL_LOCALES_DIR, 'оболочки (HostKitCore)', 'ru')),
+  SHELL_LOCALES_DIRS.reduce<Tree>(
+    (aMerged, aDir) => mergeTrees(aMerged, readLocale(aDir, 'оболочки (HostKitCore)', 'ru')),
+    readLocale(HOST_LOCALES_DIR, 'хоста', 'ru'),
+  ),
   ru as Tree,
 )
 

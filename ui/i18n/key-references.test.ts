@@ -27,6 +27,9 @@
 // живёт в HostKitCore вместе со своими подписями. Сверять только со своими локалями значило бы
 // объявить этот живой вызов битым. Отсутствие локалей хоста или оболочки — ОТКАЗ, а не пропуск:
 // молча выродиться в проверку половины ссылок этот замок не имеет права.
+// С GCY1.5 у оболочки ДВА набора локалей — сервисы оболочки (`HostKitCore/ui/shell/locales`:
+// `common.*` индикатора и плашки связи, «Bun-действий», `language.*`) и каркас панелей
+// (`HostKitCore/ui/panel/locales`); склеиваются оба, в порядке рантайма (`HostKitCore/ui/app/app-messages.ts`).
 import { readdirSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
@@ -41,11 +44,20 @@ type Tree = { readonly [key: string]: unknown }
 const UI_ROOT = resolve(import.meta.dir, '..')
 /** Локали хоста: .../MindWaveCore/ui/src/i18n/locales (раскладка рабочего пространства, AGENTS.md). */
 const HOST_LOCALES_DIR = resolve(import.meta.dir, '..', '..', '..', 'MindWaveCore', 'ui', 'src', 'i18n', 'locales')
-/** Локали каркаса панелей (оболочка): .../HostKitCore/ui/panel/locales (GCY1.3, GCY-D29). */
-const SHELL_LOCALES_DIR = resolve(import.meta.dir, '..', '..', '..', 'HostKitCore', 'ui', 'panel', 'locales')
+/**
+ * Локали оболочки HostKitCore — в порядке склейки рантайма (`HostKitCore/ui/app/app-messages.ts`):
+ * сервисы оболочки .../HostKitCore/ui/shell/locales (GCY1.5), затем каркас панелей
+ * .../HostKitCore/ui/panel/locales (GCY1.3, GCY-D29).
+ */
+const SHELL_LOCALES_DIRS = [
+  resolve(import.meta.dir, '..', '..', '..', 'HostKitCore', 'ui', 'shell', 'locales'),
+  resolve(import.meta.dir, '..', '..', '..', 'HostKitCore', 'ui', 'panel', 'locales'),
+] as const
 
 /** Ключ, который AudioPage берёт у ОБОЛОЧКИ, — им проверяется, что склейка локалей вправду работает. */
 const SHELL_OWNED_KEY = 'panel.tracksArea'
+/** Ключ сервисов оболочки (плашка потери связи, GCY1.5) — им проверяется, что подмешан и второй набор. */
+const SHELL_SERVICES_KEY = 'common.connectionLost'
 /** Подписи этого шага: notify страницы Аудио, а не подписи формы Настроек. */
 const NP32_KEYS = ['audio.newProjectStartupFailed', 'audio.newProjectStartupRouteMissing'] as const
 /** QF9: где с F-0075 живёт выбор подписи сбоя старта (страница зовёт его). */
@@ -64,7 +76,6 @@ function readLocale(aDir: string, aWhose: string, aLocale: string): Tree {
 }
 
 const readHostLocale = (aLocale: string): Tree => readLocale(HOST_LOCALES_DIR, 'хоста', aLocale)
-const readShellLocale = (aLocale: string): Tree => readLocale(SHELL_LOCALES_DIR, 'оболочки (HostKitCore)', aLocale)
 
 const isTree = (aValue: unknown): aValue is Tree =>
   typeof aValue === 'object' && aValue !== null && !Array.isArray(aValue)
@@ -79,6 +90,11 @@ function mergeTrees(aTarget: Tree, aSource: Tree): Tree {
 
   return result
 }
+
+/** Все локали оболочки одного языка, склеенные в порядке рантайма. */
+const readShellLocale = (aLocale: string): Tree =>
+  SHELL_LOCALES_DIRS.map((aDir) => readLocale(aDir, 'оболочки (HostKitCore)', aLocale))
+    .reduce<Tree>((aMerged, aShell) => mergeTrees(aMerged, aShell), {})
 
 /** В том же порядке, что в рантайме: хост, оболочка, модуль. */
 const MESSAGES: Record<'ru' | 'en', Tree> = {
@@ -218,5 +234,15 @@ describe('ссылки на подписи: замок не проходит с�
     // …и приходит он именно из локалей HostKitCore, куда подписи каркаса переехали вместе с ним.
     expect(resolvesToString(readShellLocale('ru'), SHELL_OWNED_KEY)).toBe(true)
     expect(resolvesToString(readShellLocale('en'), SHELL_OWNED_KEY)).toBe(true)
+  })
+
+  // GCY1.5: второй набор локалей оболочки (сервисы) подмешан так же, как в рантайме. Ключ плашки
+  // потери связи — у оболочки, не у хоста и не у модуля: без этого набора он бы не резолвился.
+  test('локали сервисов оболочки подмешаны: ключ плашки связи резолвится только через HostKitCore', () => {
+    for (const locale of ['ru', 'en'] as const) {
+      expect(`${locale}: ${resolvesToString(readHostLocale(locale), SHELL_SERVICES_KEY)}`).toBe(`${locale}: false`)
+      expect(`${locale}: ${resolvesToString(readShellLocale(locale), SHELL_SERVICES_KEY)}`).toBe(`${locale}: true`)
+      expect(`${locale}: ${resolvesToString(MESSAGES[locale], SHELL_SERVICES_KEY)}`).toBe(`${locale}: true`)
+    }
   })
 })
