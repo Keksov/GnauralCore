@@ -12,8 +12,8 @@
 // идёт в GnauralCore, и красным обязан стать ЕГО прогон. `bun test ui server` — команда, которую по
 // AGENTS.md набирают руками в verify каждого шага этого модуля, и она подхватит файл автоматически.
 // В `MindWaveCore/uitest` замку места нет: по этому каталогу не проходит НИ ОДНА команда verify
-// (у MindWaveCore/ui это `bun run typecheck` — продакшен и тесты трёх UI-деревьев, но не uitest, —
-// `bun run build` и `bun test` без пути из ui; у server — свой набор),
+// (у MindWaveCore/ui это `bun run typecheck` — продакшен и тесты UI-деревьев, но не uitest, — и
+// `bun run build`; у HostKitCore — `bun test` без пути; у server — свой набор),
 // и тест, который никто не зовёт, не выполняется вообще — F-0012 ровно об этом.
 //
 // ПОЧЕМУ НЕ ХВАТАЕТ ПРОВЕРКИ «ТАКОЕ ЗНАЧЕНИЕ В ЛОКАЛЯХ ЕСТЬ». Это и есть ловушка шага, и она
@@ -27,7 +27,8 @@
 // КАК УСТРОЕН. Тем же способом, что key-references.test.ts (NP3.2) и editor-commands.test.ts
 // (NP3.5): исходники читаются ТЕКСТОМ, ключи вынимаются регуляркой из самих вызовов. Никакого
 // списка руками — список, который ведут руками, разъезжается.
-//   1. из всех `.vue` обоих UI-деревьев берутся привязки `:aria-label="…"`, из выражения привязки
+//   1. из всех `.vue` UI-деревьев (модуль, хост, оболочка HostKitCore) берутся привязки
+//      `:aria-label="…"`, из выражения привязки
 //      вынимаются статические ключи `t('…')` / `$t('…')` и резолвятся в ru-значения → ДОПУСТИМЫЕ;
 //   2. из всех `.ts` в `MindWaveCore/uitest/src` берутся литералы `aria-label="…"` из селекторов;
 //   3. каждый литерал обязан быть допустимым.
@@ -51,8 +52,8 @@
 // переименованная подпись случайно совпадёт с другой подписью, тоже привязанной к `aria-label`,
 // замок промолчит. Карта «литерал → ключ» закрыла бы и это, но её пришлось бы вести руками.
 //
-// ОТСУТСТВИЕ ЧУЖОГО ДЕРЕВА — ОТКАЗ, А НЕ ПРОПУСК. Нет локалей хоста или каталога uitest — тест
-// падает с объяснением. Молча выродиться в проверку пустого множества этот замок не имеет права.
+// ОТСУТСТВИЕ ЧУЖОГО ДЕРЕВА — ОТКАЗ, А НЕ ПРОПУСК. Нет локалей хоста или оболочки, разметки оболочки
+// или каталога uitest — тест падает с объяснением. Молча выродиться в проверку пустого множества этот замок не имеет права.
 import { readdirSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
@@ -66,10 +67,14 @@ type Tree = { readonly [key: string]: unknown }
 const UI_ROOT = resolve(import.meta.dir, '..')
 /** Корень рабочего пространства: .../KKMindWave (раскладка из AGENTS.md). */
 const WORKSPACE_ROOT = resolve(import.meta.dir, '..', '..', '..')
-/** Разметка хоста — там тоже есть привязки aria-label (панели @panel). */
+/** Разметка хоста — там тоже есть привязки aria-label. */
 const HOST_UI_SRC = join(WORKSPACE_ROOT, 'MindWaveCore', 'ui', 'src')
 /** Локали хоста: в рантайме они склеены с нашими (MindWaveCore/ui/src/i18n/index.ts). */
 const HOST_LOCALES_DIR = join(HOST_UI_SRC, 'i18n', 'locales')
+/** Разметка оболочки: каркас панелей @panel и подсказки @tooltip живут в HostKitCore с GCY1.3. */
+const SHELL_UI_ROOT = join(WORKSPACE_ROOT, 'HostKitCore', 'ui')
+/** Локали каркаса панелей — склеены в рантайме вслед за хостовыми (там же, index.ts хоста). */
+const SHELL_LOCALES_DIR = join(SHELL_UI_ROOT, 'panel', 'locales')
 /** Тесты интерфейса — чужой репозиторий, ради связи с которым замок и существует. */
 const UITEST_SRC = join(WORKSPACE_ROOT, 'MindWaveCore', 'uitest', 'src')
 
@@ -81,13 +86,13 @@ const JOURNAL_KIND_LABEL = 'Свойства расписания'
 const isTree = (aValue: unknown): aValue is Tree =>
   typeof aValue === 'object' && aValue !== null && !Array.isArray(aValue)
 
-function readHostLocale(aLocale: string): Tree {
-  const path = join(HOST_LOCALES_DIR, `${aLocale}.json`)
+function readLocale(aDir: string, aWhose: string, aLocale: string): Tree {
+  const path = join(aDir, `${aLocale}.json`)
   try {
     return JSON.parse(readFileSync(path, 'utf8')) as Tree
   } catch (error) {
     throw new Error(
-      `локали хоста не прочитаны (${path}): ${error instanceof Error ? error.message : String(error)}. ` +
+      `локали ${aWhose} не прочитаны (${path}): ${error instanceof Error ? error.message : String(error)}. ` +
         'Без них часть привязок aria-label не резолвилась бы — это отказ, а не пропуск.',
     )
   }
@@ -104,7 +109,11 @@ function mergeTrees(aTarget: Tree, aSource: Tree): Tree {
   return result
 }
 
-const MESSAGES_RU: Tree = mergeTrees(readHostLocale('ru'), ru as Tree)
+/** В том же порядке, что в рантайме: хост, оболочка, модуль. */
+const MESSAGES_RU: Tree = mergeTrees(
+  mergeTrees(readLocale(HOST_LOCALES_DIR, 'хоста', 'ru'), readLocale(SHELL_LOCALES_DIR, 'оболочки (HostKitCore)', 'ru')),
+  ru as Tree,
+)
 
 function resolveToString(aTree: Tree, aKey: string): string | null {
   let node: unknown = aTree
@@ -154,8 +163,21 @@ const UITEST_ARIA_LITERAL_RE = /aria-label="([^"\n]*)"/g
 // ---- 1. что разметка вправду привязывает к aria-label -------------------------------------------
 const ariaBindingExpressions: { readonly file: string; readonly expression: string }[] = []
 let ariaBindingOccurrences = 0
-for (const root of [UI_ROOT, HOST_UI_SRC]) {
-  for (const file of listFiles(root, ['.vue'])) {
+
+/** Разметка одного UI-дерева; чужое дерево, которого нет на диске, — отказ с объяснением. */
+function listMarkup(aRoot: string): string[] {
+  try {
+    return listFiles(aRoot, ['.vue'])
+  } catch (error) {
+    throw new Error(
+      `разметка не прочитана (${aRoot}): ${error instanceof Error ? error.message : String(error)}. ` +
+        'Без неё часть привязок aria-label выпала бы из допустимых — это отказ, а не пропуск.',
+    )
+  }
+}
+
+for (const root of [UI_ROOT, HOST_UI_SRC, SHELL_UI_ROOT]) {
+  for (const file of listMarkup(root)) {
     const text = readFileSync(file, 'utf8')
     const shortName = file.slice(WORKSPACE_ROOT.length + 1).replace(/\\/gu, '/')
     ariaBindingOccurrences += [...text.matchAll(ARIA_BINDING_ANY_RE)].length
@@ -289,9 +311,11 @@ describe('подписи uitest: замок не проходит сам по с
     expect(computedBindings.length).toBeGreaterThan(0)
   })
 
-  // Склейка с локалями хоста: без неё живая привязка `t('panel.close')` из разметки хоста не
-  // резолвилась бы, «Закрыть» выпало бы из ДОПУСТИМЫХ и первый же прогон соблазнил бы ослабить замок.
-  test('локали хоста подмешаны: чужой ключ панели резолвится только в объединённом дереве', () => {
+  // Склейка с локалями оболочки: без неё живая привязка `t('panel.close')` из разметки оболочки
+  // (PanelWindow.vue, HostKitCore) не резолвилась бы, «Закрыть» выпало бы из ДОПУСТИМЫХ и первый же
+  // прогон соблазнил бы ослабить замок. Привязка приходит ТОЛЬКО из HostKitCore — поэтому первое
+  // утверждение заодно стережёт, что разметка оболочки вообще сканируется.
+  test('локали оболочки подмешаны: чужой ключ панели резолвится только в объединённом дереве', () => {
     expect(ariaLabelKeys.has('panel.close')).toBe(true)
     expect(resolveToString(ru as Tree, 'panel.close')).toBe(null)
     expect(resolveToString(MESSAGES_RU, 'panel.close')).not.toBe(null)

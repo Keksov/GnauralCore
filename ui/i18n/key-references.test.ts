@@ -21,10 +21,11 @@
 // ложными тревогами хуже отсутствующего. Отдельный тест ниже следит, чтобы динамические вызовы
 // действительно опознавались и не протекали в статический список.
 //
-// ЛОКАЛИ СКЛЕИВАЮТСЯ С ХОСТОВЫМИ. В рантайме сообщения модуля сливаются с сообщениями
-// MindWaveCore (`MindWaveCore/ui/src/i18n/index.ts`), и AudioPage законно зовёт чужой ключ
-// `panel.tracksArea` — он принадлежит подсистеме панелей хоста. Сверять только со своими локалями
-// значило бы объявить этот живой вызов битым. Отсутствие хостовых локалей — ОТКАЗ, а не пропуск:
+// ЛОКАЛИ СКЛЕИВАЮТСЯ С ХОСТОВЫМИ И С ОБОЛОЧКОЙ. В рантайме сообщения модуля сливаются с сообщениями
+// MindWaveCore и каркаса панелей HostKitCore (`MindWaveCore/ui/src/i18n/index.ts`), и AudioPage
+// законно зовёт чужой ключ `panel.tracksArea` — он принадлежит каркасу панелей, который с GCY1.3
+// живёт в HostKitCore вместе со своими подписями. Сверять только со своими локалями значило бы
+// объявить этот живой вызов битым. Отсутствие локалей хоста или оболочки — ОТКАЗ, а не пропуск:
 // молча выродиться в проверку половины ссылок этот замок не имеет права.
 import { readdirSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -40,25 +41,30 @@ type Tree = { readonly [key: string]: unknown }
 const UI_ROOT = resolve(import.meta.dir, '..')
 /** Локали хоста: .../MindWaveCore/ui/src/i18n/locales (раскладка рабочего пространства, AGENTS.md). */
 const HOST_LOCALES_DIR = resolve(import.meta.dir, '..', '..', '..', 'MindWaveCore', 'ui', 'src', 'i18n', 'locales')
+/** Локали каркаса панелей (оболочка): .../HostKitCore/ui/panel/locales (GCY1.3, GCY-D29). */
+const SHELL_LOCALES_DIR = resolve(import.meta.dir, '..', '..', '..', 'HostKitCore', 'ui', 'panel', 'locales')
 
-/** Ключ, который AudioPage берёт у ХОСТА, — им проверяется, что склейка локалей вправду работает. */
-const HOST_OWNED_KEY = 'panel.tracksArea'
+/** Ключ, который AudioPage берёт у ОБОЛОЧКИ, — им проверяется, что склейка локалей вправду работает. */
+const SHELL_OWNED_KEY = 'panel.tracksArea'
 /** Подписи этого шага: notify страницы Аудио, а не подписи формы Настроек. */
 const NP32_KEYS = ['audio.newProjectStartupFailed', 'audio.newProjectStartupRouteMissing'] as const
 /** QF9: где с F-0075 живёт выбор подписи сбоя старта (страница зовёт его). */
 const STARTUP_RULE_FILE = 'composables/startup-failure-notice.ts'
 
-function readHostLocale(aLocale: string): Tree {
-  const path = join(HOST_LOCALES_DIR, `${aLocale}.json`)
+function readLocale(aDir: string, aWhose: string, aLocale: string): Tree {
+  const path = join(aDir, `${aLocale}.json`)
   try {
     return JSON.parse(readFileSync(path, 'utf8')) as Tree
   } catch (error) {
     throw new Error(
-      `локали хоста не прочитаны (${path}): ${error instanceof Error ? error.message : String(error)}. ` +
+      `локали ${aWhose} не прочитаны (${path}): ${error instanceof Error ? error.message : String(error)}. ` +
         'Без них замок проверял бы только половину ссылок — это отказ, а не пропуск.',
     )
   }
 }
+
+const readHostLocale = (aLocale: string): Tree => readLocale(HOST_LOCALES_DIR, 'хоста', aLocale)
+const readShellLocale = (aLocale: string): Tree => readLocale(SHELL_LOCALES_DIR, 'оболочки (HostKitCore)', aLocale)
 
 const isTree = (aValue: unknown): aValue is Tree =>
   typeof aValue === 'object' && aValue !== null && !Array.isArray(aValue)
@@ -74,9 +80,10 @@ function mergeTrees(aTarget: Tree, aSource: Tree): Tree {
   return result
 }
 
+/** В том же порядке, что в рантайме: хост, оболочка, модуль. */
 const MESSAGES: Record<'ru' | 'en', Tree> = {
-  ru: mergeTrees(readHostLocale('ru'), ru as Tree),
-  en: mergeTrees(readHostLocale('en'), en as Tree),
+  ru: mergeTrees(mergeTrees(readHostLocale('ru'), readShellLocale('ru')), ru as Tree),
+  en: mergeTrees(mergeTrees(readHostLocale('en'), readShellLocale('en')), en as Tree),
 }
 
 /** Ключ считается живым, только если ведёт к СТРОКЕ: ветка дерева подписью не является. */
@@ -200,13 +207,16 @@ describe('ссылки на подписи: замок не проходит с�
     expect([...referencedKeys].filter((aKey) => aKey.includes('${'))).toEqual([])
   })
 
-  // Склейка с локалями хоста: без неё живой вызов `t('panel.tracksArea')` из AudioPage выглядел бы
+  // Склейка с локалями оболочки: без неё живой вызов `t('panel.tracksArea')` из AudioPage выглядел бы
   // битым, и первый же прогон соблазнил бы «поправить» замок списком исключений.
-  test('локали хоста подмешаны: чужой ключ страницы резолвится только в объединённом дереве', () => {
-    expect(referencedKeys.has(HOST_OWNED_KEY)).toBe(true)
-    expect(resolvesToString(ru as Tree, HOST_OWNED_KEY)).toBe(false)
-    expect(resolvesToString(en as Tree, HOST_OWNED_KEY)).toBe(false)
-    expect(resolvesToString(MESSAGES.ru, HOST_OWNED_KEY)).toBe(true)
-    expect(resolvesToString(MESSAGES.en, HOST_OWNED_KEY)).toBe(true)
+  test('локали оболочки подмешаны: чужой ключ страницы резолвится только в объединённом дереве', () => {
+    expect(referencedKeys.has(SHELL_OWNED_KEY)).toBe(true)
+    expect(resolvesToString(ru as Tree, SHELL_OWNED_KEY)).toBe(false)
+    expect(resolvesToString(en as Tree, SHELL_OWNED_KEY)).toBe(false)
+    expect(resolvesToString(MESSAGES.ru, SHELL_OWNED_KEY)).toBe(true)
+    expect(resolvesToString(MESSAGES.en, SHELL_OWNED_KEY)).toBe(true)
+    // …и приходит он именно из локалей HostKitCore, куда подписи каркаса переехали вместе с ним.
+    expect(resolvesToString(readShellLocale('ru'), SHELL_OWNED_KEY)).toBe(true)
+    expect(resolvesToString(readShellLocale('en'), SHELL_OWNED_KEY)).toBe(true)
   })
 })
