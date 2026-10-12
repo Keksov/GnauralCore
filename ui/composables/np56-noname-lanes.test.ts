@@ -436,6 +436,8 @@ describe('QF10 (F-0076): noname получает заготовку и тогд�
     }
 
     if (aEntry === 'старт') {
+      // SLS-D2 (F-0091): старт решает только по известному состоянию движка — сервер подключён и молчит.
+      useAudioStore().handleStatus({ type: 'audio_status', transportState: 'idle', renderState: 'idle' })
       const outcome = await useStartupProjectStore().openDefaultProjectAtStartup({ openPath: selectWhileDumpInFlight })
       expect(outcome).toEqual({ kind: 'opened', path: NONAME, created: true })
       await settle()
@@ -494,6 +496,8 @@ describe('QF10 (F-0076): noname получает заготовку и тогд�
     createDefaultGate = new Promise<void>((aRelease) => { releaseCreateDefault = aRelease })
     const opened: string[] = []
 
+    // SLS-D2 (F-0091): сервер подключён и молчит — иначе старт ждал бы снимка.
+    audio.handleStatus({ type: 'audio_status', transportState: 'idle', renderState: 'idle' })
     const pending = useStartupProjectStore().openDefaultProjectAtStartup({ openPath: (aPath) => void opened.push(aPath) })
     await drain()
     // Владелец открыл свой файл, пока запрос летел (штатная точка открытия стора аудио). Она же

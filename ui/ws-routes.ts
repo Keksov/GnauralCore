@@ -100,3 +100,15 @@ export function handleAudioEvent(event: ServerEvent): boolean {
 
   return false
 }
+
+/**
+ * SLS-D2 (F-0091): переход связи → аудио-стор. Всякое состояние, кроме `connected`, делает снимок
+ * прошлого подключения устаревшим: и обрыв (`disconnected`), и начало нового подключения
+ * (`connecting`) — сервер пришлёт новый снимок на открытии. Стор берётся в момент перехода, как и в
+ * `handleAudioEvent`.
+ */
+export function handleConnectionState(aState: string): void {
+  if (aState === 'connected') return
+
+  useAudioStore().noteConnectionLost()
+}

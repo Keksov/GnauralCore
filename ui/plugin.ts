@@ -1,10 +1,15 @@
 import type { BrowserMessage, SpectrogramClientMessage, SpectrogramServerMessage } from '@protocol'
 import type { WsTransport } from '@hostkit/ws/ws'
-import type { InjectionKey, Plugin, Ref } from 'vue'
+import { watch, type InjectionKey, type Plugin, type Ref } from 'vue'
 
 import { installProjectOpenFailureNotice, installRequestFailureNotice } from './composables/request-failure-notice'
 import { installWriteRetryNotice } from './composables/write-retry-notice'
-import { GNAURAL_ANSWERED_MESSAGE_TYPES, SPECTROGRAM_MESSAGE_PREFIX, handleAudioEvent } from './ws-routes'
+import {
+  GNAURAL_ANSWERED_MESSAGE_TYPES,
+  SPECTROGRAM_MESSAGE_PREFIX,
+  handleAudioEvent,
+  handleConnectionState,
+} from './ws-routes'
 
 export type GnauralConnectionState = 'connecting' | 'connected' | 'disconnected'
 
@@ -60,6 +65,10 @@ export function createGnauralPlugin(options: { readonly ws: WsTransport }): Plug
       // тот же канал на тот же префикс, — повторная установка на тот же транспорт ничего не меняет.
       ws.registerHandler(handleAudioEvent)
       ws.registerAnsweredTypes(GNAURAL_ANSWERED_MESSAGE_TYPES)
+      // SLS-D2 (F-0091): «состояние движка известно» относится к ТЕКУЩЕМУ подключению. `sync` — чтобы
+      // сброс случился в самый момент перехода, раньше любого сообщения нового сокета (снимок
+      // открытия приходит уже после `connected`). Одна такая подписка на установку плагина.
+      watch(ws.connectionState, handleConnectionState, { flush: 'sync' })
       const spectrogram = ws.registerPrefixChannel(SPECTROGRAM_MESSAGE_PREFIX)
       const gnauralWs: GnauralWsService = {
         ...ws,

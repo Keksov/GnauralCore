@@ -206,6 +206,24 @@ export const useAudioStore = defineStore('audio', () => {
   let remoteStateConfirmed = false
 
   /**
+   * SLS-D2 (startup-live-session, F-0091) — ИЗВЕСТНО ЛИ СОСТОЯНИЕ ДВИЖКА В ТЕКУЩЕМ ПОДКЛЮЧЕНИИ.
+   *
+   * Родственник `remoteStateConfirmed`, но НЕ его копия, и различие несущее. Тот отвечает на вопрос
+   * «был ли хоть один снимок за жизнь окна» и не сбрасывается никогда (FSC3.6 судит по нему о
+   * простое). Этот — «пришёл ли снимок ПОСЛЕ последнего подключения»: связь оборвалась — знание
+   * устарело, пока сервер не скажет о себе заново. Сервер шлёт `audio_status` на КАЖДОЕ открытие
+   * `/ws/ui` (MindWaveCore/server/ui-ws-handler.ts, `handleUiOpen`), поэтому ожидание этого признака
+   * кончается вместе с подключением, а не по таймауту (SLS-D3).
+   *
+   * Зачем он: до первого снимка `canStop` ЛОЖЕН НЕ ОТТОГО, ЧТО ДВИЖОК СВОБОДЕН, а оттого, что о нём
+   * ещё ничего не известно. Стартовый noname (stores/startup-project) решал по такому `canStop`
+   * «свободно» при медленном подключении и открывался поверх играющей сессии — окно само слало
+   * `audio_stop` (F-0091). Сбрасывает его транспорт (`ws-routes.ts`, `handleConnectionState`).
+   * Реактивный нарочно: стор старта ЖДЁТ его, а не опрашивает.
+   */
+  const engineStateKnown = ref(false)
+
+  /**
    * FSC3.3 — ДОЛГ ОСТАНОВКИ: «сервера попросили остановиться, и он ещё не подтвердил».
    *
    * ЭТО ДВОИЧНОЕ СОСТОЯНИЕ, а не поколение, и называть его надо именно так. Читается только «есть
@@ -1212,6 +1230,14 @@ export const useAudioStore = defineStore('audio', () => {
     // FSC3.4: ЕДИНСТВЕННАЯ СВЕРКА свежего выбора со снимком — последней строкой, когда поля уже
     // разложены. Пока свежего выбора нет, не делает НИЧЕГО (FSC-D6).
     settleFreshSelection(event.filePath)
+    // SLS-D2: состояние движка известно — ПОСЛЕ того, как снимок разложен, чтобы ждущий (стор старта)
+    // читал уже согласованные `canStop` и выбор.
+    engineStateKnown.value = true
+  }
+
+  /** SLS-D2: связь не в `connected` — снимок прошлого подключения больше не знание (см. `engineStateKnown`). */
+  function noteConnectionLost(): void {
+    engineStateKnown.value = false
   }
 
   function handleProgress(event: AudioProgressEvent): void {
@@ -1256,6 +1282,8 @@ export const useAudioStore = defineStore('audio', () => {
       settleRemoteStopDebt()
       settleFreshSelection(undefined)
       void maybeStartQueuedLocalPlayback()
+      // SLS-D2: выход движка — тоже знание о нём: он в простое.
+      engineStateKnown.value = true
     }
   }
 
@@ -1336,6 +1364,9 @@ export const useAudioStore = defineStore('audio', () => {
     // AH5.1 (AH-D5): looped / region playback of a local wav/flac.
     playRegion,
     setPlayRegion,
+    // SLS-D2 (F-0091): «снимок движка в текущем подключении пришёл» — его ждёт стор старта.
+    engineStateKnown,
+    noteConnectionLost,
     handleStatus,
     handleProgress,
     handleError,

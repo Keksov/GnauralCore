@@ -21,11 +21,13 @@ import {
   type StartupDefaultProjectState,
 } from './startup-default-project'
 
-/** Состояние ЧИСТОГО ЗАПУСКА программы: попытки не было, SF20 держит выбор пустым, движок молчит. */
+/** Состояние ЧИСТОГО ЗАПУСКА программы: попытки не было, SF20 держит выбор пустым, движок молчит —
+ *  и это ИЗВЕСТНО: снимок текущего подключения пришёл (SLS-D2). */
 const FRESH_START: StartupDefaultProjectState = {
   startupAttempted: false,
   selectedPath: null,
   playbackBusy: false,
+  engineStateKnown: true,
 }
 
 describe('NP3.2: запуск программы против возврата на вкладку', () => {
@@ -50,6 +52,7 @@ describe('NP3.2: запуск программы против возврата �
         startupAttempted: true,
         selectedPath: 'C:/docs/forest.gnaural',
         playbackBusy: true,
+        engineStateKnown: true,
       }),
     ).toEqual({ kind: 'skip', reason: 'already-attempted' })
   })
@@ -57,7 +60,7 @@ describe('NP3.2: запуск программы против возврата �
 
 describe('NP3.2: свобода редактора (та же проверка до запроса и перед применением ответа)', () => {
   test('владелец уже выбрал файл — noname поверх него не открывают (SF20 и FS-D4)', () => {
-    expect(decideEditorVacancy({ selectedPath: 'C:/docs/forest.gnaural', playbackBusy: false })).toEqual({
+    expect(decideEditorVacancy({ selectedPath: 'C:/docs/forest.gnaural', playbackBusy: false, engineStateKnown: true })).toEqual({
       kind: 'skip',
       reason: 'selection-taken',
     })
@@ -67,30 +70,67 @@ describe('NP3.2: свобода редактора (та же проверка �
   // `selectExternalPath` ведёт к `noteUserSelection`, а тот при играющем движке объявляет долг
   // остановки — то есть автоматика старта убила бы звук владельца.
   test('окно перезагрузили поверх играющего движка — noname не открывают', () => {
-    expect(decideEditorVacancy({ selectedPath: null, playbackBusy: true })).toEqual({
+    expect(decideEditorVacancy({ selectedPath: null, playbackBusy: true, engineStateKnown: true })).toEqual({
       kind: 'skip',
       reason: 'playback-busy',
     })
   })
 
   test('порядок причин: выбор владельца называется раньше занятости проигрывателя', () => {
-    expect(decideEditorVacancy({ selectedPath: 'C:/docs/forest.gnaural', playbackBusy: true })).toEqual({
+    expect(decideEditorVacancy({ selectedPath: 'C:/docs/forest.gnaural', playbackBusy: true, engineStateKnown: true })).toEqual({
       kind: 'skip',
       reason: 'selection-taken',
     })
   })
 
   test('редактор свободен — открывают', () => {
-    expect(decideEditorVacancy({ selectedPath: null, playbackBusy: false })).toEqual({ kind: 'open' })
+    expect(decideEditorVacancy({ selectedPath: null, playbackBusy: false, engineStateKnown: true })).toEqual({ kind: 'open' })
   })
 
   // Вторая сверка (перед применением ответа сервера) про признак запуска НЕ спрашивает: он к этому
   // мгновению уже взведён нами. Если бы `decideEditorVacancy` его читала, применить ответ не удалось
   // бы никогда, и шаг молча не делал бы ничего.
   test('проверка свободы редактора не знает про признак запуска', () => {
-    const vacancy = decideEditorVacancy({ selectedPath: null, playbackBusy: false })
+    const vacancy = decideEditorVacancy({ selectedPath: null, playbackBusy: false, engineStateKnown: true })
     const startup = decideStartupDefaultProject(FRESH_START)
 
     expect(vacancy).toEqual(startup)
+  })
+})
+
+// SLS-D2 (startup-live-session, F-0091) — «СВОБОДНО» ЭТО ЗНАНИЕ, А НЕ ОТСУТСТВИЕ СВЕДЕНИЙ.
+//
+// Находка: после F5 при медленном подключении `canStop` до первого снимка ложен из незнания, правило
+// отвечало `open`, и noname открывался поверх играющей сессии — окно само слало `audio_stop`.
+// РЕШАЮЩИЙ ТЕСТ здесь — первый: состояние отличается от FRESH_START РОВНО ОДНИМ полем, и правило,
+// не читающее его, ответит `open` и провалится.
+describe('SLS-D2 (F-0091): без снимка движка noname не решают', () => {
+  test('снимка текущего подключения ещё нет — не «открыть», а «ждать»', () => {
+    expect(decideStartupDefaultProject({ ...FRESH_START, engineStateKnown: false })).toEqual({ kind: 'wait' })
+    expect(decideEditorVacancy({ selectedPath: null, playbackBusy: false, engineStateKnown: false })).toEqual({
+      kind: 'wait',
+    })
+  })
+
+  // Ожидание заменяет только `open`: причины отказа достоверны и без снимка, и порядок причин прежний.
+  test('выбор владельца сильнее незнания: selection-taken без ожидания', () => {
+    expect(decideEditorVacancy({ selectedPath: 'C:/docs/forest.gnaural', playbackBusy: false, engineStateKnown: false })).toEqual({
+      kind: 'skip',
+      reason: 'selection-taken',
+    })
+  })
+
+  test('занятость известна и без снимка (играет локальный wav) — playback-busy без ожидания', () => {
+    expect(decideEditorVacancy({ selectedPath: null, playbackBusy: true, engineStateKnown: false })).toEqual({
+      kind: 'skip',
+      reason: 'playback-busy',
+    })
+  })
+
+  test('признак запуска сильнее незнания: возврат на вкладку не ждёт', () => {
+    expect(decideStartupDefaultProject({ ...FRESH_START, startupAttempted: true, engineStateKnown: false })).toEqual({
+      kind: 'skip',
+      reason: 'already-attempted',
+    })
   })
 })

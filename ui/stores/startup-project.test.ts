@@ -25,7 +25,7 @@
 // свой PUT (память «Стаб fetch собирает чужой трафик»).
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
 import { createPinia, setActivePinia } from 'pinia'
-import { nextTick } from 'vue'
+import { effectScope, nextTick } from 'vue'
 
 const RECENT_FILES_KEY = 'mindwave-audio-recent-files'
 const CREATE_DEFAULT_URL = '/api/projects/create-default'
@@ -172,11 +172,36 @@ interface OpenedCall {
   readonly kind: string
 }
 
-/** Свежая Pinia = НОВЫЙ ЗАПУСК ПРОГРАММЫ: новые сторы, новый признак запуска, пустой выбор (SF20). */
-function freshRun(): { audio: AudioStore; startup: StartupStore; opened: OpenedCall[] } {
-  setActivePinia(createPinia())
+/** Снимок сервера настоящим путём (`handleStatus`), как его кладёт обработчик ws. */
+const IDLE_SNAPSHOT = { type: 'audio_status', transportState: 'idle', renderState: 'idle' } as const
+const PLAYING_SNAPSHOT = {
+  type: 'audio_status',
+  transportState: 'playing',
+  renderState: 'idle',
+  filePath: OTHER_FILE,
+  fileKind: 'gnaural',
+} as const
 
-  return { audio: useAudioStore(), startup: useStartupProjectStore(), opened: [] }
+/**
+ * Свежая Pinia = НОВЫЙ ЗАПУСК ПРОГРАММЫ: новые сторы, новый признак запуска, пустой выбор (SF20).
+ * SLS-D2: по умолчанию сервер уже подключён и прислал снимок «простой» — обычный старт. `connected:
+ * false` — окно поднялось, а снимка текущего подключения ещё нет (F-0091).
+ */
+function freshRun(aOptions: { readonly connected?: boolean } = {}): {
+  audio: AudioStore
+  startup: StartupStore
+  opened: OpenedCall[]
+} {
+  setActivePinia(createPinia())
+  const audio = useAudioStore()
+  if (aOptions.connected !== false) audio.handleStatus(IDLE_SNAPSHOT)
+
+  return { audio, startup: useStartupProjectStore(), opened: [] }
+}
+
+/** Дать отработать микрозадачам и pre-наблюдателям Vue (ожидание стора — `watch`). */
+async function flush(): Promise<void> {
+  for (let i = 0; i < 5; i += 1) await nextTick()
 }
 
 /** Коллбэк вместо `useAudioFileSelection().selectExternalPath` — замок смотрит, что в него ушло. */
@@ -493,5 +518,124 @@ describe('NP5.6: раскладка дорожек у заготовки (NP-D9)
     await startup.openDefaultProjectAtStartup({ openPath: openPathSpy(opened) })
 
     expect(takeGtrackLanesTemplate(NONAME_PATH)).toBeNull()
+  })
+})
+
+// SLS-D2/SLS-D3 (startup-live-session, F-0091) — РЕШЕНИЕ ТОЛЬКО ПО ИЗВЕСТНОМУ СОСТОЯНИЮ ДВИЖКА.
+//
+// Находка: F5 при медленном подключении — страница смонтирована, снимка `audio_status` ещё нет,
+// `canStop` ложен из незнания, и стартовый noname открывался поверх играющей сессии: `selectExternalPath`
+// → `noteUserSelection`, пришедший следом снимок «играет» → долг остановки → окно само шлёт `audio_stop`.
+// Здесь — живой путь стора: снимки идут настоящим `handleStatus`, обрыв — настоящим `noteConnectionLost`
+// (его зовёт транспорт, ws-routes.ts), долг остановки читается из стора аудио. Живой замок — T-73.
+describe('SLS-D2 (F-0091): старт ждёт снимка движка текущего подключения', () => {
+  // РЕШАЮЩИЙ ТЕСТ ШАГА — ровно сценарий находки.
+  test('снимка нет, затем «играет» — ни запроса, ни открытия, ни долга остановки', async () => {
+    const { audio, startup, opened } = freshRun({ connected: false })
+
+    const pending = startup.openDefaultProjectAtStartup({ openPath: openPathSpy(opened) })
+    await flush()
+    // ПРЕДПОСЫЛКА: старт действительно ждёт — до снимка решения нет, и запрос не ушёл.
+    expect(startup.state).toBe('waiting')
+    expect(createDefaultCalls()).toHaveLength(0)
+
+    audio.handleStatus(PLAYING_SNAPSHOT)
+    const outcome = await pending
+
+    expect(outcome).toEqual({ kind: 'skipped', reason: 'playback-busy' })
+    expect(createDefaultCalls()).toHaveLength(0)
+    expect(opened).toHaveLength(0)
+    expect(audio.selectedPath).toBeNull()
+    // Звук владельца не тронут: долга остановки нет — окну нечего слать.
+    expect(audio.remoteStopDebt).toBeNull()
+    expect(startup.state).toBe('skipped')
+  })
+
+  test('снимка нет, затем «простой» — noname открывают, как на обычном старте', async () => {
+    const { audio, startup, opened } = freshRun({ connected: false })
+
+    const pending = startup.openDefaultProjectAtStartup({ openPath: openPathSpy(opened) })
+    await flush()
+    audio.handleStatus(IDLE_SNAPSHOT)
+    const outcome = await pending
+
+    expect(outcome).toEqual({ kind: 'opened', path: NONAME_PATH, created: true })
+    expect(opened).toEqual([{ path: NONAME_PATH, kind: 'gnaural' }])
+  })
+
+  // SLS-D3: ожидание без таймаута, но выбор владельца в это время работает и делает noname ненужным.
+  test('пока ждём снимка, владелец открыл свой файл — noname не нужен, запроса нет', async () => {
+    const { audio, startup, opened } = freshRun({ connected: false })
+
+    const pending = startup.openDefaultProjectAtStartup({ openPath: openPathSpy(opened) })
+    await flush()
+    audio.selectExternalPath(OTHER_FILE, 'gnaural')
+    const outcome = await pending
+
+    expect(outcome).toEqual({ kind: 'skipped', reason: 'selection-taken' })
+    expect(createDefaultCalls()).toHaveLength(0)
+    expect(opened).toHaveLength(0)
+    expect(audio.selectedPath).toBe(OTHER_FILE)
+  })
+
+  test('возврат на вкладку, пока первый старт ждёт снимка, — уже не старт', async () => {
+    const { audio, startup, opened } = freshRun({ connected: false })
+
+    const pending = startup.openDefaultProjectAtStartup({ openPath: openPathSpy(opened) })
+    const second = await startup.openDefaultProjectAtStartup({ openPath: openPathSpy(opened) })
+    audio.handleStatus(IDLE_SNAPSHOT)
+    const first = await pending
+
+    expect(second).toEqual({ kind: 'skipped', reason: 'already-attempted' })
+    expect(first.kind).toBe('opened')
+    expect(createDefaultCalls()).toHaveLength(1)
+  })
+
+  // Действие зовут из `setup` страницы: `watch`, созданный в её области, умер бы с уходом на другую
+  // вкладку, и старт повис бы навсегда. Область страницы здесь изображена `effectScope`, который
+  // останавливают, пока старт ждёт.
+  test('страницу размонтировали во время ожидания — старт всё равно доходит до решения', async () => {
+    const { audio, startup, opened } = freshRun({ connected: false })
+
+    const pageScope = effectScope()
+    const pending = pageScope.run(() => startup.openDefaultProjectAtStartup({ openPath: openPathSpy(opened) }))
+    await flush()
+    pageScope.stop()
+    audio.handleStatus(IDLE_SNAPSHOT)
+    // Повисший старт не разрешится НИКОГДА — гонка с таймером превращает зависание в явный провал.
+    let hangTimer: ReturnType<typeof setTimeout> | undefined
+    const hung = new Promise<'hung'>((aResolve) => {
+      hangTimer = setTimeout(() => aResolve('hung'), 1000)
+    })
+    const outcome = await Promise.race([pending, hung]).finally(() => clearTimeout(hangTimer))
+
+    expect(outcome).toEqual({ kind: 'opened', path: NONAME_PATH, created: true })
+  })
+
+  // Риск плана «порядок снимок → решение»: знание относится к ТЕКУЩЕМУ подключению. Связь оборвалась,
+  // пока летел запрос, — снимок прошлого подключения («простой») больше не знание, и вторая сверка
+  // ждёт нового.
+  test('обрыв связи, пока летел запрос: вторая сверка ждёт снимка нового подключения', async () => {
+    gate = new Promise<void>((aResolve) => {
+      releaseGate = aResolve
+    })
+    const { audio, startup, opened } = freshRun()
+
+    const pending = startup.openDefaultProjectAtStartup({ openPath: openPathSpy(opened) })
+    await flush()
+    expect(createDefaultCalls()).toHaveLength(1)
+    audio.noteConnectionLost()
+    releaseGate?.()
+    await flush()
+    // ПРЕДПОСЫЛКА: ответ пришёл, но применять его не по чему.
+    expect(opened).toHaveLength(0)
+
+    // Пока окно было без связи, движок запустили (другое окно).
+    audio.handleStatus(PLAYING_SNAPSHOT)
+    const outcome = await pending
+
+    expect(outcome).toEqual({ kind: 'skipped', reason: 'playback-busy' })
+    expect(opened).toHaveLength(0)
+    expect(audio.remoteStopDebt).toBeNull()
   })
 })

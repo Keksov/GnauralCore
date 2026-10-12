@@ -33,9 +33,18 @@ export type StartupDefaultProjectSkipReason =
   /** Есть что останавливать: движок или локальный проигрыватель. */
   | 'playback-busy'
 
-export type StartupDefaultProjectDecision =
+/** Решение, которое можно ИСПОЛНИТЬ: открыть или нет. */
+export type StartupDefaultProjectSettledDecision =
   | { readonly kind: 'open' }
   | { readonly kind: 'skip'; readonly reason: StartupDefaultProjectSkipReason }
+
+/**
+ * SLS-D2/SLS-D3 (F-0091): `wait` — «решать пока не по чему». Не таймаут и не «нет»: вызывающий
+ * ждёт, пока вход сменится (придёт снимок или владелец выберет файл), и спрашивает снова.
+ */
+export type StartupDefaultProjectDecision =
+  | StartupDefaultProjectSettledDecision
+  | { readonly kind: 'wait' }
 
 /** Состояние РЕДАКТОРА — то, что видно в сторе аудио. Без признака запуска: он ниже. */
 export interface EditorVacancyState {
@@ -43,6 +52,11 @@ export interface EditorVacancyState {
   readonly selectedPath: string | null
   /** `audio.canStop` — движок не в простое ИЛИ играет/грузится локальный wav. */
   readonly playbackBusy: boolean
+  /**
+   * `audio.engineStateKnown` — снимок движка в ТЕКУЩЕМ подключении пришёл (SLS-D2). Без него
+   * `playbackBusy === false` значит «не знаем», а не «свободно» (F-0091).
+   */
+  readonly engineStateKnown: boolean
 }
 
 export interface StartupDefaultProjectState extends EditorVacancyState {
@@ -50,9 +64,10 @@ export interface StartupDefaultProjectState extends EditorVacancyState {
   readonly startupAttempted: boolean
 }
 
-const OPEN: StartupDefaultProjectDecision = { kind: 'open' }
+const OPEN: StartupDefaultProjectSettledDecision = { kind: 'open' }
+const WAIT: StartupDefaultProjectDecision = { kind: 'wait' }
 
-const skip = (aReason: StartupDefaultProjectSkipReason): StartupDefaultProjectDecision =>
+const skip = (aReason: StartupDefaultProjectSkipReason): StartupDefaultProjectSettledDecision =>
   ({ kind: 'skip', reason: aReason })
 
 /**
@@ -66,10 +81,17 @@ const skip = (aReason: StartupDefaultProjectSkipReason): StartupDefaultProjectDe
  * FSC-D6 объявил ЗАКОННЫМ восстановлением; открыть поверх него noname нельзя не только из вежливости
  * — `selectExternalPath` ведёт к `noteUserSelection`, а тот при играющем движке объявляет ДОЛГ
  * ОСТАНОВКИ (stores/audio.ts), то есть звук владельца был бы убит стартовой автоматикой.
+ *
+ * SLS-D2 (F-0091): «свободен» — это ЗНАНИЕ, а не отсутствие сведений. Пока снимка текущего
+ * подключения нет, `playbackBusy === false` ничего не говорит о движке, и открытие становится
+ * ожиданием. Ожидание стоит ПОСЛЕДНИМ и заменяет только `open`: обе причины отказа достоверны и без
+ * снимка (выбор — факт окна; занятость `true` — факт, ложной она до снимка не бывает), а порядок
+ * причин «выбор владельца сильнее» не меняется.
  */
 export function decideEditorVacancy(aState: EditorVacancyState): StartupDefaultProjectDecision {
   if (aState.selectedPath !== null) return skip('selection-taken')
   if (aState.playbackBusy) return skip('playback-busy')
+  if (!aState.engineStateKnown) return WAIT
 
   return OPEN
 }

@@ -21,7 +21,7 @@
 // not found» — память «Новая ручка ломает mounted» (голый `.json()` на новой ручке однажды унёс
 // весь `mounted`, и владелец увидел это как «не работает мышка»). Здесь наружу не летит НИЧЕГО:
 // действие возвращает исход, а вид отказа разбирает `describeProjectApiFailure` (NP2.4).
-import { ref } from 'vue'
+import { effectScope, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 
 import type { AudioFileKind } from '@protocol'
@@ -29,6 +29,8 @@ import { describeProjectApiFailure, projectApi, type ProjectApiFailure } from '.
 import {
   decideEditorVacancy,
   decideStartupDefaultProject,
+  type StartupDefaultProjectDecision,
+  type StartupDefaultProjectSettledDecision,
   type StartupDefaultProjectSkipReason,
 } from '../composables/startup-default-project'
 import { applyNonameViewTemplate, storeNonameViewTemplate } from '../composables/noname-view-template'
@@ -59,8 +61,37 @@ export type StartupDefaultProjectOutcome =
    *  старта (composables/startup-failure-notice.ts) не имеет права выдать вторую за сбой сервера. */
   | { readonly kind: 'failed'; readonly failure: ProjectApiFailure; readonly stage: StartupFailureStage }
 
-/** `idle` — попытки ещё не было; `skipped` — был возврат на вкладку или занятый редактор. */
-export type StartupProjectState = 'idle' | 'opening' | 'opened' | 'skipped' | 'failed'
+/** `idle` — попытки ещё не было; `waiting` — попытка ждёт снимка движка (SLS-D2); `skipped` — был
+ *  возврат на вкладку или занятый редактор. */
+export type StartupProjectState = 'idle' | 'waiting' | 'opening' | 'opened' | 'skipped' | 'failed'
+
+/**
+ * SLS-D2/SLS-D3 (F-0091): ДОЖДАТЬСЯ решения, которое можно исполнить. Без таймаута: ожидание
+ * кончается, когда сменится вход — придёт снимок движка (сервер шлёт его на каждом подключении) или
+ * владелец выберет файл (`selection-taken`). Таймаут вернул бы ту же ошибку при медленном сервере.
+ *
+ * ОТДЕЛЬНЫЙ (detached) effectScope — не украшение. Действие зовут из `setup` AudioPage, и `watch`,
+ * созданный там напрямую, принадлежал бы СТРАНИЦЕ: уход на другую вкладку остановил бы его, и старт
+ * повис бы навсегда, хотя признак попытки уже взведён. Ожидание принадлежит запуску программы, а не
+ * монтированию страницы.
+ */
+function settledDecision(
+  aRead: () => StartupDefaultProjectDecision,
+): Promise<StartupDefaultProjectSettledDecision> {
+  const now = aRead()
+  if (now.kind !== 'wait') return Promise.resolve(now)
+
+  return new Promise((aResolve) => {
+    const scope = effectScope(true)
+    scope.run(() => {
+      watch(aRead, (aDecision) => {
+        if (aDecision.kind === 'wait') return
+        scope.stop()
+        aResolve(aDecision)
+      })
+    })
+  })
+}
 
 /** QF13: часы паузы повтора create-default по «занят». Замок ставит свои. */
 let startupBusyRetryClock: WriteRetryClock = realWriteRetryClock
@@ -129,10 +160,19 @@ export const useStartupProjectStore = defineStore('startup-project', () => {
     // может: вторая копия шести чисел и есть то расхождение, ради которого написано NP-D16.
     const newProjectDefaults = useNewProjectDefaultsStore()
 
+    // SLS-D2 (F-0091): обе сверки читают ОДИН вход, и в нём — знает ли окно состояние движка.
+    const readVacancy = (): StartupDefaultProjectDecision =>
+      decideEditorVacancy({
+        selectedPath: audio.selectedPath,
+        playbackBusy: audio.canStop,
+        engineStateKnown: audio.engineStateKnown,
+      })
+
     const decision = decideStartupDefaultProject({
       startupAttempted,
       selectedPath: audio.selectedPath,
       playbackBusy: audio.canStop,
+      engineStateKnown: audio.engineStateKnown,
     })
     if (decision.kind === 'skip') {
       // Состояние трогаем только если попытка вообще была нашей: иначе возврат на вкладку стирал бы
@@ -142,7 +182,21 @@ export const useStartupProjectStore = defineStore('startup-project', () => {
       return { kind: 'skipped', reason: decision.reason }
     }
 
+    // Признак — ДО ожидания: возврат на вкладку, пока ждём снимка, — это уже не старт.
     startupAttempted = true
+
+    // SLS-D2: ПЕРВАЯ СВЕРКА ждёт снимка движка. Решение «свободно» до него было бы догадкой — ровно
+    // она открывала noname поверх играющей сессии (F-0091).
+    if (decision.kind === 'wait') {
+      state.value = 'waiting'
+      const settled = await settledDecision(readVacancy)
+      if (settled.kind === 'skip') {
+        state.value = 'skipped'
+
+        return { kind: 'skipped', reason: settled.reason }
+      }
+    }
+
     state.value = 'opening'
     failure.value = null
 
@@ -168,8 +222,10 @@ export const useStartupProjectStore = defineStore('startup-project', () => {
     defaultProjectPath.value = result.path
 
     // ВТОРАЯ СВЕРКА, И ОНА НЕ ФОРМАЛЬНОСТЬ: пока летел запрос, владелец мог открыть свой файл
-    // диалогом. Разбор причин — в чистом правиле.
-    const vacancy = decideEditorVacancy({ selectedPath: audio.selectedPath, playbackBusy: audio.canStop })
+    // диалогом. Разбор причин — в чистом правиле. SLS-D2: если за время запроса связь оборвалась,
+    // знание о движке устарело — сверка снова ждёт снимка нового подключения.
+    const vacancyNow = readVacancy()
+    const vacancy = vacancyNow.kind === 'wait' ? await settledDecision(readVacancy) : vacancyNow
     if (vacancy.kind === 'skip') {
       state.value = 'skipped'
       // QF10 (F-0076, замечание 1 критика): файл noname сервер УЖЕ написал заготовкой — а экран занят

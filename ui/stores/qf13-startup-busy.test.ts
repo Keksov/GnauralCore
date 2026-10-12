@@ -71,6 +71,10 @@ const restoreClock = (startupModule as { setStartupBusyRetryClockForTests?: (aCl
 /** ОДНА Pinia на файл (дисциплина общего прогона): «перезапуск» — это снятый и заново заведённый стор старта. */
 const pinia = createPinia()
 setActivePinia(pinia)
+// SLS-D2 (F-0091): старт решает только по известному состоянию движка — сервер подключён и молчит.
+// Стор аудио в этой Pinia один на файл, и «перезапуск» его не снимает: снимок лежит на весь файл.
+const { useAudioStore } = await import('./audio')
+useAudioStore().handleStatus({ type: 'audio_status', transportState: 'idle', renderState: 'idle' })
 
 beforeEach(() => {
   createCalls = 0
