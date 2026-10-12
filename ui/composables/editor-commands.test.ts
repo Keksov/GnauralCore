@@ -302,6 +302,41 @@ describe('buildMenuModel — дерево из реестра (NP-D10)', () => {
     expect(model.find((aNode) => aNode.id === 'file')?.disabled).toBeUndefined()
   })
 
+  // gnauralcity GCY2.2 (GCY-D18): форма расширения «пункты меню» — пункты хоста встают после
+  // разделов и ПЕРЕД хвостом страницы; без них дерево ровно прежнее (это MindWave).
+  test('пункты хоста встают перед «Настройками» и «Выходом», без них дерево прежнее', () => {
+    const h = makeHarness(liveState())
+    const trailing: MenuNode[] = [
+      { id: 'settings', labelKey: 'audio.openSettings', run: () => undefined },
+      { id: 'exit', labelKey: 'audio.menuExit', run: () => undefined, noMru: true },
+    ]
+    const hostItems: MenuNode[] = [
+      {
+        id: 'host.language',
+        labelKey: 'language.label',
+        children: [{ id: 'host.language.en', labelKey: 'language.en', run: () => undefined, noMru: true }],
+      },
+      { id: 'host.bunActions', labelKey: 'common.bunActionsTitle', run: () => undefined, noMru: true },
+    ]
+    const withHost = buildMenuModel(h.commands, GROUP_SPECS, trailing, hostItems)
+    expect(withHost.map((aNode) => aNode.id)).toEqual([
+      'file', 'project', 'voice', 'point', 'host.language', 'host.bunActions', 'settings', 'exit',
+    ])
+    // Пункты хоста — те же объекты, что он передал: модуль их не переписывает.
+    expect(withHost[4]).toBe(hostItems[0])
+    expect(withHost[5]).toBe(hostItems[1])
+    const withoutHost = buildMenuModel(h.commands, GROUP_SPECS, trailing)
+    expect(withoutHost.map((aNode) => aNode.id)).toEqual(['file', 'project', 'voice', 'point', 'settings', 'exit'])
+    expect(buildMenuModel(h.commands, GROUP_SPECS, trailing, []).map((aNode) => aNode.id))
+      .toEqual(withoutHost.map((aNode) => aNode.id))
+    // Служебные листья хоста (noMru) в список недавних не попадают, хоть указатель их и видит.
+    const byId = collectMenuLeaves(withHost)
+    expect(byId.has('host.language.en')).toBe(true)
+    expect(byId.has('host.language')).toBe(false)
+    expect(resolveMruNodes(['host.language.en', 'host.bunActions', 'voice.props'], byId).map((aNode) => aNode.id))
+      .toEqual(['voice.props'])
+  })
+
   test('подстановки заголовка доезжают до узла («Голос: <имя>», «Точка: №N»)', () => {
     const model = buildMenuModel(makeHarness(liveState()).commands, GROUP_SPECS)
     expect(model.find((aNode) => aNode.id === 'voice')?.labelParams).toEqual({ name: 'бинаурал' })

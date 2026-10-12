@@ -2,6 +2,7 @@ import type { BrowserMessage, SpectrogramClientMessage, SpectrogramServerMessage
 import type { WsTransport } from '@hostkit/ws/ws'
 import { watch, type InjectionKey, type Plugin, type Ref } from 'vue'
 
+import type { MenuNode } from './components/app-menu/menu-node'
 import { installProjectOpenFailureNotice, installRequestFailureNotice } from './composables/request-failure-notice'
 import { installWriteRetryNotice } from './composables/write-retry-notice'
 import {
@@ -50,7 +51,30 @@ export interface GnauralWsService extends WsTransport<BrowserMessage> {
 
 export const GNAURAL_WS_KEY: InjectionKey<GnauralWsService> = Symbol('gnaural-ws')
 
-export function createGnauralPlugin(options: { readonly ws: WsTransport }): Plugin {
+/**
+ * gnauralcity GCY2.2 — ТОЧКА РАСШИРЕНИЯ «пункты меню AudioPage» (GCY-D18; различия продуктов — через
+ * опции плагина, GCY-D7). Что лежит под ключом — пункты хоста ровно в том виде, в каком хост их
+ * передал опцией `menuItems`; AudioPage берёт их `inject`-ом (по умолчанию — пусто) и ставит в «Меню»
+ * после разделов редактора, перед «Настройками» и «Выходом» (`buildMenuModel`).
+ *
+ * Контракт (полностью его опишет README модуля, GCY4.4):
+ *  - пункт — тот же `MenuNode`, что и у модуля: подпись — ключ i18n приложения (сообщения хоста или
+ *    оболочки), `children` — подменю, `run` — действие листа;
+ *  - `id` — в пространстве имён хоста (`host.*`): по id меню ищет листья и ведёт список недавних, и
+ *    совпадение с командой модуля спутало бы их;
+ *  - служебные пункты помечаются `noMru: true` у КАЖДОГО листа (список недавних читает поле листа);
+ *  - модуль не знает, что это за пункты, и не ветвится по хосту. MindWave пунктов не передаёт.
+ */
+export const GNAURAL_HOST_MENU_ITEMS_KEY: InjectionKey<readonly MenuNode[]> = Symbol('gnaural-host-menu-items')
+
+export interface GnauralPluginOptions {
+  /** ws-транспорт оболочки (`HostKitCore/ui/ws/ws.ts`). */
+  readonly ws: WsTransport
+  /** Пункты меню AudioPage от хоста — см. `GNAURAL_HOST_MENU_ITEMS_KEY`. */
+  readonly menuItems?: readonly MenuNode[]
+}
+
+export function createGnauralPlugin(options: GnauralPluginOptions): Plugin {
   return {
     install(app) {
       // GCY1.4: аудио-знание, которое до этого шага хост держал в своём транспорте и в
@@ -78,6 +102,7 @@ export function createGnauralPlugin(options: { readonly ws: WsTransport }): Plug
         onSpectrogram: (handler) => spectrogram.subscribe(handler),
       }
       app.provide(GNAURAL_WS_KEY, gnauralWs)
+      app.provide(GNAURAL_HOST_MENU_ITEMS_KEY, options.menuItems ?? [])
       // Переводчик приложения (vue-i18n ставится загрузкой `i18n` раньше этого плагина) берётся в
       // момент показа — язык мог смениться. Общий у обоих признаков ниже.
       const translate = (aKey: string, aParams?: Record<string, string>): string => {

@@ -320,7 +320,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, defineComponent, h, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, shallowRef, watch, type AsyncComponentLoader, type Component } from 'vue'
+import { computed, defineAsyncComponent, defineComponent, h, inject, nextTick, onBeforeUnmount, onMounted, provide, reactive, ref, shallowRef, watch, type AsyncComponentLoader, type Component } from 'vue'
 import SpectrogramMinimap from '../components/SpectrogramMinimap.vue'
 // SK2.4 (seek-any-graph): SpectrogramView / WaveformView imports dropped — both stacks live in
 // TracksPanel, and nothing in this page's template mounts them (checked for the kebab form too).
@@ -333,7 +333,6 @@ import {
 } from '../composables/spectrogram-viewport'
 import { QSpinnerHourglass, useQuasar, type QBtnDropdown } from 'quasar'
 import type { AudioFileKind, SpectrogramAnalysisParams } from '@protocol'
-import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { audioApi } from '../audio-api'
 import { useSharedGtrackLanes } from '../composables/use-gtrack-lanes'
@@ -341,6 +340,7 @@ import GnauralSettingsTab from '../settings/GnauralSettingsTab.vue'
 import { useAudioTransport } from '../composables/use-audio-transport'
 import { useAudioFileSelection } from '../composables/use-audio-file-selection'
 import { useWsService } from '../composables/use-ws'
+import { GNAURAL_HOST_MENU_ITEMS_KEY } from '../plugin'
 import GnauralTransportControls from '../components/GnauralTransportControls.vue'
 import FileOpenDialog from '../components/FileOpenDialog.vue'
 import { bindProjectViewState } from '../composables/use-project-view-state'
@@ -456,7 +456,6 @@ const TracksPanel = createAsyncAudioPanel(() => import('../components/TracksPane
 
 const { t } = useI18n()
 const $q = useQuasar()
-const router = useRouter()
 const audio = useAudioStore()
 // NP3.1 (NP-D20): «умолчания нового проекта отправлены серверу ПРИ СТАРТЕ» — вот этот вызов и есть
 // старт. Стор шлёт их сам, как только его создают; создаём его здесь, а не во вкладке Настроек,
@@ -1272,6 +1271,11 @@ const editorCommands = useEditorCommands({
   removeSelectedPoint: () => { gtracks.removeSelectedPoint() },
 })
 
+// gnauralcity GCY2.2 (GCY-D18, GCY-D7): пункты меню от хоста — форма расширения «пункты меню»
+// (`GNAURAL_HOST_MENU_ITEMS_KEY` в `../plugin.ts`). Встают перед «Настройками» и «Выходом»; у MindWave
+// их нет, и меню прежнее. Список хоста задан при установке плагина и не меняется.
+const hostMenuItems = inject(GNAURAL_HOST_MENU_ITEMS_KEY, [])
+
 const menuModel = computed<MenuNode[]>(() => buildMenuModel(
   editorCommands.value,
   {
@@ -1300,6 +1304,7 @@ const menuModel = computed<MenuNode[]>(() => buildMenuModel(
     { id: 'settings', labelKey: 'audio.openSettings', icon: 'settings', run: goToSettings },
     { id: 'exit', labelKey: 'audio.menuExit', icon: 'logout', run: exitApp, noMru: true },
   ],
+  hostMenuItems,
 ))
 
 const menuMru = useMenuMru()

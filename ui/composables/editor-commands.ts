@@ -403,11 +403,17 @@ export interface EditorMenuGroupSpec {
  * `aTrailing` — одиночные листья хвоста («Настройки», «Выход» из NP-D10). Они не принадлежат ни
  * одному разделу и не имеют предиката, поэтому остаются узлами: поле `group` у них было бы ложью,
  * а `noMru` (нужный «Выходу») — полем команды, которое больше никому не нужно.
+ *
+ * `aHostItems` — пункты ХОСТА (gnauralcity GCY2.2, форма расширения «пункты меню», GCY-D18/GCY-D7):
+ * то, что хост передал опцией `menuItems` плагина (`../plugin.ts`). Они встают после разделов
+ * редактора и ПЕРЕД хвостом страницы, чтобы «Выход» оставался последним. Модуль не знает, что это
+ * за пункты; без них дерево ровно прежнее.
  */
 export function buildMenuModel(
   aCommands: readonly EditorCommand[],
   aGroups: Readonly<Record<EditorCommandGroupId, EditorMenuGroupSpec>>,
   aTrailing: readonly MenuNode[] = [],
+  aHostItems: readonly MenuNode[] = [],
 ): MenuNode[] {
   const nodes: MenuNode[] = []
   for (const groupId of EDITOR_COMMAND_GROUPS) {
@@ -424,7 +430,7 @@ export function buildMenuModel(
       ...(groupEnabled === undefined ? {} : { disabled: () => !groupEnabled() }),
     })
   }
-  return [...nodes, ...aTrailing]
+  return [...nodes, ...aHostItems, ...aTrailing]
 }
 
 /** Лист меню = команда: id совпадает (на нём держится MRU), годность инвертируется здесь. */
