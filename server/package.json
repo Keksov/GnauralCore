@@ -1,0 +1,17 @@
+{
+  "name": "@kkmindwave/gnaural-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "//scripts": "GCY3.2 (plan gnauralcity, GCY-D28): `test` runs this folder's suite with NO_PROXY set BEFORE the process starts — Bun reads the proxy once at startup, so setting it later does nothing, and with HTTP_PROXY on the machine a loopback fetch goes to the proxy and comes back 502 (F-0012). The runner is \"$npm_execpath\", the Bun that called `bun run`, not a bare `bun`: inside a script a bare `bun` is the bun.exe first on PATH whenever there is one, ahead of the Bun that runs the script (measured on Bun 1.3.13: `MindWaveCore/server/bun.exe run` of a script saying `bun --version` printed the PATH Bun's 1.3.11). A component has no bun.exe of its own — the hosts do (HostKitCore/scripts/init-host.bat, one Bun version per workspace) — so the caller chooses: `../MindWaveCore/server/bun.exe run test` runs the suite on the workspace's Bun, `bun run test` on the PATH one. The whole module (ui AND server) is run by the `test` script of the repo root package.json — the verify step `gnaural-tests`.",
+  "scripts": {
+    "test": "NO_PROXY=localhost,127.0.0.1,::1 \"$npm_execpath\" test"
+  },
+  "//dependencies": "GCY-D28: the component's own dependencies — until GCY3.2 fast-xml-parser and Bun's types were found through a hand-made junction GnauralCore/node_modules -> MindWaveCore/server/node_modules that no bootstrap creates. Versions are those of MindWaveCore/server (bun.lock started from its lock; a fresh resolve takes @types/bun 1.4.3 and fast-xml-parser 5.11.2): MindWaveCore/server's tsc program holds this folder too, and with the SAME version TypeScript loads one copy of Bun's types; with another it loads both (measured at GCY3.2: 1.4.3 next to 1.3.12 gave 116 conflicting declarations, hidden only by skipLibCheck). Update both locks together.",
+  "dependencies": {
+    "fast-xml-parser": "^5.7.1"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.3.12"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "name": "@kkmindwave/gnaural-core",
+  "version": "0.1.0",
+  "private": true,
+  "//": "GCY3.2 (plan gnauralcity, GCY-D28): scripts only, no dependencies — those belong to ui/ and server/, each with its own package.json; do not `bun install` here.",
+  "//scripts": "`test` is the module's verify: ui AND server in one run (the night step `gnaural-tests` of MindWaveCore/uitest/src/verify-steps.ts; validate-qa.js derives that step's coverage from this very string). NO_PROXY is set BEFORE the process starts (Bun reads the proxy once; F-0012), \"$npm_execpath\" is the Bun that called `bun run` — see server/package.json. GNAURAL_AUDIO_TESTS passes through from the caller's environment (AGENTS.md п. 6b).",
+  "scripts": {
+    "test": "NO_PROXY=localhost,127.0.0.1,::1 \"$npm_execpath\" test ui server"
+  }
+}
