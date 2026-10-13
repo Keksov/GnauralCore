@@ -4,17 +4,20 @@
 //
 // The rule lives in the FPC source (cli/core/GnauralSchedule.pas: calibrateVoice), so it is tested
 // where it lives — by driving the real binary, like gtrack-xml.test.ts and gnaural-validate-strict.
-// Skipped when the exe is absent (a checkout without a build).
+// Without the exe the file is red (one failing test); GNAURAL_EXE_LOCKS=skip makes it a loud skip (GCY-D34).
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
+
+import { gnauralExeLocksEnabled } from '../../server/gnaural-exe-locks'
+import { resolveGnauralExecutablePath } from '../../server/gnaural-path'
 import type { GnauralScheduleData } from '../protocol'
 import { GTrackModel } from './gtrack-model'
 import { patchGnauralXml } from './gtrack-xml'
 
-const EXE = resolve(import.meta.dir, '..', '..', 'cli', 'build', 'x64', 'Gnaural.exe')
-const HAS_EXE = existsSync(EXE)
+const EXE = resolveGnauralExecutablePath().gnauralExePath
+const HAS_EXE = gnauralExeLocksEnabled('gnaural-cyclic.test.ts')
 
 /** NP7.8: явный срок каждого теста с exe — по образцу соседних exe-наборов (gnaural-no-duration,
  *  server/gnaural-rand-jump: 60 с на вызов движка). Работы здесь на десятки миллисекунд (замер

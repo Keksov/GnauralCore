@@ -11,9 +11,13 @@
 // единственность, и он единственный, кто может поймать возврат копии.
 import { describe, expect, test } from 'bun:test'
 import { Glob } from 'bun'
+import { join, resolve } from 'node:path'
 
 import { voiceDotColor } from './gtrack-voice-color'
 import type { GTrackVoice } from './gtrack-model'
+
+/** Корень исходников модуля: .../GnauralCore/ui (этот файл лежит в .../GnauralCore/ui/composables). */
+const UI_ROOT = resolve(import.meta.dir, '..')
 
 const voice = (color: string | null): GTrackVoice =>
   ({ id: 0, type: 'binaural', typeIndex: 0, description: '', mono: false, color,
@@ -54,14 +58,22 @@ describe('единственность реализации (VSF-D5)', () => {
 
   test('палитра и hex-правило цвета голоса объявлены ровно один раз', async () => {
     const offenders: string[] = []
-    for await (const rel of new Glob('**/*.{ts,vue}').scan({ cwd: 'ui' })) {
+    // GCY3.3 (GCY-D34): корень обхода — от этого файла, а не `cwd: 'ui'` от каталога запуска. Прежний
+    // запуск из MindWaveCore обходил ЧУЖОЙ ui/ (хоста) и зеленел, ни разу не заглянув в GnauralCore.
+    // Предпосылка ниже — обход видел саму реализацию: иначе пустой обход сошёл бы за «копий нет».
+    let sawImplementation = false
+    for await (const rel of new Glob('**/*.{ts,vue}').scan({ cwd: UI_ROOT })) {
       const path = rel.replace(/\\/gu, '/')
+      if (path === 'composables/gtrack-voice-color.ts') sawImplementation = true
       if (path.endsWith('.test.ts') || path === 'composables/gtrack-voice-color.ts') continue
-      const text = await Bun.file(`ui/${rel}`).text()
+      const text = await Bun.file(join(UI_ROOT, rel)).text()
       for (const [what, marker] of MARKERS) {
         if (text.includes(marker)) offenders.push(`${path}: ${what}`)
       }
     }
+    expect(`обход видел composables/gtrack-voice-color.ts: ${sawImplementation}`).toBe(
+      'обход видел composables/gtrack-voice-color.ts: true',
+    )
     expect(offenders).toEqual([])
   })
 })

@@ -10,15 +10,18 @@
 //     у такого голоса равен нулю, и первый же тик объявлял расписание законченным.
 // Оба числа воспроизводимы: достаточно откатить cli/core и пересобрать build_x64.bat.
 //
-// Пропуск при отсутствии exe — молчаливый, как в соседних наборах (checkout без сборки).
+// Нет exe — файл красный (один падающий тест); громкий пропуск — только по GNAURAL_EXE_LOCKS=skip (GCY-D34).
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join } from 'node:path'
 
-const EXE = resolve(import.meta.dir, '..', '..', 'cli', 'build', 'x64', 'Gnaural.exe')
-const HAS_EXE = existsSync(EXE)
+import { gnauralExeLocksEnabled } from '../../server/gnaural-exe-locks'
+import { resolveGnauralExecutablePath } from '../../server/gnaural-path'
+
+const EXE = resolveGnauralExecutablePath().gnauralExePath
+const HAS_EXE = gnauralExeLocksEnabled('gnaural-no-duration.test.ts')
 
 const SAMPLE_RATE = 44100
 const WAV_HEADER_BYTES = 44

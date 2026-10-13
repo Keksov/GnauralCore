@@ -10,20 +10,23 @@
 //   - the resulting tiles equal those of a FULL render of the edited schedule, inside the edited
 //     window and across both of its seams.
 //
-// Skipped when either executable is absent.
+// Either executable absent: red, unless GNAURAL_EXE_LOCKS / SPECTRUMCORE_WORKER_LOCKS=skip (GCY-D34).
 
-import { existsSync } from "node:fs"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterAll, describe, expect, test } from "bun:test"
 
+import { gnauralExeLocksEnabled } from "./gnaural-exe-locks"
 import { resolveGnauralExecutablePath } from "./gnaural-path"
-import { resolveSpectrogramWorkerExe, SpectrogramWorkerManager } from "./spectrogram-bridge"
+import { SpectrogramWorkerManager } from "./spectrogram-bridge"
+import { spectrogramWorkerLocksEnabled } from "./spectrogram-worker-locks"
 import { SpectrogramSession } from "./spectrogram-session"
 
 const { gnauralExePath, gnauralCwd } = resolveGnauralExecutablePath()
-const canRun = existsSync(gnauralExePath) && existsSync(resolveSpectrogramWorkerExe())
+const hasGnaural = gnauralExeLocksEnabled("spectrogram-session-patch.test.ts")
+const hasWorker = spectrogramWorkerLocksEnabled("spectrogram-session-patch.test.ts")
+const canRun = hasGnaural && hasWorker
 
 const dirs: string[] = []
 afterAll(async () => {

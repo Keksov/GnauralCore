@@ -13,16 +13,17 @@
 //
 // ПОЧЕМУ ЧЕРЕЗ ЖИВОЙ ДВИЖОК. Проверку сохранённого делает не наш код, а Gnaural.exe: без него
 // никакой записи не происходит вовсе. Отсутствие exe — пропуск, как в gnaural-cyrillic-path.
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, test } from "bun:test"
 
 import { createGnauralEditorStore } from "./gnaural-editor-store"
+import { gnauralExeLocksEnabled } from "./gnaural-exe-locks"
 import { resolveGnauralExecutablePath } from "./gnaural-path"
 
 const { gnauralExePath } = resolveGnauralExecutablePath()
-const canRun = existsSync(gnauralExePath)
+const canRun = gnauralExeLocksEnabled("gnaural-editor-write-drain.test.ts")
 
 /** Минимальное расписание, которое движок принимает: один binaural-голос и терминальная entry. */
 const scheduleXml = (aBaseFreq: number): string => [

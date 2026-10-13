@@ -46,13 +46,13 @@
 // ЧТО ЭТО НЕ СТЕРЕЖЁТ. Канарейка не измеряет задержку ответа: 100-мс шаг опроса — размен владельца
 // (QA-I49, F-0047), и проверка на «быстро» была бы тестом на фиксированную паузу (класс F-0001).
 // Все сроки ниже — ГРАНИЦЫ ОТКАЗА, а не паузы: успех наступает раньше.
-import { existsSync } from "node:fs"
 import { afterEach, describe, expect, test } from "bun:test"
 
+import { gnauralExeLocksEnabled } from "./gnaural-exe-locks"
 import { resolveGnauralExecutablePath } from "./gnaural-path"
 
 const { gnauralExePath, gnauralCwd } = resolveGnauralExecutablePath()
-const canRun = existsSync(gnauralExePath)
+const canRun = gnauralExeLocksEnabled("gnaural-bun-stdin-transport.test.ts")
 
 /** Верхняя граница ожидания — отказ, а не пауза (ESR-D10: «server_ready за разумный срок»). */
 const WAIT_MS = 5000

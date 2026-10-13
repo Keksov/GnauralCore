@@ -1,12 +1,11 @@
-import { existsSync } from "node:fs"
 import { describe, expect, test } from "bun:test"
 
 import {
-  resolveSpectrogramWorkerExe,
   SpectrogramWorkerManager,
   type SpectrogramWorker,
   type WorkerResponse,
 } from "./spectrogram-bridge"
+import { spectrogramWorkerLocksEnabled } from "./spectrogram-worker-locks"
 
 // A controllable in-memory worker for deterministic lifecycle tests (no process).
 interface FakeWorker {
@@ -144,8 +143,9 @@ describe("SpectrogramWorkerManager lifecycle (U1.1)", () => {
   })
 })
 
-// Real-process coverage (dev-only worker, DU3): skip gracefully where not built.
-const canRunReal = existsSync(resolveSpectrogramWorkerExe())
+// Real-process coverage (the worker is a build product, DU3): not built — red, or a loud skip under
+// SPECTRUMCORE_WORKER_LOCKS=skip (GCY3.3, GCY-D34; spectrogram-worker-locks.ts).
+const canRunReal = spectrogramWorkerLocksEnabled("spectrogram-worker-manager.test.ts")
 
 describe("SpectrogramWorkerManager real process (U1.1)", () => {
   test.skipIf(!canRunReal)("FIFO framing handles concurrent pings in order", async () => {

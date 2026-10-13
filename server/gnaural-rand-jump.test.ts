@@ -10,13 +10,13 @@
 // generator is Pascal. Re-deriving it in TypeScript would only ever test the re-derivation — the
 // same reason the byte-identical range harness spawns the real renderer instead of modelling it.
 
-import { existsSync } from "node:fs"
 import { describe, expect, test } from "bun:test"
 
+import { gnauralExeLocksEnabled } from "./gnaural-exe-locks"
 import { resolveGnauralExecutablePath } from "./gnaural-path"
 
 const { gnauralExePath, gnauralCwd } = resolveGnauralExecutablePath()
-const canRun = existsSync(gnauralExePath)
+const canRun = gnauralExeLocksEnabled("gnaural-rand-jump.test.ts")
 
 describe.skipIf(!canRun)("bbRandJump equals stepping the generator (IR9.1)", () => {
   test("exact for 0, 1, small n, and a whole file's worth of draws", async () => {

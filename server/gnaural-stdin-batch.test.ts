@@ -18,15 +18,15 @@
 // команда выпускает оставшиеся мгновенно (F-0038, измерено на ForestMeditation и воспроизведено
 // здесь на `circle`).
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
-import { existsSync } from "node:fs"
 import { resolve } from "node:path"
 import { afterEach, describe, expect, test } from "bun:test"
 
+import { gnauralExeLocksEnabled, requireTrackedFixture } from "./gnaural-exe-locks"
 import { resolveGnauralExecutablePath } from "./gnaural-path"
 
 const { gnauralExePath, gnauralCwd } = resolveGnauralExecutablePath()
-const FIXTURE = resolve(import.meta.dir, "../examples/circle/circle.gnaural")
-const canRun = existsSync(gnauralExePath) && existsSync(FIXTURE)
+const FIXTURE = requireTrackedFixture(resolve(import.meta.dir, "../examples/circle/circle.gnaural"))
+const canRun = gnauralExeLocksEnabled("gnaural-stdin-batch.test.ts")
 
 /** Заведомо длиннее буфера: 40 строк по ~45 байт — около 1.8 КБ против 256 байт TextRecBufSize. */
 const BATCH = 40

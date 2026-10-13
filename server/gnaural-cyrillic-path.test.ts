@@ -31,16 +31,18 @@
 // (ERROR_FILE_NOT_FOUND), а на фикстуре без генератора `loaded.file` возвращался как
 // EF BF BD… — по одному U+FFFD на каждую кириллическую букву. Контроль по ASCII-пути был зелён.
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from "node:fs"
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { afterAll, afterEach, describe, expect, test } from "bun:test"
 
+import { gnauralExeLocksEnabled, requireTrackedFixture } from "./gnaural-exe-locks"
 import { resolveGnauralExecutablePath } from "./gnaural-path"
 
 const { gnauralExePath, gnauralCwd } = resolveGnauralExecutablePath()
 const CORPUS_DIR = resolve(import.meta.dir, "../examples/circle")
-const canRun = existsSync(gnauralExePath) && existsSync(join(CORPUS_DIR, "circle.gnaural"))
+requireTrackedFixture(join(CORPUS_DIR, "circle.gnaural"))
+const canRun = gnauralExeLocksEnabled("gnaural-cyrillic-path.test.ts")
 
 /** Граница отказа: у самого движка таймаут генератора — 30 с (GENERATOR_TIMEOUT_MS). */
 const WAIT_MS = 40_000

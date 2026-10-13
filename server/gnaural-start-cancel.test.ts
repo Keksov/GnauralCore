@@ -125,16 +125,16 @@
 // Поэтому весь describe идёт только при GNAURAL_AUDIO_TESTS=1; без флага все его тесты — `skip`.
 // Флаг ставят шаги, трогающие движок и воспроизведение, PAUSE-шаги и ночной прогон.
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
-import { existsSync } from "node:fs"
 import { resolve } from "node:path"
 import { afterEach, describe, expect, test } from "bun:test"
 
 import { audioLocksEnabled, audioLockTitle } from "./gnaural-audio-locks"
+import { gnauralExeLocksEnabled, requireTrackedFixture } from "./gnaural-exe-locks"
 import { resolveGnauralExecutablePath } from "./gnaural-path"
 
 const { gnauralExePath, gnauralCwd } = resolveGnauralExecutablePath()
-const FIXTURE = resolve(import.meta.dir, "../examples/circle/circle.gnaural")
-const canRun = existsSync(gnauralExePath) && existsSync(FIXTURE)
+const FIXTURE = requireTrackedFixture(resolve(import.meta.dir, "../examples/circle/circle.gnaural"))
+const canRun = gnauralExeLocksEnabled("gnaural-start-cancel.test.ts")
 /** NP-D34: без GNAURAL_AUDIO_TESTS=1 файл не открывает устройство ни разу (см. шапку). */
 const audible = audioLocksEnabled("gnaural-start-cancel.test.ts")
 

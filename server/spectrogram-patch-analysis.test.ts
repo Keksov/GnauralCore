@@ -13,20 +13,24 @@
 //   - windows that STRADDLE both seams of the patch. Everything inside and outside a patch can match
 //     while the joins are broken, and the joins are the only interesting part.
 //
-// Runs the real Gnaural.exe and the real SpectrumCore worker; skipped when either is absent.
+// Runs the real Gnaural.exe and the real SpectrumCore worker; either absent: red, unless
+// GNAURAL_EXE_LOCKS / SPECTRUMCORE_WORKER_LOCKS=skip (GCY-D34).
 
-import { existsSync } from "node:fs"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterAll, describe, expect, test } from "bun:test"
 
 import { computeChangedRange, frameToSec } from "./gnaural-changed-range"
+import { gnauralExeLocksEnabled } from "./gnaural-exe-locks"
 import { resolveGnauralExecutablePath } from "./gnaural-path"
-import { resolveSpectrogramWorkerExe, SpectrogramWorkerManager } from "./spectrogram-bridge"
+import { SpectrogramWorkerManager } from "./spectrogram-bridge"
+import { spectrogramWorkerLocksEnabled } from "./spectrogram-worker-locks"
 
 const { gnauralExePath, gnauralCwd } = resolveGnauralExecutablePath()
-const canRun = existsSync(gnauralExePath) && existsSync(resolveSpectrogramWorkerExe())
+const hasGnaural = gnauralExeLocksEnabled("spectrogram-patch-analysis.test.ts")
+const hasWorker = spectrogramWorkerLocksEnabled("spectrogram-patch-analysis.test.ts")
+const canRun = hasGnaural && hasWorker
 
 const dirs: string[] = []
 afterAll(async () => {

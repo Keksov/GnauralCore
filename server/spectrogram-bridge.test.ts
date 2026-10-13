@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs"
 import { resolve } from "node:path"
 import { describe, expect, test } from "bun:test"
 
@@ -11,17 +10,19 @@ import {
   SPECTROGRAM_WORKER_PROTOCOL,
   workerPlatformDir,
 } from "./spectrogram-bridge"
+import { requireTrackedFixture } from "./gnaural-exe-locks"
+import { spectrogramWorkerLocksEnabled } from "./spectrogram-worker-locks"
 
 // Dev fixture from the SpectrumCore tree (sibling repo).
-const FIXTURE_WAV = resolve(
+const FIXTURE_WAV = requireTrackedFixture(resolve(
   import.meta.dir,
   "../../SpectrumCore/tests/fixtures/sine440_1s_mono_44k.wav",
-)
+))
 
-const workerExe = resolveSpectrogramWorkerExe()
-// The native worker is dev-only (DU3); skip gracefully where it is not built so
-// this test is portable, but run for real wherever the exe + fixture exist.
-const canRun = existsSync(workerExe) && existsSync(FIXTURE_WAV)
+// The native worker is a build product (DU3): where it is not built the file is red (one failing
+// test), unless SPECTRUMCORE_WORKER_LOCKS=skip makes it a loud skip (GCY3.3, GCY-D34; see
+// spectrogram-worker-locks.ts). The fixture lives in git: required.
+const canRun = spectrogramWorkerLocksEnabled("spectrogram-bridge.test.ts")
 
 
 describe("resolveSpectrogramWorkerExe precedence (WP1.1)", () => {
@@ -32,6 +33,10 @@ describe("resolveSpectrogramWorkerExe precedence (WP1.1)", () => {
     fileExists: () => false,
   }
   const norm = (aPath: string): string => aPath.replace(/\\/g, "/")
+  // «Переменной нет» — это `env: ""`, а не `undefined`: `undefined` проваливается в
+  // process.env.SPECTRUMCORE_WORKER_EXE (`??` в резолвере), и заданная в окружении прогона подмена
+  // пути (так проверяют замки без воркера, GCY3.3) красила оба теста ниже не по их предмету.
+  // Пустая строка резолвером игнорируется так же, как отсутствие (первый тест это и стережёт).
 
   test("ENV override wins over everything", () => {
     expect(resolveSpectrogramWorkerExe({ ...base, env: "C:/custom/worker.exe" })).toBe("C:/custom/worker.exe")
@@ -39,12 +44,12 @@ describe("resolveSpectrogramWorkerExe precedence (WP1.1)", () => {
   })
 
   test("bundled copy is used when it exists", () => {
-    const p = norm(resolveSpectrogramWorkerExe({ ...base, env: undefined, fileExists: (x) => x.includes("vendor") }))
+    const p = norm(resolveSpectrogramWorkerExe({ ...base, env: "", fileExists: (x) => x.includes("vendor") }))
     expect(p).toContain("vendor/spectrumcore/win64/SpectrumCoreFftwWorkerProbe.exe")
   })
 
   test("falls back to the SpectrumCore dev build when no bundle", () => {
-    const p = norm(resolveSpectrogramWorkerExe({ ...base, env: undefined, fileExists: () => false }))
+    const p = norm(resolveSpectrogramWorkerExe({ ...base, env: "", fileExists: () => false }))
     expect(p).toContain("SpectrumCore/build/win64/SpectrumCoreFftwWorkerProbe.exe")
   })
 })
@@ -110,7 +115,7 @@ describe("evaluateWorkerBundle (WP2.2)", () => {
 })
 
 describe("checkSpectrogramWorkerHealth real worker (WP2.2)", () => {
-  test.skipIf(!existsSync(resolveSpectrogramWorkerExe()))("spawns + pings the worker -> ok", async () => {
+  test.skipIf(!canRun)("spawns + pings the worker -> ok", async () => {
     const health = await checkSpectrogramWorkerHealth()
     expect(health.ok).toBe(true)
     expect(health.stage).toBe("ok")

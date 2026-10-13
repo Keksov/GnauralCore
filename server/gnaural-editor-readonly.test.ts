@@ -12,16 +12,17 @@
 //
 // Держатель — ОТДЕЛЬНЫЙ процесс Windows PowerShell (.NET FileStream, FileShare.Read) — та же подстановка,
 // что в живом замке scenario-f0070-busy-write; отпускается закрытием stdin, PID свой.
-import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, test } from "bun:test"
 
 import { createGnauralEditorStore, isGnauralEditorStoreError } from "./gnaural-editor-store"
+import { gnauralExeLocksEnabled } from "./gnaural-exe-locks"
 import { resolveGnauralExecutablePath } from "./gnaural-path"
 
 const { gnauralExePath } = resolveGnauralExecutablePath()
-const canRun = existsSync(gnauralExePath) && process.platform === "win32"
+const canRun = gnauralExeLocksEnabled("gnaural-editor-readonly.test.ts") && process.platform === "win32"
 const POWERSHELL = "C:/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe"
 
 const scheduleXml = (aBaseFreq: number): string => [

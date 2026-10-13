@@ -9,7 +9,7 @@
 //
 // Замки через ЖИВОЙ Gnaural.exe: правило живёт в Pascal. Путь к exe — resolveGnauralExecutablePath,
 // то есть GNAURAL_EXE переопределяет его: так этот же набор прогоняется на копии старой сборки
-// (red-before). Пропуск при отсутствии exe — молчаливый, как в соседних наборах.
+// (red-before). Нет exe — файл красный; громкий пропуск — только по GNAURAL_EXE_LOCKS=skip (GCY-D34).
 //
 // Ключ кэша (endRuleDiscriminator, gnauralAudibleFingerprint) запирается здесь же, без exe: звук
 // меняется ровно у расписаний, где голосов с длительностью два и больше и кончаются они не вместе, —
@@ -23,10 +23,11 @@ import { join } from "node:path"
 
 import { audibleScopeXml, canonicalizeInaudible, gnauralAudibleFingerprint } from "./gnaural-audible-scope"
 import { endRuleDiscriminator, scheduleHasShorterTimedVoice } from "./gnaural-fallback-duration"
+import { gnauralExeLocksEnabled } from "./gnaural-exe-locks"
 import { resolveGnauralExecutablePath } from "./gnaural-path"
 
 const { gnauralExePath, gnauralCwd } = resolveGnauralExecutablePath()
-const HAS_EXE = existsSync(gnauralExePath)
+const HAS_EXE = gnauralExeLocksEnabled("gnaural-longest-voice-end.test.ts")
 
 const SAMPLE_RATE = 44100
 const TICK = 16 // BB_UPDATE_PERIOD

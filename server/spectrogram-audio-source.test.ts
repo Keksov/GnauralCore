@@ -7,14 +7,15 @@ import { describe, expect, test } from "bun:test"
 
 import { gnauralAudibleFingerprint } from "./gnaural-audible-scope"
 import { fallbackDurationDiscriminator } from "./gnaural-fallback-duration"
-import { resolveSpectrogramWorkerExe, spawnSpectrogramWorker } from "./spectrogram-bridge"
+import { spawnSpectrogramWorker } from "./spectrogram-bridge"
+import { requireTrackedFixture } from "./gnaural-exe-locks"
+import { spectrogramWorkerLocksEnabled } from "./spectrogram-worker-locks"
 import { SpectrogramAudioSource, type GnauralRenderFn, type SpectrogramWavCacheFn } from "./spectrogram-audio-source"
 
-const FIXTURE_WAV = resolve(
+const FIXTURE_WAV = requireTrackedFixture(resolve(
   import.meta.dir,
   "../../SpectrumCore/tests/fixtures/sine440_1s_mono_44k.wav",
-)
-const fixtureExists = existsSync(FIXTURE_WAV)
+))
 
 // Stub "render": copy a real fixture WAV to the output path (simulates the
 // Gnaural exe producing a WAV), so the gnaural path is testable without the exe.
@@ -28,7 +29,7 @@ const copyFixtureAsRender =
   }
 
 describe("SpectrogramAudioSource (U1.2)", () => {
-  test.skipIf(!fixtureExists)("wav passes through unchanged (no temp, no delete)", async () => {
+  test("wav passes through unchanged (no temp, no delete)", async () => {
     const source = new SpectrogramAudioSource()
     const handle = await source.acquire(FIXTURE_WAV, "wav")
 
@@ -49,7 +50,7 @@ describe("SpectrogramAudioSource (U1.2)", () => {
     expect(source.cachedCount).toBe(0)
   })
 
-  test.skipIf(!fixtureExists)("gnaural renders to a temp WAV and cleans up on release", async () => {
+  test("gnaural renders to a temp WAV and cleans up on release", async () => {
     const source = new SpectrogramAudioSource({ renderGnaural: copyFixtureAsRender() })
     const handle = await source.acquire(FIXTURE_WAV, "gnaural")
 
@@ -63,7 +64,7 @@ describe("SpectrogramAudioSource (U1.2)", () => {
     expect(source.cachedCount).toBe(0)
   })
 
-  test.skipIf(!fixtureExists)("GT4.3: distinct solo sets render + cache separately; same set shares one render", async () => {
+  test("GT4.3: distinct solo sets render + cache separately; same set shares one render", async () => {
     const counter = { count: 0 }
     const source = new SpectrogramAudioSource({ renderGnaural: copyFixtureAsRender(counter) })
 
@@ -82,7 +83,7 @@ describe("SpectrogramAudioSource (U1.2)", () => {
     expect(source.cachedCount).toBe(0)
   })
 
-  test.skipIf(!fixtureExists)("renders once for concurrent holders; deletes on last release", async () => {
+  test("renders once for concurrent holders; deletes on last release", async () => {
     const counter = { count: 0 }
     const source = new SpectrogramAudioSource({ renderGnaural: copyFixtureAsRender(counter) })
 
@@ -137,7 +138,7 @@ describe("SpectrogramAudioSource + persistent disk cache (wave-spectrum-cache WC
     return { path, cleanup: () => rm(dir, { recursive: true, force: true }).catch(() => undefined) }
   }
 
-  test.skipIf(!fixtureExists)("routes the gnaural render through the cache, keyed by content sha1; not deleted on release", async () => {
+  test("routes the gnaural render through the cache, keyed by content sha1; not deleted on release", async () => {
     const cache = makeFakeWavCache()
     const source = new SpectrogramAudioSource({ renderGnaural: copyFixtureAsRender(), wavCache: cache.fn })
     const xml = "<gnaural><loops>5</loops></gnaural>"
@@ -162,7 +163,7 @@ describe("SpectrogramAudioSource + persistent disk cache (wave-spectrum-cache WC
     }
   })
 
-  test.skipIf(!fixtureExists)("content-addressed reuse across source instances (reload/restart): renders once", async () => {
+  test("content-addressed reuse across source instances (reload/restart): renders once", async () => {
     const cache = makeFakeWavCache()
     const fx = await makeGnauralFixture("<gnaural/>")
     try {
@@ -183,7 +184,7 @@ describe("SpectrogramAudioSource + persistent disk cache (wave-spectrum-cache WC
     }
   })
 
-  test.skipIf(!fixtureExists)("distinct solo sets produce distinct cache discriminators (normalized)", async () => {
+  test("distinct solo sets produce distinct cache discriminators (normalized)", async () => {
     const cache = makeFakeWavCache()
     const source = new SpectrogramAudioSource({ renderGnaural: copyFixtureAsRender(), wavCache: cache.fn })
     const fx = await makeGnauralFixture("<gnaural/>")
@@ -214,7 +215,7 @@ describe("audible-scope cache identity (incremental-resynth IR1.1 / IR-D2)", () 
   const twoVoices = (aBase0: number, aBase1: number): string =>
     `<gnaural><loops>1</loops>${laneVoice(0, aBase0)}${laneVoice(1, aBase1)}</gnaural>`
 
-  test.skipIf(!fixtureExists)("editing voice 1 leaves voice 0's solo render and tile identity untouched", async () => {
+  test("editing voice 1 leaves voice 0's solo render and tile identity untouched", async () => {
     const renders = { count: 0 }
     const store = new Map<string, string>()
     const dirs: string[] = []
@@ -261,7 +262,7 @@ describe("audible-scope cache identity (incremental-resynth IR1.1 / IR-D2)", () 
     }
   })
 
-  test.skipIf(!fixtureExists)("the full mix still re-renders when any audible voice changes", async () => {
+  test("the full mix still re-renders when any audible voice changes", async () => {
     const source = new SpectrogramAudioSource({ renderGnaural: copyFixtureAsRender() })
     const dir = await mkdtemp(join(tmpdir(), "ir11-mix-"))
     const path = join(dir, "s.gnaural")
@@ -280,7 +281,7 @@ describe("audible-scope cache identity (incremental-resynth IR1.1 / IR-D2)", () 
 })
 
 describe("content-hash invalidation (wave-spectrum-cache WC3.2)", () => {
-  test.skipIf(!fixtureExists)("handle.contentHash is stable across a touch and changes on an edit / solo change", async () => {
+  test("handle.contentHash is stable across a touch and changes on an edit / solo change", async () => {
     const source = new SpectrogramAudioSource({ renderGnaural: copyFixtureAsRender() })
     const dir = await mkdtemp(join(tmpdir(), "wc32-"))
     const path = join(dir, "s.gnaural")
@@ -313,8 +314,7 @@ describe("content-hash invalidation (wave-spectrum-cache WC3.2)", () => {
 })
 
 // End-to-end: a non-WAV (gnaural) source -> rendered WAV -> worker open-analysis.
-const workerExists = existsSync(resolveSpectrogramWorkerExe())
-const canRunWorker = workerExists && fixtureExists
+const canRunWorker = spectrogramWorkerLocksEnabled("spectrogram-audio-source.test.ts")
 
 describe("SpectrogramAudioSource -> worker open-analysis (U1.2)", () => {
   test.skipIf(!canRunWorker)("open-analysis succeeds for a rendered non-WAV source", async () => {
@@ -416,7 +416,7 @@ describe("worker persistent coarse-tile disk cache (wave-spectrum-cache WC2.2)",
 // Дисковый кэш этим не страдает: там путь проверяется перед выдачей и рендер повторяется. Страдала
 // только запись в памяти, которая переживает удаление своего файла.
 describe("F-0020: удаление кэша снаружи не оставляет живую запись с мёртвым путём", () => {
-  test.skipIf(!fixtureExists)("исчезнувший WAV перерисовывается, а не отдаётся как есть", async () => {
+  test("исчезнувший WAV перерисовывается, а не отдаётся как есть", async () => {
     const renders = { count: 0 }
     const cacheDir = await mkdtemp(join(tmpdir(), "f0020-cache-"))
     // Дисковый кэш как в проде: путь из содержимого, рендер только когда файла нет.
@@ -511,7 +511,7 @@ describe("new-project NP2.5 (NP-D20): --fallback-duration доезжает до 
     return { fn, keys, cleanup }
   }
 
-  test.skipIf(!fixtureExists)("умолчания присланы — флаг уходит в рендер ОБОИХ расписаний (NP-D19)", async () => {
+  test("умолчания присланы — флаг уходит в рендер ОБОИХ расписаний (NP-D19)", async () => {
     for (const xml of [NO_DURATION_XML, WITH_DURATION_XML]) {
       const render = makeRecordingRender()
       const source = new SpectrogramAudioSource({
@@ -528,7 +528,7 @@ describe("new-project NP2.5 (NP-D20): --fallback-duration доезжает до 
     }
   })
 
-  test.skipIf(!fixtureExists)("умолчаний нет (NP-D16) — argv не меняется ни на один аргумент", async () => {
+  test("умолчаний нет (NP-D16) — argv не меняется ни на один аргумент", async () => {
     const render = makeRecordingRender()
     const source = new SpectrogramAudioSource({ renderGnaural: render.fn })
     await withFixture(NO_DURATION_XML, async (aPath) => {
@@ -538,7 +538,7 @@ describe("new-project NP2.5 (NP-D20): --fallback-duration доезжает до 
     expect(render.calls).toEqual([[]])
   })
 
-  test.skipIf(!fixtureExists)("длительность из Настроек спрашивается на КАЖДЫЙ рендер, а не запоминается", async () => {
+  test("длительность из Настроек спрашивается на КАЖДЫЙ рендер, а не запоминается", async () => {
     const render = makeRecordingRender()
     let seconds: number | null = null
     const source = new SpectrogramAudioSource({
@@ -572,7 +572,7 @@ describe("new-project NP2.5 (NP-D20): --fallback-duration доезжает до 
     expect(seen).toEqual([["--fallback-duration", "45"]])
   })
 
-  test.skipIf(!fixtureExists)("расписание БЕЗ длительности: смена Настроек меняет и ключ кэша, и contentHash", async () => {
+  test("расписание БЕЗ длительности: смена Настроек меняет и ключ кэша, и contentHash", async () => {
     const probe = makeKeyProbe()
     let seconds = 60
     const source = new SpectrogramAudioSource({
@@ -596,7 +596,7 @@ describe("new-project NP2.5 (NP-D20): --fallback-duration доезжает до 
     }
   })
 
-  test.skipIf(!fixtureExists)("расписание С длительностью: ключ и contentHash от Настроек НЕ зависят", async () => {
+  test("расписание С длительностью: ключ и contentHash от Настроек НЕ зависят", async () => {
     const probe = makeKeyProbe()
     let seconds = 60
     const source = new SpectrogramAudioSource({

@@ -1,20 +1,21 @@
-import { existsSync } from "node:fs"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { afterAll, describe, expect, test } from "bun:test"
 
 import { scheduleHasDuration } from "./gnaural-fallback-duration"
-import { resolveSpectrogramWorkerExe, type SpectrogramWorkerManager } from "./spectrogram-bridge"
+import type { SpectrogramWorkerManager } from "./spectrogram-bridge"
+import { requireTrackedFixture } from "./gnaural-exe-locks"
+import { spectrogramWorkerLocksEnabled } from "./spectrogram-worker-locks"
 import { gnauralTileContentHash, SpectrogramAudioSource } from "./spectrogram-audio-source"
 import { SpectrogramSession, type SpectrogramResolvedSource } from "./spectrogram-session"
 import type { SpectrogramServerMessage, SpectrogramTile } from "./protocol"
 
-const FIXTURE_WAV = resolve(
+const FIXTURE_WAV = requireTrackedFixture(resolve(
   import.meta.dir,
   "../../SpectrumCore/tests/fixtures/sine440_1s_mono_44k.wav",
-)
-const canRun = existsSync(resolveSpectrogramWorkerExe()) && existsSync(FIXTURE_WAV)
+))
+const canRun = spectrogramWorkerLocksEnabled("spectrogram-session.test.ts")
 
 const wavSource: SpectrogramResolvedSource = { filePath: FIXTURE_WAV, fileKind: "wav" }
 

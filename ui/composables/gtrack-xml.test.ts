@@ -1,7 +1,10 @@
 import { describe, expect, test } from 'bun:test'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+
+import { gnauralExeLocksEnabled } from '../../server/gnaural-exe-locks'
+import { resolveGnauralExecutablePath } from '../../server/gnaural-path'
 
 import type { GnauralScheduleData, GnauralScheduleEntry } from '../protocol'
 
@@ -493,10 +496,10 @@ describe('PCM-голос: <description> — путь к wav, переимено�
   })
 })
 
-// --- Integration round-trip through the real Gnaural.exe (skips if the exe is absent) ------------
+// --- Integration round-trip through the real Gnaural.exe (no exe: red; GNAURAL_EXE_LOCKS=skip) ---
 
-const EXE = resolve(import.meta.dir, '..', '..', 'cli', 'build', 'x64', 'Gnaural.exe')
-const HAS_EXE = existsSync(EXE)
+const EXE = resolveGnauralExecutablePath().gnauralExePath
+const HAS_EXE = gnauralExeLocksEnabled('gtrack-xml.test.ts')
 
 /** NP7.8: явный срок каждого теста с exe — та же граница, что у соседних exe-наборов
  *  (gnaural-no-duration, gnaural-cyclic, server/gnaural-rand-jump: 60 с на вызов движка). Работы
@@ -951,7 +954,7 @@ describe('voice blocks (TE5.1)', () => {
 // NP1.2 научил модель заводить и удалять голоса; файл этого не умел — блок мог только измениться.
 // Здесь заперты обе новые операции и таблица типов, которой они пользуются.
 
-/** Путь к исходнику движка — тем же способом, что и EXE выше: от каталога этого файла. */
+/** Путь к исходнику движка — от каталога этого файла (исходник лежит в git; exe выше — через резолвер сервера). */
 const PASCAL_SCHEDULE = resolve(import.meta.dir, '..', '..', 'cli', 'core', 'GnauralSchedule.pas')
 
 /**

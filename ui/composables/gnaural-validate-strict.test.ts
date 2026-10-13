@@ -2,14 +2,17 @@
 // in the FPC source now (cli/core/GnauralValidate.pas), so they are tested where they live — by driving
 // the real binary, the way gtrack-xml.test.ts already drives --dump-schedule.
 //
-// Skipped when the exe is absent (a checkout without a build), exactly like that suite.
+// Without the exe the file is red (one failing test); GNAURAL_EXE_LOCKS=skip makes it a loud skip (GCY-D34).
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join } from 'node:path'
 
-const EXE = resolve(import.meta.dir, '..', '..', 'cli', 'build', 'x64', 'Gnaural.exe')
-const HAS_EXE = existsSync(EXE)
+import { gnauralExeLocksEnabled } from '../../server/gnaural-exe-locks'
+import { resolveGnauralExecutablePath } from '../../server/gnaural-path'
+
+const EXE = resolveGnauralExecutablePath().gnauralExePath
+const HAS_EXE = gnauralExeLocksEnabled('gnaural-validate-strict.test.ts')
 
 /** NP7.8: явный срок каждого теста с exe — та же граница, что у соседних exe-наборов
  *  (gnaural-no-duration, gnaural-cyclic, server/gnaural-rand-jump: 60 с на вызов движка). Работы

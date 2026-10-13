@@ -62,15 +62,15 @@
 // ЦЕНА: 50 замеров × пауза 400–500 мс ≈ 25 с (costSec). Дешевле не выйдет: пауза здесь — не
 // перестраховка, а условие честности замера на базовом exe (см. выше).
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
-import { existsSync } from "node:fs"
 import { resolve } from "node:path"
 import { afterEach, describe, expect, test } from "bun:test"
 
+import { gnauralExeLocksEnabled, requireTrackedFixture } from "./gnaural-exe-locks"
 import { resolveGnauralExecutablePath } from "./gnaural-path"
 
 const { gnauralExePath, gnauralCwd } = resolveGnauralExecutablePath()
-const FIXTURE = resolve(import.meta.dir, "../examples/circle/circle.gnaural")
-const canRun = existsSync(gnauralExePath) && existsSync(FIXTURE)
+const FIXTURE = requireTrackedFixture(resolve(import.meta.dir, "../examples/circle/circle.gnaural"))
+const canRun = gnauralExeLocksEnabled("gnaural-stdin-latency.test.ts")
 
 /** Сколько замеров. 50 — чтобы у p90 было пять значений в хвосте, а не одно. */
 const TRIALS = 50

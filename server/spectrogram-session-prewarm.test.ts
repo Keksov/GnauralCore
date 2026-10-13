@@ -10,18 +10,19 @@
 // many calls are in flight at once. It returns null (the "this schedule cannot be rendered by range"
 // answer), which is enough — the point here is WHEN the renders run, not what they produce.
 
-import { existsSync } from "node:fs"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { afterAll, describe, expect, test } from "bun:test"
 
 import { SpectrogramAudioSource, type GnauralRangeRenderFn, type GnauralRenderFn } from "./spectrogram-audio-source"
-import { resolveSpectrogramWorkerExe, SpectrogramWorkerManager } from "./spectrogram-bridge"
+import { SpectrogramWorkerManager } from "./spectrogram-bridge"
+import { requireTrackedFixture } from "./gnaural-exe-locks"
+import { spectrogramWorkerLocksEnabled } from "./spectrogram-worker-locks"
 import { SpectrogramSession } from "./spectrogram-session"
 
-const FIXTURE_WAV = resolve(import.meta.dir, "../../SpectrumCore/tests/fixtures/sine440_1s_mono_44k.wav")
-const canRun = existsSync(resolveSpectrogramWorkerExe()) && existsSync(FIXTURE_WAV)
+const FIXTURE_WAV = requireTrackedFixture(resolve(import.meta.dir, "../../SpectrumCore/tests/fixtures/sine440_1s_mono_44k.wav"))
+const canRun = spectrogramWorkerLocksEnabled("spectrogram-session-prewarm.test.ts")
 
 const dirs: string[] = []
 afterAll(async () => {

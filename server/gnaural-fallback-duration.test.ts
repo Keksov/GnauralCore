@@ -7,11 +7,14 @@
 // и переписанная на TS копия имеет смысл только до тех пор, пока это совпадение проверяется; иначе
 // сервер начнёт ключевать кэш по своему представлению о движке, а не по движку.
 //
-// Пропуск при отсутствии exe — молчаливый, как в соседних наборах (checkout без сборки).
+// Нет exe — файл красный (один падающий тест); громкий пропуск — только по GNAURAL_EXE_LOCKS=skip (GCY-D34).
 import { afterAll, describe, expect, test } from "bun:test"
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { dirname, join, resolve } from "node:path"
+import { dirname, join } from "node:path"
+
+import { gnauralExeLocksEnabled } from "./gnaural-exe-locks"
+import { resolveGnauralExecutablePath } from "./gnaural-path"
 
 import {
   fallbackDurationArgs,
@@ -19,8 +22,8 @@ import {
   scheduleHasDuration,
 } from "./gnaural-fallback-duration"
 
-const EXE = resolve(import.meta.dir, "..", "cli", "build", "x64", "Gnaural.exe")
-const HAS_EXE = existsSync(EXE)
+const EXE = resolveGnauralExecutablePath().gnauralExePath
+const HAS_EXE = gnauralExeLocksEnabled("gnaural-fallback-duration.test.ts")
 const RENDER_TIMEOUT_MS = 60_000
 
 // --- фикстуры ------------------------------------------------------------------------------------

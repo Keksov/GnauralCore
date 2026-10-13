@@ -6,7 +6,8 @@
 // and WS paths), so a phase that merely "looks continuous" would ship a click in an exported file.
 //
 // Runs the real Gnaural.exe against the repo's self-contained `circle` fixture (2 binaural voices,
-// single loop -> qualifies for the ranged path). Skipped when the exe or the fixture is absent.
+// single loop -> qualifies for the ranged path). No fixture: red; no exe: red, unless
+// GNAURAL_EXE_LOCKS=skip (GCY-D34).
 
 import { existsSync } from "node:fs"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
@@ -15,14 +16,15 @@ import { join, resolve } from "node:path"
 import { afterAll, describe, expect, test } from "bun:test"
 
 import { computeChangedRange } from "./gnaural-changed-range"
+import { gnauralExeLocksEnabled, requireTrackedFixture } from "./gnaural-exe-locks"
 import { resolveGnauralExecutablePath } from "./gnaural-path"
 
 const WAV_HEADER_BYTES = 44
 const BYTES_PER_FRAME = 4 // 16-bit stereo
 
 const { gnauralExePath, gnauralCwd } = resolveGnauralExecutablePath()
-const FIXTURE = resolve(import.meta.dir, "../examples/circle/circle.gnaural")
-const canRun = existsSync(gnauralExePath) && existsSync(FIXTURE)
+const FIXTURE = requireTrackedFixture(resolve(import.meta.dir, "../examples/circle/circle.gnaural"))
+const canRun = gnauralExeLocksEnabled("gnaural-range-render.test.ts")
 
 const dirs: string[] = []
 afterAll(async () => {
@@ -338,8 +340,9 @@ describe.skipIf(!canRun)("Gnaural --range (incremental-resynth IR2.1)", () => {
     // back to a full render.
     //
     // hypnosis is the real thing: a preparse generator AND a pink voice.
-    const noiseFixture = resolve(import.meta.dir, "../examples/hypnosis/hypnosis.gnaural")
-    if (!existsSync(noiseFixture)) return
+    // GCY3.3 (GCY-D34): фикстура лежит в git — её нет, значит путь устарел; раньше здесь стоял
+    // молчаливый `return`, и тест «проходил», ничего не проверив.
+    const noiseFixture = requireTrackedFixture(resolve(import.meta.dir, "../examples/hypnosis/hypnosis.gnaural"))
     const dir = await workDir()
     const fullPath = join(dir, "hyp-full.wav")
     const rangePath = join(dir, "hyp-range.wav")
