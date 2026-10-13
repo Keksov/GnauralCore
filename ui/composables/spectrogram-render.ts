@@ -1,4 +1,4 @@
-import type { SpectrogramScale, SpectrogramTile } from '@protocol'
+import type { SpectrogramScale, SpectrogramTile } from '../protocol'
 
 // Pure (canvas-free) rendering for the spectrogram view: map the worker's LINEAR
 // magnitude tiles to RGBA pixels by applying the intensity scale family + gain/

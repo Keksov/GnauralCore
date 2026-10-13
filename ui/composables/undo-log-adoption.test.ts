@@ -1,7 +1,7 @@
 // undo-versioned-log VL4.2: chain <-> history-window mapping (see undo-log-adoption.ts).
 import { describe, expect, test } from 'bun:test'
 
-import type { GnauralScheduleData, ProjectUndoLogCommit } from '@protocol'
+import type { GnauralScheduleData, ProjectUndoLogCommit } from '../protocol'
 import { GTrackModel, createGTrackHistory, normalizeScheduleData } from './gtrack-model'
 import type { GTrackUndoStep } from './gtrack-model'
 import { commitToStep, planExternalChangeAdoption, planUndoLogAdoption, stepToCommitInput, undoLogHasEarlierHistory } from './undo-log-adoption'

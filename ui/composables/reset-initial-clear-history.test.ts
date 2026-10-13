@@ -39,7 +39,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:tes
 import { createPinia, setActivePinia } from 'pinia'
 import { effectScope, nextTick, ref, type Ref } from 'vue'
 
-import type { GnauralScheduleData } from '@protocol'
+import type { GnauralScheduleData } from '../protocol'
 import { useGtrackLanes } from './use-gtrack-lanes'
 import { flushPendingProjectWritesAwaited } from './use-project'
 

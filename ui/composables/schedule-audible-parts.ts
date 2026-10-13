@@ -12,7 +12,7 @@
 // cyclic flag (JF-D16 — it changes the last entry into a terminal one), the set and order of voices,
 // and every per-voice field. Mirrors the server's list; the two must agree, or a change would move
 // the client's keys while the server answers "warm" (or the reverse — a stale picture).
-import type { GnauralScheduleData } from '@protocol'
+import type { GnauralScheduleData } from '../protocol'
 
 export interface ScheduleAudibleParts {
   /**

@@ -194,7 +194,7 @@ import {
 import { useUndoJournalSettings, type UndoJournalSettings } from '../composables/use-undo-journal-settings'
 import { useSharedGtrackLanes } from '../composables/use-gtrack-lanes'
 import { useAudioStore } from '../stores/audio'
-import type { ProjectInfo, ProjectSettingsResponse } from '@protocol'
+import type { ProjectInfo, ProjectSettingsResponse } from '../protocol'
 
 const { t } = useI18n()
 const $q = useQuasar()

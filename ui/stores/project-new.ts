@@ -30,7 +30,7 @@
 import { ref } from 'vue'
 import { defineStore } from 'pinia'
 
-import type { AudioFileKind } from '@protocol'
+import type { AudioFileKind } from '../protocol'
 import { describeProjectApiFailure, type ProjectApiFailure } from '../project-api'
 import { useProject } from '../composables/use-project'
 import { resetNonameWithView } from '../composables/noname-view-template'

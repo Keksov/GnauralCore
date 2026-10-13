@@ -235,7 +235,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useQuasar, type QInput, type QTree, type QVirtualScroll } from 'quasar'
-import type { FsEntry, FsRoot } from '@protocol'
+import type { FsEntry, FsRoot } from '../protocol'
 import { audioFileKindForExt, fsNameMatches, useFsBrowserStore, type FsIconSize, type FsTableColWidths, type FsViewMode } from '../stores/fs-browser'
 import { usePanelLayout } from '@panel/use-panel-layout'
 import { useFileOpenPanelState } from '../stores/file-open-panel'

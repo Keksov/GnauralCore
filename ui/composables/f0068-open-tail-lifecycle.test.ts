@@ -26,7 +26,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test
 import { createPinia, getActivePinia, setActivePinia } from 'pinia'
 import { effectScope, nextTick, ref, type EffectScope } from 'vue'
 
-import type { GnauralScheduleData } from '@protocol'
+import type { GnauralScheduleData } from '../protocol'
 import type { GTrackVoiceSpec } from './gtrack-model'
 import { readLanesSection, readMixSection } from './lifecycle-section-stamp'
 import { flushPendingProjectWrites, flushPendingProjectWritesAwaited } from './use-project'

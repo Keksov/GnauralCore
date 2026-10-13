@@ -67,7 +67,7 @@
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
-import type { SpectrogramAnalysisParams } from '@protocol'
+import type { SpectrogramAnalysisParams } from '../protocol'
 import AppTooltip from '@tooltip/AppTooltip.vue'
 
 import { useSpectrogram } from '../composables/use-spectrogram'

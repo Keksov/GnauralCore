@@ -6,12 +6,12 @@
 //  - NP7.16 (NP-D47): POST /fs/mkdir — the browser's only write («Создать папку» in the folder
 //    picker). Sent the same way as every GET here: no body, no custom header — a SIMPLE cross-origin
 //    request, never preflighted (see requestJson below for why that matters on WebView2).
-import type { FsEntry, FsInfoResponse, FsRootsResponse, ListDirResult, StatResult } from '@protocol'
-// NP7.16 (NP-D48): the create-folder failure set is a RUNTIME value, and the `@protocol` alias exists
-// only for Vite/vue-tsc — `bun test` does not resolve it (measured: `import * as p from '@protocol'` in
-// a GnauralCore test fails to load; every other `@protocol` import here is type-only and erased). So
-// the value comes by its real path — the very file the alias points at, one module either way.
-import { FS_CREATE_DIR_FAILURES, type FsCreateDirFailure } from '../../SharedPasCore/ts/protocol'
+import type { FsEntry, FsInfoResponse, FsRootsResponse, ListDirResult, StatResult } from './protocol'
+// NP7.16 (NP-D48): the create-folder failure set is a RUNTIME value — one list for the server and this
+// client. Until GCY3.1 it had to be imported by the shared file's real path, past the protocol alias
+// that `bun test` did not resolve; since the cut by owners (GCY-D23) it lives in GnauralCore's own
+// protocol and comes by the same relative path as the types above.
+import { FS_CREATE_DIR_FAILURES, type FsCreateDirFailure } from './protocol'
 
 const isRecord = (value: unknown): value is Record<string, unknown> => {
   return typeof value === 'object' && value !== null

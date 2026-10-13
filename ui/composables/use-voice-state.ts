@@ -15,7 +15,7 @@
 // отвечает null — «секции нет»: mute собирал секцию из затравки (записи удалённых голосов пропадали),
 // след шага журнала молча пропускался, а засев переписал бы секцию значениями файла. Теперь неудачное
 // чтение — не «секции нет»: изменение ждёт базы в серии записи секции и ложится поверх неё.
-import type { GnauralScheduleData } from '@protocol'
+import type { GnauralScheduleData } from '../protocol'
 import { SECTION_UNCHANGED, updateProjectSectionNowFor } from './use-project'
 import {
   VOICE_STATE_SECTION,

@@ -1,7 +1,7 @@
 // undo-versioned-log VL4.1: pure planning helpers for the undo-log transport. The debounced
 // queue itself lives in use-project.ts (a module singleton wired to unload flushes) — everything
 // with actual logic sits here, importable by bun test without Vue or fetch (VL-D7).
-import type { ProjectUndoLogAppendResponse, ProjectUndoLogCommitInput } from '@protocol'
+import type { ProjectUndoLogAppendResponse, ProjectUndoLogCommitInput } from '../protocol'
 
 /** Refs patch shape shared by the queue and the API (mirrors ProjectUndoLogRefsRequest sans id). */
 export interface UndoLogRefsPatch {

@@ -3,7 +3,7 @@
 // стоит полного пересчёта на ровном месте (264 МБ рендера на файле владельца), во вторую — картинки,
 // которая молча отстала от звука.
 import { describe, expect, test } from 'bun:test'
-import type { GnauralScheduleData, GnauralScheduleVoice } from '@protocol'
+import type { GnauralScheduleData, GnauralScheduleVoice } from '../protocol'
 
 import { audiblyChanged, scheduleAudibleParts } from './schedule-audible-parts'
 

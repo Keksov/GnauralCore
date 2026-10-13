@@ -1,7 +1,7 @@
 // undo-versioned-log VL4.1: the pure transport-planning helpers (see undo-log-sync.ts).
 import { describe, expect, test } from 'bun:test'
 
-import type { ProjectUndoLogCommitInput } from '@protocol'
+import type { ProjectUndoLogCommitInput } from '../protocol'
 import {
   dropAcknowledgedUndoLogCommits,
   mergeUndoLogRefsPatch,

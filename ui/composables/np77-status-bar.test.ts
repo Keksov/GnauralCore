@@ -27,7 +27,7 @@ import { resolve } from 'node:path'
 
 import { describe, expect, test } from 'bun:test'
 
-import type { GnauralScheduleData, GnauralScheduleEntry } from '@protocol'
+import type { GnauralScheduleData, GnauralScheduleEntry } from '../protocol'
 
 import { clickValueWrapsToFirst, curvePointAt, planFreeHandPoint } from './free-hand-point'
 import { GTrackModel, createGTrackHistory, newPointId, type GTrackPoint } from './gtrack-model'

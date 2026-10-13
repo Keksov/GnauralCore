@@ -1254,7 +1254,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch, ty
 import { Dialog, useQuasar } from 'quasar'
 import { useI18n } from 'vue-i18n'
 
-import type { GnauralScheduleData, SpectrogramAnalysisParams } from '@protocol'
+import type { GnauralScheduleData, SpectrogramAnalysisParams } from '../protocol'
 
 import SpectrogramMinimap from './SpectrogramMinimap.vue'
 import SpectrogramView from './SpectrogramView.vue'

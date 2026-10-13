@@ -16,7 +16,7 @@
 // уже загруженным синглтонам чужих файлов (память «GnauralCore/ui boots in bun test»). Через fetch
 // работает настоящий resilient-request и настоящий requestJson — то, что и надо запереть.
 import { afterEach, describe, expect, test } from 'bun:test'
-import type { ProjectInfo } from '@protocol'
+import type { ProjectInfo } from './protocol'
 
 import {
   describeProjectApiFailure,

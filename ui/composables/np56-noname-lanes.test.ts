@@ -29,7 +29,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:tes
 import { createPinia, setActivePinia } from 'pinia'
 import { effectScope, nextTick, ref } from 'vue'
 
-import type { GnauralScheduleData } from '@protocol'
+import type { GnauralScheduleData } from '../protocol'
 import { scheduleContentSignature } from './gtrack-model'
 import { applyNonameViewTemplate, resetNonameWithView, storeNonameViewTemplate } from './noname-view-template'
 import { applyGtrackLanesTemplate, isGtrackLanesTemplatePending, takeGtrackLanesTemplate } from './gtrack-lanes-template'

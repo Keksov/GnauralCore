@@ -8,7 +8,7 @@
 // файле: слой, который его зовёт, — Vue-композабл, и юнита на нём не бывает. С NP7.6 рядом живёт
 // и его двойник для секции `mixExcluded` (`mixExcludedAfterLifecycleStep`): одна модель на обе
 // секции, которые ключуются id голоса.
-import type { GnauralScheduleData } from '@protocol'
+import type { GnauralScheduleData } from '../protocol'
 
 import { stepLifecycleVoices, type LifecycleSide } from './voice-lifecycle-lanes'
 import type { GTrackUndoStep } from './gtrack-model'

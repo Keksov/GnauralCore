@@ -21,7 +21,7 @@ import type {
   ProjectUndoLogDeleteBranchResponse,
   ProjectUndoLogRefsRequest,
   ProjectUndoLogRefsResponse,
-} from '@protocol'
+} from './protocol'
 import { perfLog, perfNow } from './composables/perf-log'
 // NP3.3: шесть умолчаний нового проекта объявлены там, где живёт правило заготовки, — см. ниже.
 import type { NewProjectDefaults } from './composables/noname-template'

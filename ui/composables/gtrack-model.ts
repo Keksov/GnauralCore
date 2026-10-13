@@ -14,7 +14,7 @@
 // instance and re-reads `schedule` after each change (every commit/undo/redo returns a fresh
 // top-level object reference, so a shallowRef can track it).
 
-import type { GnauralScheduleData, GnauralScheduleEntry, GnauralScheduleVoice } from '@protocol'
+import type { GnauralScheduleData, GnauralScheduleEntry, GnauralScheduleVoice } from '../protocol'
 import { perfLogVerbose, perfNow, scheduleSize } from './perf-log'
 // NP5.5: ТОЛЬКО ТИП записи секции `voiceState` — её форму возит lifecycle-дельта (см.
 // GTrackVoiceLifecycleDelta). Импорт типовой, то есть стирается ещё до сборки: во время выполнения

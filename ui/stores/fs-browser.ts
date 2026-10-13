@@ -4,7 +4,7 @@
 // localStorage per field (matches BodyMonitorCore preferences.ts).
 import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
-import type { AudioFileKind, FsEntry, FsEntryKind, FsInfoResponse, FsRoot, ListDirResult } from '@protocol'
+import type { AudioFileKind, FsEntry, FsEntryKind, FsInfoResponse, FsRoot, ListDirResult } from '../protocol'
 import { classifyCreateFolderFailure, fsBrowserApi, type FsCreateFolderFailure } from '../fs-browser-api'
 
 export type FsViewMode = 'table' | 'list' | 'icons' | 'tree'

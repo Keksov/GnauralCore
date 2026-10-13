@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 
-import type { GnauralScheduleData, GnauralScheduleEntry } from '@protocol'
+import type { GnauralScheduleData, GnauralScheduleEntry } from '../protocol'
 
 import { GTrackModel, type GTrackPoint, type GTrackVoice } from './gtrack-model'
 import {

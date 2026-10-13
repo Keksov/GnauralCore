@@ -4,7 +4,7 @@
 // удалю и добавлю новую — будет ли у неё номер 3 или 4?» — серийник обязан ответить «4».
 import { describe, expect, test } from 'bun:test'
 
-import type { GnauralScheduleData } from '@protocol'
+import type { GnauralScheduleData } from '../protocol'
 import { GTrackModel, describeStepChanges, scheduleContentSignature } from './gtrack-model'
 
 /** Два голоса по два сегмента (3 точки на голос, цикличный формат — замыкающая зеркалит первую). */

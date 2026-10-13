@@ -10,7 +10,7 @@
 // the panel hides those sections. Faking an empty branch list would put dead controls in front of the
 // user (TE-D16).
 import type { ComputedRef, Ref } from 'vue'
-import type { ProjectUndoLogBranch } from '@protocol'
+import type { ProjectUndoLogBranch } from '../protocol'
 import type { GTrackUndoStep } from './gtrack-model'
 import { useSharedGtrackLanes, type GTrackDeepUndoRow } from './use-gtrack-lanes'
 import type { MergeChoice, PlannedBranchMerge } from './undo-branch-merge'

@@ -332,7 +332,7 @@ import {
   type TimeWindow,
 } from '../composables/spectrogram-viewport'
 import { QSpinnerHourglass, useQuasar, type QBtnDropdown } from 'quasar'
-import type { AudioFileKind, SpectrogramAnalysisParams } from '@protocol'
+import type { AudioFileKind, SpectrogramAnalysisParams } from '../protocol'
 import { useI18n } from 'vue-i18n'
 import { audioApi } from '../audio-api'
 import { useSharedGtrackLanes } from '../composables/use-gtrack-lanes'

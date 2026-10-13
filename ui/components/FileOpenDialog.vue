@@ -29,7 +29,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { AudioFileKind } from '@protocol'
+import type { AudioFileKind } from '../protocol'
 import PanelWindow from '@panel/PanelWindow.vue'
 import { usePanelLayout } from '@panel/use-panel-layout'
 import { useFileOpenPanelState } from '../stores/file-open-panel'

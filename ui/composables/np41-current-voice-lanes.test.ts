@@ -14,7 +14,7 @@ import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { createPinia, setActivePinia } from 'pinia'
 import { effectScope, nextTick, ref } from 'vue'
 
-import type { GnauralScheduleData } from '@protocol'
+import type { GnauralScheduleData } from '../protocol'
 import { useGtrackLanes } from './use-gtrack-lanes'
 
 const FILE = 'C:/probe/np41-current-voice.gnaural'

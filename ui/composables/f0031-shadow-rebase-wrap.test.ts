@@ -20,7 +20,7 @@
 // не брала форму с выключенной обёрткой: дыра пролежала пятнадцать дней.
 import { describe, expect, test } from 'bun:test'
 
-import type { GnauralScheduleData, ProjectUndoLogCommit } from '@protocol'
+import type { GnauralScheduleData, ProjectUndoLogCommit } from '../protocol'
 import type { GTrackPoint } from './gtrack-model'
 import { GTrackModel, createGTrackHistory, pointsToSegments } from './gtrack-model'
 import { planUndoLogAdoption, stepToCommitInput } from './undo-log-adoption'

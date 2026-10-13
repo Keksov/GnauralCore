@@ -14,7 +14,7 @@
 import { describe, expect, test } from 'bun:test'
 import { createI18n } from 'vue-i18n'
 
-import type { GnauralScheduleData, GnauralScheduleEntry } from '@protocol'
+import type { GnauralScheduleData, GnauralScheduleEntry } from '../protocol'
 
 import { GTrackModel, stepHasDeltaTip } from './gtrack-model'
 import { KIND_ICONS, KIND_TIP_SOURCE, kindTipNote, type KindLabelI18n } from './undo-journal-kind-label'

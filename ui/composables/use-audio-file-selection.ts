@@ -25,7 +25,7 @@
 //
 // НЕ ЗВАТЬ `audio.selectPath` / `audio.selectExternalPath` НАПРЯМУЮ из интерфейса: мимо этой точки
 // правило не действует, и дефект вернётся ровно тем же способом, каким появился.
-import type { AudioFileKind } from '@protocol'
+import type { AudioFileKind } from '../protocol'
 
 import { useAudioStore } from '../stores/audio'
 

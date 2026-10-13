@@ -29,7 +29,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { createPinia, setActivePinia } from 'pinia'
 import { effectScope, nextTick, ref } from 'vue'
 
-import type { GnauralScheduleData } from '@protocol'
+import type { GnauralScheduleData } from '../protocol'
 import type { GTrackVoiceSpec } from './gtrack-model'
 import { isLifecycleDelta } from './gtrack-model'
 import { flushPendingProjectWritesAwaited } from './use-project'

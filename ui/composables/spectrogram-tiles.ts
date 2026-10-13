@@ -1,4 +1,4 @@
-import type { SpectrogramTile } from '@protocol'
+import type { SpectrogramTile } from '../protocol'
 
 // Pure (Vue-free, WS-free) tiling + cache logic for the spectrogram composable
 // (Spectrogram UI plan, U2.1). Kept separate so it is unit-testable on its own.

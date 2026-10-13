@@ -24,7 +24,7 @@
 import { effectScope, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 
-import type { AudioFileKind } from '@protocol'
+import type { AudioFileKind } from '../protocol'
 import { describeProjectApiFailure, projectApi, type ProjectApiFailure } from '../project-api'
 import {
   decideEditorVacancy,

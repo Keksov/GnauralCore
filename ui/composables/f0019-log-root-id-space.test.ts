@@ -18,7 +18,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { createPinia, setActivePinia } from 'pinia'
 import { effectScope, nextTick, ref } from 'vue'
 
-import type { GnauralScheduleData } from '@protocol'
+import type { GnauralScheduleData } from '../protocol'
 import { scheduleContentSignature } from './gtrack-model'
 import { useGtrackLanes } from './use-gtrack-lanes'
 import { baseSharesPointIdentity } from './undo-log-sync'

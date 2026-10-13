@@ -21,7 +21,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { reactive } from 'vue'
 
-import type { GnauralScheduleData, GnauralScheduleEntry } from '@protocol'
+import type { GnauralScheduleData, GnauralScheduleEntry } from '../protocol'
 
 import en from '../i18n/en.json'
 import ru from '../i18n/ru.json'

@@ -674,7 +674,7 @@ import { useI18n } from 'vue-i18n'
 import { Dialog, Notify } from 'quasar'
 import AppTooltip from '@tooltip/AppTooltip.vue'
 
-import type { ProjectUndoLogBranch } from '@protocol'
+import type { ProjectUndoLogBranch } from '../protocol'
 import { useMainUndoJournalSource, type UndoJournalSource } from '../composables/undo-journal-source'
 import { describeStepOrderBreach } from '../composables/undo-journal-order'
 import { describeStepChanges, describeStepChangeCount, describeStepScheduleChanges, describeStepVoiceLifecycle, describeStepVoiceMonoChanges, describeStepVoiceNameChanges, describeUniformFieldChanges, type GTrackPoint, type GTrackStepPointChange, type GTrackStepScheduleFieldChange, type GTrackStepUniformFieldChange, type GTrackStepVoiceLifecycleChange, type GTrackStepVoiceMonoChange, type GTrackStepVoiceNameChange, type GTrackUndoStep } from '../composables/gtrack-model'

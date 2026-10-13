@@ -4,7 +4,7 @@ import type {
   SpectrogramDataMode,
   SpectrogramFScale,
   SpectrogramScale,
-} from '@protocol'
+} from '../protocol'
 
 import type {
   SpectrogramImageScaling,

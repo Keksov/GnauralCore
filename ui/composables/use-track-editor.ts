@@ -39,7 +39,7 @@ import {
 } from './voice-xml-edit'
 import { audioRefMatchesResolved, proposeAudioFileRef } from './audio-file-ref'
 import { audioApi } from '../audio-api'
-import type { GnauralScheduleData } from '@protocol'
+import type { GnauralScheduleData } from '../protocol'
 import type { PointTableAction, PointTableGroup } from './point-inspector-model'
 import { beatFromHalf, tableValuesToPointPatch } from './point-inspector-model'
 import {

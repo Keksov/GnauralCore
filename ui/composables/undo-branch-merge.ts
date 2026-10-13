@@ -5,7 +5,7 @@
 // changed differently on both sides goes to the owner's dialog (req 4 — «моя / из ветки»).
 // No Vue, no fetch (BM-D8): everything here is bun-tested (M1..M5); the lanes layer only wires
 // reconstruction and the one kind='merge' transaction around these plans.
-import type { ProjectUndoLogBranch } from '@protocol'
+import type { ProjectUndoLogBranch } from '../protocol'
 import { pointFieldsEqual, type GTrackPoint, type GTrackSchedule } from './gtrack-model'
 
 export interface MergePointConflict {

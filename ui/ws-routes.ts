@@ -4,7 +4,7 @@
 // `MindWaveCore/ui/services/ws.ts`, обработчик `audio_*` — первым в
 // `MindWaveCore/ui/services/register-ws-handlers.ts`. Перенесены без изменения поведения;
 // регистрирует их `createGnauralPlugin` (`plugin.ts`) — там же сказано, почему порядок важен.
-import type { ServerEvent } from '@protocol'
+import type { AudioServerEvent } from './protocol'
 import { useAudioStore } from './stores/audio'
 
 // ── FSC3.2a + LC3.2 — КОМАНДЫ, ОТПРАВКА КОТОРЫХ ЗАВОДИТ ЧАСЫ ЖИВОСТИ КАНАЛА ─────────────────────
@@ -61,7 +61,7 @@ export const GNAURAL_ANSWERED_MESSAGE_TYPES: readonly string[] = [
 // для любого зарегистрированного префикса (`registerPrefixChannel`); префикс — наш.
 export const SPECTROGRAM_MESSAGE_PREFIX = 'spectrogram:'
 
-function isAudioEvent(event: ServerEvent): boolean {
+function isAudioEvent(event: { readonly type: string }): boolean {
   return event.type.startsWith('audio_')
 }
 
@@ -69,8 +69,11 @@ function isAudioEvent(event: ServerEvent): boolean {
  * Обработчик `audio_*` → аудио-стор. Стор берётся ВНУТРИ обработчика, в момент события (как и до
  * GCY1.4). Функция одна на модуль — повторная регистрация того же обработчика транспортом — no-op
  * (множество), это и держит идемпотентность установки плагина (см. `plugin.ts`).
+ * GCY3.1 (GCY-D23): тип события — СВОЯ часть протокола, `AudioServerEvent` (объединение `ServerEvent`
+ * собирает хост). Это объявление, а не проверка: транспорт отдаёт сюда любое входящее (`ws.ts`,
+ * «ТИПЫ»), поэтому проверка префикса первой строкой остаётся.
  */
-export function handleAudioEvent(event: ServerEvent): boolean {
+export function handleAudioEvent(event: AudioServerEvent): boolean {
   if (!isAudioEvent(event)) {
     return false
   }

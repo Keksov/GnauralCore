@@ -22,7 +22,7 @@
 //
 // На коде ДО починки замок красный: 0 pass / 2 fail — второй батч не уходит никогда.
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import type { ProjectUndoLogCommitInput } from '@protocol'
+import type { ProjectUndoLogCommitInput } from '../protocol'
 
 import { queueProjectUndoLogCommitsFor, setUndoLogAppendTimeoutMs } from './use-project'
 

@@ -7,7 +7,7 @@ import type {
   SpectrogramPointResult,
   SpectrogramServerMessage,
   SpectrogramTile,
-} from '@protocol'
+} from '../protocol'
 
 import type { AudioPeak } from './audio-model'
 import { nextDiagId, resynthDiag } from './resynth-diag'

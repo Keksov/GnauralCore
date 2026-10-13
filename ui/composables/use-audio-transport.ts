@@ -1,5 +1,5 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import type { AudioFileKind, BrowserMessage } from '@protocol'
+import type { AudioBrowserMessage, AudioFileKind } from '../protocol'
 import { useI18n } from 'vue-i18n'
 import { useWsService } from './use-ws'
 import { useAudioStore } from '../stores/audio'
@@ -128,7 +128,7 @@ export function useAudioTransport() {
     }, 1500)
   }
 
-  function sendAudioMessage(message: BrowserMessage, fallbackMessage = t('audio.wsSendFailed')): boolean {
+  function sendAudioMessage(message: AudioBrowserMessage, fallbackMessage = t('audio.wsSendFailed')): boolean {
     if (!wsService.send(message)) {
       audio.setClientError(fallbackMessage)
       return false

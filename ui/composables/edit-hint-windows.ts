@@ -15,7 +15,7 @@
 //
 // Pure model transform — no Vue, no canvas.
 
-import type { GnauralScheduleData, GnauralScheduleEntry } from '@protocol'
+import type { GnauralScheduleData, GnauralScheduleEntry } from '../protocol'
 
 export interface EditHintWindow {
   readonly startSec: number

@@ -274,7 +274,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import type { AudioTransportState, GnauralScheduleData, GnauralScheduleEntry, GnauralScheduleVoice } from '@protocol'
+import type { AudioTransportState, GnauralScheduleData, GnauralScheduleEntry, GnauralScheduleVoice } from '../protocol'
 import { useI18n } from 'vue-i18n'
 import AppTooltip from '@tooltip/AppTooltip.vue'
 

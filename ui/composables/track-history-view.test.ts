@@ -3,7 +3,7 @@
 // the whole-voice form are both the production article.
 import { describe, expect, test } from 'bun:test'
 
-import type { GnauralScheduleData, GnauralScheduleEntry } from '@protocol'
+import type { GnauralScheduleData, GnauralScheduleEntry } from '../protocol'
 import { GTrackModel, pointFieldsEqual } from './gtrack-model'
 import { filteredCursor, filterStepsForVoices, reconstructVoiceStates, type TrackVoiceState } from './track-history-view'
 

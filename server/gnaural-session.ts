@@ -5,7 +5,7 @@ import {
   resolveAllowedAudioFilePath,
 } from "./audio-file-utils"
 import { resolveGnauralExecutablePath } from "./gnaural-path"
-import { isRecord, parseJsonLine } from "./protocol"
+import { isRecord, parseJsonLine } from "../../SharedPasCore/ts/json-line"
 import type {
   AudioFileKind,
   AudioProgressEvent,

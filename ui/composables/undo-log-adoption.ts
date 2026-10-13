@@ -6,7 +6,7 @@
 // of the TOPMOST commit representing position i on the server chain — a delta advances the
 // position, a snapshot/meta commit re-labels the current one (the state is unchanged, but the
 // next child must chain onto the newer commit).
-import type { GnauralScheduleData, ProjectUndoLogCommit, ProjectUndoLogCommitInput } from '@protocol'
+import type { GnauralScheduleData, ProjectUndoLogCommit, ProjectUndoLogCommitInput } from '../protocol'
 import { GTrackModel, createGTrackHistory, normalizeScheduleData } from './gtrack-model'
 import type { GTrackPoint, GTrackScheduleDelta, GTrackScheduleMeta, GTrackStepSelection, GTrackUndoJournal, GTrackUndoStep } from './gtrack-model'
 import { parseStepSelection } from './step-selection'

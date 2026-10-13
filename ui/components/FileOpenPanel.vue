@@ -174,7 +174,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useQuasar } from 'quasar'
-import type { AudioFileKind, FsEntry, FsRootKind } from '@protocol'
+import type { AudioFileKind, FsEntry, FsRootKind } from '../protocol'
 import { checkFolderName, createFolderFailureKey, folderNameProblemKey } from '../composables/project-name-rules'
 import { createFolderPickFollow } from '../composables/folder-pick-follow'
 import { audioFileKindForExt, sameFsPath, useFsBrowserStore, type FsFavorite } from '../stores/fs-browser'

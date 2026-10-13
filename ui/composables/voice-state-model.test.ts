@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 
-import type { GnauralScheduleData } from '@protocol'
+import type { GnauralScheduleData } from '../protocol'
 
 import {
   liveVoiceMuteItems,

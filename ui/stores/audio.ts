@@ -11,7 +11,7 @@ import type {
   AudioStatusEvent,
   AudioTransportState,
   GnauralScheduleData,
-} from '@protocol'
+} from '../protocol'
 import { audioApi } from '../audio-api'
 import { closeCurrentProject, openProjectForFile } from '../composables/use-project'
 import { seedProjectVoiceState } from '../composables/use-voice-state'

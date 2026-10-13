@@ -18,7 +18,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { SpectrogramAnalysisParams } from '@protocol'
+import type { SpectrogramAnalysisParams } from '../protocol'
 
 import { useSpectrogram } from '../composables/use-spectrogram'
 import { resynthDiag } from '../composables/resynth-diag'

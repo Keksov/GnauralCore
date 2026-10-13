@@ -24,7 +24,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test
 import { createPinia, getActivePinia, setActivePinia } from 'pinia'
 import { effectScope, nextTick, ref, type EffectScope } from 'vue'
 
-import type { GnauralScheduleData, ProjectUndoLogCommit } from '@protocol'
+import type { GnauralScheduleData, ProjectUndoLogCommit } from '../protocol'
 import { GTrackModel, isLifecycleDelta, type GTrackVoiceSpec } from './gtrack-model'
 import { readMixSection } from './lifecycle-section-stamp'
 import { commitToStep } from './undo-log-adoption'

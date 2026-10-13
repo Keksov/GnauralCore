@@ -19,7 +19,7 @@
 import { describe, expect, test } from 'bun:test'
 import { createI18n } from 'vue-i18n'
 
-import type { GnauralScheduleData, ProjectUndoLogCommit } from '@protocol'
+import type { GnauralScheduleData, ProjectUndoLogCommit } from '../protocol'
 import { GTrackModel } from './gtrack-model'
 import { planExternalChangeAdoption, stepToCommitInput, unloggedWriteKind } from './undo-log-adoption'
 import { KIND_ICONS, kindLabel, type KindLabelI18n } from './undo-journal-kind-label'

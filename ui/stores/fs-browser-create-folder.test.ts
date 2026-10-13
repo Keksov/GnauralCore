@@ -21,7 +21,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { createPinia, getActivePinia, setActivePinia } from 'pinia'
 import { createI18n } from 'vue-i18n'
 
-import { FS_CREATE_DIR_FAILURES } from '../../../SharedPasCore/ts/protocol'
+import { FS_CREATE_DIR_FAILURES } from '../protocol'
 import {
   checkFolderName,
   createFolderFailureKey,

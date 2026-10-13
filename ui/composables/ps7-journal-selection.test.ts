@@ -11,7 +11,7 @@
 // commitToStep → adoptUndoJournal → undo → правило step-selection.
 import { describe, expect, test } from 'bun:test'
 
-import type { GnauralScheduleData, GnauralScheduleEntry, ProjectUndoLogCommit } from '@protocol'
+import type { GnauralScheduleData, GnauralScheduleEntry, ProjectUndoLogCommit } from '../protocol'
 
 import { GTrackModel, createGTrackHistory, type GTrackStepSelection, type GTrackUndoStep } from './gtrack-model'
 import { commitToStep, stepToCommitInput } from './undo-log-adoption'

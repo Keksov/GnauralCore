@@ -7,7 +7,7 @@ import {
   paletteColor,
   tileToImage,
 } from './spectrogram-render'
-import type { SpectrogramTile } from '@protocol'
+import type { SpectrogramTile } from '../protocol'
 
 describe('magnitudeToScaled - log/dB (U2.3)', () => {
   test('0 dB (unit magnitude) -> 1.0; silence -> 0', () => {

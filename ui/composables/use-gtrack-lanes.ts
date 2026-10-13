@@ -5,7 +5,7 @@
 
 import { computed, effectScope, getCurrentScope, nextTick, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
 
-import type { GnauralScheduleData, ProjectUndoLogBranch, ProjectUndoLogChainResponse, ProjectUndoLogCommit, ProjectUndoLogCommitInput, ProjectUndoLogGcPolicy } from '@protocol'
+import type { GnauralScheduleData, ProjectUndoLogBranch, ProjectUndoLogChainResponse, ProjectUndoLogCommit, ProjectUndoLogCommitInput, ProjectUndoLogGcPolicy } from '../protocol'
 
 import { audioApi } from '../audio-api'
 import { useAudioStore } from '../stores/audio'

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 
-import type { GnauralScheduleData } from '@protocol'
+import type { GnauralScheduleData } from '../protocol'
 
 import { GTrackModel, quantizeGnauralValue, type GTrackPoint, type GTrackSchedule, type GTrackVoice } from './gtrack-model'
 import { applyEndClickFix, applyLoopClickFix, applyLoopClickFixReverse, applyZeroRunFix, filterIgnored, lintSchedule, type GTrackLintRule } from './gtrack-lint'

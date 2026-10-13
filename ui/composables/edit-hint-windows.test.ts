@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 
-import type { GnauralScheduleData, GnauralScheduleEntry, GnauralScheduleVoice } from '@protocol'
+import type { GnauralScheduleData, GnauralScheduleEntry, GnauralScheduleVoice } from '../protocol'
 
 import { editHintWindows, mergeHintWindows } from './edit-hint-windows'
 

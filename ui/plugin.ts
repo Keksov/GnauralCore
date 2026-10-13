@@ -1,4 +1,4 @@
-import type { BrowserMessage, SpectrogramClientMessage, SpectrogramServerMessage } from '@protocol'
+import type { AudioBrowserMessage, SpectrogramClientMessage, SpectrogramServerMessage } from './protocol'
 import type { WsTransport } from '@hostkit/ws/ws'
 import { watch, type InjectionKey, type Plugin, type Ref } from 'vue'
 
@@ -24,10 +24,13 @@ export type GnauralConnectionState = 'connecting' | 'connected' | 'disconnected'
  * `send`, `sendUiEcho`, `registerHandler`, `watchChannelLiveness`, `connectionState`,
  * `sendSpectrogram`. Тип, унаследованный от транспорта, держит это обещание компилятором.
  * Импорт ТИПА из HostKitCore — разрешённое направление (модуль → HostKitCore, GCY-D1).
+ * GCY3.1 (GCY-D23): `send` типизирован СВОЕЙ частью протокола — модуль шлёт через него только
+ * `audio_*` (транспорт плеера, подписка на расписание AudioPage); объединение `BrowserMessage` собирает
+ * хост, модулю оно не известно. Спектрограмма идёт своей парой ниже.
  */
-export interface GnauralWsService extends WsTransport<BrowserMessage> {
+export interface GnauralWsService extends WsTransport<AudioBrowserMessage> {
   readonly connectionState: Ref<GnauralConnectionState>
-  send(message: BrowserMessage): boolean
+  send(message: AudioBrowserMessage): boolean
   /**
    * LC3.3 (план liveness-clock, починка F-0050): «проверь, жив ли канал».
    *
@@ -43,7 +46,7 @@ export interface GnauralWsService extends WsTransport<BrowserMessage> {
    * Повторный вызов безвреден: пока часы идут, второго эха не уходит.
    */
   watchChannelLiveness(): void
-  /** Send a spectrogram client message (additive protocol, outside BrowserMessage). */
+  /** Send a spectrogram client message (additive protocol, outside AudioBrowserMessage). */
   sendSpectrogram(message: SpectrogramClientMessage): boolean
   /** Subscribe to spectrogram server messages; returns an unsubscribe fn. */
   onSpectrogram(handler: (message: SpectrogramServerMessage) => void): () => void

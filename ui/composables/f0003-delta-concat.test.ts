@@ -7,7 +7,7 @@
 //
 // Замок пишется ДО починки и обязан на текущем коде падать (дисциплина PEC-D4).
 import { describe, expect, test } from 'bun:test'
-import type { GnauralScheduleData, GnauralScheduleEntry } from '@protocol'
+import type { GnauralScheduleData, GnauralScheduleEntry } from '../protocol'
 
 import {
   GTrackModel,

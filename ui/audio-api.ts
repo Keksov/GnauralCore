@@ -8,7 +8,7 @@ import type {
   AudioScheduleVoicePatchRequest,
   AudioScheduleVoicePatchResponse,
   GnauralScheduleData,
-} from '@protocol'
+} from './protocol'
 
 // GT6.2 (GT-D11): mirrors the server's CacheSummary (server/audio-cache-manifest.ts).
 export interface AudioCacheEntry {

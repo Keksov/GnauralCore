@@ -1,1 +1,1 @@
-export * from '../../SharedPasCore/ts/protocol'
+export * from '../ui/protocol'

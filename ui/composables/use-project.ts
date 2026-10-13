@@ -15,7 +15,7 @@ import type {
   ProjectUndoLogCommitInput,
   ProjectUndoLogCommitType,
   ProjectUndoLogGcPolicy,
-} from '@protocol'
+} from '../protocol'
 import {
   describeProjectApiFailure,
   isApiRouteMissingError,

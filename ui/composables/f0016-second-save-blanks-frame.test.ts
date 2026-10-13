@@ -20,7 +20,7 @@
 // переживает вторую правку в полёте, часов нет.
 import { describe, expect, test } from 'bun:test'
 import { createApp, effectScope } from 'vue'
-import type { SpectrogramAnalysisInfo, SpectrogramClientMessage, SpectrogramServerMessage, SpectrogramTile } from '@protocol'
+import type { SpectrogramAnalysisInfo, SpectrogramClientMessage, SpectrogramServerMessage, SpectrogramTile } from '../protocol'
 
 import { GNAURAL_WS_KEY } from '../plugin'
 import { useSpectrogram, type UseSpectrogram } from './use-spectrogram'
@@ -71,7 +71,7 @@ function tileFor(aRequest: SpectrogramClientMessage & { readonly type: 'spectrog
     viewStopHz: 22050,
     binFrequenciesHz: Array.from({ length: binCount }, (unused, i) => (i * 22050) / binCount),
     // Пикселей замок не рисует — он считает плитки в кадре. Пустая строка — протокольное «бинов нет»
-    // (поле binsB64 в spectrogram-protocol.ts), а не выдуманное поле, мимо которого шло приведение.
+    // (поле binsB64 в protocol/spectrogram.ts), а не выдуманное поле, мимо которого шло приведение.
     binsB64: '',
   }
 }

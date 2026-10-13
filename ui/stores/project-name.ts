@@ -27,7 +27,7 @@
 import { ref } from 'vue'
 import { defineStore } from 'pinia'
 
-import type { AudioFileKind, ProjectInfo } from '@protocol'
+import type { AudioFileKind, ProjectInfo } from '../protocol'
 import type { UiTranslate } from '../i18n'
 import { describeProjectApiFailure, projectApi, type ProjectApiFailure } from '../project-api'
 import { resetNonameWithView } from '../composables/noname-view-template'
