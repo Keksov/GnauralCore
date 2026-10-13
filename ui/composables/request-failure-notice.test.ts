@@ -374,7 +374,7 @@ describe('QF9: проект файла не открылся — владеле�
   const SERVER_FILE_MISSING = 'Source file not found'
   test('открытие файла, которого нет на диске, — «файл не найден», а не «проекта больше нет» (ru и en)', async () => {
     const { openProjectForFile } = await import('./use-project')
-    const store = readFileSync(resolve(import.meta.dir, '..', '..', '..', 'MindWaveCore', 'server', 'project-store.ts'), 'utf8')
+    const store = readFileSync(resolve(import.meta.dir, '..', '..', 'server', 'project-store.ts'), 'utf8')
     // Фраза — та, что шлёт сервер (сверка по исходнику, а не по памяти).
     expect(store.includes(`new ProjectStoreError(404, "${SERVER_FILE_MISSING}")`)).toBe(true)
     const shown: Record<string, string> = {}

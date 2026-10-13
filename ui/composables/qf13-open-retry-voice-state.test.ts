@@ -482,7 +482,7 @@ describe('QF13 (замечание 2 критика): правки вида не
   // Сервер (project-store.ts) с QF13 отвечает на запрет чтения 403 «no access», а не 503 «held». Клиент
   // такой отказ не повторяет и называет его своими словами (общий разбор сказал бы «нет доступа на ЗАПИСЬ»).
   test('запрет чтения файла проекта (403 «no access»): одно открытие, без повтора, сообщение — о правах на чтение', async () => {
-    const store = readFileSync(resolve(import.meta.dir, '..', '..', '..', 'MindWaveCore', 'server', 'project-store.ts'), 'utf8')
+    const store = readFileSync(resolve(import.meta.dir, '..', '..', 'server', 'project-store.ts'), 'utf8')
     expect(store.includes('cannot be read — no access (')).toBe(true) // фраза — та, что шлёт сервер
     const path = `C:\\${TAG}\\acl-denied.gnaural`
     openRefusals.set(path, [{ status: 403, error: `project.scp.json cannot be read — no access (EPERM): C:\\${TAG}\\projects\\p\\project.scp.json` }])

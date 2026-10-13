@@ -65,7 +65,7 @@ const T = { ru: makeTranslate('ru'), en: makeTranslate('en') }
 
 /** Исходник сервера: .../GnauralCore/ui/settings → .../MindWaveCore/server/server.ts. */
 const SERVER_TS = resolve(import.meta.dir, '..', '..', '..', 'MindWaveCore', 'server', 'server.ts')
-const WRITE_FENCE_TS = resolve(import.meta.dir, '..', '..', '..', 'MindWaveCore', 'server', 'write-fence.ts')
+const WRITE_FENCE_TS = resolve(import.meta.dir, '..', '..', 'server', 'write-fence.ts')
 const TAB_VUE = resolve(import.meta.dir, 'GnauralSettingsTab.vue')
 
 function readSource(aPath: string): string {
@@ -202,7 +202,7 @@ describe('QF9 (F-0074): вкладка Настроек показывает о�
 // settings-tab-actions.test.ts настоящим setup() вкладки. Здесь — правило причины и то, что фразы, по
 // которым различаются отказы с одним кодом, ДОСЛОВНО те, что пишет сервер.
 
-const PROJECT_STORE_TS = resolve(import.meta.dir, '..', '..', '..', 'MindWaveCore', 'server', 'project-store.ts')
+const PROJECT_STORE_TS = resolve(import.meta.dir, '..', '..', 'server', 'project-store.ts')
 
 describe('QF11 (F-0077): причина отказа действия вкладки', () => {
   const rows: readonly (readonly [string, unknown, string])[] = [

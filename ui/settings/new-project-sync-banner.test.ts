@@ -27,7 +27,7 @@ import { DEFAULT_NEW_PROJECT_DEFAULTS } from '../stores/new-project-defaults'
 const SETTINGS_DIR = import.meta.dir
 const SFC_PATH = resolve(SETTINGS_DIR, 'NewProjectSettingsTab.vue')
 /** Исходник сервера: правило формы умолчаний и маршрут ручки — фраза сверяется с ними, не с памятью. */
-const NONAME_TEMPLATE_TS = resolve(SETTINGS_DIR, '..', '..', '..', 'MindWaveCore', 'server', 'noname-template.ts')
+const NONAME_TEMPLATE_TS = resolve(SETTINGS_DIR, '..', '..', 'server', 'noname-template.ts')
 const SERVER_TS = resolve(SETTINGS_DIR, '..', '..', '..', 'MindWaveCore', 'server', 'server.ts')
 
 type Locale = 'ru' | 'en'

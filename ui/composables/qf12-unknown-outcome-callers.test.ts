@@ -161,7 +161,7 @@ describe('QF12 (замечание 3): удаление ветки журнал�
   })
 
   test('фраза — та, что пишет сервер (version-log-store.ts, deleteBranch, под 404)', () => {
-    const store = readFileSync(resolve(import.meta.dir, '..', '..', '..', 'MindWaveCore', 'server', 'version-log-store.ts'), 'utf8')
+    const store = readFileSync(resolve(import.meta.dir, '..', '..', 'server', 'version-log-store.ts'), 'utf8')
     const deleteBranch = store.slice(store.indexOf('public async deleteBranch('), store.indexOf('public async deleteBranch(') + 400)
     expect(deleteBranch).toContain(`throw new VersionLogError(404, \`${SERVER_UNKNOWN_COMMIT_PREFIX}\${aTip}\`)`)
   })
