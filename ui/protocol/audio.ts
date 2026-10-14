@@ -3,6 +3,13 @@
 // общего `SharedPasCore/ts/protocol.ts` без изменения кода. Правки при переносе: импорты, тип
 // параметра `isAudioBrowserMessage` и обёртка аудио-ветвей прежнего `isBrowserMessage` в свой гард
 // `isValidAudioBrowserMessage` (объединения `BrowserMessage`/`ServerEvent` и их гард собирает хост).
+//
+// GCY3.7 (GCY-D23, GCY-D25, GCY-D35): команды ЭЭГ-режимов со звуком (`audio_alpha_relaxation_start/stop`,
+// `audio_sleep_drowse_start/stop`) ушли к владельцу, который их шлёт, — в `BodyMonitorCore/ui/protocol.ts`
+// (игровые панели BodyMonitor; обслуживает их хост MindWave). Провод прежний: те же строки `type`, та же
+// проверка формы. Здесь остались только команды, которые обслуживает сам компонент, — их заявляет его
+// серверный модуль. Сужение по префиксу `isAudioBrowserMessage` удалено: после переноса префикс `audio_`
+// больше не означает «аудио-команда компонента», и предикат лгал бы на ЭЭГ-типах.
 
 import { isNonNegativeNumber, isNumber, isRecord } from '../../../SharedPasCore/ts/json-line'
 import type { GnauralScheduleData } from './schedule'
@@ -41,24 +48,6 @@ export interface AudioSetVolumeRequest {
   readonly right: number
 }
 
-export interface AudioAlphaRelaxationStartRequest {
-  readonly type: "audio_alpha_relaxation_start"
-  readonly durationMin: number
-}
-
-export interface AudioAlphaRelaxationStopRequest {
-  readonly type: "audio_alpha_relaxation_stop"
-}
-
-export interface AudioSleepDrowseStartRequest {
-  readonly type: "audio_sleep_drowse_start"
-  readonly durationMin: number
-}
-
-export interface AudioSleepDrowseStopRequest {
-  readonly type: "audio_sleep_drowse_stop"
-}
-
 export interface AudioSubscribeScheduleRequest {
   readonly type: "audio_subscribe_schedule"
   readonly filePath: string | null
@@ -71,10 +60,6 @@ export type AudioBrowserMessage =
   | AudioResumeRequest
   | AudioSeekRequest
   | AudioSetVolumeRequest
-  | AudioAlphaRelaxationStartRequest
-  | AudioAlphaRelaxationStopRequest
-  | AudioSleepDrowseStartRequest
-  | AudioSleepDrowseStopRequest
   | AudioSubscribeScheduleRequest
 
 export interface AudioStatusEvent {
@@ -147,16 +132,9 @@ const isUnitInterval = (value: unknown): value is number => {
   return isNumber(value) && value >= 0 && value <= 1
 }
 
-// Сужение УЖЕ ПРИНЯТОГО сообщения по признаку `type.startsWith("audio_")` — так подсемьи различал и
-// прежний общий протокол. Параметр — любое сообщение с `type`, а не `BrowserMessage`: объединение
-// собирает хост, модуль его не знает. Форму входящего проверяет `isValidAudioBrowserMessage` ниже.
-export const isAudioBrowserMessage = (value: { readonly type: string }): value is AudioBrowserMessage => {
-  return value.type.startsWith("audio_")
-}
-
 /**
- * Аудио-часть прежнего общего `isBrowserMessage`: его ветки `audio_*` без изменения, `false` на всё
- * прочее. Хост собирает свой `isBrowserMessage` из гардов владельцев (MindWave —
+ * Аудио-часть прежнего общего `isBrowserMessage`: его ветки `audio_*` без изменения (кроме ЭЭГ-режимов,
+ * с GCY3.7 — `isValidBodyMonitorAudioModeMessage` в BodyMonitorCore), `false` на всё прочее. Хост собирает свой `isBrowserMessage` из гардов владельцев (MindWave —
  * `MindWaveCore/server/protocol.ts`); что вердикты не изменились, запирает
  * `MindWaveCore/server/browser-message-guards.test.ts`.
  */
@@ -187,22 +165,6 @@ export const isValidAudioBrowserMessage = (value: unknown): value is AudioBrowse
 
   if (value.type === "audio_set_volume") {
     return isUnitInterval(value.left) && isUnitInterval(value.right)
-  }
-
-  if (value.type === "audio_alpha_relaxation_start") {
-    return typeof value.durationMin === "number" && Number.isInteger(value.durationMin) && value.durationMin > 0
-  }
-
-  if (value.type === "audio_alpha_relaxation_stop") {
-    return true
-  }
-
-  if (value.type === "audio_sleep_drowse_start") {
-    return typeof value.durationMin === "number" && Number.isInteger(value.durationMin) && value.durationMin > 0
-  }
-
-  if (value.type === "audio_sleep_drowse_stop") {
-    return true
   }
 
   if (value.type === "audio_subscribe_schedule") {
