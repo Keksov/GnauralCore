@@ -1,0 +1,613 @@
+// GCY3.6 (план gnauralcity, GCY-D25, шаг 6b): СЕРВЕРНЫЙ МОДУЛЬ АУДИО-КОМПОНЕНТА — `createGnauralServerModule`.
+//
+// Хост (MindWave, затем Gnauralcity — GCY3.8) монтирует его в каркас HostKitCore (`startHostServer`,
+// GCY-D29) рядом со своими модулями. Модуль держит всё, что до GCY3.6 было аудио-частью
+// `MindWaveCore/server/server.ts` (редакция 45b7899): настройки компонента и корень данных, стор
+// проектов и журнал версий, кэш звука и его чистку, корни доступа, сессию движка и обработчик её
+// событий, вотчер расписания, файловый браузер, журнальный след, HTTP-ручки (`server-routes.ts`),
+// конвейер рендера (`audio-render.ts`) и дамп (`schedule-dump.ts`), уборку при останове. Блоки
+// перенесены ДОСЛОВНО (GCY-D12); из бывших переменных модуля хоста здесь — локальные переменные
+// фабрики с ТЕМИ ЖЕ именами.
+//
+// ЧТО ДАЁТ ХОСТ (GCY-D25, GCY-D26, GCY-D27): каталог рантайма, каталог диагностики, имя корня данных,
+// заборчик записи, признак DEV, функцию публикации в ws-канал и — по GCY-D24 — хранилище настроек,
+// которое MindWave уже перенёс из своей базы (без него модуль заводит своё в каталоге рантайма).
+// ЧТО ВОЗВРАЩАЕТ: модуль каркаса (`name`, `fetch`, `dispose`; ws-заявки пока нет — разрез диспетчера
+// идёт шагом GCY3.7), публичный API (`api`), временный мост к ws-диспетчеру хоста (`bridge`, уходит в
+// GCY3.7), адрес файлового браузера и фоновые задачи, которые хост запускает после старта сервера.
+//
+// ПОРЯДОК В ФАБРИКЕ — прежний порядок верхнего уровня `server.ts`: каталог диагностики раньше любой
+// записи в лог; настройки (уже перенесённые хостом) раньше корня кэша, который считается один раз;
+// сессия раньше ручек (ручки получают её значением). `sessionWatchedPath` — одна переменная на
+// обработчик событий сессии и хук rename, как была одна переменная модуля хоста.
+//
+// Без побочных эффектов при ИМПОРТЕ: всё происходит при вызове фабрики (сервер файлового браузера на
+// 127.0.0.1:0 поднимается здесь же, как поднимался при загрузке `server.ts`).
+
+import { stat } from "node:fs/promises"
+import { basename, join } from "node:path"
+
+import { errorResponse, jsonResponse } from "../../HostKitCore/server/http"
+import { isLoopbackAddress } from "../../HostKitCore/server/loopback"
+import type { HostServerModule } from "../../HostKitCore/server/start"
+import { AudioCacheManifest, pruneDirectoryToBudget } from "./audio-cache-manifest"
+import { createAudioRenderer } from "./audio-render"
+import { configureDiagnosticsDir } from "./diagnostics-dir"
+import { createFsProviderRegistry } from "./fs-browser-provider"
+import { createLocalFsProvider } from "./fs-browser-local"
+import { startFsBrowserServer, type FsBrowserServer } from "./fs-browser-server"
+import { createGnauralEditorStore } from "./gnaural-editor-store"
+import { resolveGnauralExecutablePath } from "./gnaural-path"
+import { createGnauralSession, type GnauralSession } from "./gnaural-session"
+import { createGnauralSettingsStore, type GnauralSettingsStore } from "./gnaural-settings"
+import { checkNewProjectDefaults } from "./noname-template"
+import { createProjectStore, defaultUserDataRoot, projectIdentityKey, resolveProjectLogDir } from "./project-store"
+import { parseVoiceStates, publishLoadedScheduleOnce, voiceMuteItemsByIndex, voiceMuteMapFrom, type ProjectVoiceState } from "./project-voice-state"
+import { createScheduleDumper } from "./schedule-dump"
+import { createScheduleWatcher } from "./schedule-watcher"
+import { createGnauralApiHandler } from "./server-routes"
+import { checkSpectrogramWorkerHealth } from "./spectrogram-bridge"
+import type { SpectrogramWavCacheFn } from "./spectrogram-audio-source"
+import { uiDiagAppend } from "./ui-diag-log"
+import { armEventLoopLagProbe } from "./undo-log-perf-log"
+import { createVersionLogStore } from "./version-log-store"
+import type { AudioScheduleLoadedEvent, AudioServerEvent } from "./protocol"
+
+/** Что модуль получает от хоста (GCY-D25). */
+export interface GnauralServerHost {
+  /** Каталог рантайма хоста (GCY-D26): там `var/gnaural-settings.json`, если хост не дал своё хранилище. */
+  readonly runtimeDir: string
+  /** Каталог диагностических логов (`ui-diag.log`, `fs-browser.log`, `undo-log-perf.log`; GCY-D26). */
+  readonly diagnosticsDir: string
+  /** Имя корня пользовательских данных (GCY-D27): MindWave — `KKSoundCore`. */
+  readonly userDataRootName: string
+  /** Заборчик записи песочницы (`""` — нет; у MindWave — `MW_WRITE_FENCE`). */
+  readonly writeFenceRoot: string
+  /** Дев-режим: журнальный след сервера горит безусловно (AGENTS.md, «Журнальный след»). */
+  readonly dev: boolean
+  /** Публикация текста события во ws-канал оболочки (тему `"ui"`). Зовётся только после старта сервера. */
+  readonly publish: (aText: string) => void
+  /** GCY-D24: хранилище настроек, уже перенесённое хостом; без него модуль заводит своё в `runtimeDir`. */
+  readonly settings?: GnauralSettingsStore
+}
+
+/** Публичный API звука для хоста (GCY-D25): ЭЭГ-режимы, replay и архив MindWave — поверх него. */
+export interface GnauralServerApi {
+  readonly beginStart: () => number
+  readonly start: (aFilePath: string, aAllowedRoots?: readonly string[], aStartToken?: number) => Promise<void>
+  readonly stop: () => void
+  readonly pause: () => void
+  readonly resume: () => void
+  readonly seek: (aPositionSec: number) => void
+  readonly getStatus: GnauralSession["getStatus"]
+  readonly getLoadedSchedule: GnauralSession["getLoadedSchedule"]
+  readonly getLoadedScheduleStartedAtMs: GnauralSession["getLoadedScheduleStartedAtMs"]
+  /** Корни, разрешённые движку и ручкам к чтению: заборчик песочницы или корни файлового браузера. */
+  readonly getAccessRoots: () => Promise<readonly string[]>
+  /**
+   * Подписка на загрузку расписания движком: слушатель получает СЫРОЕ событие движка синхронно, первым
+   * делом обработки — до смены вотчера и до публикации события клиентам. Отказ слушателя не гасится.
+   * Возвращает отписку.
+   */
+  readonly onScheduleLoaded: (aListener: (aEvent: AudioScheduleLoadedEvent) => void) => () => void
+}
+
+/** ВРЕМЕННО, до GCY3.7: то, что берёт у модуля ws-диспетчер хоста (`MindWaveCore/server/ui-ws-handler.ts`). */
+export interface GnauralUiWsBridge {
+  readonly session: GnauralSession
+  readonly scheduleWatcher: { watch(filePath: string): void; unwatch(filePath: string): void }
+  readonly spectrogramWavCache: SpectrogramWavCacheFn
+  readonly spectrogramTileCacheDir: string
+  readonly spectrogramChunkCacheDir: string
+  readonly projectVoiceMuteMap: (aSourceFilePath: string) => Promise<Map<number, boolean>>
+  readonly projectTempDir: (aSourceFilePath: string) => Promise<string | null>
+  readonly fallbackDurationSec: () => number | null
+}
+
+export interface GnauralServerModule extends HostServerModule {
+  readonly api: GnauralServerApi
+  readonly bridge: GnauralUiWsBridge
+  /** Адрес loopback-сервера файлового браузера (для строки в консоли хоста). */
+  readonly fsBrowserUrl: string
+  /** Фоновые задачи после старта сервера: чистка кэша тайлов и чанков по бюджету и проверка воркера спектра. */
+  readonly startBackgroundTasks: () => void
+}
+
+export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServerModule => {
+  const { runtimeDir, writeFenceRoot, publish } = aHost
+  const IS_DEV = aHost.dev
+  const USER_DATA_ROOT_NAME = aHost.userDataRootName
+
+  // GCY-D26: каталог диагностических логов — параметр хоста; до любой записи в лог и до пробы лага ниже
+  // (без него первая запись — отказ, GnauralCore/server/diagnostics-dir.ts).
+  configureDiagnosticsDir(aHost.diagnosticsDir)
+
+  // undo-log perf investigation (2026-07-22): catch the process's event loop being blocked by
+  // something other than the undo-log code itself (see undo-log-perf-log.ts).
+  armEventLoopLagProbe()
+
+  const { gnauralCwd, gnauralExePath } = resolveGnauralExecutablePath()
+  const gnauralEditorStore = createGnauralEditorStore(runtimeDir)
+  // GCY-D24: хранилище настроек компонента — от хоста (MindWave переносит в него свою базу ДО этого
+  // вызова), иначе своё в каталоге рантайма.
+  const gnauralSettings = aHost.settings ?? createGnauralSettingsStore({ runtimeDir, checkNewProjectDefaults })
+
+  // project-store PR1.4 (PR-D5/D6): per-file "Project" folders under the user-data root; the root is
+  // re-resolved on every operation so a settings change needs no restart.
+  const resolveEffectiveUserDataRoot = (): string => {
+    const configured = gnauralSettings.getProjectSettings().userDataRoot
+    return configured !== "" ? configured : defaultUserDataRoot(USER_DATA_ROOT_NAME)
+  }
+
+  // --- new-project NP2.5 (NP-D20): умолчания нового проекта на сервере -----------------------------
+  //
+  // Допущение NP-D20: сервер ХРАНИТ умолчания, присланные клиентом (NP-D16), — не чтобы иметь своё
+  // мнение о новом проекте, а чтобы было чем подставить `--fallback-duration` в рендер расписания,
+  // у которого нет собственного конца. Живое воспроизведение такого расписания идёт до остановки, а
+  // `-o` без флага отказывает с явной ошибкой (NP-D19); длительность берётся из Настроек «Новый
+  // проект», и другого места, где она на сервере известна, нет.
+  //
+  // Хранилище — поле файла настроек компонента рядом с корнем данных (GCY3.4, GCY-D24; до него — строка
+  // `app_settings` базы журнала), а не поле в памяти: рендер бывает раньше первого сообщения клиента
+  // (AppCore поднимает сервер, окно ещё грузится), и значение обязано переживать перезапуск процесса.
+  //
+  // Спрашивается на КАЖДЫЙ вызов, как и корень данных выше: это чтение крошечного файла, а отдельный
+  // кэш в памяти был бы вторым источником правды, который обязан помнить про каждую ручку записи.
+  // Ровно то расхождение, из-за которого NP-D16 и написано.
+  const fallbackDurationSec = (): number | null => gnauralSettings.getNewProjectDefaults()?.durationSec ?? null
+
+  // GCY3.6 (6a): хвост argv `-o` (renderFallbackDurationArgs, NP-D19) — внутри конвейера рендера,
+  // GnauralCore/server/audio-render.ts; длительность он берёт отсюда, зависимостью fallbackDurationSec.
+
+  /** NP-D20: запомнить присланные клиентом умолчания. ОДНА запись на все ручки, которые их приносят
+   *  (`PUT /api/new-project-defaults`, `create-default`, `reset-default`), — вторая копия этой строки
+   *  и была бы тем местом, где хранимое разъедется с тем, из чего собран noname. Возвращает результат
+   *  проверки формы: ручке хранения он нужен для 400, а create/reset отвечают своим отказом из стора. */
+  const rememberNewProjectDefaults = (aValue: unknown): ReturnType<typeof checkNewProjectDefaults> => {
+    const checked = checkNewProjectDefaults(aValue)
+    if (checked.ok) {
+      gnauralSettings.updateNewProjectDefaults(checked.defaults)
+    }
+
+    return checked
+  }
+  // undo-versioned-log VL3.1: the per-project append-only commit log (VL-D1/VL-D4). ONE instance
+  // per process — project-store shares it for the export/import bundle (VL4.4), the routes below
+  // use it directly; duplicating it would split the per-dir caches and write queues.
+  const versionLogStore = createVersionLogStore()
+
+  // ui-fuzz UF1.2 (UF-D4d): with MW_WRITE_FENCE set, source-file access (editor load/save,
+  // voice-state patches — the write-through path) is confined to that root, so a fuzz run cannot
+  // rewrite real .gnaural files; unset in normal operation. QF3 (F-0071): the same root fences the
+  // other writes into the owner's file space — the project copy and rename (projectStore below) and
+  // the file browser's «Создать папку» (localFsProvider) and the user-data root that PATCH
+  // /api/project-settings may switch to — see write-fence.ts.
+  // (значение — от хоста: aHost.writeFenceRoot)
+
+  const projectStore = createProjectStore({ resolveUserDataRoot: resolveEffectiveUserDataRoot, versionLog: versionLogStore, writeFenceRoot })
+
+  // JF4.2 (JF-D23): one project, one undo log. These routes used to take a `log` name and answer from
+  // a second directory (`track-drafts/<name>/`) — the per-track editor's drafts, gone with phase D.
+  const resolveUndoLogDir = async (aProjectId: string): Promise<string | null> => {
+    const info = await projectStore.getProject(aProjectId)
+    if (info === null) return null
+    return resolveProjectLogDir(info.dir)
+  }
+
+  // wave-spectrum-cache WC1.5 (WC-D6, owner req 2026-07-19): all cache artifacts live under the common
+  // cache root %LOCALAPPDATA%\KKSoundCore\cache (honouring a configured userDataRoot) instead of the
+  // repo's server/tmp. Resolved once at startup — a root change takes effect on the next restart.
+  const cacheRoot = join(resolveEffectiveUserDataRoot(), "cache")
+  const audioConversionCacheDir = join(cacheRoot, "audio-conversion")
+  const audioRenderCacheDir = join(cacheRoot, "audio-render")
+  // wave-spectrum-cache WC2.3 (WC-D5/WC-D6): the worker's persistent coarse-tile disk cache lives here.
+  const spectrogramTileCacheDir = join(cacheRoot, "spectrogram-overview")
+  // incremental-resynth IR9.4: synthesized edit chunks, reusable across sessions (an undo, a redo, or
+  // re-entering a value that was tried before). Identity is content, so a hit is exact.
+  const spectrogramChunkCacheDir = join(cacheRoot, "spectrogram-chunks")
+  // GT6.1 (owner req. 13, GT-D11): provenance manifest for the audio output cache (render + convert).
+  // wave-spectrum-cache WC3.1: the spectrogram-overview tile cache is included so its size is reported
+  // and it is removable via the Settings cache UI (its .tileblob files appear as "orphans" — no
+  // per-source provenance, since the FPC worker writes them directly).
+  const audioCacheManifest = new AudioCacheManifest(
+    join(cacheRoot, "audio-cache-manifest.json"),
+    [audioRenderCacheDir, audioConversionCacheDir, spectrogramTileCacheDir, spectrogramChunkCacheDir],
+  )
+  // wave-spectrum-cache WC3.1: automatic size cap on the tile cache (separate from the audio-render
+  // cache so pruning never evicts a WAV the player still needs). Oldest .tileblob files are dropped
+  // first; a wrong eviction only costs one recompute. Pruned at startup and on a light interval.
+  // Поднят с 512 МБ до 1 ГБ по слову владельца (2026-08-18): на его дорожке каталог стоял ровно на
+  // пределе — 516 МБ при бюджете 512 МБ, 1403 файла, — то есть чистка по старшинству шла непрерывно и
+  // вымывала тайлы между сессиями быстрее, чем ими успевали воспользоваться. Один тайл общего вида на
+  // 25-минутном файле весит ~0.5 МБ, и наборов у него несколько (масштаб, число бинов, набор соло).
+  const SPECTROGRAM_TILE_CACHE_MAX_BYTES = 1024 * 1024 * 1024
+  const SPECTROGRAM_TILE_CACHE_PRUNE_INTERVAL_MS = 10 * 60 * 1000
+  // incremental-resynth IR9.4: synthesized edit chunks. A chunk is a WAV of the edited stretch, so
+  // these are much larger than tiles (a 400 s stereo stretch is ~70 MB) but far fewer — one per
+  // distinct (content, window). Kept on its own budget for the same reason the tile cache has one:
+  // pruning here must never evict a WAV the player still needs.
+  const SPECTROGRAM_CHUNK_CACHE_MAX_BYTES = 1024 * 1024 * 1024
+  const pruneSpectrogramTileCache = async (): Promise<void> => {
+    const { removed, freedBytes } = await pruneDirectoryToBudget(spectrogramTileCacheDir, SPECTROGRAM_TILE_CACHE_MAX_BYTES)
+    if (removed > 0) {
+      console.log(`[spectrogram-cache] pruned ${removed} tile(s), freed ${Math.round(freedBytes / 1024)} KiB`)
+    }
+    const chunks = await pruneDirectoryToBudget(spectrogramChunkCacheDir, SPECTROGRAM_CHUNK_CACHE_MAX_BYTES)
+    if (chunks.removed > 0) {
+      console.log(`[spectrogram-cache] pruned ${chunks.removed} chunk(s), freed ${Math.round(chunks.freedBytes / 1024 / 1024)} MiB`)
+    }
+  }
+
+  // audio-panel-cleanup AC3.1/AC-D2: audio file access is gated on the fs-browser roots (the local
+  // provider's roots = the whole machine) instead of the removed presetsRoot. The byte/analysis-serving
+  // endpoints are additionally restricted to loopback (AC3.2/Q2=b), so this does NOT widen LAN exposure.
+  const localFsProvider = createLocalFsProvider({ writeFenceRoot })
+  // The fence (writeFenceRoot, declared next to projectStore above) as the audio access roots.
+  const getAudioAccessRoots = async (): Promise<readonly string[]> =>
+    writeFenceRoot !== ""
+      ? [writeFenceRoot]
+      : (await localFsProvider.listRoots()).map((aRoot) => aRoot.path)
+
+  // project-temp-files PTF1.2 (владелец 2026-08-10): рабочие копии расписания живут в папке проекта.
+  // Хост знает про проекты, GnauralCore — нет, поэтому резолвер инъектируется туда так же, как
+  // projectVoiceMuteMap. null = проекта ещё нет: копия ляжет рядом с исходником, как раньше (PTF-D1).
+  const projectTempDir = (aSourceFilePath: string): Promise<string | null> =>
+    projectStore.resolveTempDir(aSourceFilePath)
+
+  // project-store PR2.4 (owner req 9): voice colour/hidden/mute is project data. Renders must honour
+  // the project's voiceState section — the file's own tags are stale after migration.
+  //
+  // voice-state-in-dump VSD2.1 (F-0037, QA-I44, VSD-D6): THE reader of the section on this side, and
+  // the only one. Both the schedule dump the UI reads and the renders that produce the sound take
+  // their voice state from here, so «дамп и рендер читают секцию одинаково» is a property of the code
+  // rather than a promise two implementations make to each other. The rules themselves live in
+  // project-voice-state.ts (pure, unit-tested); this function is only the IO.
+  const projectVoiceStateMap = async (aSourceFilePath: string): Promise<Map<number, ProjectVoiceState>> => {
+    try {
+      const info = await projectStore.openProject(aSourceFilePath)
+      return parseVoiceStates(await projectStore.getSection(info.id, "voiceState"))
+    } catch {
+      // no project / unreadable section -> no overrides
+      return new Map<number, ProjectVoiceState>()
+    }
+  }
+
+  /** The mute projection of the same section — what the renders key on (see voiceMuteMapFrom). */
+  const projectVoiceMuteMap = async (aSourceFilePath: string): Promise<Map<number, boolean>> =>
+    voiceMuteMapFrom(await projectVoiceStateMap(aSourceFilePath))
+
+  // GCY3.6 (GCY-D25, шаг 6a): конвейер рендера WAV (ключ кэша с voiceMuteFingerprint, единый пропуск
+  // F-0033, single-loop для спектра, полный экспорт и конвертация, ответ /api/audio/file) и дамп
+  // расписания с проверкой кандидата переехали в компонент ДОСЛОВНО — GnauralCore/server/audio-render.ts
+  // и schedule-dump.ts. Здесь только экземпляры: зависимости — те же переменные этого файла, что эти
+  // функции видели раньше. Один экземпляр на процесс, как была одна карта rendersInFlight.
+  const { spectrogramWavCache, createAudioFileResponse } = createAudioRenderer({
+    gnauralExePath,
+    gnauralCwd,
+    audioRenderCacheDir,
+    audioConversionCacheDir,
+    audioCacheManifest,
+    projectVoiceMuteMap,
+    projectTempDir,
+    fallbackDurationSec,
+  })
+  const { dumpGnauralSchedule, validateGnauralCandidate } = createScheduleDumper({
+    gnauralExePath,
+    gnauralCwd,
+    projectVoiceStateMap,
+  })
+
+  // GCY3.6: подписчики загрузки расписания (публичный API onScheduleLoaded).
+  const scheduleLoadedListeners = new Set<(aEvent: AudioScheduleLoadedEvent) => void>()
+
+  // GCY3.6 (GCY-D25): публикация — функцией хоста; текст тот же (toJson хоста = JSON.stringify).
+  const publishAudioEvent = (aEvent: AudioServerEvent): void => {
+    publish(JSON.stringify(aEvent))
+  }
+
+  // JF7.5 (owner 2026-08-02): the journal's SERVER-side trail, written into the same
+  // var/ui-diag.log the client posts to, so an edit can be followed from the gesture to the file on
+  // disk in ONE time-ordered file. Pure instrumentation; never throws into a request.
+  // OFF since the owner accepted the fix chain live (2026-08-03). Flip together with its client twin
+  // JOURNAL_DIAG_ENABLED (GnauralCore/ui/composables/journal-diag.ts) — one trail, two halves.
+  // ON again 2026-08-04 (JF8.1): the graphs redraw twice after a point move; the server half of that
+  // question is the file watcher answering our own write-through save.
+  // OFF the same day — owner accepted JF8.2…JF8.4 live. The watcher line did its job: it showed that
+  // the second reload is our own write coming back, and that it bumps no reload key.
+  // ON again 2026-08-05 (QA finding F-0003): a voice was written to disk holding TWO concatenated
+  // states of itself. The client half names the gesture; this half says which of those writes actually
+  // reached the file and what the undo-log served back when the journal was rewound.
+  // OFF again 2026-08-05 (JPI5.1) вместе с клиентской половиной — правило «инструментовку не оставлять
+  // включённой» (AGENTS.md). Обратный флип — одна строка здесь и одна в journal-diag.ts.
+  // ON again 2026-08-05 (JPI7.1): два новых симптома — после перезапуска последнее действие показано
+  // отменённым, и откат к исходному состоянию восстановил не всё. Серверная половина нужна, чтобы
+  // видеть, каким на самом деле пришёл ref head и что журнал отдал при переоткрытии.
+  // OFF again 2026-08-05 (JPI7.2) вместе с клиентской половиной — владелец принял обе починки живьём.
+  // ON again 2026-08-19 (JLR1.1, docs/journal-lag-repro): воспроизведение F-0024. В августовском следе
+  // запрос, дошедший до сервера и зависший, был неотличим от не ушедшего с клиента — строка писалась
+  // только ПОСЛЕ успешного append. Теперь у append есть строка на входе («append IN») и длительность на
+  // выходе (JLR-D2). Клиентская половина оставлена включённой бессрочно словом владельца 2026-08-13;
+  // эту половину выключит его же слово на JLR4.2.
+  //
+  // 2026-08-20, владелец (на вопрос, не пора ли выключить эту половину): «Серверный лог почисть, но не
+  // выключай логирование, работы ещё много. Более того, в режиме DEV его нужно всегда включать
+  // автоматически.» Отсюда ДВЕ части, и разделять их важно:
+  //  * ручной выключатель ниже — прод (AppCore) и песочница uitest; сейчас ВКЛЮЧЁН, работа по журналу
+  //    продолжается, и выключит его слово владельца, как было заведено;
+  //  * в дев-режиме след включён БЕЗУСЛОВНО. Это не удобство, а страховка: за август эту пару флагов
+  //    флипали восемь раз, и следующий, кто выключит ручной выключатель после своего разбора, больше
+  //    не погасит след тому, кто в этот момент разрабатывает.
+  // Правило зеркалится клиентской половиной (JOURNAL_DIAG_ENABLED через import.meta.env.DEV) — след
+  // бесполезен половинами; оно же записано в AGENTS.md.
+  const JOURNAL_SRV_DIAG_MANUAL = true
+  const JOURNAL_SRV_DIAG_ENABLED = IS_DEV || JOURNAL_SRV_DIAG_MANUAL
+
+  const journalSrvDiag = (aWhat: string, aFields: Record<string, string | number | boolean>): void => {
+    if (!JOURNAL_SRV_DIAG_ENABLED) return
+    const parts = Object.entries(aFields).map(([k, v]) => `${k}=${String(v)}`).join(" ")
+    uiDiagAppend([`        srv [journal-srv] ${aWhat} ${parts}`])
+  }
+
+  const scheduleWatcher = createScheduleWatcher((filePath) => {
+    // JF8.1: with write-through (JF-D2) this watcher fires on OUR OWN save, ~300 ms after the write,
+    // and the client answers it with a SECOND schedule reload. That second wave is a prime suspect for
+    // «сначала фрагмент, потом песочные часы и весь график целиком», so the trail has to say when the
+    // watcher spoke and what the file looked like at that moment.
+    void stat(filePath)
+      .then((info) => journalSrvDiag("schedule watcher -> audio_schedule_changed", {
+        file: basename(filePath),
+        mtime: info.mtimeMs,
+        bytes: info.size,
+      }))
+      .catch(() => undefined)
+    publishAudioEvent({ type: "audio_schedule_changed", filePath })
+  })
+
+  let sessionWatchedPath: string | null = null
+
+  // new-project NP2.3 (NP-D5): «это тот же файл?» для держателей старого пути. Сессия движка,
+  // вотчер расписания и стор проектов получают путь из РАЗНЫХ рук (resolveAllowedAudioFilePath,
+  // `loaded.file` от движка, тело запроса), и регистр у них расходится штатно. Сравнение идёт той же
+  // свёрткой, какой стор считает идентичность проекта (PR-D2), — своего второго правила тут заводить
+  // нельзя. Пустой/отсутствующий путь (сессия ничего не играет) — не совпадение.
+  const isSameProjectPath = (aCandidate: string | undefined | null, aPath: string): boolean => {
+    if (typeof aCandidate !== "string" || aCandidate.trim() === "") {
+      return false
+    }
+
+    return projectIdentityKey(aCandidate) === projectIdentityKey(aPath)
+  }
+
+  let audioSessionDisposePromise: Promise<void> | null = null
+
+  const gnauralSession = createGnauralSession(runtimeDir, {
+    onEvent(aEvent) {
+      if (aEvent.type === "audio_schedule_loaded") {
+        // GCY3.6 (GCY-D25): подписчики загрузки расписания (у MindWave — архив сеансов, GCY-D24) — ПЕРВЫМИ,
+        // синхронно и без try/catch: ровно там и так, как до GCY3.6 стояла запись в архив хоста. Их отказ
+        // по-прежнему обрывает обработку события (смену вотчера и публикацию) — поведение не менялось.
+        for (const listener of scheduleLoadedListeners) {
+          listener(aEvent)
+        }
+
+        if (sessionWatchedPath !== null) {
+          scheduleWatcher.unwatch(sessionWatchedPath)
+        }
+        sessionWatchedPath = aEvent.filePath
+        scheduleWatcher.watch(sessionWatchedPath)
+
+        // project-store PR2.4: the engine just loaded the file's own (possibly stale) tags. TWO things
+        // follow from the project's voiceState, and VSD2.1 (F-0037, QA-I44) is that they are ONE read:
+        //
+        //   · the SOUND — mute is pushed into the live session by voice INDEX (dump order), only where
+        //     it differs from what the file provided;
+        //   · the PICTURE — this event carries a schedule, and the client caches it exactly like the
+        //     REST dump (stores/audio.ts::handleScheduleLoaded). Publishing the engine's raw parse here
+        //     re-opened the finding through a second door: pressing «пуск» blanked the toggle while the
+        //     voice went on sounding muted. Measured by uitest/src/scenario-voice-state-play-door.ts.
+        //
+        // The publish therefore WAITS for the section — one file read — and goes out merged. It is the
+        // only event whose publish is deferred; nothing downstream orders itself against it (the
+        // «loaded» status is published by the session BEFORE this event, and the client's handler only
+        // fills the schedule cache and the duration).
+        // VSF1.1 (VSF-D2): порядок доставки — в publishLoadedScheduleOnce, и он там же заперт юнитами.
+        // Здесь остаётся ввод-вывод: прочитать секцию (отказ чтения = пустая карта, дальше как без
+        // воли проекта) и передать два действия — протолкнуть mute и опубликовать.
+        //
+        // VSF2.1 (VSF-D3): срока у этого чтения СОЗНАТЕЛЬНО нет, и вот чем это оплачено. Публикация
+        // расписания ждёт двух вызовов ниже; измерено на секции размера корпуса (31 голос, 50 замеров,
+        // probe-vsf21-section-cost): медиана 0.89 мс, p90 1.22 мс, худшее 2.99 мс. Очереди тут тоже
+        // нет — getSection читает файл напрямую, queues.run стоит только у putSection, — так что за
+        // чужой записью это чтение не встаёт. Срок в таких числах был бы подогнанной константой:
+        // порога, который он охраняет, не существует. Если появится симптом «после пуска расписание
+        // приходит с задержкой» — начинать надо с повторения этого замера, а не с добавления срока.
+        const loadedSchedule = aEvent.schedule
+        void projectVoiceStateMap(aEvent.filePath)
+          .catch(() => new Map<number, ProjectVoiceState>())
+          .then((states) => {
+            publishLoadedScheduleOnce(
+              loadedSchedule,
+              states,
+              (aStates) => {
+                // new-project NP1.4 (NP-D17): само правило «id секции -> индекс ЭТОГО расписания»
+                // уехало в project-voice-state (voiceMuteItemsByIndex) и заперто там юнитом на СДВИГ:
+                // здесь остались ввод-вывод и проверка, что говорим о том же файле. Пока голоса не
+                // добавляли и не удаляли, id и индекс совпадали; NP1.4 даёт редактору и то, и другое.
+                if (gnauralSession.getStatus().filePath !== aEvent.filePath) {
+                  return
+                }
+                for (const item of voiceMuteItemsByIndex(loadedSchedule.voices, aStates)) {
+                  gnauralSession.setVoiceMute(item.voiceIndex, item.muted)
+                }
+              },
+              (aSchedule) => publishAudioEvent({ ...aEvent, schedule: aSchedule }),
+            )
+          })
+          // Досюда доходит только падение САМОЙ публикации: гасим, чтобы не было необработанного
+          // отказа промиса, и НЕ публикуем повторно — вторая публикация и была бы находкой.
+          .catch(() => undefined)
+        // Публикация этого события уехала внутрь — общий хвост её продублировал бы.
+        return
+      }
+
+      if (aEvent.type === "audio_status" && aEvent.transportState === "idle") {
+        if (sessionWatchedPath !== null) {
+          scheduleWatcher.unwatch(sessionWatchedPath)
+          sessionWatchedPath = null
+        }
+      }
+
+      publishAudioEvent(aEvent)
+    },
+  })
+
+  // new-project NP2.3 (NP-D5): хук ручки rename (server-routes.ts) — держатели СТАРОГО пути в этом
+  // процессе отпускаются до первого `fs.rename`, иначе Windows отвечает EPERM/EBUSY.
+  const beforeProjectRename = async (aOldPath: string): Promise<void> => {
+    // Сессия движка держит путь в том виде, в каком его вернул resolveAllowedAudioFilePath,
+    // а вотчер — в том, какой пришёл в `loaded.file` ОТ ДВИЖКА (ExpandFileName). Регистр у
+    // них разойтись может, поэтому сравнение идёт той же свёрткой, какой стор считает
+    // идентичность проекта (PR-D2), а не строкой.
+    if (isSameProjectPath(gnauralSession.getStatus().filePath, aOldPath)) {
+      gnauralSession.stop()
+    }
+    // Вотчер снимается ЯВНО, а не ожиданием события: stop() публикует idle асинхронно, и
+    // обработчик `audio_status idle` (он тоже снимает вотчер) доедет уже после rename.
+    // unwatch по той же строке, под которой вотчер заведён, — он ключуется ею буквально.
+    if (sessionWatchedPath !== null && isSameProjectPath(sessionWatchedPath, aOldPath)) {
+      scheduleWatcher.unwatch(sessionWatchedPath)
+      sessionWatchedPath = null
+    }
+    // Сохранение редактора не атомарно одним вызовом: временный файл рядом, проверка
+    // движком, и только потом rename поверх. Переименовать документ посреди этой тройки
+    // значит потерять правку.
+    await gnauralEditorStore.waitForWrites(aOldPath)
+  }
+
+  // FB1.3/FB1.4 (FB-D2): the file-browse capability runs on its OWN loopback-only (127.0.0.1) HTTP
+  // server, unreachable over the LAN. The main server only advertises its URL via /api/fs/info, and
+  // only to loopback callers.
+  const fsProviderRegistry = createFsProviderRegistry()
+  fsProviderRegistry.register(localFsProvider)
+  const fsBrowserServer: FsBrowserServer = startFsBrowserServer(fsProviderRegistry)
+
+  const disposeAudioSession = async (): Promise<void> => {
+    if (audioSessionDisposePromise !== null) {
+      return audioSessionDisposePromise
+    }
+
+    // GCY3.6: временный файл реплея MindWave (RTC-D3) отпускает dispose ХОСТА — он стоит в цепочке
+    // останова каркаса ПЕРВЫМ, то есть поколение реплея поднимается до того, как гаснет движок.
+
+    audioSessionDisposePromise = gnauralSession.dispose().catch((error) => {
+      const message = error instanceof Error ? error.message : "Failed to dispose audio session"
+      console.error(`[server] ${message}`)
+    })
+
+    scheduleWatcher.dispose()
+    fsBrowserServer.stop() // FB-D2: tear down the loopback file-browse server on shutdown.
+
+    await audioSessionDisposePromise
+  }
+
+  const handleGnauralApiRequest = createGnauralApiHandler({
+    gnauralSession,
+    gnauralSettings,
+    gnauralEditorStore,
+    projectStore,
+    versionLogStore,
+    audioCacheManifest,
+    writeFenceRoot,
+    userDataRootName: USER_DATA_ROOT_NAME,
+    resolveEffectiveUserDataRoot,
+    rememberNewProjectDefaults,
+    resolveUndoLogDir,
+    getAudioAccessRoots,
+    journalSrvDiag,
+    createAudioFileResponse,
+    dumpGnauralSchedule,
+    validateGnauralCandidate,
+    beforeProjectRename,
+  })
+
+  const api: GnauralServerApi = {
+    beginStart: () => gnauralSession.beginStart(),
+    start: (aFilePath, aAllowedRoots, aStartToken) => gnauralSession.start(aFilePath, aAllowedRoots, aStartToken),
+    stop: () => gnauralSession.stop(),
+    pause: () => gnauralSession.pause(),
+    resume: () => gnauralSession.resume(),
+    seek: (aPositionSec) => gnauralSession.seek(aPositionSec),
+    getStatus: () => gnauralSession.getStatus(),
+    getLoadedSchedule: () => gnauralSession.getLoadedSchedule(),
+    getLoadedScheduleStartedAtMs: () => gnauralSession.getLoadedScheduleStartedAtMs(),
+    getAccessRoots: getAudioAccessRoots,
+    onScheduleLoaded: (aListener) => {
+      scheduleLoadedListeners.add(aListener)
+      return () => {
+        scheduleLoadedListeners.delete(aListener)
+      }
+    },
+  }
+
+  return {
+    name: "gnaural",
+    // HTTP (до GCY3.6 — начало fetch модуля MindWave): /api/fs/info → loopback-охранник аудио →
+    // ручки компонента; всё прочее — null (ручки хоста, хвост 404 каркаса, статика).
+    async fetch(aRequest, aServer) {
+      const url = new URL(aRequest.url)
+
+      // FB-D2: only same-machine (loopback) callers may discover the file-browse server. Remote
+      // clients get available:false and cannot reach the 127.0.0.1 bind regardless.
+      if (url.pathname === "/api/fs/info") {
+        const clientIp = aServer.requestIP(aRequest)?.address ?? null
+        const available = isLoopbackAddress(clientIp)
+        return jsonResponse({
+          available,
+          url: available ? fsBrowserServer.url : null,
+          providers: available ? fsProviderRegistry.ids() : [],
+        })
+      }
+
+      // AC3.2 (audio-panel-cleanup, Q2=b): the audio byte/schedule-serving endpoints now read from the
+      // fs-browser roots (the whole machine), so — like the fs-browser itself (FB-D2) — restrict them to
+      // loopback callers. A LAN client keeps the UI/WS but cannot pull arbitrary machine files as bytes.
+      if (url.pathname === "/api/audio/file" || url.pathname === "/api/audio/schedule") {
+        if (!isLoopbackAddress(aServer.requestIP(aRequest)?.address ?? null)) {
+          return errorResponse(403, "Audio file access is restricted to same-machine (loopback) callers")
+        }
+      }
+
+      // Не /api — null: каркас отдаст статику.
+      return handleGnauralApiRequest(aRequest)
+    },
+    dispose: disposeAudioSession,
+    api,
+    bridge: {
+      session: gnauralSession,
+      scheduleWatcher,
+      spectrogramWavCache,
+      spectrogramTileCacheDir,
+      spectrogramChunkCacheDir,
+      projectVoiceMuteMap,
+      projectTempDir,
+      fallbackDurationSec,
+    },
+    fsBrowserUrl: fsBrowserServer.url,
+    startBackgroundTasks: () => {
+      // wave-spectrum-cache WC3.1: keep the spectrogram-overview tile cache within its size budget.
+      void pruneSpectrogramTileCache()
+      setInterval(() => {
+        void pruneSpectrogramTileCache()
+      }, SPECTROGRAM_TILE_CACHE_PRUNE_INTERVAL_MS).unref()
+
+      // WP2.2: non-fatal boot health-check for the bundled spectrogram worker.
+      void checkSpectrogramWorkerHealth().then((health) => {
+        if (health.ok) {
+          console.log(`[server] spectrogram worker OK: ${health.exePath}`)
+        } else {
+          console.warn(`[server] spectrogram worker unavailable (${health.stage}): ${health.message}`)
+        }
+      })
+    },
+  }
+}

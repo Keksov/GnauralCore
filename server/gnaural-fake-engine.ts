@@ -72,6 +72,12 @@ export interface FakeEngine {
    */
   readonly emitLoaded: (aDurationSec: number) => void
   /**
+   * GCY3.6 (замок L3): событие `loaded` С РАСПИСАНИЕМ — то, из которого сессия делает
+   * `audio_schedule_loaded`. Отдельно от `emitLoaded`, чтобы не менять последовательности публикаций
+   * тестов, которые его зовут. `aSchedule` — разобранный вид расписания (как его печатает движок).
+   */
+  readonly emitLoadedSchedule: (aFilePath: string, aSchedule: unknown) => void
+  /**
    * Событие «расписание доиграло». Движок шлёт его сам, и оно уводит транспорт в `idle` — в том
    * числе когда наш новый `start` уже в трубе: stdout читается асинхронно, поэтому событие от
    * ПРЕДЫДУЩЕГО прогона может лежать непрочитанным, пока мы отправляем следующий запуск.
@@ -191,6 +197,11 @@ export const installFakeEngine = (): FakeEngine => {
     emitLoaded: (aDurationSec: number) => {
       controller?.enqueue(
         encoder.encode(`${JSON.stringify({ event: "loaded", file: FIXTURE_A, duration: aDurationSec })}\n`),
+      )
+    },
+    emitLoadedSchedule: (aFilePath: string, aSchedule: unknown) => {
+      controller?.enqueue(
+        encoder.encode(`${JSON.stringify({ event: "loaded", file: aFilePath, schedule: aSchedule })}\n`),
       )
     },
     emitPlaybackCompleted: () => {

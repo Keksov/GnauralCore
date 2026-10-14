@@ -28,7 +28,8 @@ const SETTINGS_DIR = import.meta.dir
 const SFC_PATH = resolve(SETTINGS_DIR, 'NewProjectSettingsTab.vue')
 /** Исходник сервера: правило формы умолчаний и маршрут ручки — фраза сверяется с ними, не с памятью. */
 const NONAME_TEMPLATE_TS = resolve(SETTINGS_DIR, '..', '..', 'server', 'noname-template.ts')
-const SERVER_TS = resolve(SETTINGS_DIR, '..', '..', '..', 'MindWaveCore', 'server', 'server.ts')
+// GCY3.6: ручки сервера — у компонента (server-routes.ts); до него маршрут жил в MindWaveCore/server/server.ts.
+const SERVER_TS = resolve(SETTINGS_DIR, '..', '..', 'server', 'server-routes.ts')
 
 type Locale = 'ru' | 'en'
 type Translate = (aKey: string, aParams?: Record<string, unknown>) => string

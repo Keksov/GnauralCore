@@ -7,7 +7,8 @@
 //
 // КАК УСТРОЕН. Настоящее всё, кроме сервера (память «Call the real function in probes»):
 //   * отказ — настоящий `ProjectApiError` с ДОСЛОВНЫМ текстом и кодом ответа сервера; что фразы и
-//     коды именно такие, сверяется по ИСХОДНИКУ сервера (MindWaveCore/server/server.ts), а не по
+//     коды именно такие, сверяется по ИСХОДНИКУ сервера (с GCY3.6 — ручки компонента,
+//     GnauralCore/server/server-routes.ts; до него — MindWaveCore/server/server.ts), а не по
 //     памяти: правка фразы на сервере краснеет здесь, а не уходит молча в общую причину;
 //   * разбор и строка — настоящие `projectSettingsFailureReason` / `projectSettingsFailureMessage`;
 //   * перевод — настоящий vue-i18n над настоящими ru.json/en.json;
@@ -63,8 +64,9 @@ function makeTranslate(aLocale: 'ru' | 'en'): Translate {
 
 const T = { ru: makeTranslate('ru'), en: makeTranslate('en') }
 
-/** Исходник сервера: .../GnauralCore/ui/settings → .../MindWaveCore/server/server.ts. */
-const SERVER_TS = resolve(import.meta.dir, '..', '..', '..', 'MindWaveCore', 'server', 'server.ts')
+/** Исходник ручек сервера: .../GnauralCore/ui/settings → .../GnauralCore/server/server-routes.ts (GCY3.6;
+ *  до него ручки жили в MindWaveCore/server/server.ts). */
+const SERVER_TS = resolve(import.meta.dir, '..', '..', 'server', 'server-routes.ts')
 const WRITE_FENCE_TS = resolve(import.meta.dir, '..', '..', 'server', 'write-fence.ts')
 const TAB_VUE = resolve(import.meta.dir, 'GnauralSettingsTab.vue')
 
@@ -77,12 +79,12 @@ function readSource(aPath: string): string {
   }
 }
 
-/** Маршрут project-settings в server.ts: от его условия до следующего маршрута (new-project-defaults). */
+/** Маршрут project-settings в server-routes.ts: от его условия до следующего маршрута (new-project-defaults). */
 function projectSettingsRoute(): string {
   const text = readSource(SERVER_TS)
   const start = text.indexOf('segments[1] === "project-settings"')
   const end = text.indexOf('segments[1] === "new-project-defaults"', start)
-  if (start < 0 || end < 0) throw new Error('маршрут project-settings в server.ts не найден — разметка сервера сменилась')
+  if (start < 0 || end < 0) throw new Error('маршрут project-settings в server-routes.ts не найден — разметка сервера сменилась')
   return text.slice(start, end)
 }
 
@@ -276,7 +278,7 @@ describe('QF11 (F-0077): причина отказа действия вклад
   })
 })
 
-describe('QF11: фразы отказов — те, что шлёт сервер (сверка по исходнику project-store.ts / server.ts)', () => {
+describe('QF11: фразы отказов — те, что шлёт сервер (сверка по исходнику project-store.ts / server-routes.ts)', () => {
   test('каждая фраза стоит в project-store.ts под своим кодом', () => {
     const store = readSource(PROJECT_STORE_TS)
     expect({
@@ -290,10 +292,10 @@ describe('QF11: фразы отказов — те, что шлёт сервер
   })
 
   // Замечание 6 критика QF11: у «Открыть папку» «Project not found» пишет САМ маршрут, а не стор.
-  test('«Открыть папку»: 404 «проекта нет» — та же фраза в маршруте server.ts', () => {
+  test('«Открыть папку»: 404 «проекта нет» — та же фраза в маршруте server-routes.ts', () => {
     const server = readSource(SERVER_TS)
     const start = server.indexOf('segments[2] === "reveal"')
-    if (start < 0) throw new Error('маршрут reveal в server.ts не найден — разметка сервера сменилась')
+    if (start < 0) throw new Error('маршрут reveal в server-routes.ts не найден — разметка сервера сменилась')
     expect(server.slice(start, start + 1200)).toContain(`errorResponse(404, "${SERVER_PROJECT_GONE_PHRASE}")`)
   })
 

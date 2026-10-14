@@ -213,8 +213,8 @@ export const scheduleHasShorterTimedVoice = (aXml: string): boolean => {
  *
  * В контентные ключи (единый WAV проигрывателя и спектрограммы, тайлы, рецепт сборки, тёплый анализ)
  * его подмешивает сам `gnauralAudibleFingerprint` — одно место на оба репозитория. Отдельной функцией
- * он нужен ключу, который отпечатком НЕ адресуется: полный экспорт MindWaveCore (`renderGnauralAudioFile`,
- * size+mtime исходника).
+ * он нужен ключу, который отпечатком НЕ адресуется: полный экспорт (`renderGnauralAudioFile` в
+ * `audio-render.ts`, с GCY3.6; до него — в MindWaveCore/server/server.ts; size+mtime исходника).
  */
 export const endRuleDiscriminator = (aXml: string): string =>
   scheduleHasShorterTimedVoice(aXml) ? "end:longest" : ""
