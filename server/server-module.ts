@@ -12,9 +12,11 @@
 // ЧТО ДАЁТ ХОСТ (GCY-D25, GCY-D26, GCY-D27): каталог рантайма, каталог диагностики, имя корня данных,
 // заборчик записи, признак DEV, функцию публикации в ws-канал и — по GCY-D24 — хранилище настроек,
 // которое MindWave уже перенёс из своей базы (без него модуль заводит своё в каталоге рантайма).
-// ЧТО ВОЗВРАЩАЕТ: модуль каркаса (`name`, `fetch`, `dispose`; ws-заявки пока нет — разрез диспетчера
-// идёт шагом GCY3.7), публичный API (`api`), временный мост к ws-диспетчеру хоста (`bridge`, уходит в
-// GCY3.7), адрес файлового браузера и фоновые задачи, которые хост запускает после старта сервера.
+// ЧТО ВОЗВРАЩАЕТ: модуль каркаса (`name`, `fetch`, `dispose` и с GCY3.7 — `ws`: заявка на свои типы
+// ws-сообщений, аудио-команды и спектрограмма, статус на открытии, уборка на закрытии — `server-ws.ts`),
+// публичный API (`api`, с GCY3.7 — и подписка на команды транспорта `onTransportCommand`), адрес файлового
+// браузера и фоновые задачи, которые хост запускает после старта сервера. Временный мост к ws-диспетчеру
+// хоста (`bridge`, GCY3.6) удалён в GCY3.7: хосту хватает публичного API.
 //
 // ПОРЯДОК В ФАБРИКЕ — прежний порядок верхнего уровня `server.ts`: каталог диагностики раньше любой
 // записи в лог; настройки (уже перенесённые хостом) раньше корня кэша, который считается один раз;
@@ -46,8 +48,8 @@ import { parseVoiceStates, publishLoadedScheduleOnce, voiceMuteItemsByIndex, voi
 import { createScheduleDumper } from "./schedule-dump"
 import { createScheduleWatcher } from "./schedule-watcher"
 import { createGnauralApiHandler } from "./server-routes"
+import { createGnauralWsHandler, createTransportCommandHub, type GnauralTransportCommand, type GnauralWsHandler } from "./server-ws"
 import { checkSpectrogramWorkerHealth } from "./spectrogram-bridge"
-import type { SpectrogramWavCacheFn } from "./spectrogram-audio-source"
 import { uiDiagAppend } from "./ui-diag-log"
 import { armEventLoopLagProbe } from "./undo-log-perf-log"
 import { createVersionLogStore } from "./version-log-store"
@@ -90,23 +92,22 @@ export interface GnauralServerApi {
    * Возвращает отписку.
    */
   readonly onScheduleLoaded: (aListener: (aEvent: AudioScheduleLoadedEvent) => void) => () => void
+  /**
+   * GCY3.7 (GCY-D25): подписка на команды транспорта, пришедшие от клиента по ws (`audio_start` →
+   * `"start"`, `audio_stop` → `"stop"`; вызовы этого API — не команды). Слушатель зовётся синхронно,
+   * первой строкой ветки — после строки `[ui:ws]` и ДО `beginStart`/`stop`; отказ слушателя не гасится
+   * (уходит клиенту `audio_error`, команда не исполняется). У MindWave подписан реплей: временный файл
+   * реплея отпускается, когда воспроизведение прекращено любым способом (F-0044). Возвращает отписку.
+   */
+  readonly onTransportCommand: (aListener: (aCommand: GnauralTransportCommand) => void) => () => void
 }
 
-/** ВРЕМЕННО, до GCY3.7: то, что берёт у модуля ws-диспетчер хоста (`MindWaveCore/server/ui-ws-handler.ts`). */
-export interface GnauralUiWsBridge {
-  readonly session: GnauralSession
-  readonly scheduleWatcher: { watch(filePath: string): void; unwatch(filePath: string): void }
-  readonly spectrogramWavCache: SpectrogramWavCacheFn
-  readonly spectrogramTileCacheDir: string
-  readonly spectrogramChunkCacheDir: string
-  readonly projectVoiceMuteMap: (aSourceFilePath: string) => Promise<Map<number, boolean>>
-  readonly projectTempDir: (aSourceFilePath: string) => Promise<string | null>
-  readonly fallbackDurationSec: () => number | null
-}
+export type { GnauralTransportCommand }
 
 export interface GnauralServerModule extends HostServerModule {
   readonly api: GnauralServerApi
-  readonly bridge: GnauralUiWsBridge
+  /** GCY3.7: ws-часть модуля (`server-ws.ts`) — заявка, открытие, сообщение, закрытие. */
+  readonly ws: GnauralWsHandler
   /** Адрес loopback-сервера файлового браузера (для строки в консоли хоста). */
   readonly fsBrowserUrl: string
   /** Фоновые задачи после старта сервера: чистка кэша тайлов и чанков по бюджету и проверка воркера спектра. */
@@ -530,6 +531,23 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
     beforeProjectRename,
   })
 
+  // GCY3.7 (GCY-D25): ws-часть модуля (бывшие аудио-ветки и спектрограмма диспетчера хоста) — на тех же
+  // экземплярах, что видел прежний контекст ws хоста через мост: сессия, вотчер, кэши спектрограммы, секция
+  // голосов проекта, папка проекта и длительность нового проекта. Команды транспорта — подписчикам API.
+  const transportCommands = createTransportCommandHub()
+  const wsHandler = createGnauralWsHandler({
+    audioSession: gnauralSession,
+    getAudioAccessRoots,
+    scheduleWatcher,
+    spectrogramWavCache,
+    spectrogramTileCacheDir,
+    spectrogramChunkCacheDir,
+    projectVoiceMuteMap,
+    projectTempDir,
+    fallbackDurationSec,
+    emitTransportCommand: transportCommands.emit,
+  })
+
   const api: GnauralServerApi = {
     beginStart: () => gnauralSession.beginStart(),
     start: (aFilePath, aAllowedRoots, aStartToken) => gnauralSession.start(aFilePath, aAllowedRoots, aStartToken),
@@ -547,6 +565,7 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
         scheduleLoadedListeners.delete(aListener)
       }
     },
+    onTransportCommand: (aListener) => transportCommands.subscribe(aListener),
   }
 
   return {
@@ -580,18 +599,9 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
       // Не /api — null: каркас отдаст статику.
       return handleGnauralApiRequest(aRequest)
     },
+    ws: wsHandler,
     dispose: disposeAudioSession,
     api,
-    bridge: {
-      session: gnauralSession,
-      scheduleWatcher,
-      spectrogramWavCache,
-      spectrogramTileCacheDir,
-      spectrogramChunkCacheDir,
-      projectVoiceMuteMap,
-      projectTempDir,
-      fallbackDurationSec,
-    },
     fsBrowserUrl: fsBrowserServer.url,
     startBackgroundTasks: () => {
       // wave-spectrum-cache WC3.1: keep the spectrogram-overview tile cache within its size budget.

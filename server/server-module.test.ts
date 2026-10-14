@@ -92,11 +92,16 @@ const answer = async (aMethod: string, aPath: string, aBody?: unknown): Promise<
 }
 
 describe("L2: пути D25 обслуживает модуль, чужие — null", () => {
-  test("форма модуля: имя, fetch и dispose; ws-заявки до GCY3.7 нет", () => {
+  test("форма модуля: имя, fetch, dispose и (GCY3.7) ws с заявкой; временного моста нет", () => {
     expect(gnaural.name).toBe("gnaural")
     expect(typeof gnaural.fetch).toBe("function")
     expect(typeof gnaural.dispose).toBe("function")
-    expect(gnaural.ws).toBeUndefined()
+    expect(typeof gnaural.ws.claims).toBe("function")
+    expect(typeof gnaural.ws.open).toBe("function")
+    expect(typeof gnaural.ws.message).toBe("function")
+    expect(typeof gnaural.ws.close).toBe("function")
+    expect(typeof gnaural.api.onTransportCommand).toBe("function")
+    expect("bridge" in gnaural).toBe(false)
     expect(gnaural.fsBrowserUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/u)
   })
 
@@ -250,7 +255,7 @@ describe("L3: события сессии — подписчики загруз�
     })
 
     published.length = 0
-    await gnaural.bridge.session.start(FIXTURE, [filesDir])
+    await gnaural.api.start(FIXTURE, [filesDir])
     engine.emitLoadedSchedule(FIXTURE, SCHEDULE)
     await waitFor(() => scheduleLoadedPublished().length === 1, "слитое audio_schedule_loaded опубликовано")
     order.push(`publish (опубликовано schedule_loaded: ${scheduleLoadedPublished().length})`)
@@ -277,7 +282,7 @@ describe("L3: события сессии — подписчики загруз�
     await waitFor(() => scheduleLoadedPublished().length === 2, "второе audio_schedule_loaded опубликовано")
     expect(seen.length).toBe(1)
 
-    gnaural.bridge.session.stop()
+    gnaural.api.stop()
     await waitFor(
       () => published.some((aText) => {
         const event = JSON.parse(aText) as { type?: string; transportState?: string }
@@ -287,6 +292,88 @@ describe("L3: события сессии — подписчики загруз�
     )
     // Фальшивый движок на `quit` сам не умирает: добиваем его, иначе dispose модуля в afterAll ждал бы
     // выхода процесса вечно (`GnauralSession.dispose` ждёт `exited`).
+    const exitsBefore = published.filter((aText) => (JSON.parse(aText) as { type?: string }).type === "audio_exit").length
+    engine.killProcess()
+    await waitFor(
+      () => published.filter((aText) => (JSON.parse(aText) as { type?: string }).type === "audio_exit").length > exitsBefore,
+      "процесс фальшивого движка завершён",
+    )
+  })
+})
+
+// GCY3.7 (GCY-D25), замок L-W3 (проводка модуля): ws-часть модуля смонтирована на ТЕХ ЖЕ экземплярах, что и
+// публичный API, и команды транспорта из ws доходят до подписчиков `api.onTransportCommand` — синхронно,
+// раньше движка; вызовы самого API командами не считаются. Поведение веток по отдельности — server-ws.test.ts.
+describe("L-W3: ws модуля и подписка на команды транспорта", () => {
+  let engine: FakeEngine | null = null
+  afterEach(() => {
+    engine?.killProcess()
+    engine?.restore()
+    engine = null
+  })
+
+  const sent: string[] = []
+  const socket = {
+    data: { kind: "ui", clientIp: "127.0.0.1" },
+    send: (aText: string) => {
+      sent.push(aText)
+    },
+  } as unknown as Parameters<GnauralServerModule["ws"]["message"]>[0]
+
+  test("заявка модуля — его годные команды и спектрограмма; ЭЭГ-режимы и негодное — не его", () => {
+    expect(gnaural.ws.claims({ type: "audio_stop" })).toBe(true)
+    expect(gnaural.ws.claims({ type: "spectrogram:close", requestId: "r" })).toBe(true)
+    expect(gnaural.ws.claims({ type: "audio_alpha_relaxation_stop" })).toBe(false)
+    expect(gnaural.ws.claims({ type: "audio_start", filePath: "" })).toBe(false)
+    expect(gnaural.ws.claims({ type: "replay_stop" })).toBe(false)
+  })
+
+  test("open шлёт статус сессии модуля; audio_start/audio_stop по ws — подписчику, синхронно и раньше движка; API — не команда", async () => {
+    engine = installFakeEngine()
+    engine.openAckGate()
+    configureDiagnosticsDir(diagnosticsDir)
+
+    sent.length = 0
+    published.length = 0
+    gnaural.ws.open(socket)
+    expect(sent).toEqual([JSON.stringify(gnaural.api.getStatus())])
+
+    const heard: string[] = []
+    const unsubscribe = gnaural.api.onTransportCommand((aCommand) => {
+      heard.push(`${aCommand} (команд движку: ${engine!.commands().length})`)
+    })
+
+    const starting = gnaural.ws.message(socket, JSON.stringify({ type: "audio_start", filePath: FIXTURE }))
+    // Синхронно: подписчик услышал команду, пока обработчик ещё не дошёл до своего первого `await`.
+    expect(heard).toEqual(["start (команд движку: 0)"])
+    await starting
+    await waitFor(() => engine!.commands().includes("load"), "движок получил load")
+
+    const stopping = gnaural.ws.message(socket, JSON.stringify({ type: "audio_stop" }))
+    expect(heard.length).toBe(2)
+    expect(heard[1]!.startsWith("stop ")).toBe(true)
+    await stopping
+    await waitFor(() => engine!.commands().includes("stop"), "движок получил stop")
+
+    // Вызовы публичного API — не команды транспорта: подписчик их не слышит.
+    const loadsBefore = engine.commands().filter((aCommand) => aCommand === "load").length
+    await gnaural.api.start(FIXTURE, [filesDir])
+    await waitFor(() => engine!.commands().filter((aCommand) => aCommand === "load").length > loadsBefore, "движок получил load от API")
+    gnaural.api.stop()
+    expect(heard.length).toBe(2)
+
+    unsubscribe()
+    await gnaural.ws.message(socket, JSON.stringify({ type: "audio_stop" }))
+    expect(heard.length).toBe(2)
+
+    gnaural.ws.close(socket)
+    await waitFor(
+      () => published.some((aText) => {
+        const event = JSON.parse(aText) as { type?: string; transportState?: string }
+        return event.type === "audio_status" && event.transportState === "idle"
+      }),
+      "сессия вернулась в простой",
+    )
     const exitsBefore = published.filter((aText) => (JSON.parse(aText) as { type?: string }).type === "audio_exit").length
     engine.killProcess()
     await waitFor(

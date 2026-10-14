@@ -1,0 +1,308 @@
+// ЗАМКИ GCY3.7 (план gnauralcity, GCY-D25), L-W3: ws-ЧАСТЬ СЕРВЕРНОГО МОДУЛЯ (`server-ws.ts`) — аудио-команды и
+// спектрограмма канала `/ws/ui`, переехавшие из диспетчера хоста MindWave.
+//
+// Что запирается, и почему каждое — по отдельности:
+//   * ЗАЯВКА — по форме, а не по префиксу: годные аудио-команды компонента и годная спектрограмма — да;
+//     ЭЭГ-режимы (протокол BodyMonitorCore), негодное `audio_*`, чужое — нет. Ошибись заявка в сторону
+//     «да» — хост перестал бы отвечать `invalid-message` на негодное (T-83, S7) и обслуживать ЭЭГ-режимы.
+//   * ПЕРЕВОРОТ `releaseTempFile` (F-0044): `audio_start`/`audio_stop` сообщают о команде транспорта
+//     первой строкой ветки — после строки `[ui:ws]` и ДО `beginStart`/`stop`; остальные ветки — нет.
+//   * СТРОКА ЛОГА `[ui:ws] <type>` — ровно одна на аудио-команду, до действия, и ни одной на спектрограмму:
+//     по ней сценарии uitest (T-71…T-79, T-83) считают, что дошло до сервера.
+//   * ОТКАЗ подписчика команды не гасится: клиенту `audio_error`, команда не исполняется.
+//   * open — статус сессии; close — снимает подписку на расписание ИМЕННО этого сокета.
+//   * ОКНО F-0042 (путь 5) у `audio_start` — теперь в модуле: стоп в том же тике отменяет запуск целиком.
+//     Сквозной замок через каркас и хост — T-69 (`MindWaveCore/server/audio-start-cancel.test.ts`).
+//
+// Без звука и без сети: сессия — шпион или настоящая на фальшивом движке (`gnaural-fake-engine.ts`).
+
+import { afterEach, beforeAll, describe, expect, test } from "bun:test"
+import { mkdtempSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+import type { HostSocket } from "../../HostKitCore/server/start"
+import { configureDiagnosticsDir } from "./diagnostics-dir"
+import { FIXTURE_A, makeHarness, restoreInstalledEngine } from "./gnaural-fake-engine"
+import type { GnauralSession } from "./gnaural-session"
+import {
+  createGnauralWsHandler,
+  createTransportCommandHub,
+  isGnauralWsMessage,
+  type GnauralTransportCommand,
+  type GnauralWsContext,
+} from "./server-ws"
+
+beforeAll(() => {
+  // Спектрограмма пишет в общий журнальный след; без каталога запись — громкий отказ (GCY-D26).
+  configureDiagnosticsDir(mkdtempSync(join(tmpdir(), "gcy37-server-ws-diag-")))
+})
+
+afterEach(() => {
+  restoreInstalledEngine()
+})
+
+interface FakeSocket {
+  readonly socket: HostSocket
+  readonly sent: string[]
+}
+
+const fakeSocket = (aClientIp = "127.0.0.1"): FakeSocket => {
+  const sent: string[] = []
+  const socket = { data: { kind: "ui", clientIp: aClientIp }, send: (aText: string) => { sent.push(aText) } } as unknown as HostSocket
+  return { socket, sent }
+}
+
+/** Шпион сессии и окружения: все вызовы — в одну упорядоченную ленту вместе со строками лога. */
+const spyStand = (aOptions: { readonly onCommand?: (aCommand: GnauralTransportCommand) => void } = {}) => {
+  const trace: string[] = []
+  const session = {
+    getStatus: () => ({ type: "audio_status", transportState: "idle", renderState: "idle" }),
+    beginStart: () => {
+      trace.push("beginStart")
+      return 7
+    },
+    start: async (aFilePath: string, aRoots?: readonly string[], aToken?: number) => {
+      trace.push(`start ${aFilePath} roots=${JSON.stringify(aRoots)} token=${String(aToken)}`)
+    },
+    stop: () => trace.push("stop"),
+    pause: () => trace.push("pause"),
+    resume: () => trace.push("resume"),
+    seek: (aSec: number) => trace.push(`seek ${aSec}`),
+    setVolume: (aLeft: number, aRight: number) => trace.push(`setVolume ${aLeft} ${aRight}`),
+  } as unknown as GnauralSession
+  const context: GnauralWsContext = {
+    audioSession: session,
+    getAudioAccessRoots: async () => ["R:\\roots"],
+    scheduleWatcher: {
+      watch: (aPath) => trace.push(`watch ${aPath}`),
+      unwatch: (aPath) => trace.push(`unwatch ${aPath}`),
+    },
+    spectrogramWavCache: (() => { throw new Error("не должен зваться") }) as never,
+    spectrogramTileCacheDir: "",
+    spectrogramChunkCacheDir: "",
+    projectVoiceMuteMap: async () => new Map(),
+    projectTempDir: async () => null,
+    fallbackDurationSec: () => null,
+    emitTransportCommand: (aCommand) => {
+      trace.push(`emit ${aCommand}`)
+      aOptions.onCommand?.(aCommand)
+    },
+  }
+  return { trace, handler: createGnauralWsHandler(context) }
+}
+
+/** Перехват console.log на время вызова: строки — в ту же ленту. */
+const withLog = async (aTrace: string[], aRun: () => Promise<void>): Promise<void> => {
+  const realLog = console.log
+  console.log = (...aArgs: unknown[]) => {
+    aTrace.push(`log ${aArgs.join(" ")}`)
+  }
+  try {
+    await aRun()
+  } finally {
+    console.log = realLog
+  }
+}
+
+describe("L-W3: заявка модуля", () => {
+  test("годные аудио-команды компонента и годная спектрограмма — заявлены", () => {
+    for (const value of [
+      { type: "audio_start", filePath: "x.gnaural" },
+      { type: "audio_stop" },
+      { type: "audio_pause" },
+      { type: "audio_resume" },
+      { type: "audio_seek", positionSec: 0 },
+      { type: "audio_set_volume", left: 0, right: 1 },
+      { type: "audio_subscribe_schedule", filePath: null },
+      { type: "spectrogram:open", requestId: "r" },
+      { type: "spectrogram:close", requestId: "" },
+    ]) {
+      expect([value.type, isGnauralWsMessage(value)]).toEqual([value.type, true])
+    }
+  })
+
+  test("ЭЭГ-режимы, негодное, чужое и не-записи — не заявлены (остаются хосту)", () => {
+    for (const value of [
+      { type: "audio_alpha_relaxation_start", durationMin: 1 },
+      { type: "audio_alpha_relaxation_stop" },
+      { type: "audio_sleep_drowse_start", durationMin: 1 },
+      { type: "audio_sleep_drowse_stop" },
+      { type: "audio_start", filePath: "" },
+      { type: "audio_seek", positionSec: -1 },
+      { type: "audio_set_volume", left: 2, right: 0 },
+      { type: "audio_subscribe_schedule", filePath: "" },
+      { type: "audio_nope" },
+      { type: "spectrogram:open" },
+      { type: "replay_stop" },
+      { type: "bodymonitor_stdio_start" },
+      { type: "ui_echo", requestId: "" },
+      null,
+      [],
+      "audio_stop",
+    ]) {
+      expect([JSON.stringify(value), isGnauralWsMessage(value)]).toEqual([JSON.stringify(value), false])
+    }
+  })
+
+  test("ws-часть заявляет именно этим предикатом", () => {
+    expect(spyStand().handler.claims).toBe(isGnauralWsMessage)
+  })
+})
+
+describe("L-W3: ветки аудио-команд — порядок побочных эффектов", () => {
+  test("audio_start: лог → команда транспорта → beginStart → start с корнями и токеном", async () => {
+    const { trace, handler } = spyStand()
+    const { socket, sent } = fakeSocket()
+    await withLog(trace, () => handler.message(socket, JSON.stringify({ type: "audio_start", filePath: "C:\\a.gnaural" })))
+    expect(trace).toEqual([
+      "log [ui:ws] audio_start",
+      "emit start",
+      "beginStart",
+      "start C:\\a.gnaural roots=[\"R:\\\\roots\"] token=7",
+    ])
+    expect(sent).toEqual([])
+  })
+
+  test("audio_start: команда транспорта и beginStart — синхронно, до первого await обработчика", () => {
+    const { trace, handler } = spyStand()
+    const { socket } = fakeSocket()
+    const realLog = console.log
+    console.log = () => undefined
+    try {
+      void handler.message(socket, JSON.stringify({ type: "audio_start", filePath: "C:\\a.gnaural" }))
+    } finally {
+      console.log = realLog
+    }
+    expect(trace).toEqual(["emit start", "beginStart"])
+  })
+
+  test("audio_stop: лог → команда транспорта → stop", async () => {
+    const { trace, handler } = spyStand()
+    const { socket } = fakeSocket()
+    await withLog(trace, () => handler.message(socket, JSON.stringify({ type: "audio_stop" })))
+    expect(trace).toEqual(["log [ui:ws] audio_stop", "emit stop", "stop"])
+  })
+
+  test("pause, resume, seek, set_volume, subscribe — без команды транспорта, строка лога одна", async () => {
+    const { trace, handler } = spyStand()
+    const { socket } = fakeSocket()
+    await withLog(trace, async () => {
+      await handler.message(socket, JSON.stringify({ type: "audio_pause" }))
+      await handler.message(socket, JSON.stringify({ type: "audio_resume" }))
+      await handler.message(socket, JSON.stringify({ type: "audio_seek", positionSec: 3 }))
+      await handler.message(socket, JSON.stringify({ type: "audio_set_volume", left: 0.5, right: 0.25 }))
+      await handler.message(socket, JSON.stringify({ type: "audio_subscribe_schedule", filePath: "C:\\s.gnaural" }))
+    })
+    expect(trace).toEqual([
+      "log [ui:ws] audio_pause", "pause",
+      "log [ui:ws] audio_resume", "resume",
+      "log [ui:ws] audio_seek", "seek 3",
+      "log [ui:ws] audio_set_volume", "setVolume 0.5 0.25",
+      "log [ui:ws] audio_subscribe_schedule", "watch C:\\s.gnaural",
+    ])
+  })
+
+  test("отказ подписчика команды не гасится: audio_error отправителю, команда не исполняется", async () => {
+    const { trace, handler } = spyStand({ onCommand: () => { throw new Error("подписчик упал") } })
+    const { socket, sent } = fakeSocket()
+    await withLog(trace, () => handler.message(socket, JSON.stringify({ type: "audio_stop" })))
+    expect(trace).toEqual(["log [ui:ws] audio_stop", "emit stop"])
+    expect(sent).toEqual([JSON.stringify({ type: "audio_error", message: "подписчик упал" })])
+  })
+
+  test("спектрограмма: строки [ui:ws] нет, ответ — тому же сокету (не-loopback отвергнут)", async () => {
+    const { trace, handler } = spyStand()
+    const { socket, sent } = fakeSocket("192.168.1.5")
+    await withLog(trace, () => handler.message(socket, JSON.stringify({ type: "spectrogram:open", requestId: "s1", filePath: "C:\\a.gnaural" })))
+    expect(trace).toEqual([])
+    expect(sent).toEqual([JSON.stringify({
+      type: "spectrogram:error",
+      requestId: "s1",
+      error: "spectrogram access is restricted to same-machine (loopback) callers",
+    })])
+    handler.close(socket)
+  })
+})
+
+describe("L-W3: открытие и закрытие сокета", () => {
+  test("open шлёт статус сессии тому же сокету, побайтно JSON.stringify(getStatus())", () => {
+    const { handler } = spyStand()
+    const { socket, sent } = fakeSocket()
+    handler.open(socket)
+    expect(sent).toEqual([JSON.stringify({ type: "audio_status", transportState: "idle", renderState: "idle" })])
+  })
+
+  test("close снимает подписку на расписание именно этого сокета; повторный close — ничего", async () => {
+    const { trace, handler } = spyStand()
+    const a = fakeSocket()
+    const b = fakeSocket()
+    await withLog([], async () => {
+      await handler.message(a.socket, JSON.stringify({ type: "audio_subscribe_schedule", filePath: "C:\\a.gnaural" }))
+      await handler.message(b.socket, JSON.stringify({ type: "audio_subscribe_schedule", filePath: "C:\\b.gnaural" }))
+      await handler.message(a.socket, JSON.stringify({ type: "audio_subscribe_schedule", filePath: "C:\\a2.gnaural" }))
+    })
+    trace.length = 0
+    handler.close(a.socket)
+    handler.close(a.socket)
+    expect(trace).toEqual(["unwatch C:\\a2.gnaural"])
+    handler.close(b.socket)
+    expect(trace).toEqual(["unwatch C:\\a2.gnaural", "unwatch C:\\b.gnaural"])
+  })
+
+  test("подписчики хаба: по порядку подписки, отписка работает", () => {
+    const hub = createTransportCommandHub()
+    const heard: string[] = []
+    const off1 = hub.subscribe((aCommand) => heard.push(`1 ${aCommand}`))
+    hub.subscribe((aCommand) => heard.push(`2 ${aCommand}`))
+    hub.emit("start")
+    off1()
+    hub.emit("stop")
+    expect(heard).toEqual(["1 start", "2 start", "2 stop"])
+  })
+})
+
+describe("L-W3: окно F-0042 (путь 5) у audio_start — в модуле", () => {
+  const harnessHandler = () => {
+    const harness = makeHarness()
+    const handler = createGnauralWsHandler({
+      audioSession: harness.session,
+      getAudioAccessRoots: async () => [join(FIXTURE_A, "..")],
+      scheduleWatcher: { watch: () => undefined, unwatch: () => undefined },
+      spectrogramWavCache: (() => { throw new Error("не должен зваться") }) as never,
+      spectrogramTileCacheDir: "",
+      spectrogramChunkCacheDir: "",
+      projectVoiceMuteMap: async () => new Map(),
+      projectTempDir: async () => null,
+      fallbackDurationSec: () => null,
+      emitTransportCommand: () => undefined,
+    })
+    return { harness, handler }
+  }
+
+  test("контроль: без гонки запуск доходит до движка", async () => {
+    const { harness, handler } = harnessHandler()
+    const { socket } = fakeSocket()
+    await withLog([], () => handler.message(socket, JSON.stringify({ type: "audio_start", filePath: FIXTURE_A })))
+    const deadline = Date.now() + 5000
+    while (!harness.engine.commands().includes("load") && Date.now() < deadline) {
+      await new Promise((aResolve) => setTimeout(aResolve, 5))
+    }
+    expect(harness.engine.commands()[0]).toBe("load")
+  })
+
+  test("стоп в том же тике отменяет запуск целиком: движку ничего, процесс не поднят", async () => {
+    const { harness, handler } = harnessHandler()
+    const { socket } = fakeSocket()
+    await withLog([], async () => {
+      const starting = handler.message(socket, JSON.stringify({ type: "audio_start", filePath: FIXTURE_A }))
+      const stopping = handler.message(socket, JSON.stringify({ type: "audio_stop" }))
+      await Promise.allSettled([starting, stopping])
+    })
+    for (let index = 0; index < 50; index += 1) await Promise.resolve()
+    expect(harness.engine.commands()).toEqual([])
+    expect(harness.engine.spawnCount()).toBe(0)
+    expect(harness.published()).not.toContain("loading")
+    expect(harness.published()).not.toContain("playing")
+  })
+})
