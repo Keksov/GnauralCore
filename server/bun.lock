@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "@kkmindwave/gnaural-server",
+      "name": "@gnauralcore/server",
       "dependencies": {
         "fast-xml-parser": "^5.7.1",
       },

@@ -1,12 +1,14 @@
 {
-  "name": "@kkmindwave/gnaural-ui",
+  "name": "@gnauralcore/ui",
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "//exports": "GCY4.1 (plan gnauralcity, GCY-D14, GCY-D20): the module's declared entry points — the ONLY paths a host or another module may import, by this package name. A host lists this folder in `hostUi.modulePackages` (quasar.config.ts) and the HostKitCore UI factory turns THIS table into the bundler's aliases and the type checker's `paths` (one exact entry each: a path not listed here does not resolve). `./widgets` — what BodyMonitor's monitoring page and MindWave's session archive embed: the audio store, the transport composable and loaders of the schedule view and the transport controls. `./protocol` — also the server's name for the protocol (one entry, GCY-D23).",
   "exports": {
     ".": "./index.ts",
     "./module": "./module.ts",
     "./plugin": "./plugin.ts",
+    "./widgets": "./widgets.ts",
     "./protocol": "./protocol/index.ts",
     "./i18n": "./i18n/index.ts"
   },

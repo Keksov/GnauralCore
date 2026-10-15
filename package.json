@@ -1,5 +1,5 @@
 {
-  "name": "@kkmindwave/gnaural-core",
+  "name": "@gnauralcore/core",
   "version": "0.1.0",
   "private": true,
   "//": "GCY3.2 (plan gnauralcity, GCY-D28): scripts only, no dependencies — those belong to ui/ and server/, each with its own package.json; do not `bun install` here.",

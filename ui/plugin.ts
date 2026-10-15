@@ -3,6 +3,7 @@ import type { WsTransport } from '@hostkit/ws/ws'
 import { watch, type InjectionKey, type Plugin, type Ref } from 'vue'
 
 import type { MenuNode } from './components/app-menu/menu-node'
+import { PERF_LOG_ENABLED } from './composables/perf-log'
 import { installProjectOpenFailureNotice, installRequestFailureNotice } from './composables/request-failure-notice'
 import { installWriteRetryNotice } from './composables/write-retry-notice'
 import {
@@ -13,6 +14,9 @@ import {
 } from './ws-routes'
 
 export type GnauralConnectionState = 'connecting' | 'connected' | 'disconnected'
+
+/** GCY4.1 (GCY-D14): тип пунктов меню хоста (`GnauralPluginOptions.menuItems`) — часть контракта плагина. */
+export type { MenuNode }
 
 /**
  * GCY1.4 (GCY-D29). То, что лежит под `GNAURAL_WS_KEY`: ВЕСЬ ws-транспорт оболочки
@@ -122,6 +126,12 @@ export function createGnauralPlugin(options: GnauralPluginOptions): Plugin {
       // QF1 (F-0070, QF-D1): плашка «правки не записаны — повторяю…» — тоже здесь и по той же причине:
       // слой дорожек повторяет запись на любой странице.
       installWriteRetryNotice(translate)
+      // GCY4.1 (решение супервизора 6): профилировочный аппарат компонента (`perf-log.ts`) включает и
+      // замеры Vue по компонентам — `app.config.performance`; до GCY4.1 это ставил хост MindWave в своём
+      // boot-файле, читая флаг компонента глубоким импортом. Флаг — компонента, значит, и установка —
+      // его: одна правка в perf-log.ts включает или гасит весь аппарат в любом хосте. Выключен (`false`)
+      // — значение то же, что у Vue по умолчанию, поведение не меняется. Цена включённого — в perf-log.ts.
+      app.config.performance = PERF_LOG_ENABLED
     },
   }
 }

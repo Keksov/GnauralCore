@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "@kkmindwave/gnaural-ui",
+      "name": "@gnauralcore/ui",
       "devDependencies": {
         "pinia": "^2.3",
         "vue": "^3.5",

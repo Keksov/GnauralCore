@@ -1,8 +1,13 @@
 {
-  "name": "@kkmindwave/gnaural-server",
+  "name": "@gnauralcore/server",
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "//exports": "GCY4.1 (plan gnauralcity, GCY-D14): the server's declared entry points — the ONLY paths a host or another module may import, by this package name (a host maps the name to these files with `paths` in its server tsconfig.json; Bun and tsc resolve it from there). `.` — mounting the module and its public API (createGnauralServerModule, GnauralServerApi), the component's settings store and the new-project-defaults rule it is given. `./testing` — for host TESTS only (the ws part, the fake engine, exe gates, project-store helpers their locks build on); production code never imports it. The protocol is the UI package's entry `@gnauralcore/ui/protocol` — one name for browser and server; ./protocol.ts here stays this folder's own shortcut to it.",
+  "exports": {
+    ".": "./index.ts",
+    "./testing": "./testing.ts"
+  },
   "//scripts": "GCY3.2 (plan gnauralcity, GCY-D28): `test` runs this folder's suite with NO_PROXY set BEFORE the process starts — Bun reads the proxy once at startup, so setting it later does nothing, and with HTTP_PROXY on the machine a loopback fetch goes to the proxy and comes back 502 (F-0012). The runner is \"$npm_execpath\", the Bun that called `bun run`, not a bare `bun`: inside a script a bare `bun` is the bun.exe first on PATH whenever there is one, ahead of the Bun that runs the script (measured on Bun 1.3.13: `MindWaveCore/server/bun.exe run` of a script saying `bun --version` printed the PATH Bun's 1.3.11). A component has no bun.exe of its own — the hosts do (HostKitCore/scripts/init-host.bat, one Bun version per workspace) — so the caller chooses: `../MindWaveCore/server/bun.exe run test` runs the suite on the workspace's Bun, `bun run test` on the PATH one. The whole module (ui AND server) is run by the `test` script of the repo root package.json — the verify step `gnaural-tests`.",
   "scripts": {
     "test": "NO_PROXY=localhost,127.0.0.1,::1 \"$npm_execpath\" test"
