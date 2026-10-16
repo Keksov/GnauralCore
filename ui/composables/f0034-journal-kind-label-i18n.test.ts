@@ -1,7 +1,8 @@
 // Замок F-0034 (владелец 2026-08-19: «Три ошибки в js консоле», три предупреждения intlify про
 // audio.undoKind_external_plural). Стережёт QA-I39.
 //
-// Настоящие: vue-i18n (createI18n с той же локалью/резервом, что boot/i18n.ts), настоящие ru.json и
+// Настоящие: vue-i18n (createI18n с той же локалью/резервом, что у хоста — installHostI18n в
+// HostKitCore/ui/app/host-i18n.ts), настоящие ru.json и
 // en.json модуля, настоящая kindLabel из undo-journal-kind-label.ts и настоящий список видов шагов
 // KIND_ICONS — тот же объект, по которому панель рисует иконки. Переписанного хелпера здесь нет: в
 // нём и пряталась бы ошибка.
@@ -16,7 +17,7 @@ import en from '../i18n/en.json'
 import ru from '../i18n/ru.json'
 
 function makeI18n(locale: string): KindLabelI18n {
-  // Те же locale/fallbackLocale/legacy, что в MindWaveCore/ui/src/boot/i18n.ts.
+  // Те же locale/fallbackLocale/legacy, что в installHostI18n (HostKitCore/ui/app/host-i18n.ts).
   const i18n = createI18n({ locale, fallbackLocale: 'en', legacy: false, messages: { en, ru } as Record<string, any> })
   const g = i18n.global as unknown as {
     t: (key: string) => string

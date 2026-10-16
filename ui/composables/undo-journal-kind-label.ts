@@ -89,7 +89,7 @@ export interface KindLabelI18n {
 }
 
 // te() смотрит одну локаль, поэтому резервная спрашивается явно — зеркало
-// createI18n({ fallbackLocale: 'en' }) из MindWaveCore/ui/src/boot/i18n.ts.
+// createI18n({ fallbackLocale: 'en' }) хоста (installHostI18n, HostKitCore/ui/app/host-i18n.ts).
 export function hasMessage(i18n: KindLabelI18n, key: string): boolean {
   return i18n.te(key) || i18n.te(key, 'en')
 }

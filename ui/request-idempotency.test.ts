@@ -72,7 +72,7 @@ const BUNDLE = { schemaVersion: 1, kind: 'qf12', project: {}, undoLog: null }
 
 const c = (aRepeat: Repeat, aWhy: string, aCall: () => Promise<unknown>): Case => ({ repeat: aRepeat, why: aWhy, call: aCall })
 
-/** Настоящий vue-i18n над настоящими локалями — как boot/i18n (приём project-name-failure-text.test.ts). */
+/** Настоящий vue-i18n над настоящими локалями — как installHostI18n хоста (приём project-name-failure-text.test.ts). */
 function translator(aLocale: 'ru' | 'en'): UiTranslate {
   const i18n = createI18n({
     locale: aLocale,
