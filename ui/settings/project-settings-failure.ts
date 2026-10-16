@@ -2,13 +2,13 @@
 //
 // ЧТО БЫЛО. Вкладка Настроек клала в подпись поля «Папка пользовательских данных» текст сервера как
 // есть: «userDataRoot must point to an existing directory», а в песочнице — «userDataRoot is outside
-// the sandbox write fence (MW_WRITE_FENCE): C:\…». Английский, технический, с именем поля протокола —
+// the sandbox write fence (HK_WRITE_FENCE): C:\…». Английский, технический, с именем поля протокола —
 // та же беда, что NP7.3 сняла у формы имени проекта.
 //
 // ОТКАЗЫ РУЧКИ (MindWaveCore/server/server.ts, маршрут project-settings; проверено по коду):
 //   * 400 «userDataRoot must point to an existing directory» — по пути нет папки (`stat` не нашёл или
 //     нашёл файл);
-//   * 403 — путь вне забора песочницы `MW_WRITE_FENCE` (write-fence.ts, userDataRootFenceProblem). Код
+//   * 403 — путь вне забора песочницы `HK_WRITE_FENCE` (write-fence.ts, userDataRootFenceProblem). Код
 //     403 у этого маршрута один, поэтому причина берётся по КОДУ, а не по фразе;
 //   * 400 с голым текстом `fs` — сбой переноса проектов в новую папку (`copyProjectsTree` при
 //     «Скопировать»): «EACCES: …», «ENOSPC: …». Код ошибки — единственная пригодная часть такого

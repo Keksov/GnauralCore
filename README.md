@@ -29,3 +29,51 @@ UI composition contract:
 - The host also passes the shell's naming function, `createGnauralPlugin({ ws, hostKey })` (`hostKey` from `@hostkit/app/host-keys`; GCY4.3, GCY-D22): every localStorage key of the component's view is `<host prefix><name>`, built by `ui/view-keys.ts` at the moment of use — one prefix per host, `configureHostKeys({ keyPrefix })`, the same that names the panel framework's keys and the language key (MindWave `mindwave-`, its saved view stays in place; Gnauralcity `gnauralcity-`). A new view key is added to `VIEW_KEY_NAMES` there; the lock `ui/view-keys.test.ts` holds MindWave's names byte for byte.
 - Gnaural owns its module-local navigation namespace, including `nav.audio`.
 - Host shells such as MindWaveCore own only shell concerns like top-level navigation, archive/log pages, and app bootstrap.
+
+## Расширение компонента хостом
+
+Хост (продукт из `hosts.json`) подключает компонент двумя вызовами — UI-плагином и серверным модулем — и всё, чем продукты различаются, передаёт их опциями (GCY-D7, GCY-D18; план `gnauralcity`). Ветвлений «если это MindWave» в компоненте нет, имён продукта он не знает (GCY-D19). Эталон — Gnauralcity: всё, что нужно ему, и есть обязательная часть контракта (GCY-D13); всё сверх — формы ниже.
+
+### UI — `createGnauralPlugin(options)` (`@gnauralcore/ui/plugin`)
+
+| Опция | Что это | Хосты |
+|---|---|---|
+| `ws` (обязательна) | ws-транспорт оболочки — `wsService` из `@hostkit/ws/ws`. Плагин сам регистрирует на нём обработчик `audio_*`, отвечаемые типы часов живости и префиксный канал `spectrogram:`; порядок установки плагинов хоста — порядок раздачи событий (MindWave ставит этот плагин первым, `MindWaveCore/ui/src/boot/module-plugins.ts`). | оба |
+| `hostKey` (обязательна) | Функция имён оболочки (`@hostkit/app/host-keys`, GCY4.3, GCY-D22): каждый ключ localStorage вида компонента — `<префикс хоста><имя>`; префикс один на хост — `configureHostKeys({ keyPrefix })`. | MindWave `mindwave-`, Gnauralcity `gnauralcity-` |
+| `menuItems` (необязательна) | Пункты «Меню» AudioPage (форма «пункты меню», GCY-D18, GCY2.2) — `readonly MenuNode[]` (тип отдаёт тот же вход). Встают после разделов редактора, перед «Настройками» и «Выходом». | Gnauralcity — язык и «Bun-действия» (`Gnauralcity/ui/src/boot/host.ts`); MindWave не передаёт |
+
+Правила пунктов меню: подпись `labelKey` — ключ i18n приложения (сообщения хоста или оболочки; модуль их не знает); `id` — в пространстве имён хоста `host.*` (меню ищет листья по `id` и по нему ведёт список недавних — совпадение с командой модуля спутало бы их); подменю — `children`, действие листа — `run`, недоступность — `disabled`; служебный пункт помечается `noMru: true` **у каждого листа** (список недавних читает поле листа, а не раздела).
+
+Ещё хост берёт: `gnauralModule` (`@gnauralcore/ui/module` — маршрут `audio`, отсоединяемые панели, сообщения i18n) — в свой реестр модулей (`assembleModules`, маршруты — `moduleRouteRecords` HostKitCore); `app.title` и свои ключи i18n хост даёт сам (`assembleAppMessages`). Встраиваемые виджеты — вход `@gnauralcore/ui/widgets` (GCY-D20: транспорт, вид расписания, стор звука — живое состояние единственного плеера приложения).
+
+### Сервер — `createGnauralServerModule(host)` (`@gnauralcore/server`)
+
+Что модуль получает от хоста (`GnauralServerHost`, GCY-D25):
+
+| Поле | Что это | MindWave / Gnauralcity |
+|---|---|---|
+| `runtimeDir` | Каталог рантайма (GCY-D26): там `var/gnaural-settings.json`, если хост не дал `settings`. | `server/` или `HK_RUNTIME_DIR` — у обоих |
+| `diagnosticsDir` | Каталог диагностических логов (`ui-diag.log`, `fs-browser.log`, `undo-log-perf.log`) — отдельно от рантайма: песочница подменяет рантайм, а след остаётся там, где его ждут читатели (GCY-D26). | свой `server/var` — у обоих |
+| `userDataRootName` | Имя корня пользовательских данных `%LOCALAPPDATA%\<имя>` (GCY-D27); кэш следует за корнем. | `KKSoundCore` / `Gnauralcity` |
+| `writeFenceRoot` | Заборчик записи песочницы (`""` — нет). | `HK_WRITE_FENCE` — у обоих |
+| `dev` | Дев-режим: серверная половина журнального следа горит безусловно (AGENTS.md, «Журнальный след»). | `HK_DEV=1` (`bun run dev`) — у обоих |
+| `publish` | Публикация текста события в ws-тему оболочки `"ui"`; зовётся только после старта сервера. | `server.publish(...)` каркаса |
+| `settings` (необязательно) | Хранилище настроек компонента, УЖЕ перенесённое хостом (GCY-D24); без него модуль заводит своё в `runtimeDir`. | MindWave — после однократного переноса из своей базы журнала; Gnauralcity не передаёт |
+
+Окружения хоста компонент не читает (только системное `LOCALAPPDATA` — корень данных по умолчанию, собственные пути к exe `GNAURAL_EXE`, `SPECTRUMCORE_WORKER_EXE` и флаги своих тестов): значения выше хост читает сам, функцией `readHostEnv` HostKitCore (`HostKitCore/server/host-env.ts`) под нейтральными именами `HK_*` (GCY-D38). MindWave до фазы 6 плана принимает прежние `MW_*` запасными — со строкой `[host-env] …` в консоли сервера на каждое срабатывание.
+
+Что модуль возвращает (`GnauralServerModule`): модуль каркаса HostKitCore — `fetch` своих путей (`/api/audio/*`, `/api/projects*`, `/api/project-settings`, `/api/new-project-defaults`, `/api/fs/info`, `/api/ui-diag`; чужой путь `/api` модуль не отвечает — хвост 404 у каркаса), `ws` (заявка на свои `audio_*` и `spectrogram:*` по форме сообщения, `audio_status` на открытие сокета, уборка на закрытие), `dispose` (движок, вотчер расписания, сервер файлового браузера); плюс `api`, `fsBrowserUrl` (для строки в консоли хоста) и `startBackgroundTasks()` (позвать после старта).
+
+Публичный API звука (`api`, `GnauralServerApi`) — программное управление и события (форма GCY-D18): `beginStart`, `start`, `stop`, `pause`, `resume`, `seek`, `getStatus`, `getLoadedSchedule`, `getLoadedScheduleStartedAtMs`, `getAccessRoots`; подписки `onScheduleLoaded(listener)` — сырое событие загрузки расписания, синхронно, до публикации клиентам (MindWave пишет по нему архив сеансов), и `onTransportCommand(listener)` — `"start"`/`"stop"` клиентских `audio_start`/`audio_stop` по ws, синхронно, до самого действия; вызовы API — не команды (MindWave по ним отпускает временный файл реплея). Обе возвращают отписку; исключение слушателя не гасится.
+
+Свои ручки и ws хост добавляет не в модуль, а рядом: своим модулем в списке `modules` каркаса (`startHostServer`, HostKitCore). Модуль без `claims` получает всё незаявленное (у MindWave — его модуль хоста: ЭЭГ-режимы поверх `api`, реплей, BodyMonitor, архив); порядок списка — порядок `open` и цепочки останова.
+
+### Секции проекта хоста
+
+Состояние, привязанное к открытому файлу, — секция проекта (`AGENTS.md`, «Per-file data»; реестр имён — `MindWaveCore/docs/project-store/project-store-api.md`). Клиентское API секций (`readProjectSectionFor`/`writeProjectSectionFor`) ни один вход компонента пока не отдаёт: первая нужда хоста добавляет вход. Секции хоста живут в своём пространстве имён (GCY-D18, GCY-D19); форма этого пространства имён ещё не выбрана — решение принимается с первой секцией хоста (раздел «Host sections — the namespace» того же руководства); до него хост секций не пишет, а имена реестра — компонента.
+
+### Чего хост не может
+
+- Импортировать файл компонента мимо входов `exports` (`@gnauralcore/ui`, `@gnauralcore/server`) — глубокий путь, алиас или копия файла в хосте; вход `testing` — только из тестов. Это держит замок контракта `validate-qa.js` (GCY4.2) на каждом шаге и ночью. Нужно то, чего ни один вход не даёт, — новый вход в `exports` (см. выше).
+- Ждать от компонента знания о себе: никаких веток по хосту, имён продукта и переменных окружения хоста внутри компонента; различие — только значением опции.
+- Отвечать на сообщения компонента своим ws-модулем раньше компонента: заявки раздаются в порядке списка модулей, и ws-модуль хоста заявок на `audio_*`/`spectrogram:*` не делает.

@@ -248,7 +248,7 @@ describe("LocalFsProvider.createDir — the folder NAME is judged by the provide
   })
 })
 
-// QF3 (F-0071): the uitest sandbox's write fence (MW_WRITE_FENCE) holds «Создать папку» too. Before
+// QF3 (F-0071): the uitest sandbox's write fence (HK_WRITE_FENCE) holds «Создать папку» too. Before
 // QF3 NP7.2 measured 201 for a folder outside the fence while reading that very folder answered 403.
 
 /** Like createOutcome, through a provider built with the given fence. */

@@ -227,7 +227,7 @@ describe("POST /fs/mkdir (NP7.16, NP-D47)", () => {
   })
 
   test("QF3 (F-0071): outside the sandbox write fence — 403 with the provider reason «access», nothing created", async () => {
-    // The provider the server registers when MW_WRITE_FENCE is set (server.ts), behind the very
+    // The provider the server registers when HK_WRITE_FENCE is set (server.ts), behind the very
     // handler the browse server dispatches to. The UI names «access» «нет прав на запись в эту папку».
     const fence = join(treeRoot, "fence")
     await mkdir(fence, { recursive: true })

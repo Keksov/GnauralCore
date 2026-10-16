@@ -63,7 +63,7 @@ export interface GnauralServerHost {
   readonly diagnosticsDir: string
   /** Имя корня пользовательских данных (GCY-D27): MindWave — `KKSoundCore`. */
   readonly userDataRootName: string
-  /** Заборчик записи песочницы (`""` — нет; у MindWave — `MW_WRITE_FENCE`). */
+  /** Заборчик записи песочницы (`""` — нет; хосты читают его из `HK_WRITE_FENCE`, GCY-D38). */
   readonly writeFenceRoot: string
   /** Дев-режим: журнальный след сервера горит безусловно (AGENTS.md, «Журнальный след»). */
   readonly dev: boolean
@@ -177,7 +177,7 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
   // use it directly; duplicating it would split the per-dir caches and write queues.
   const versionLogStore = createVersionLogStore()
 
-  // ui-fuzz UF1.2 (UF-D4d): with MW_WRITE_FENCE set, source-file access (editor load/save,
+  // ui-fuzz UF1.2 (UF-D4d): with HK_WRITE_FENCE set, source-file access (editor load/save,
   // voice-state patches — the write-through path) is confined to that root, so a fuzz run cannot
   // rewrite real .gnaural files; unset in normal operation. QF3 (F-0071): the same root fences the
   // other writes into the owner's file space — the project copy and rename (projectStore below) and

@@ -2,7 +2,7 @@
 //
 // ЗАЧЕМ ОН. Замерено пробой QF9 на собранном приложении: поле «Папка пользовательских данных»
 // показывало дословно «userDataRoot must point to an existing directory» (нет такой папки) и
-// «userDataRoot is outside the sandbox write fence (MW_WRITE_FENCE): C:\…» (папка вне песочницы) —
+// «userDataRoot is outside the sandbox write fence (HK_WRITE_FENCE): C:\…» (папка вне песочницы) —
 // английский текст сервера с именем поля протокола, на любом языке интерфейса.
 //
 // КАК УСТРОЕН. Настоящее всё, кроме сервера (память «Call the real function in probes»):
@@ -94,7 +94,7 @@ interface Case {
   readonly reasonKey: string
 }
 
-const FENCE_TEXT = 'userDataRoot is outside the sandbox write fence (MW_WRITE_FENCE): C:\\Users\\1\\AppData\\Local\\Temp\\mindwave-uitest\\qf9'
+const FENCE_TEXT = 'userDataRoot is outside the sandbox write fence (HK_WRITE_FENCE): C:\\Users\\1\\AppData\\Local\\Temp\\mindwave-uitest\\qf9'
 
 /** Каталог отказов ручки — каждый, что есть в маршруте, плюс сеть. */
 const CASES: readonly Case[] = [
@@ -171,7 +171,7 @@ describe('QF9 (F-0074): фразы и коды — те, что шлёт сер�
     expect(route.match(/errorResponse\(403,[^)]*\)/gu)).toEqual(['errorResponse(403, fenceProblem)'])
     expect(route).toContain('userDataRootFenceProblem(writeFenceRoot, userDataRoot)')
     // И текст забора — тот, что в каталоге выше (его английская подробность в строку не попадает).
-    expect(readSource(WRITE_FENCE_TS)).toContain('`userDataRoot is outside the sandbox write fence (MW_WRITE_FENCE): ${aUserDataRoot}`')
+    expect(readSource(WRITE_FENCE_TS)).toContain('`userDataRoot is outside the sandbox write fence (HK_WRITE_FENCE): ${aUserDataRoot}`')
   })
 
   test('сбой переноса проектов приходит под 400 текстом исключения — разбор по коду fs', () => {

@@ -185,7 +185,7 @@ const listKnownFolders = async (): Promise<FsRoot[]> => {
 }
 
 export interface LocalFsProviderOptions {
-  /** QF3 (F-0071): the sandbox write fence (MW_WRITE_FENCE). Set — createDir refuses any folder
+  /** QF3 (F-0071): the sandbox write fence (HK_WRITE_FENCE). Set — createDir refuses any folder
    *  outside it as «access»; unset or empty — no fence (normal operation). Reads are not fenced here:
    *  the browser lists the whole machine by design (FB-D2), only its one write is. */
   readonly writeFenceRoot?: string
@@ -333,7 +333,7 @@ export const createLocalFsProvider = (aOptions: LocalFsProviderOptions = {}): Fi
       // QF3 (F-0071): in the uitest sandbox the folder must stay inside its fence — the same refusal
       // the OS gives a folder we may not write to, so the UI names it «нет прав на запись».
       if (!isInsideWriteFence(writeFenceRoot, target)) {
-        throw new FsCreateDirError("access", `Cannot create folder ${JSON.stringify(target)}: outside the sandbox write fence (MW_WRITE_FENCE)`)
+        throw new FsCreateDirError("access", `Cannot create folder ${JSON.stringify(target)}: outside the sandbox write fence (HK_WRITE_FENCE)`)
       }
       try {
         await mkdir(target)

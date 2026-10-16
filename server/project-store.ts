@@ -20,7 +20,7 @@ import { buildNonameTemplateXml, checkNewProjectDefaults, type NewProjectDefault
 import type { VersionLogCommit, VersionLogRefs, VersionLogStore } from "./version-log-store"
 // QF3 (F-0067): the ONE name rule of this server — rename, copy and «Создать папку» all ask it.
 import { localFolderNameProblem, WINDOWS_FORBIDDEN_NAME_CHARS } from "./local-name-rule"
-// QF3 (F-0071): the sandbox write fence (MW_WRITE_FENCE) for the copy and the rename of a document.
+// QF3 (F-0071): the sandbox write fence (HK_WRITE_FENCE) for the copy and the rename of a document.
 import { isInsideWriteFence } from "./write-fence"
 
 export type { ProjectInfo, ProjectSourceInfo } from "./protocol"
@@ -799,7 +799,7 @@ export interface ProjectStoreOptions {
    *  per-dir caches and write queues must not be duplicated). Powers the export/import bundle;
    *  when absent, bundles carry undoLog: null. */
   readonly versionLog?: VersionLogStore
-  /** QF3 (F-0071): забор песочницы uitest (MW_WRITE_FENCE). Задан — документ проекта пишется только
+  /** QF3 (F-0071): забор песочницы uitest (HK_WRITE_FENCE). Задан — документ проекта пишется только
    *  внутри него: копия ложится внутрь, переименовывается только лежащий внутри; вне — 403 ДО первой
    *  записи. Не задан или пуст — забора нет (обычная работа), поведение прежнее. Папки проектов в
    *  корне пользовательских данных стор забором НЕ судит — держится это на том, что сам корень за

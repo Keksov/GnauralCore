@@ -1,6 +1,6 @@
 // QF3 (F-0071): the sandbox write fence for the server's WRITES into the owner's file space.
 //
-// `MW_WRITE_FENCE` (ui-fuzz UF1.2, UF-D4d) is set only by the uitest sandbox (uitest/src/sandbox.ts)
+// `HK_WRITE_FENCE` (ui-fuzz UF1.2, UF-D4d) is set only by the uitest sandbox (uitest/src/sandbox.ts)
 // and names the ONE folder a run may write into: a fuzz or AI run walks the live UI, and «Сохранить
 // как» with a typed full path or «Создать папку» in the browser would otherwise land in the owner's
 // own folders. Unset in normal operation — then nothing here refuses anything.
@@ -50,7 +50,7 @@ const canonicalizeWriteTarget = (aPath: string): string => {
 
 /**
  * May the server write `aPath` under the fence `aFenceRoot`? An empty root means «no fence» (normal
- * operation, MW_WRITE_FENCE unset) and allows everything — the behaviour before QF3, unchanged.
+ * operation, HK_WRITE_FENCE unset) and allows everything — the behaviour before QF3, unchanged.
  */
 export const isInsideWriteFence = (aFenceRoot: string, aPath: string): boolean => {
   if (aFenceRoot.trim() === "") {
@@ -76,5 +76,5 @@ export const userDataRootFenceProblem = (aFenceRoot: string, aUserDataRoot: stri
     return null
   }
 
-  return `userDataRoot is outside the sandbox write fence (MW_WRITE_FENCE): ${aUserDataRoot}`
+  return `userDataRoot is outside the sandbox write fence (HK_WRITE_FENCE): ${aUserDataRoot}`
 }

@@ -2178,14 +2178,14 @@ describe.if(process.platform === "win32")("имя устройства Windows: 
   })
 })
 
-// --- QF3 (F-0071): забор песочницы MW_WRITE_FENCE у «Сохранить как» и «Переименовать» ------------
+// --- QF3 (F-0071): забор песочницы HK_WRITE_FENCE у «Сохранить как» и «Переименовать» ------------
 
 interface FencedFixture extends CopyFixture {
   /** Каталог ВНЕ забора — соседний временный, как «outside-fence» песочницы NP7.2. */
   readonly outsideDir: string
 }
 
-/** Забор — `filesDir` (как MW_WRITE_FENCE = <песочница>\files); корень данных — отдельно, как в
+/** Забор — `filesDir` (как HK_WRITE_FENCE = <песочница>\files); корень данных — отдельно, как в
  *  песочнице до переноса его внутрь. `aFence: null` — забора нет; "" — пустая переменная. */
 const makeFencedFixture = async (aFence: "files" | "" | null): Promise<FencedFixture> => {
   const root = resolve(await makeFixtureDir("qf3-fence-root-"))
@@ -2216,7 +2216,7 @@ const caughtStoreError = async (aPromise: Promise<unknown>): Promise<{ readonly 
   return { status: 200, message: "ПРИНЯТО" }
 }
 
-describe("забор песочницы MW_WRITE_FENCE у «Сохранить как» и «Переименовать» (QF3 / F-0071)", () => {
+describe("забор песочницы HK_WRITE_FENCE у «Сохранить как» и «Переименовать» (QF3 / F-0071)", () => {
   test("copy ВНЕ забора — 403 до первой записи: ни файла, ни папки проекта; ВНУТРИ — копия ложится", async () => {
     const fixture = await makeFencedFixture("files")
     const source = await seedSourceProject(fixture, "В заборе.gnaural")
