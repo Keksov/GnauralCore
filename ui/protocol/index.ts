@@ -9,8 +9,10 @@
 // с гардом `isValidAudioBrowserMessage` и `SpectrogramClientMessage`/`SpectrogramServerMessage`.
 //
 // Кто как импортирует: код GnauralCore/ui — относительным путём к этому каталогу (его разрешают и
-// Vite, и vue-tsc, и `bun test` — бывший алиас `bun test` не разрешал); сервер GnauralCore и хосты —
-// через `GnauralCore/server/protocol.ts`. GnauralCore не импортирует ни другие модули, ни хосты.
+// Vite, и vue-tsc, и `bun test` — бывший алиас `bun test` не разрешал); сервер GnauralCore — через
+// `GnauralCore/server/protocol.ts`; хосты и другие модули — с GCY4.1 по имени пакета,
+// `@gnauralcore/ui/protocol` (и браузер, и сервер, GCY-D14). GnauralCore не импортирует ни другие
+// модули, ни хосты.
 export * from './audio'
 export * from './schedule'
 export * from './editor'

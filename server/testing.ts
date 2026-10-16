@@ -17,6 +17,10 @@ export { makeHarness, restoreInstalledEngine, type Harness } from './gnaural-fak
 export { resolveGnauralExecutablePath } from './gnaural-path'
 export { gnauralExeLocksEnabled } from './gnaural-exe-locks'
 export { fallbackDurationArgs, fallbackDurationDiscriminator } from './gnaural-fallback-duration'
+// Файл настроек компонента и его отказ — замки переноса настроек хоста (`gnaural-settings-migration`,
+// `new-project-defaults`): имя файла, который перенос создаёт, и гард ошибки битого файла. Продакшен-коду
+// хоста они не нужны — он только создаёт хранилище (`createGnauralSettingsStore` из основного входа).
+export { GNAURAL_SETTINGS_FILE_NAME, isGnauralSettingsError } from './gnaural-settings'
 // Папка проекта по пути источника — сцепка с копией правила в uitest (`uitest-project-dir`).
 export {
   PROJECT_FILE_NAME,
