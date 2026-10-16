@@ -10,16 +10,23 @@
 // Состояние при этом ОДНО — оба показа читают этот синглтон, каждый через своё зеркальное поле в
 // своём снапшоте. Отсоединённое окно своим localStorage не владеет (PW-D11): его чекбокс — зеркало
 // из снапшота, а set-действие применяется здесь, в главном окне.
-import { ref, watch, type Ref } from 'vue'
+//
+// GCY4.3 (GCY-D22): имя ключа — хоста (`<префикс>follow-viewport`, у MindWave побайтно прежнее
+// `mindwave-follow-viewport`) и до установки плагина неизвестно, а этот модуль импортируется раньше
+// (Quasar вычисляет все boot-файлы с их графами до первой boot-функции). Поэтому синглтон поднимается
+// ЛЕНИВО — при первом обращении, а не при импорте; его наблюдатель записи живёт в отцепленной области,
+// чтобы не умереть вместе с компонентом, который обратился первым.
+import { effectScope, ref, watch, type Ref } from 'vue'
+import { viewKey } from '../view-keys'
 
-const STORAGE_KEY = 'mindwave-follow-viewport'
+const STORAGE_KEY = (): string => viewKey('follow-viewport')
 
 /** VF-D9 (owner 2026-08-31): по умолчанию ВКЛЮЧЕНО. */
 export const FOLLOW_VIEWPORT_DEFAULT = true
 
 function load(): boolean {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
+    const raw = localStorage.getItem(STORAGE_KEY())
     if (raw === null) return FOLLOW_VIEWPORT_DEFAULT
     const parsed: unknown = JSON.parse(raw)
     return typeof parsed === 'boolean' ? parsed : FOLLOW_VIEWPORT_DEFAULT
@@ -29,15 +36,24 @@ function load(): boolean {
   }
 }
 
-const followViewport = ref<boolean>(load())
+let followViewport: Ref<boolean> | null = null
 
-watch(followViewport, (value) => {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(value))
-  } catch {
-    /* quota/priv mode — the setting just stays session-local */
+function state(): Ref<boolean> {
+  if (followViewport === null) {
+    const created = ref<boolean>(load())
+    effectScope(true).run(() => {
+      watch(created, (value) => {
+        try {
+          localStorage.setItem(STORAGE_KEY(), JSON.stringify(value))
+        } catch {
+          /* quota/priv mode — the setting just stays session-local */
+        }
+      })
+    })
+    followViewport = created
   }
-})
+  return followViewport
+}
 
 /**
  * VF-D7: SET с явным значением, а не тогл. Равное значение — no-op по построению (ref не
@@ -46,9 +62,9 @@ watch(followViewport, (value) => {
  * отстающее на круг моста ПО ПОСТРОЕНИЮ, и тогл там флипал бы дважды.
  */
 export function setFollowViewport(value: boolean): void {
-  followViewport.value = value
+  state().value = value
 }
 
 export function useFollowViewport(): { followViewport: Ref<boolean>; setFollowViewport: typeof setFollowViewport } {
-  return { followViewport, setFollowViewport }
+  return { followViewport: state(), setFollowViewport }
 }

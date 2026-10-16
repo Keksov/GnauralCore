@@ -1248,7 +1248,8 @@
 // single surface for all new editor functionality (gtracks + waveform + spectrum on one form).
 // Deliberate duplication of the frozen Spectrogram tab (risk R7): fixes land HERE only.
 // Isolation per GT-D10: OWN spectrogramShared (zoom/selection) + OWN localStorage keys
-// ('mindwave-tracks-*'), so the frozen tab and this one never influence each other.
+// ('<host prefix>tracks-*' — MindWave 'mindwave-tracks-*', GCY4.3), so the frozen tab and this one never
+// influence each other.
 
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch, type Ref } from 'vue'
 import { Dialog, useQuasar } from 'quasar'
@@ -1352,6 +1353,7 @@ import {
 } from '../composables/spectrogram-viewport'
 import { useAudioStore } from '../stores/audio'
 import { useSpectrogramStore } from '../stores/spectrogram'
+import { viewKey } from '../view-keys'
 import AppTooltip from '@tooltip/AppTooltip.vue'
 
 interface Props {
@@ -1484,7 +1486,8 @@ function handleSeek(aSec: number): void {
 }
 
 // GT-D10: OWN storage keys — never shared with the frozen Spectrogram tab.
-const STORAGE_TRACKS_SPECTROGRAM_TRACK_HEIGHTS = 'mindwave-tracks-spectrogram-track-heights'
+// GCY4.3: every key of this panel is named by the host (view-keys.ts), here in setup.
+const STORAGE_TRACKS_SPECTROGRAM_TRACK_HEIGHTS = viewKey('tracks-spectrogram-track-heights')
 // Audacity-like default spectrogram track height (per channel), in px (SF5.1).
 const SPECTROGRAM_TRACK_HEIGHT_DEFAULT = 260
 const SPECTROGRAM_TRACK_HEIGHT_MIN = 120
@@ -2046,7 +2049,7 @@ const overallChannelCount = computed(() => (isSpectrogramStereo.value ? 2 : 1))
 // SF22 + SF23: audio view prefs — Audacity-style view mode + waveform scale/colour/opacity.
 // VH-D5: AudioViewMode + AUDIO_VIEW_MODES moved to ../composables/audio-view-mode (shared with
 // ViewModeDropdown.vue).
-const STORAGE_TRACKS_WAVEFORM = 'mindwave-tracks-waveform'
+const STORAGE_TRACKS_WAVEFORM = viewKey('tracks-waveform')
 function loadWaveformPrefs(): {
   mode?: string
   scale?: string // legacy scalar (pre-SF27) — migrated to scales[0]
@@ -2278,7 +2281,7 @@ const minimapSettingsOpen = ref(false)
 // independently for the waveform and the spectrogram. `viewMode` stays a coarse visibility preset
 // (which KINDS show); this layer decides order + which channels are hidden within a shown kind.
 type TrackKind = 'waveform' | 'spectrogram'
-const STORAGE_TRACKS_TRACK_LAYOUT = 'mindwave-tracks-track-layout'
+const STORAGE_TRACKS_TRACK_LAYOUT = viewKey('tracks-track-layout')
 function loadTrackLayout(): { order?: Record<string, unknown>; hidden?: unknown } {
   try {
     const raw = localStorage.getItem(STORAGE_TRACKS_TRACK_LAYOUT)
@@ -2983,7 +2986,7 @@ const waveformTracks = computed<WaveformTrack[]>(() => {
 const WAVEFORM_TRACK_HEIGHT_DEFAULT = 110
 const WAVEFORM_TRACK_HEIGHT_MIN = 48
 const WAVEFORM_TRACK_HEIGHT_MAX = 800
-const STORAGE_TRACKS_WAVEFORM_TRACK_HEIGHTS = 'mindwave-tracks-waveform-track-heights'
+const STORAGE_TRACKS_WAVEFORM_TRACK_HEIGHTS = viewKey('tracks-waveform-track-heights')
 function clampWaveformHeight(aValue: number): number {
   return Math.max(WAVEFORM_TRACK_HEIGHT_MIN, Math.min(WAVEFORM_TRACK_HEIGHT_MAX, Math.round(aValue)))
 }
@@ -3155,7 +3158,7 @@ watch(gtracks.selection, (sel, prevSel) => {
 // SB2.2 (status-bar plan, req 2b): the position/duration display format. Persisted PER FILE
 // (SB-D5) as a {[filePath]: format} map; with no saved pick the format is auto-chosen from the
 // clip duration (autoPickFormat). An explicit pick via the gear persists and wins.
-const STORAGE_TIME_FORMAT = 'mindwave-tracks-timeformat'
+const STORAGE_TIME_FORMAT = viewKey('tracks-timeformat')
 function loadTimeFormatMap(): Record<string, TimeFormat> {
   try {
     const raw = localStorage.getItem(STORAGE_TIME_FORMAT)
@@ -3191,7 +3194,7 @@ function setTimeFormat(fmt: TimeFormat): void {
 
 // SB2.7 (feedback): show/hide the status-bar minimap (global UI pref, like the fold states). Hiding
 // drops the minimap row so the status bar shrinks by its height.
-const STORAGE_MINIMAP_HIDDEN = 'mindwave-tracks-minimap-hidden'
+const STORAGE_MINIMAP_HIDDEN = viewKey('tracks-minimap-hidden')
 const minimapVisible = ref<boolean>(localStorage.getItem(STORAGE_MINIMAP_HIDDEN) !== 'true')
 watch(minimapVisible, (v) => {
   try {

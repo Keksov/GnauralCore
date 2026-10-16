@@ -683,6 +683,7 @@ import { perfLog, perfNow } from '../composables/perf-log'
 import { journalDiag } from '../composables/journal-diag'
 import { shouldResetPendingSelection, stepsShapeSignature } from '../composables/undo-journal-selection'
 import { KIND_ICONS, kindLabel as resolveKindLabel, kindTipNote, type KindLabelI18n } from '../composables/undo-journal-kind-label'
+import { undoJournalViewKey } from '../view-keys'
 
 const { t, te } = useI18n()
 // TE4.3 (TE-D16): the journal this panel renders arrives as a SOURCE. Default = the project's main
@@ -1003,11 +1004,11 @@ const showDeepLoad = computed(() =>
 )
 
 // UG3.4 (req 14): sort by edit time — newest on top by DEFAULT; the choice is a persisted editor
-// preference like the other 'mindwave-*' keys.
+// preference like the other view keys (named by the host, GCY4.3 — `undoJournalViewKey`, view-keys.ts).
 // TE4.3: per-source keys — the track history panel must not inherit the main journal's sort order.
 // The MAIN journal keeps the original key so an existing preference is not silently reset; other
 // sources get their own (a draft journal must not inherit the main journal's sort order).
-const SORT_STORAGE_KEY = source.id === 'main' ? 'mindwave-undo-journal-sort' : `mindwave-undo-journal-sort-${source.id}`
+const SORT_STORAGE_KEY = undoJournalViewKey('undo-journal-sort', source.id)
 function loadSortNewestFirst(): boolean {
   try {
     return localStorage.getItem(SORT_STORAGE_KEY) !== 'oldest'
@@ -1025,9 +1026,7 @@ function toggleSort(): void {
 }
 
 // OB-D7 (req 5): inline branches — persisted like the sort; default off = the bottom section.
-const INLINE_BRANCHES_STORAGE_KEY = source.id === 'main'
-  ? 'mindwave-undo-journal-branches-inline'
-  : `mindwave-undo-journal-branches-inline-${source.id}`
+const INLINE_BRANCHES_STORAGE_KEY = undoJournalViewKey('undo-journal-branches-inline', source.id)
 function loadInlineBranches(): boolean {
   try {
     return localStorage.getItem(INLINE_BRANCHES_STORAGE_KEY) === 'inline'

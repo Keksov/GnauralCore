@@ -11,15 +11,24 @@
 //     «записать под новым» и «удалить старый» адресуют тогда одну и ту же запись).
 //
 // Хранилище подставляется параметром: модуль чистый, DOM для него не нужен.
-import { describe, expect, test } from 'bun:test'
+import { afterAll, describe, expect, test } from 'bun:test'
 
 import {
-  PER_PATH_STORAGE_KEYS,
+  perPathStorageKeys,
   renameStoredFileKeys,
-  STORAGE_TRACKS_TIME_FORMAT_KEY,
+  STORAGE_TRACKS_TIME_FORMAT_KEY_NAME,
   type PerPathStorageLike,
 } from './per-path-storage'
-import { GTRACK_PER_PATH_STORAGE_KEYS } from './gtrack-storage-keys'
+import { GTRACK_PER_PATH_KEY_NAMES } from './gtrack-storage-keys'
+import { configureViewKeys } from '../view-keys'
+
+// GCY4.3 (GCY-D22): имена ключей — хоста; здесь хост MindWave, и литералы ниже — его ключи, побайтно
+// прежние. Прежняя настройка возвращается в afterAll: bun делит модули между файлами.
+const previousViewKeys = configureViewKeys((aRest) => `mindwave-${aRest}`)
+afterAll(() => {
+  configureViewKeys(previousViewKeys)
+})
+const PER_PATH_STORAGE_KEYS = perPathStorageKeys()
 
 const OLD = 'C:/docs/old.gnaural'
 const NEW = 'C:/docs/new.gnaural'
@@ -62,8 +71,8 @@ describe('renameStoredFileKeys — состав списка (NP-D5)', () => {
       'mindwave-gtrack-mix-excluded',
       'mindwave-tracks-timeformat',
     ])
-    expect([...GTRACK_PER_PATH_STORAGE_KEYS]).toHaveLength(5)
-    expect(STORAGE_TRACKS_TIME_FORMAT_KEY).toBe('mindwave-tracks-timeformat')
+    expect([...GTRACK_PER_PATH_KEY_NAMES]).toHaveLength(5)
+    expect(STORAGE_TRACKS_TIME_FORMAT_KEY_NAME).toBe('tracks-timeformat')
     // Высота дорожки — ОДНО число на редактор, а не карта по путям: в списке ей не место.
     expect(PER_PATH_STORAGE_KEYS).not.toContain('mindwave-gtrack-lane-height')
     expect(PER_PATH_STORAGE_KEYS).not.toContain('mindwave-gtrack-point-drag-mode')

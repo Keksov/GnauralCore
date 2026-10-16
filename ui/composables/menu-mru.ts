@@ -1,6 +1,6 @@
 // MR3.1 (menu-redesign): pure MRU (most-recently-used) list logic for menu commands. Kept
-// framework-free so it is unit-tested directly; the reactive/localStorage wrapper is use-menu-mru.ts.
-export const MENU_MRU_STORAGE_KEY = 'mindwave-menu-mru'
+// framework-free so it is unit-tested directly; the reactive/localStorage wrapper is use-menu-mru.ts
+// (which, since GCY4.3, also names the storage key — the host's name, built through ../view-keys.ts).
 export const MENU_MRU_MAX = 5
 
 // Prepend `id`, drop any earlier duplicate, and cap the list length (most-recent-first).

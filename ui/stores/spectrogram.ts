@@ -14,12 +14,14 @@ import {
   type SpectrogramSettings,
   type SpectrogramUserPreset,
 } from '../composables/spectrogram-settings'
+import { viewKey } from '../view-keys'
 
 type MutableSpectrogramSettings = { -readonly [K in keyof SpectrogramSettings]: SpectrogramSettings[K] }
 
-const STORAGE_KEY = 'mindwave-spectrogram-settings'
-const PRESETS_KEY = 'mindwave-spectrogram-user-presets'
-const ACTIVE_KEY = 'mindwave-spectrogram-active-preset'
+// GCY4.3: names are the host's (`<prefix>spectrogram-…`, MindWave 'mindwave-spectrogram-…'), built on use.
+const STORAGE_KEY = (): string => viewKey('spectrogram-settings')
+const PRESETS_KEY = (): string => viewKey('spectrogram-user-presets')
+const ACTIVE_KEY = (): string => viewKey('spectrogram-active-preset')
 
 /** A preset as the UI consumes it (built-in or user), with a stable id. */
 export interface SpectrogramPresetEntry {
@@ -31,7 +33,7 @@ export interface SpectrogramPresetEntry {
 
 function loadStoredSettings(): SpectrogramSettings {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
+    const raw = localStorage.getItem(STORAGE_KEY())
     return mergeStoredSettings(raw === null ? null : (JSON.parse(raw) as unknown))
   } catch {
     return { ...DEFAULT_SPECTROGRAM_SETTINGS }
@@ -40,7 +42,7 @@ function loadStoredSettings(): SpectrogramSettings {
 
 function persistSettings(aSettings: SpectrogramSettings): void {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(aSettings))
+    localStorage.setItem(STORAGE_KEY(), JSON.stringify(aSettings))
   } catch {
     // storage unavailable -> ignore
   }
@@ -48,7 +50,7 @@ function persistSettings(aSettings: SpectrogramSettings): void {
 
 function loadUserPresets(): SpectrogramUserPreset[] {
   try {
-    const raw = localStorage.getItem(PRESETS_KEY)
+    const raw = localStorage.getItem(PRESETS_KEY())
     return mergeStoredUserPresets(raw === null ? null : (JSON.parse(raw) as unknown))
   } catch {
     return []
@@ -57,7 +59,7 @@ function loadUserPresets(): SpectrogramUserPreset[] {
 
 function persistUserPresets(aPresets: readonly SpectrogramUserPreset[]): void {
   try {
-    localStorage.setItem(PRESETS_KEY, JSON.stringify(aPresets))
+    localStorage.setItem(PRESETS_KEY(), JSON.stringify(aPresets))
   } catch {
     // ignore
   }
@@ -65,7 +67,7 @@ function persistUserPresets(aPresets: readonly SpectrogramUserPreset[]): void {
 
 function loadActiveId(): string | null {
   try {
-    return localStorage.getItem(ACTIVE_KEY)
+    return localStorage.getItem(ACTIVE_KEY())
   } catch {
     return null
   }
@@ -73,8 +75,8 @@ function loadActiveId(): string | null {
 
 function persistActiveId(aId: string | null): void {
   try {
-    if (aId === null) localStorage.removeItem(ACTIVE_KEY)
-    else localStorage.setItem(ACTIVE_KEY, aId)
+    if (aId === null) localStorage.removeItem(ACTIVE_KEY())
+    else localStorage.setItem(ACTIVE_KEY(), aId)
   } catch {
     // ignore
   }

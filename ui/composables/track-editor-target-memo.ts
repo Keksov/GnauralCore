@@ -12,13 +12,17 @@
 //
 // Vue-free (no `@panel` import, no store) so `bun test` can load it — the matching rule is a rule, and
 // rules here are tested rather than remembered.
+//
+// GCY4.3 (GCY-D22): the one view key WITHOUT the host's prefix — `TRACK_EDITOR_TARGET_KEY` in
+// ../view-keys.ts says why (its name never was MindWave's; prefixing it would move the owner's memo).
+import { TRACK_EDITOR_TARGET_KEY } from '../view-keys'
 
 export interface TrackEditorTargetMemo {
   readonly filePath: string
   readonly voiceIds: readonly number[]
 }
 
-const STORAGE_KEY = 'gnaural-track-editor-target'
+const STORAGE_KEY = TRACK_EDITOR_TARGET_KEY
 
 export function readTrackEditorTargetMemo(): TrackEditorTargetMemo | null {
   try {

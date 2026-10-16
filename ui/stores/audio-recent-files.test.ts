@@ -13,6 +13,7 @@
 // не переписанная в тесте копия его арифметики. localStorage в bun нет — подставляется свой, и
 // строго ДО создания стора: `loadRecentFiles` читает хранилище прямо в setup.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { configureViewKeys } from '../view-keys'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
 
@@ -34,6 +35,9 @@ const originalFetch = globalThis.fetch
 hadLocalStorage = 'localStorage' in globals
 previousLocalStorage = globals.localStorage
 globals.localStorage = storageStub
+// GCY4.3 (GCY-D22): имена ключей вида — хоста; здесь хост MindWave, чьи ключи побайтно прежние (литерал
+// STORAGE_KEY выше). Прежняя настройка возвращается в afterAll: bun делит модули между файлами.
+const previousViewKeys = configureViewKeys((aRest) => `mindwave-${aRest}`)
 // Стартовое содержимое: `loadRecentFiles` прочитает его при создании стора.
 store.set(STORAGE_KEY, JSON.stringify(['C:/docs/a.gnaural', 'C:/docs/old.gnaural', 'C:/docs/c.gnaural']))
 
@@ -55,6 +59,7 @@ afterAll(() => {
   globalThis.fetch = originalFetch
   if (hadLocalStorage) globals.localStorage = previousLocalStorage
   else delete globals.localStorage
+  configureViewKeys(previousViewKeys)
 })
 
 describe('audio.renameRecentFile (NP2.4 / NP-D5)', () => {

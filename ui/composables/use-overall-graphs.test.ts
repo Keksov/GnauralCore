@@ -22,6 +22,7 @@
 // записалась» выглядели бы одинаково. Входящий трафик фильтруется по URL: в одном прогоне
 // `bun test` модули общие (память «Стаб fetch собирает чужой трафик»).
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
+import { configureViewKeys } from '../view-keys'
 import { nextTick, ref } from 'vue'
 
 const OPEN_URL = '/api/projects/open'
@@ -68,6 +69,9 @@ const globals = globalThis as unknown as { localStorage?: unknown }
 const hadLocalStorage = 'localStorage' in globals
 const previousLocalStorage = globals.localStorage
 globals.localStorage = storageStub
+// GCY4.3 (GCY-D22): имена ключей вида — хоста; здесь хост MindWave, чьи ключи побайтно прежние (литерал
+// STORAGE_KEY выше). Прежняя настройка возвращается в afterAll: bun делит модули между файлами.
+const previousViewKeys = configureViewKeys((aRest) => `mindwave-${aRest}`)
 
 const originalFetch = globalThis.fetch
 
@@ -213,6 +217,7 @@ afterAll(() => {
   globalThis.fetch = originalFetch
   if (hadLocalStorage) globals.localStorage = previousLocalStorage
   else delete globals.localStorage
+  configureViewKeys(previousViewKeys)
 })
 
 describe('NP5.4 — свёрнутость принадлежит ПРОЕКТУ', () => {

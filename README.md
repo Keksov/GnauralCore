@@ -26,5 +26,6 @@ UI composition contract:
 - The package root stays minimal and re-exports only `gnauralModule` and `createGnauralPlugin`; everything else goes through the declared subpath exports.
 - `ui` exports `gnauralModule` for route, settings-tab, and locale-message contributions.
 - `ui` exports `createGnauralPlugin` for runtime wiring; the host must provide the shared `ws` adapter before rendering Gnaural pages.
+- The host also passes the shell's naming function, `createGnauralPlugin({ ws, hostKey })` (`hostKey` from `@hostkit/app/host-keys`; GCY4.3, GCY-D22): every localStorage key of the component's view is `<host prefix><name>`, built by `ui/view-keys.ts` at the moment of use — one prefix per host, `configureHostKeys({ keyPrefix })`, the same that names the panel framework's keys and the language key (MindWave `mindwave-`, its saved view stays in place; Gnauralcity `gnauralcity-`). A new view key is added to `VIEW_KEY_NAMES` there; the lock `ui/view-keys.test.ts` holds MindWave's names byte for byte.
 - Gnaural owns its module-local navigation namespace, including `nav.audio`.
 - Host shells such as MindWaveCore own only shell concerns like top-level navigation, archive/log pages, and app bootstrap.

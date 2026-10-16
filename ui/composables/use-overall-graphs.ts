@@ -23,11 +23,13 @@ import {
   parseOverallGraphsJson,
   type OverallGraphsSnapshot,
 } from './overall-graphs-state'
+import { viewKey } from '../view-keys'
 
 /** Общий (НЕ per-path) ключ умолчания редактора. Пути в нём нет и до NP5.4 не было — именно поэтому
  *  свёрнутость и была одна на все файлы. Экспортирован ради юнита: замок обязан читать ту же
- *  строку, что и код, а не свою копию. */
-export const OVERALL_GRAPHS_STORAGE_KEY = 'mindwave-tracks-overall-folded'
+ *  строку, что и код, а не свою копию. GCY4.3 (GCY-D22): имя — хоста, `<префикс>tracks-overall-folded`
+ *  (у MindWave побайтно прежнее `mindwave-tracks-overall-folded`), строится в момент обращения. */
+export const OVERALL_GRAPHS_STORAGE_KEY = (): string => viewKey('tracks-overall-folded')
 /** NP-D9: имя секции проекта. */
 export const OVERALL_GRAPHS_SECTION = 'overallGraphs'
 
@@ -90,7 +92,7 @@ let pendingTemplatePath: string | null = null
 
 function readStored(): OverallGraphsSnapshot | null {
   try {
-    return parseOverallGraphsJson(localStorage.getItem(OVERALL_GRAPHS_STORAGE_KEY))
+    return parseOverallGraphsJson(localStorage.getItem(OVERALL_GRAPHS_STORAGE_KEY()))
   } catch {
     // Хранилища может не быть вовсе (юниты, приватный режим): обращение к необъявленному
     // глобальному имени — ReferenceError, а не `null`.
@@ -100,7 +102,7 @@ function readStored(): OverallGraphsSnapshot | null {
 
 function writeStored(aSnapshot: OverallGraphsSnapshot): void {
   try {
-    localStorage.setItem(OVERALL_GRAPHS_STORAGE_KEY, JSON.stringify(aSnapshot))
+    localStorage.setItem(OVERALL_GRAPHS_STORAGE_KEY(), JSON.stringify(aSnapshot))
   } catch {
     /* ignore */
   }

@@ -16,7 +16,8 @@
 // Модуль чистый: ни Vue, ни сети, хранилище — параметр. Копии (NP-D4) он не касается: там исходный
 // документ продолжает жить, и его состояние обязано остаться на своём пути.
 
-import { GTRACK_PER_PATH_STORAGE_KEYS } from './gtrack-storage-keys'
+import { GTRACK_PER_PATH_KEY_NAMES } from './gtrack-storage-keys'
+import { viewKey } from '../view-keys'
 
 /** Ровно то подмножество Storage, которым пользуется перенос. Интерфейс, а не `Storage`, —
  *  чтобы юнит подставлял карту в памяти, а не поднимал DOM. */
@@ -28,20 +29,24 @@ export interface PerPathStorageLike {
 /**
  * SB2.2 (SB-D5): формат показа позиции/длительности — `Record<путь, TimeFormat>`, ключуется тем же
  * `audio.displayFilePath`, что и ключи gtrack (проверено по TracksPanel.vue:2869-2900). Это
- * единственный per-path ключ семейства `mindwave-tracks-*`: остальные шесть — общие настройки
+ * единственный per-path ключ семейства `<префикс>tracks-*`: остальные шесть — общие настройки
  * редактора (высоты дорожек, вид волны, порядок/скрытия, миникарта), и переносить у них нечего.
  *
- * Литерал здесь ПОВТОРЁН, а не импортирован, и это не недосмотр: константа объявлена внутри
- * `<script setup>` компонента, у которого нет и не может быть модульного экспорта. Ссылка на место
- * объявления выше — единственная доступная связь; при правке ключа править придётся оба места.
+ * GCY4.3 (GCY-D22): здесь — ИМЯ без префикса, то же, которое `TracksPanel.vue` отдаёт в `viewKey`:
+ * оба места берут его из одного списка `VIEW_KEY_NAMES` (`../view-keys.ts`), и опечатка в любом из них
+ * не соберётся. До GCY4.3 литерал полного ключа был здесь повторён (константа внутри `<script setup>`
+ * компонента не экспортируется) — теперь общий у них только список имён.
  */
-export const STORAGE_TRACKS_TIME_FORMAT_KEY = 'mindwave-tracks-timeformat'
+export const STORAGE_TRACKS_TIME_FORMAT_KEY_NAME = 'tracks-timeformat' as const
 
-/** Полный список ключей-карт, которые переезжают вместе с документом. */
-export const PER_PATH_STORAGE_KEYS: readonly string[] = [
-  ...GTRACK_PER_PATH_STORAGE_KEYS,
-  STORAGE_TRACKS_TIME_FORMAT_KEY,
-]
+/**
+ * Полный список ключей-карт, которые переезжают вместе с документом, — полными именами под
+ * префиксом хоста (у MindWave `mindwave-gtrack-lanes`, …, `mindwave-tracks-timeformat`). Строится
+ * при вызове: имя — хоста и до установки плагина неизвестно (`../view-keys.ts`).
+ */
+export function perPathStorageKeys(): string[] {
+  return [...GTRACK_PER_PATH_KEY_NAMES, STORAGE_TRACKS_TIME_FORMAT_KEY_NAME].map((aName) => viewKey(aName))
+}
 
 /** Что именно случилось — для следа вызывающего (NP3.4) и как оракул юнита. */
 export interface RenameStoredFileKeysReport {
@@ -90,11 +95,20 @@ export function renameStoredFileKeys(
   // Переименование «в себя» сервер отвергает (409 Cannot rename a project onto itself), но защита
   // стоит здесь своя: при равных путях шаги «записать под новым» и «удалить старый» адресуют ОДНУ
   // запись, и перенос стёр бы её вместо того, чтобы сохранить.
-  if (aStorage === null || aOldPath === aNewPath) {
-    return { moved, keptTarget, skipped: [...PER_PATH_STORAGE_KEYS] }
+  // GCY4.3: имена ключей — хоста; до установки плагина (юнит, забывший их настроить) их нет, и это
+  // тоже не повод бросать: переносить нечего и некуда.
+  let keys: string[]
+  try {
+    keys = perPathStorageKeys()
+  } catch {
+    return { moved, keptTarget, skipped }
   }
 
-  for (const key of PER_PATH_STORAGE_KEYS) {
+  if (aStorage === null || aOldPath === aNewPath) {
+    return { moved, keptTarget, skipped: keys }
+  }
+
+  for (const key of keys) {
     let raw: string | null = null
     try {
       raw = aStorage.getItem(key)

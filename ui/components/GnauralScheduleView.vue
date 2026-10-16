@@ -275,6 +275,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import type { AudioTransportState, GnauralScheduleData, GnauralScheduleEntry, GnauralScheduleVoice } from '../protocol'
+import { scheduleViewKey, type ScheduleViewSetting } from '../view-keys'
 import { useI18n } from 'vue-i18n'
 import AppTooltip from '@tooltip/AppTooltip.vue'
 
@@ -379,8 +380,10 @@ const STORAGE_SCHEDULE_LAYOUT_MODE = 'schedule-layout-mode'
 const STORAGE_SCHEDULE_SCALE_MODE = 'schedule-scale-mode'
 const STORAGE_SCHEDULE_TRACK_PANEL_OPEN = 'schedule-track-panel-open'
 
-function buildStorageKey(scope: string, key: string): string {
-  return `mindwave-audio-${scope}-${key}`
+// GCY4.3 (GCY-D22): `<host prefix>audio-<scope>-<setting>` — the name is the host's (MindWave
+// 'mindwave-audio-…', the saved view stays in place), made by view-keys.ts when asked.
+function buildStorageKey(scope: string, key: ScheduleViewSetting): string {
+  return scheduleViewKey(scope, key)
 }
 
 function loadStoredLayoutMode(scope: string): LayoutMode {

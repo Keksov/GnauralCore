@@ -26,6 +26,7 @@
 // Подменены ровно два шва — `fetch` и `localStorage`, оба возвращаются на место в afterAll: замок,
 // который портит общее состояние, стережёт своё правило ценой чужих.
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
+import { configureViewKeys, type HostKeyFunction } from '../view-keys'
 import { createPinia, setActivePinia } from 'pinia'
 import { effectScope, nextTick, ref } from 'vue'
 
@@ -189,8 +190,13 @@ ${Array.from({ length: aVoiceCount }, (aUnused, aVoiceId) => `    <voice>
 </gnaural>
 `
 
+// GCY4.3 (GCY-D22): имена ключей вида — хоста; здесь хост MindWave, чьи ключи побайтно прежние (литерал
+// LANES_STORAGE_KEY выше). Прежняя настройка возвращается в afterAll: bun делит модули между файлами.
+let previousViewKeys: HostKeyFunction | null = null
+
 beforeAll(() => {
   globals.localStorage = storageStub
+  previousViewKeys = configureViewKeys((aRest) => `mindwave-${aRest}`)
   console.info = () => { /* синглтоны говорливы; проверки читают состояние, а не текст */ }
   console.warn = () => { /* деградация транспортов — не предмет замка */ }
   globalThis.fetch = (async (aInput: unknown, aInit?: { method?: string, body?: string }): Promise<Response> => {
@@ -266,6 +272,7 @@ afterAll(() => {
   console.warn = originalWarn
   if (hadLocalStorage) globals.localStorage = previousLocalStorage
   else delete globals.localStorage
+  configureViewKeys(previousViewKeys)
 })
 
 beforeEach(() => {

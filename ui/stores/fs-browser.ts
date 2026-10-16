@@ -6,6 +6,7 @@ import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import type { AudioFileKind, FsEntry, FsEntryKind, FsInfoResponse, FsRoot, ListDirResult } from '../protocol'
 import { classifyCreateFolderFailure, fsBrowserApi, type FsCreateFolderFailure } from '../fs-browser-api'
+import { viewKey } from '../view-keys'
 
 export type FsViewMode = 'table' | 'list' | 'icons' | 'tree'
 export type FsIconSize = 'sm' | 'md' | 'lg'
@@ -42,33 +43,34 @@ export const audioFileKindForExt = (ext: string): AudioFileKind | null => {
 }
 
 const DEFAULT_PROVIDER = 'local'
-const STORAGE_PREFIX = 'mindwave-fs-browser-'
-const KEY_VIEW = `${STORAGE_PREFIX}view`
-const KEY_ICON = `${STORAGE_PREFIX}icon-size`
-const KEY_SORT_KEY = `${STORAGE_PREFIX}sort-key`
-const KEY_SORT_DIR = `${STORAGE_PREFIX}sort-dir`
-const KEY_HIDDEN = `${STORAGE_PREFIX}show-hidden`
-const KEY_TYPE = `${STORAGE_PREFIX}type-filter`
-const KEY_FAVORITES = `${STORAGE_PREFIX}favorites`
-const KEY_COLS = `${STORAGE_PREFIX}cols`
+// GCY4.3: the names are the host's — `<prefix>fs-browser-<field>` (MindWave 'mindwave-fs-browser-…', the
+// owner's saved preferences stay in place); built on use, in the store's setup (view-keys.ts).
+const KEY_VIEW = (): string => viewKey('fs-browser-view')
+const KEY_ICON = (): string => viewKey('fs-browser-icon-size')
+const KEY_SORT_KEY = (): string => viewKey('fs-browser-sort-key')
+const KEY_SORT_DIR = (): string => viewKey('fs-browser-sort-dir')
+const KEY_HIDDEN = (): string => viewKey('fs-browser-show-hidden')
+const KEY_TYPE = (): string => viewKey('fs-browser-type-filter')
+const KEY_FAVORITES = (): string => viewKey('fs-browser-favorites')
+const KEY_COLS = (): string => viewKey('fs-browser-cols')
 // FB5.3 (owner req. 19): the last-visited folder — restored on init so a page refresh reopens the
 // dialog in the same directory it was in.
-const KEY_LAST_DIR = `${STORAGE_PREFIX}last-dir`
+const KEY_LAST_DIR = (): string => viewKey('fs-browser-last-dir')
 
 const DEFAULT_COLS: FsTableColWidths = { name: 260, ext: 60, size: 92 }
 
-const readString = <T extends string>(key: string, allowed: readonly T[], fallback: T): T => {
+const readString = <T extends string>(key: () => string, allowed: readonly T[], fallback: T): T => {
   try {
-    const raw = localStorage.getItem(key)
+    const raw = localStorage.getItem(key())
     return raw !== null && (allowed as readonly string[]).includes(raw) ? (raw as T) : fallback
   } catch {
     return fallback
   }
 }
 
-const readBool = (key: string, fallback: boolean): boolean => {
+const readBool = (key: () => string, fallback: boolean): boolean => {
   try {
-    const raw = localStorage.getItem(key)
+    const raw = localStorage.getItem(key())
     return raw === null ? fallback : raw === '1' || raw === 'true'
   } catch {
     return fallback
@@ -77,7 +79,7 @@ const readBool = (key: string, fallback: boolean): boolean => {
 
 const readCols = (): FsTableColWidths => {
   try {
-    const raw = localStorage.getItem(KEY_COLS)
+    const raw = localStorage.getItem(KEY_COLS())
     if (raw === null) {
       return { ...DEFAULT_COLS }
     }
@@ -94,7 +96,7 @@ const readCols = (): FsTableColWidths => {
 
 const readFavorites = (): FsFavorite[] => {
   try {
-    const raw = localStorage.getItem(KEY_FAVORITES)
+    const raw = localStorage.getItem(KEY_FAVORITES())
     if (raw === null) {
       return []
     }
@@ -124,9 +126,9 @@ const readFavorites = (): FsFavorite[] => {
   }
 }
 
-const persist = (key: string, value: string): void => {
+const persist = (key: () => string, value: string): void => {
   try {
-    localStorage.setItem(key, value)
+    localStorage.setItem(key(), value)
   } catch {
     // Ignore quota / privacy-mode failures — persistence is best-effort.
   }
@@ -517,7 +519,7 @@ export const useFsBrowserStore = defineStore('fs-browser', () => {
 
   const readLastDir = (): string | null => {
     try {
-      const raw = localStorage.getItem(KEY_LAST_DIR)
+      const raw = localStorage.getItem(KEY_LAST_DIR())
       return raw !== null && raw !== '' ? raw : null
     } catch {
       return null

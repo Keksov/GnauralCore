@@ -12,6 +12,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 
 import { VOICE_TYPES, voiceTypeIndexByName } from '../composables/voice-types'
+import { viewKey } from '../view-keys'
 import {
   describeProjectApiFailure,
   projectApi,
@@ -20,7 +21,8 @@ import {
 } from '../project-api'
 
 /** PR-D13: ключ глобальных умолчаний. Не per-path: они про СОЗДАНИЕ проекта, а не про открытый. */
-const STORAGE_KEY = 'mindwave-new-project-defaults'
+// GCY4.3: the host's name (`<prefix>new-project-defaults`, MindWave 'mindwave-new-project-defaults').
+const STORAGE_KEY = (): string => viewKey('new-project-defaults')
 
 /**
  * NP-D23 — ЕДИНСТВЕННОЕ место, где эти шесть значений названы числами. Источник — СЛОВО ВЛАДЕЛЬЦА
@@ -184,7 +186,7 @@ export function mergeStoredNewProjectDefaults(aStored: unknown): NewProjectDefau
 
 function loadStoredDefaults(): NewProjectDefaults {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
+    const raw = localStorage.getItem(STORAGE_KEY())
     return mergeStoredNewProjectDefaults(raw === null ? null : (JSON.parse(raw) as unknown))
   } catch {
     // Хранилища нет (детачед-окно, приватный режим) или в нём не JSON — умолчания, не отказ.
@@ -194,7 +196,7 @@ function loadStoredDefaults(): NewProjectDefaults {
 
 function persistDefaults(aDefaults: NewProjectDefaults): void {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(aDefaults))
+    localStorage.setItem(STORAGE_KEY(), JSON.stringify(aDefaults))
   } catch {
     // storage unavailable -> ignore
   }

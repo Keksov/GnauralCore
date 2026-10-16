@@ -22,6 +22,7 @@
 // и разбор отказа. Входящие запросы фильтруются ПО URL: в одном прогоне `bun test` модули общие, и
 // соседние сторы шлют сюда же свои запросы (память «Стаб fetch собирает чужой трафик»).
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
+import { configureViewKeys } from '../view-keys'
 import { createPinia, setActivePinia } from 'pinia'
 import { createI18n } from 'vue-i18n'
 
@@ -53,6 +54,9 @@ const globals = globalThis as unknown as { localStorage?: unknown }
 const hadLocalStorage = 'localStorage' in globals
 const previousLocalStorage = globals.localStorage
 globals.localStorage = storageStub
+// GCY4.3 (GCY-D22): имена ключей вида — хоста; здесь хост MindWave, чьи ключи побайтно прежние.
+// Прежняя настройка возвращается в afterAll: bun делит модули между файлами.
+const previousViewKeys = configureViewKeys((aRest) => `mindwave-${aRest}`)
 
 const originalFetch = globalThis.fetch
 
@@ -150,7 +154,8 @@ const {
 const { OVERALL_GRAPHS_TEMPLATE } = await import('../composables/overall-graphs-state')
 const { useOverallGraphs } = await import('../composables/use-overall-graphs')
 const { isGtrackLanesTemplatePending } = await import('../composables/gtrack-lanes-template')
-const { PER_PATH_STORAGE_KEYS } = await import('../composables/per-path-storage')
+const { perPathStorageKeys } = await import('../composables/per-path-storage')
+const PER_PATH_STORAGE_KEYS = perPathStorageKeys()
 const { UnwrittenEditsError } = await import('../composables/write-retry')
 const { DEFAULT_NEW_PROJECT_DEFAULTS } = await import('./new-project-defaults')
 // QF2 (QF-D7): секция дорожек несёт пометку позиции журнала — разбор тем же чтением, что у продакшена.
@@ -225,6 +230,7 @@ afterAll(() => {
   globalThis.fetch = originalFetch
   if (hadLocalStorage) globals.localStorage = previousLocalStorage
   else delete globals.localStorage
+  configureViewKeys(previousViewKeys)
 })
 
 describe('NP3.4: «Сохранить как…» обычного проекта — копия (NP-D4)', () => {

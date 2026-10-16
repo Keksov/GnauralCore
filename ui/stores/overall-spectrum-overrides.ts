@@ -19,19 +19,21 @@ import {
   setChannelOverride,
   type SpectrumOverrides,
 } from '../composables/overall-spectrum-overrides'
+import { viewKey } from '../view-keys'
 
-const STORAGE_KEY = 'mindwave-spectrogram-channel-overrides'
+// GCY4.3: all three names are the host's (`<prefix>…`, MindWave 'mindwave-…'), built on use.
+const STORAGE_KEY = (): string => viewKey('spectrogram-channel-overrides')
 // SG3.4 (owner): «Применить к обоим каналам» — persisted separately from the overrides themselves
 // (flipping the toggle must not touch the channel data). Default ON, like the waveform's link.
-const LINK_STORAGE_KEY = 'mindwave-spectrogram-overrides-link'
+const LINK_STORAGE_KEY = (): string => viewKey('spectrogram-overrides-link')
 // SA4.1 (SA-D8 rev): «Авто-диапазон Y» of the OVERALL stack — a GLOBAL editor setting (the
 // pointDragMode mirror, per the SA4.1 decision), default ON. localStorage is per-machine editor
 // state, so the PR-D13 "never seed the project" rule is untouched here.
-const AUTO_RANGE_STORAGE_KEY = 'mindwave-overall-spectrum-auto-range'
+const AUTO_RANGE_STORAGE_KEY = (): string => viewKey('overall-spectrum-auto-range')
 
 function loadLinkFromStorage(): boolean {
   try {
-    return localStorage.getItem(LINK_STORAGE_KEY) !== 'false'
+    return localStorage.getItem(LINK_STORAGE_KEY()) !== 'false'
   } catch {
     return true
   }
@@ -39,7 +41,7 @@ function loadLinkFromStorage(): boolean {
 
 function loadAutoRangeFromStorage(): boolean {
   try {
-    return localStorage.getItem(AUTO_RANGE_STORAGE_KEY) !== 'false'
+    return localStorage.getItem(AUTO_RANGE_STORAGE_KEY()) !== 'false'
   } catch {
     return true
   }
@@ -47,7 +49,7 @@ function loadAutoRangeFromStorage(): boolean {
 
 function loadFromStorage(): SpectrumOverrides {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
+    const raw = localStorage.getItem(STORAGE_KEY())
     return raw === null ? emptyOverrides() : loadOverrides(JSON.parse(raw))
   } catch {
     return emptyOverrides()
@@ -92,7 +94,7 @@ export const useOverallSpectrumOverridesStore = defineStore('overall-spectrum-ov
   function setLinkChannels(value: boolean): void {
     linkChannels.value = value
     try {
-      localStorage.setItem(LINK_STORAGE_KEY, String(value))
+      localStorage.setItem(LINK_STORAGE_KEY(), String(value))
     } catch {
       // best-effort, matching the overrides persistence
     }
@@ -105,7 +107,7 @@ export const useOverallSpectrumOverridesStore = defineStore('overall-spectrum-ov
   function setAutoRange(value: boolean): void {
     autoRange.value = value
     try {
-      localStorage.setItem(AUTO_RANGE_STORAGE_KEY, String(value))
+      localStorage.setItem(AUTO_RANGE_STORAGE_KEY(), String(value))
     } catch {
       // best-effort, matching the overrides persistence
     }
@@ -115,7 +117,7 @@ export const useOverallSpectrumOverridesStore = defineStore('overall-spectrum-ov
     overrides,
     (value) => {
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(value))
+        localStorage.setItem(STORAGE_KEY(), JSON.stringify(value))
       } catch {
         // best-effort, matching the other spectrogram persistence
       }

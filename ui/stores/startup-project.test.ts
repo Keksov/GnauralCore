@@ -24,6 +24,7 @@
 // фильтруются ПО URL: в одном прогоне `bun test` модули общие, и стор умолчаний NP3.1 шлёт сюда же
 // свой PUT (память «Стаб fetch собирает чужой трафик»).
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
+import { configureViewKeys } from '../view-keys'
 import { createPinia, setActivePinia } from 'pinia'
 import { effectScope, nextTick } from 'vue'
 
@@ -47,6 +48,9 @@ const globals = globalThis as unknown as { localStorage?: unknown }
 const hadLocalStorage = 'localStorage' in globals
 const previousLocalStorage = globals.localStorage
 globals.localStorage = storageStub
+// GCY4.3 (GCY-D22): имена ключей вида — хоста; здесь хост MindWave, чьи ключи побайтно прежние (литерал
+// RECENT_FILES_KEY выше). Прежняя настройка возвращается в afterAll: bun делит модули между файлами.
+const previousViewKeys = configureViewKeys((aRest) => `mindwave-${aRest}`)
 
 const originalFetch = globalThis.fetch
 
@@ -227,6 +231,7 @@ afterAll(() => {
   takeGtrackLanesTemplate(null) // прибирать за собой обязан тот, кто наследил
   if (hadLocalStorage) globals.localStorage = previousLocalStorage
   else delete globals.localStorage
+  configureViewKeys(previousViewKeys)
 })
 
 describe('NP3.2: запуск программы', () => {

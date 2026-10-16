@@ -6,6 +6,7 @@ import type { MenuNode } from './components/app-menu/menu-node'
 import { PERF_LOG_ENABLED } from './composables/perf-log'
 import { installProjectOpenFailureNotice, installRequestFailureNotice } from './composables/request-failure-notice'
 import { installWriteRetryNotice } from './composables/write-retry-notice'
+import { configureViewKeys, type HostKeyFunction } from './view-keys'
 import {
   GNAURAL_ANSWERED_MESSAGE_TYPES,
   SPECTROGRAM_MESSAGE_PREFIX,
@@ -77,6 +78,13 @@ export const GNAURAL_HOST_MENU_ITEMS_KEY: InjectionKey<readonly MenuNode[]> = Sy
 export interface GnauralPluginOptions {
   /** ws-транспорт оболочки (`HostKitCore/ui/ws/ws.ts`). */
   readonly ws: WsTransport
+  /**
+   * GCY4.3 (GCY-D22): функция имён оболочки — `hostKey` из `@hostkit/app/host-keys`. Ею модуль строит
+   * имена всех своих ключей localStorage (`./view-keys.ts`): префикс у хоста один —
+   * `configureHostKeys({ keyPrefix })`, тот же, что у каркаса панелей и ключа языка. MindWave —
+   * `mindwave-` (сохранённый вид владельца на месте), Gnauralcity — `gnauralcity-`.
+   */
+  readonly hostKey: HostKeyFunction
   /** Пункты меню AudioPage от хоста — см. `GNAURAL_HOST_MENU_ITEMS_KEY`. */
   readonly menuItems?: readonly MenuNode[]
 }
@@ -84,6 +92,9 @@ export interface GnauralPluginOptions {
 export function createGnauralPlugin(options: GnauralPluginOptions): Plugin {
   return {
     install(app) {
+      // GCY4.3: имена ключей вида — ПЕРВЫМ делом: всё ниже (и всё, что смонтируется потом) берёт их уже
+      // с префиксом хоста. Сами имена строятся только в момент обращения, не при импорте (view-keys.ts).
+      configureViewKeys(options.hostKey)
       // GCY1.4: аудио-знание, которое до этого шага хост держал в своём транспорте и в
       // register-ws-handlers.ts, регистрирует сам модуль (что именно и почему — ws-routes.ts).
       const ws = options.ws

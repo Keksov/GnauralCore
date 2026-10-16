@@ -105,12 +105,13 @@ import { setDeltaIdMismatchReporter, type GTrackVoiceProjectRecord } from './gtr
 // и перенос состояния при переименовании (per-path-storage.ts), и второй список литералов там
 // разошёлся бы с этим файлом при первом же добавлении ключа.
 import {
-  STORAGE_GTRACK_LANES_KEY,
-  STORAGE_GTRACK_LANE_SPECTRUM_KEY,
-  STORAGE_GTRACK_LANE_SPECTRUM_RANGE_KEY,
-  STORAGE_GTRACK_LANE_SPECTRUM_WINDOW_KEY,
-  STORAGE_GTRACK_MIX_EXCLUDED_KEY,
+  GTRACK_LANES_KEY_NAME,
+  GTRACK_LANE_SPECTRUM_KEY_NAME,
+  GTRACK_LANE_SPECTRUM_RANGE_KEY_NAME,
+  GTRACK_LANE_SPECTRUM_WINDOW_KEY_NAME,
+  GTRACK_MIX_EXCLUDED_KEY_NAME,
 } from './gtrack-storage-keys'
+import { viewKey } from '../view-keys'
 
 // AH2.4 (AH-D14): focus-stop keys. A stop is either a lane or one of the two overall graphs, so the
 // stack's focus order can mix them; TracksPanel builds the full ordered list.
@@ -342,15 +343,17 @@ export interface StoredLane {
 // NP2.4 (NP-D5): пять ключей-КАРТ `Record<путь, …>` объявлены теперь в gtrack-storage-keys.ts —
 // вместе с их описаниями и с общим списком, по которому переименование переносит состояние на новый
 // путь. Здесь за ними оставлены прежние короткие имена: места использования от переезда не меняются.
-const STORAGE_KEY = STORAGE_GTRACK_LANES_KEY
-const STORAGE_SPECTRUM_KEY = STORAGE_GTRACK_LANE_SPECTRUM_KEY
-const STORAGE_MIX_KEY = STORAGE_GTRACK_MIX_EXCLUDED_KEY
-const STORAGE_SPECTRUM_RANGE_KEY = STORAGE_GTRACK_LANE_SPECTRUM_RANGE_KEY
-const STORAGE_SPECTRUM_WINDOW_KEY = STORAGE_GTRACK_LANE_SPECTRUM_WINDOW_KEY
+// GCY4.3 (GCY-D22): полное имя — хоста (`viewKey`, у MindWave побайтно прежнее `mindwave-gtrack-…`), и
+// строится оно в момент обращения, внутри того же try, что и само обращение к localStorage.
+const STORAGE_KEY = (): string => viewKey(GTRACK_LANES_KEY_NAME)
+const STORAGE_SPECTRUM_KEY = (): string => viewKey(GTRACK_LANE_SPECTRUM_KEY_NAME)
+const STORAGE_MIX_KEY = (): string => viewKey(GTRACK_MIX_EXCLUDED_KEY_NAME)
+const STORAGE_SPECTRUM_RANGE_KEY = (): string => viewKey(GTRACK_LANE_SPECTRUM_RANGE_KEY_NAME)
+const STORAGE_SPECTRUM_WINDOW_KEY = (): string => viewKey(GTRACK_LANE_SPECTRUM_WINDOW_KEY_NAME)
 // А этот — НЕ карта и потому НЕ per-path: под ним лежит ОДНО число на редактор (setLaneHeight пишет
 // `String(laneHeight.value)`), общее для всех документов. Переименовывать в нём нечего, поэтому он
 // остаётся здесь и в список переноса не входит.
-const STORAGE_HEIGHT_KEY = 'mindwave-gtrack-lane-height'
+const STORAGE_HEIGHT_KEY = (): string => viewKey('gtrack-lane-height')
 // project-store PR2.1 (PR-D11): the per-file lane state now lives in project sections; the
 // localStorage keys above stay as a transition safety net + one-time migration seed.
 const SECTION_LANES = 'gtrackLanes'
@@ -423,7 +426,7 @@ function isTonal(voice: GTrackVoice): boolean {
 
 function loadAllStored(): Record<string, StoredLane[]> {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
+    const raw = localStorage.getItem(STORAGE_KEY())
     const parsed = raw === null ? null : (JSON.parse(raw) as unknown)
     return typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, StoredLane[]>) : {}
   } catch {
@@ -551,7 +554,7 @@ function writeStoredLanes(aPath: string, aSnapshot: StoredLane[], aJournalAt: st
   try {
     const all = loadAllStored()
     all[aPath] = aSnapshot
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(all))
+    localStorage.setItem(STORAGE_KEY(), JSON.stringify(all))
   } catch {
     // ignore
   }
@@ -605,7 +608,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   const laneHeight = ref<number>(loadHeight())
   function loadHeight(): number {
     try {
-      const raw = localStorage.getItem(STORAGE_HEIGHT_KEY)
+      const raw = localStorage.getItem(STORAGE_HEIGHT_KEY())
       const n = raw === null ? NaN : Number(raw)
       return Number.isFinite(n) ? clampHeight(n) : LANE_HEIGHT_DEFAULT
     } catch {
@@ -617,7 +620,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   }
   function setLaneHeight(n: number): void {
     laneHeight.value = clampHeight(n)
-    try { localStorage.setItem(STORAGE_HEIGHT_KEY, String(laneHeight.value)) } catch { /* ignore */ }
+    try { localStorage.setItem(STORAGE_HEIGHT_KEY(), String(laneHeight.value)) } catch { /* ignore */ }
   }
 
   // GT3.2: the GTrackModel is a plain class — its internal edits are NOT Vue-reactive. This
@@ -867,7 +870,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   const laneSpectrum = ref<Record<number, SpectrogramSettings>>({})
   function loadAllSpectrum(): Record<string, Record<number, unknown>> {
     try {
-      const raw = localStorage.getItem(STORAGE_SPECTRUM_KEY)
+      const raw = localStorage.getItem(STORAGE_SPECTRUM_KEY())
       const parsed = raw === null ? null : (JSON.parse(raw) as unknown)
       return typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, Record<number, unknown>>) : {}
     } catch {
@@ -889,7 +892,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     try {
       const all = loadAllSpectrum()
       all[key] = laneSpectrum.value
-      localStorage.setItem(STORAGE_SPECTRUM_KEY, JSON.stringify(all))
+      localStorage.setItem(STORAGE_SPECTRUM_KEY(), JSON.stringify(all))
     } catch {
       // ignore
     }
@@ -924,7 +927,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   const laneSpectrumRange = ref<Record<number, LaneSpectrumRange>>({})
   function loadAllSpectrumRange(): Record<string, Record<number, unknown>> {
     try {
-      const raw = localStorage.getItem(STORAGE_SPECTRUM_RANGE_KEY)
+      const raw = localStorage.getItem(STORAGE_SPECTRUM_RANGE_KEY())
       const parsed = raw === null ? null : (JSON.parse(raw) as unknown)
       return typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, Record<number, unknown>>) : {}
     } catch {
@@ -949,7 +952,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     try {
       const all = loadAllSpectrumRange()
       all[key] = laneSpectrumRange.value
-      localStorage.setItem(STORAGE_SPECTRUM_RANGE_KEY, JSON.stringify(all))
+      localStorage.setItem(STORAGE_SPECTRUM_RANGE_KEY(), JSON.stringify(all))
     } catch {
       // ignore
     }
@@ -983,7 +986,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   const laneSpectrumWindow = ref<Record<number, number>>({})
   function loadAllSpectrumWindow(): Record<string, Record<number, unknown>> {
     try {
-      const raw = localStorage.getItem(STORAGE_SPECTRUM_WINDOW_KEY)
+      const raw = localStorage.getItem(STORAGE_SPECTRUM_WINDOW_KEY())
       const parsed = raw === null ? null : (JSON.parse(raw) as unknown)
       return typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, Record<number, unknown>>) : {}
     } catch {
@@ -1007,7 +1010,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     try {
       const all = loadAllSpectrumWindow()
       all[key] = laneSpectrumWindow.value
-      localStorage.setItem(STORAGE_SPECTRUM_WINDOW_KEY, JSON.stringify(all))
+      localStorage.setItem(STORAGE_SPECTRUM_WINDOW_KEY(), JSON.stringify(all))
     } catch {
       // ignore
     }
@@ -1040,7 +1043,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   const excludedFromMix = ref<Set<number>>(new Set())
   function loadAllMix(): Record<string, number[]> {
     try {
-      const raw = localStorage.getItem(STORAGE_MIX_KEY)
+      const raw = localStorage.getItem(STORAGE_MIX_KEY())
       const parsed = raw === null ? null : (JSON.parse(raw) as unknown)
       return typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, number[]>) : {}
     } catch {
@@ -1058,7 +1061,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     try {
       const all = loadAllMix()
       all[key] = [...excludedFromMix.value]
-      localStorage.setItem(STORAGE_MIX_KEY, JSON.stringify(all))
+      localStorage.setItem(STORAGE_MIX_KEY(), JSON.stringify(all))
     } catch {
       // ignore
     }
@@ -3920,10 +3923,10 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   // GT3.10 (GT-D16): point-drag mode is a persisted EDITOR SETTING (owner req. 18): 'clamp' keeps
   // the point between its neighbours; 'crossover' lets it pass them (stable re-sort, drag follows
   // the point under its new index). Default = crossover (the owner's requested behaviour).
-  const STORAGE_DRAG_MODE_KEY = 'mindwave-gtrack-point-drag-mode'
+  const STORAGE_DRAG_MODE_KEY = (): string => viewKey('gtrack-point-drag-mode')
   function loadDragMode(): GTrackPointDragMode {
     try {
-      return localStorage.getItem(STORAGE_DRAG_MODE_KEY) === 'clamp' ? 'clamp' : 'crossover'
+      return localStorage.getItem(STORAGE_DRAG_MODE_KEY()) === 'clamp' ? 'clamp' : 'crossover'
     } catch {
       return 'crossover'
     }
@@ -3931,17 +3934,17 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   const pointDragMode = ref<GTrackPointDragMode>(loadDragMode())
   function setPointDragMode(mode: GTrackPointDragMode): void {
     pointDragMode.value = mode
-    try { localStorage.setItem(STORAGE_DRAG_MODE_KEY, mode) } catch { /* ignore */ }
+    try { localStorage.setItem(STORAGE_DRAG_MODE_KEY(), mode) } catch { /* ignore */ }
   }
 
   // TS-D2 (owner 2026-07-18): the base-frequency display scale is a persisted GLOBAL editor setting,
   // exactly like pointDragMode above (not per-lane, not in the schedule model). 'log' by default =
   // the classic auto axis (gtrack-render.gtrackAxis); 'linear' forces a linear base axis. Only
   // mode='base' lanes honour it.
-  const STORAGE_BASE_SCALE_KEY = 'mindwave-gtrack-base-scale'
+  const STORAGE_BASE_SCALE_KEY = (): string => viewKey('gtrack-base-scale')
   function loadBaseScale(): GTrackBaseScale {
     try {
-      return localStorage.getItem(STORAGE_BASE_SCALE_KEY) === 'linear' ? 'linear' : 'log'
+      return localStorage.getItem(STORAGE_BASE_SCALE_KEY()) === 'linear' ? 'linear' : 'log'
     } catch {
       return 'log'
     }
@@ -3949,7 +3952,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   const baseScaleMode = ref<GTrackBaseScale>(loadBaseScale())
   function setBaseScaleMode(mode: GTrackBaseScale): void {
     baseScaleMode.value = mode
-    try { localStorage.setItem(STORAGE_BASE_SCALE_KEY, mode) } catch { /* ignore */ }
+    try { localStorage.setItem(STORAGE_BASE_SCALE_KEY(), mode) } catch { /* ignore */ }
   }
 
   // JF3.5 (JF-D6): the persisted «autosave» property is gone — a field commits on blur/Enter on

@@ -62,6 +62,7 @@ import {
   type SpinSpec,
 } from '../composables/spectrogram-settings-fields'
 import type { SpectrumSettingsSnapshot, SpectrumSettingsAction } from '../composables/spectrum-settings-model'
+import { viewKey } from '../view-keys'
 
 defineProps<{
   readonly snapshot: SpectrumSettingsSnapshot
@@ -186,7 +187,8 @@ onBeforeUnmount(() => {
 })
 
 // ---- Accordion open-set (SS-D5): multi-open, persisted ------------------------------------------
-const OPEN_KEY = 'mindwave-panel-spectrum-settings-groups'
+// GCY4.3: the host's name (`<prefix>panel-spectrum-settings-groups`, MindWave 'mindwave-…'), built in setup.
+const OPEN_KEY = viewKey('panel-spectrum-settings-groups')
 
 function loadOpenSet(): Set<string> {
   try {

@@ -3,7 +3,13 @@
 // off: «по умолчанию — хранить всегда» (the same numbers feed the server undo-log GC policy).
 // Module-singleton refs, so the settings dialog and the lanes persist hook share one state without
 // plumbing; a `watch` persists every change.
-import { ref, watch } from 'vue'
+// GCY4.3 (GCY-D22): the key's name is the host's (`<prefix>undo-journal-settings`, MindWave
+// 'mindwave-undo-journal-settings' byte for byte) and is unknown before the plugin is installed, while
+// this module may be imported earlier (Quasar evaluates every boot file's graph first). So the
+// singleton is raised LAZILY, on first use, with its persisting watcher in a detached scope — it must
+// not die with whichever component asked first.
+import { effectScope, ref, watch, type Ref } from 'vue'
+import { viewKey } from '../view-keys'
 
 export interface UndoJournalSettings {
   /** Keep at most N operations in the persisted journal (0 = unlimited). */
@@ -16,13 +22,13 @@ export interface UndoJournalSettings {
   readonly clearOnClose: boolean
 }
 
-const STORAGE_KEY = 'mindwave-undo-journal-settings'
+const STORAGE_KEY = (): string => viewKey('undo-journal-settings')
 
 const DEFAULTS: UndoJournalSettings = { maxSteps: 0, maxAgeDays: 0, maxSizeKb: 0, clearOnClose: false }
 
 function load(): UndoJournalSettings {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
+    const raw = localStorage.getItem(STORAGE_KEY())
     if (raw === null) return DEFAULTS
     const parsed = JSON.parse(raw) as Partial<UndoJournalSettings>
     const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0)
@@ -37,16 +43,21 @@ function load(): UndoJournalSettings {
   }
 }
 
-const settings = ref<UndoJournalSettings>(load())
+let settings: Ref<UndoJournalSettings> | null = null
 
-watch(settings, (value) => {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(value))
-  } catch {
-    /* quota/priv mode — the setting just stays session-local */
+export function useUndoJournalSettings(): { settings: Ref<UndoJournalSettings> } {
+  if (settings === null) {
+    const created = ref<UndoJournalSettings>(load())
+    effectScope(true).run(() => {
+      watch(created, (value) => {
+        try {
+          localStorage.setItem(STORAGE_KEY(), JSON.stringify(value))
+        } catch {
+          /* quota/priv mode — the setting just stays session-local */
+        }
+      })
+    })
+    settings = created
   }
-})
-
-export function useUndoJournalSettings(): { settings: typeof settings } {
   return { settings }
 }

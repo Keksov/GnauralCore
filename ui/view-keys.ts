@@ -1,0 +1,165 @@
+// gnauralcity GCY4.3 (GCY-D22, GCY-D19): the names of everything the component keeps in the browser's
+// localStorage — its VIEW (editor preferences, panel geometry it owns, per-path seeds of the layout).
+//
+// WHOSE NAMES. localStorage is shared by everything served from one origin, so a key's name belongs to
+// the HOST, not to this module: MindWave's are 'mindwave-…' and stay byte for byte what they were before
+// this step (the owner's saved view stays in place, no migration); Gnauralcity writes 'gnauralcity-…'.
+// The prefix is ONE host setting — HostKitCore's `configureHostKeys({ keyPrefix })`, which already names
+// the panel framework's keys (the component's own panels included) and the language key. The host hands
+// the shell's naming function to this module as a plugin option, `createGnauralPlugin({ hostKey })` — the
+// same way it hands over the shell's ws transport — and `plugin.ts` passes it here. So a host states its
+// prefix once, and the component's panels and the rest of its view can never end up under two prefixes.
+// The function comes as an option, not as an import of `@hostkit/app/host-keys`: this file is read by the
+// module's own `bun test`, which resolves no host alias.
+//
+// ONE FUNCTION. Every prefixed name is made by `named` below, reached through three typed fronts:
+// `viewKey(name)` for a fixed name (only a name listed in VIEW_KEY_NAMES compiles), `scheduleViewKey`
+// and `undoJournalViewKey` for the two families whose names carry a runtime part. So this file is also
+// the complete list of what the component writes — the lock `view-keys.test.ts` compares it, under
+// 'mindwave-', with the literals taken from GnauralCore 4bb93a2 before this step, and scans the module's
+// code for a literal key that bypasses it.
+//
+// WHEN. Never at module top level: Quasar evaluates every boot file — and the module graphs they import —
+// before the first boot function runs, so a name computed on import would be asked for before the host
+// has configured anything. Names are built at the moment of use (component setup, store setup, the first
+// call of a composable); asking earlier throws — there is deliberately no default, a forgotten prefix
+// would otherwise put one product's view under another's name. The lock also proves no loadable module
+// asks on import.
+//
+// NOT HERE: tags inside `.gnaural` files (`mindwave_color`, `mindwave_cyclic`, `mindwave_hidden`) are the
+// file format, not view keys (GCY-D22); the panel framework's `<prefix>panel-<id>-*` keys are built by
+// HostKitCore (`@panel/panel-kit.ts`) from the same host setting.
+
+/** The shell's naming function: `rest` → `<host prefix><rest>` (HostKitCore's `hostKey`). */
+export type HostKeyFunction = (rest: string) => string
+
+/**
+ * Every fixed name the component keeps in localStorage, without the host's prefix. Grouped by owner;
+ * the order means nothing. A new view key is added HERE first — `viewKey` accepts nothing else.
+ */
+export const VIEW_KEY_NAMES = [
+  // stores/audio.ts — recent files
+  'audio-recent-files',
+  // stores/spectrogram.ts — spectrum settings and the user's presets
+  'spectrogram-settings',
+  'spectrogram-user-presets',
+  'spectrogram-active-preset',
+  // stores/overall-spectrum-overrides.ts
+  'spectrogram-channel-overrides',
+  'spectrogram-overrides-link',
+  'overall-spectrum-auto-range',
+  // stores/new-project-defaults.ts
+  'new-project-defaults',
+  // stores/fs-browser.ts — the file browser's own preferences
+  'fs-browser-view',
+  'fs-browser-icon-size',
+  'fs-browser-sort-key',
+  'fs-browser-sort-dir',
+  'fs-browser-show-hidden',
+  'fs-browser-type-filter',
+  'fs-browser-favorites',
+  'fs-browser-cols',
+  'fs-browser-last-dir',
+  // stores/file-open-panel.ts + AudioPage's dock migration — the file-open panel's FB4.x-era window keys
+  // (kept so the saved values work without migration, PW1.2)
+  'fs-browser-win-mode',
+  'fs-browser-dock-size',
+  'fs-browser-float',
+  'fs-browser-open',
+  // components/SpectrogramSettingsView.vue — which groups of the form are open
+  'panel-spectrum-settings-groups',
+  // composables/gtrack-storage-keys.ts — per-path maps of the track editor (moved on rename, NP-D5)
+  'gtrack-lanes',
+  'gtrack-lane-spectrum',
+  'gtrack-lane-spectrum-range',
+  'gtrack-lane-spectrum-window',
+  'gtrack-mix-excluded',
+  // composables/use-gtrack-lanes.ts — editor-wide settings
+  'gtrack-lane-height',
+  'gtrack-point-drag-mode',
+  'gtrack-base-scale',
+  // composables/menu-mru.ts
+  'menu-mru',
+  // composables/use-follow-viewport.ts
+  'follow-viewport',
+  // composables/use-undo-journal-settings.ts
+  'undo-journal-settings',
+  // composables/use-point-table-prefs.ts
+  'point-table-tail-mode',
+  'point-table-tail-ask',
+  // components/TracksPanel.vue (+ per-path-storage.ts for the time format, a per-path map)
+  'tracks-timeformat',
+  'tracks-spectrogram-track-heights',
+  'tracks-waveform',
+  'tracks-track-layout',
+  'tracks-waveform-track-heights',
+  'tracks-minimap-hidden',
+  // composables/use-overall-graphs.ts
+  'tracks-overall-folded',
+] as const
+
+export type ViewKeyName = (typeof VIEW_KEY_NAMES)[number]
+
+/** components/GnauralScheduleView.vue — per-scope settings of the schedule view (`<prefix>audio-<scope>-<setting>`). */
+export const SCHEDULE_VIEW_SETTINGS = ['schedule-layout-mode', 'schedule-scale-mode', 'schedule-track-panel-open'] as const
+export type ScheduleViewSetting = (typeof SCHEDULE_VIEW_SETTINGS)[number]
+
+/**
+ * components/UndoJournalPanel.vue — per-source preferences of a journal view (TE4.3). The MAIN journal
+ * keeps the bare name (an existing preference is not reset); any other source gets `<name>-<source id>`.
+ */
+export const UNDO_JOURNAL_VIEW_SETTINGS = ['undo-journal-sort', 'undo-journal-branches-inline'] as const
+export type UndoJournalViewSetting = (typeof UNDO_JOURNAL_VIEW_SETTINGS)[number]
+/** The source id whose keys carry no suffix (`useMainUndoJournalSource`). */
+export const MAIN_UNDO_JOURNAL_SOURCE_ID = 'main'
+
+/**
+ * composables/track-editor-target-memo.ts — the ONE key without the host's prefix, and on purpose: its
+ * name was never MindWave's (it names the component, not a product, so it is neutral as is, GCY-D19), and
+ * prefixing it now would move the owner's remembered editor target. Each host's origin keeps its own.
+ */
+export const TRACK_EDITOR_TARGET_KEY = 'gnaural-track-editor-target'
+/** Keys the component writes under the same name in every host. */
+export const HOST_INDEPENDENT_VIEW_KEYS: readonly string[] = [TRACK_EDITOR_TARGET_KEY]
+
+let hostKeyFunction: HostKeyFunction | null = null
+
+/**
+ * Called by `createGnauralPlugin` with the host's `hostKey` option, first thing in `install`. Returns the
+ * function in force before the call (null when none), so a unit that changes it puts it back exactly —
+ * `null` included (units only: `bun test` shares this module between files).
+ */
+export function configureViewKeys(aHostKey: HostKeyFunction | null): HostKeyFunction | null {
+  if (aHostKey !== null && typeof aHostKey !== 'function') {
+    throw new Error('view keys: hostKey must be the shell\'s naming function (HostKitCore `hostKey`)')
+  }
+  const previous = hostKeyFunction
+  hostKeyFunction = aHostKey
+  return previous
+}
+
+/** The one place a view key's name is made. */
+function named(aRest: string): string {
+  if (hostKeyFunction === null) {
+    throw new Error(
+      `view key "${aRest}" asked for before createGnauralPlugin({ hostKey }) was installed — names are ` +
+        'built at the moment of use, never on import, and there is no default prefix',
+    )
+  }
+  return hostKeyFunction(aRest)
+}
+
+/** A fixed view key: `<host prefix><name>` — MindWave: viewKey('menu-mru') === 'mindwave-menu-mru'. */
+export function viewKey(aName: ViewKeyName): string {
+  return named(aName)
+}
+
+/** A setting of the schedule view in a scope: `<host prefix>audio-<scope>-<setting>`. */
+export function scheduleViewKey(aScope: string, aSetting: ScheduleViewSetting): string {
+  return named(`audio-${aScope}-${aSetting}`)
+}
+
+/** A preference of a journal view: the main source's bare name, `<name>-<source id>` for any other. */
+export function undoJournalViewKey(aSetting: UndoJournalViewSetting, aSourceId: string): string {
+  return named(aSourceId === MAIN_UNDO_JOURNAL_SOURCE_ID ? aSetting : `${aSetting}-${aSourceId}`)
+}

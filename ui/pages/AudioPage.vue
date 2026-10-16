@@ -424,6 +424,7 @@ import { usePointInspector } from '../composables/use-point-inspector'
 import { voiceDisplayName } from '../composables/track-editor-model'
 import { writeTrackEditorTargetMemo } from '../composables/track-editor-target-memo'
 import { useSpectrogramStore } from '../stores/spectrogram'
+import { viewKey } from '../view-keys'
 
 type ExportAudioFileKind = Exclude<AudioFileKind, 'gnaural'>
 
@@ -874,7 +875,8 @@ const voiceCreatePanel = useVoiceCreatePanelState()
 // stores' old defaultMode produced for a fresh install (track-editor/track-history at the right).
 const layout = usePanelLayout()
 layout.init([
-  { panelId: 'file-open', modeKey: 'mindwave-fs-browser-win-mode', dockSizeKey: 'mindwave-fs-browser-dock-size' },
+  // GCY4.3: file-open's legacy keys are named by the host (MindWave 'mindwave-fs-browser-…', as before).
+  { panelId: 'file-open', modeKey: viewKey('fs-browser-win-mode'), dockSizeKey: viewKey('fs-browser-dock-size') },
   { panelId: 'track-list' },
   { panelId: 'schedule-props' },
   { panelId: 'point-inspector' },

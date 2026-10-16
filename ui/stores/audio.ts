@@ -20,15 +20,17 @@ import { playRegionAction, regionSurvivesSeek, type PlayRegion } from '../compos
 // is bumped from it. Which reload this is (our own post-save one, or the server file watcher
 // answering that same write) is the difference between one redraw and two, so the trail says so.
 import { resynthDiag, RESYNTH_DIAG_ENABLED } from '../composables/resynth-diag'
+import { viewKey } from '../view-keys'
 
 // SF20: recent files (most-recent first, cap 5) for the toolbar quick-pick dropdown.
 // Replaces the old single "restore last selected path" (which auto-loaded on tab open).
-const STORAGE_AUDIO_RECENT_FILES = 'mindwave-audio-recent-files'
+// GCY4.3: the name is the host's (`<prefix>audio-recent-files`, MindWave 'mindwave-audio-recent-files').
+const STORAGE_AUDIO_RECENT_FILES = (): string => viewKey('audio-recent-files')
 const RECENT_FILES_LIMIT = 5
 
 const loadRecentFiles = (): string[] => {
   try {
-    const raw = localStorage.getItem(STORAGE_AUDIO_RECENT_FILES)
+    const raw = localStorage.getItem(STORAGE_AUDIO_RECENT_FILES())
     if (raw === null) return []
     const parsed = JSON.parse(raw) as unknown
     if (!Array.isArray(parsed)) return []
@@ -453,7 +455,7 @@ export const useAudioStore = defineStore('audio', () => {
   // SF20: persist the recent-files list (the toolbar quick-pick uses it).
   watch(recentFiles, (value) => {
     try {
-      localStorage.setItem(STORAGE_AUDIO_RECENT_FILES, JSON.stringify(value))
+      localStorage.setItem(STORAGE_AUDIO_RECENT_FILES(), JSON.stringify(value))
     } catch {
       // Ignore storage failures and keep the in-memory list working.
     }
