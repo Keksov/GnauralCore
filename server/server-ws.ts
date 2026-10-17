@@ -82,6 +82,9 @@ export interface GnauralWsContext {
   // incremental-resynth IR9.4: directory for the persistent cache of synthesized edit chunks, so an
   // undo/redo or a re-entered value reuses the synthesis instead of paying for it again.
   readonly spectrogramChunkCacheDir: string
+  // LGT-D5 (F-0104): this PROCESS's directory for chunks being synthesized, beside the chunk cache;
+  // absent = the OS temp dir (tests that build the context by hand; the module always passes it).
+  readonly spectrogramChunkTempDir?: string
   // voice-mute-graph-sync VM1.1: the project's voice mute state for a source (PR2.4 made mute project
   // data). Supplied by the host so GnauralCore stays unaware of projects.
   readonly projectVoiceMuteMap: (aFilePath: string) => Promise<ReadonlyMap<number, boolean>>
@@ -157,6 +160,7 @@ export const createGnauralWsHandler = (aContext: GnauralWsContext): GnauralWsHan
         audioSource,
         tileCacheDir: aContext.spectrogramTileCacheDir,
         chunkCacheDir: aContext.spectrogramChunkCacheDir,
+        chunkTempDir: aContext.spectrogramChunkTempDir,
         diag,
         // SA3.1 (F-0032): состояние подготовки звука едет ЭТОМУ сокету — оно пер-сессионное, как и
         // сама подготовка. Сокет мог закрыться раньше сессии; отказ отправки глотается — состояние

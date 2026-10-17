@@ -73,6 +73,14 @@ export interface SpectrogramSessionOptions {
    */
   readonly chunkCacheDir?: string
   /**
+   * LGT-D5 (F-0104, QA-I81): where a chunk is synthesized before it is published to `chunkCacheDir` —
+   * the host's own per-PROCESS directory beside that cache (same volume: publishing is a rename), so a
+   * process that dies leaves its leftovers where the next start can find and remove them. Not `%TEMP%`:
+   * it is shared by both hosts and every uitest sandbox, and nothing there can be safely collected.
+   * Absent or empty (tests) — the OS temp dir.
+   */
+  readonly chunkTempDir?: string
+  /**
    * IR7.2: one line per open, for the diagnostic trail the client already writes to. Where the time
    * of a Save actually goes is a question about the SERVER (render vs decode vs queue wait), and the
    * client can only see the total. Injected by the host so this repo keeps no opinion about where
@@ -340,6 +348,7 @@ export class SpectrogramSession {
   private readonly ownsDependencies: boolean
   private readonly tileCacheDir: string
   private readonly chunkCacheDir: string
+  private readonly chunkTempDir: string
   private readonly diag: (aLine: string) => void
   private readonly onSoundPrep: (aMessage: SpectrogramSoundPrepMessage) => void
   // Multiple concurrent analyses per session (e.g. stereo L/R = one analysis per
@@ -378,6 +387,7 @@ export class SpectrogramSession {
     this.ownsDependencies = aOptions.ownsDependencies ?? aOptions.workerManager === undefined
     this.tileCacheDir = aOptions.tileCacheDir ?? ""
     this.chunkCacheDir = aOptions.chunkCacheDir ?? ""
+    this.chunkTempDir = aOptions.chunkTempDir || tmpdir()
     this.diag = aOptions.diag ?? ((): void => undefined)
     this.onSoundPrep = aOptions.onSoundPrep ?? ((): void => undefined)
   }
@@ -831,18 +841,40 @@ export class SpectrogramSession {
         this.diag(`chunk disk-hit ${aInterval.startFrame}-${aInterval.endFrame}`)
         return cached
       }
-      const dir = await mkdtemp(join(tmpdir(), "ir82-patch-"))
+      await mkdir(this.chunkTempDir, { recursive: true })
+      const dir = await mkdtemp(join(this.chunkTempDir, "ir82-patch-"))
       this.chunkDirs.add(dir)
+      // A dispose that ran while mkdtemp was in flight has already swept chunkDirs — this one is ours.
+      if (this.disposed) {
+        await this.dropChunkDir(dir)
+        throw new Error("session is disposed")
+      }
       const path = join(dir, `chunk-${aIndex}.wav`)
-      const window = await this.audioSource.renderRangeToWav(
-        aFilePath,
-        aSolo,
-        frameToSec(aInterval.startFrame),
-        frameToSec(aInterval.endFrame),
-        path,
-      )
-      if (window === null) return { path, window } // a refusal is cheap to re-derive; never stored
-      return { path: await this.storeCachedChunk(aContentHash, aInterval, path, window), window }
+      // LGT-D4 (F-0104): nothing that is not the result outlives the call. A refusal or a failed render
+      // drops its directory now (a refusal is cheap to re-derive and never stored), and so does a chunk
+      // published to the disk cache — the cache copy IS the result from then on. Only a chunk with no
+      // cache to go to keeps its temp file, until eviction or dispose.
+      let window: { readonly firstFrame: number; readonly frameCount: number } | null
+      try {
+        window = await this.audioSource.renderRangeToWav(
+          aFilePath,
+          aSolo,
+          frameToSec(aInterval.startFrame),
+          frameToSec(aInterval.endFrame),
+          path,
+        )
+      } catch (error) {
+        await this.dropChunkDir(dir)
+        throw error
+      }
+      if (window === null || this.disposed) {
+        await this.dropChunkDir(dir)
+        if (window === null) return { path, window }
+        throw new Error("session is disposed")
+      }
+      const published = await this.storeCachedChunk(aContentHash, aInterval, path, window)
+      if (published !== path) await this.dropChunkDir(dir)
+      return { path: published, window }
     })()
     this.chunkRenders.set(key, pending)
     try {
@@ -910,8 +942,16 @@ export class SpectrogramSession {
         this.chunkCacheDir,
         `${this.chunkCachePrefix(aContentHash, aInterval)}${aWindow.firstFrame}-${aWindow.frameCount}.wav`,
       )
-      // Publish through a rename so a crash mid-copy cannot leave a truncated file wearing a name
-      // that says it is complete. Another session may have won the race — its file is identical.
+      // Another session may have won the race — its file is identical, and replacing it could trip
+      // over a worker that is reading it right now.
+      if (existsSync(finalPath)) return finalPath
+      // LGT-D5: the temp dir sits beside the cache, on the same volume, so the finished file is simply
+      // renamed into place — atomic, and no ~100 MB copy on a Save's critical path.
+      const moved = await rename(aRenderedPath, finalPath).then(() => true, () => false)
+      if (moved) return finalPath
+      // A cache directory on another volume (a junction, a configured root) cannot take a rename:
+      // publish through a copy and a rename, so a crash mid-copy cannot leave a truncated file
+      // wearing a name that says it is complete.
       const stagePath = `${finalPath}.${randomUUID()}.part`
       await copyFile(aRenderedPath, stagePath)
       await rename(stagePath, finalPath).catch(async () => {
@@ -942,10 +982,19 @@ export class SpectrogramSession {
       const dir = await entry
         ?.then((value) => dirname(value.path))
         .catch(() => undefined)
-      if (dir !== undefined && this.chunkDirs.delete(dir)) {
-        await rm(dir, { recursive: true, force: true }).catch(() => undefined)
-      }
+      // Only a chunk that stayed in its temp dir (no cache to publish to) still owns one.
+      if (dir !== undefined && this.chunkDirs.has(dir)) await this.dropChunkDir(dir)
     }
+  }
+
+  /**
+   * Delete one chunk's temp directory. Unconditional on purpose: a dispose that ran mid-render has
+   * already taken the directory off `chunkDirs` and failed to remove it (the renderer held the file
+   * open) — the render's own exit is then the last chance to.
+   */
+  private async dropChunkDir(aDir: string): Promise<void> {
+    this.chunkDirs.delete(aDir)
+    await rm(aDir, { recursive: true, force: true }).catch(() => undefined)
   }
 
   /** Delete every cached chunk and its temp WAV. */

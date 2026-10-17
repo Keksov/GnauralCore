@@ -43,6 +43,7 @@ import { resolveGnauralExecutablePath } from "./gnaural-path"
 import { createGnauralSession, type GnauralSession } from "./gnaural-session"
 import { createGnauralSettingsStore, type GnauralSettingsStore } from "./gnaural-settings"
 import { checkNewProjectDefaults } from "./noname-template"
+import { currentProcessTag } from "./process-identity"
 import { createProjectStore, defaultUserDataRoot, projectIdentityKey, resolveProjectLogDir } from "./project-store"
 import { parseVoiceStates, publishLoadedScheduleOnce, voiceMuteItemsByIndex, voiceMuteMapFrom, type ProjectVoiceState } from "./project-voice-state"
 import { createScheduleDumper } from "./schedule-dump"
@@ -206,6 +207,12 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
   // incremental-resynth IR9.4: synthesized edit chunks, reusable across sessions (an undo, a redo, or
   // re-entering a value that was tried before). Identity is content, so a hit is exact.
   const spectrogramChunkCacheDir = join(cacheRoot, "spectrogram-chunks")
+  // loopback-guard-patch-temp LGT-D5 (F-0104, QA-I81): chunks being synthesized live HERE, not in %TEMP%
+  // — beside the chunk cache (same volume: publishing is a rename) and inside a directory of THIS process
+  // (pid + creation time), so leftovers of a killed process are told apart from a live neighbour's on a
+  // shared user-data root. Not a cache: absent from the manifest, never shown or cleared by the UI.
+  const spectrogramChunkTempRoot = join(cacheRoot, "spectrogram-chunk-temp")
+  const spectrogramChunkTempDir = join(spectrogramChunkTempRoot, currentProcessTag())
   // GT6.1 (owner req. 13, GT-D11): provenance manifest for the audio output cache (render + convert).
   // wave-spectrum-cache WC3.1: the spectrogram-overview tile cache is included so its size is reported
   // and it is removable via the Settings cache UI (its .tileblob files appear as "orphans" — no
@@ -542,6 +549,7 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
     spectrogramWavCache,
     spectrogramTileCacheDir,
     spectrogramChunkCacheDir,
+    spectrogramChunkTempDir,
     projectVoiceMuteMap,
     projectTempDir,
     fallbackDurationSec,
