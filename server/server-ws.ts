@@ -104,11 +104,17 @@ export interface GnauralWsHandler extends HostServerModuleWs {
   readonly open: (aSocket: HostSocket) => void
   readonly message: (aSocket: HostSocket, aText: string) => Promise<void>
   readonly close: (aSocket: HostSocket) => void
+  /**
+   * LGT-D6 (F-0104): штатный выход — закрыть сессии спектрограммы ВСЕХ открытых сокетов и дождаться их
+   * уборки (временные куски заплаток); новых сессий после этого не заводится. Зовёт `dispose` модуля.
+   */
+  readonly disposeSpectrogramSessions: () => Promise<void>
 }
 
 export const createGnauralWsHandler = (aContext: GnauralWsContext): GnauralWsHandler => {
   const socketWatchedPath = new Map<HostSocket, string>()
   const socketSpectrogram = new Map<HostSocket, SpectrogramSession>()
+  let spectrogramShutDown = false
 
   const getSpectrogramSession = (
     aSocket: HostSocket,
@@ -228,6 +234,8 @@ export const createGnauralWsHandler = (aContext: GnauralWsContext): GnauralWsHan
     }
 
     if (isSpectrogramClientMessage(parsed)) {
+      // LGT-D6: процесс выходит — сессия, заведённая сейчас, пережила бы уборку и оставила бы свои куски.
+      if (spectrogramShutDown) return
       const session = getSpectrogramSession(aSocket, aContext)
       const response = await session.handle(parsed)
       // Spectrogram messages are their own (additive) protocol, outside ServerEvent.
@@ -316,5 +324,11 @@ export const createGnauralWsHandler = (aContext: GnauralWsContext): GnauralWsHan
     open: (aSocket) => handleUiOpen(aSocket, aContext),
     message: (aSocket, aText) => handleUiMessage(aSocket, aText, aContext),
     close: (aSocket) => handleUiClose(aSocket, aContext),
+    disposeSpectrogramSessions: async () => {
+      spectrogramShutDown = true
+      const sessions = [...socketSpectrogram.values()]
+      socketSpectrogram.clear()
+      await Promise.all(sessions.map((aSession) => aSession.dispose().catch(() => undefined)))
+    },
   }
 }

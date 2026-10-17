@@ -26,7 +26,7 @@
 // Без побочных эффектов при ИМПОРТЕ: всё происходит при вызове фабрики (сервер файлового браузера на
 // 127.0.0.1:0 поднимается здесь же, как поднимался при загрузке `server.ts`).
 
-import { stat } from "node:fs/promises"
+import { rm, stat } from "node:fs/promises"
 import { basename, join } from "node:path"
 
 import { errorResponse, jsonResponse } from "../../HostKitCore/server/http"
@@ -43,7 +43,7 @@ import { resolveGnauralExecutablePath } from "./gnaural-path"
 import { createGnauralSession, type GnauralSession } from "./gnaural-session"
 import { createGnauralSettingsStore, type GnauralSettingsStore } from "./gnaural-settings"
 import { checkNewProjectDefaults } from "./noname-template"
-import { currentProcessTag } from "./process-identity"
+import { currentProcessTag, reapDeadProcessDirs } from "./process-identity"
 import { createProjectStore, defaultUserDataRoot, projectIdentityKey, resolveProjectLogDir } from "./project-store"
 import { parseVoiceStates, publishLoadedScheduleOnce, voiceMuteItemsByIndex, voiceMuteMapFrom, type ProjectVoiceState } from "./project-voice-state"
 import { createScheduleDumper } from "./schedule-dump"
@@ -213,6 +213,16 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
   // shared user-data root. Not a cache: absent from the manifest, never shown or cleared by the UI.
   const spectrogramChunkTempRoot = join(cacheRoot, "spectrogram-chunk-temp")
   const spectrogramChunkTempDir = join(spectrogramChunkTempRoot, currentProcessTag())
+  // LGT-D7: смерть процесса (дев-наблюдатель убивает дерево по PID, сбой) не перехватить — то, что оставили
+  // прошлые процессы, подбирает старт. Каталоги живых соседей на общем корне данных не трогаются.
+  void reapDeadProcessDirs(spectrogramChunkTempRoot, currentProcessTag()).then(({ removed, failed }) => {
+    if (removed.length > 0) {
+      console.log(`[spectrogram-temp] removed ${removed.length} dir(s) of dead processes: ${removed.join(", ")}`)
+    }
+    if (failed.length > 0) {
+      console.warn(`[spectrogram-temp] could not remove ${failed.length} dir(s) of dead processes: ${failed.join(", ")}`)
+    }
+  })
   // GT6.1 (owner req. 13, GT-D11): provenance manifest for the audio output cache (render + convert).
   // wave-spectrum-cache WC3.1: the spectrogram-overview tile cache is included so its size is reported
   // and it is removable via the Settings cache UI (its .tileblob files appear as "orphans" — no
@@ -514,6 +524,13 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
 
     scheduleWatcher.dispose()
     fsBrowserServer.stop() // FB-D2: tear down the loopback file-browse server on shutdown.
+
+    // LGT-D6 (F-0104): штатный выход убирает временные куски заплаток — сессии спектрограммы всех открытых
+    // сокетов закрываются (до этого их закрывал только ws close), затем уходит каталог процесса целиком.
+    // Идущий рендер куска выход не ждёт (риск плана «порядок уборки и выхода»): то, что он допишет после,
+    // лежит в каталоге мёртвого процесса и уходит со следующим стартом (LGT-D7).
+    await wsHandler.disposeSpectrogramSessions()
+    await rm(spectrogramChunkTempDir, { recursive: true, force: true }).catch(() => undefined)
 
     await audioSessionDisposePromise
   }

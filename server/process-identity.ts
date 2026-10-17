@@ -11,6 +11,9 @@
 // а живость — по `process.kill(pid, 0)`.
 
 import { dlopen, FFIType } from "bun:ffi"
+import type { Dirent } from "node:fs"
+import { readdir, rm } from "node:fs/promises"
+import { join } from "node:path"
 
 const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
@@ -83,3 +86,36 @@ export const parseProcessTag = (aName: string): { readonly pid: number; readonly
 /** Жив ли процесс, оставивший метку: тот же pid И тот же момент создания. */
 export const isProcessTagLive = (aTag: { readonly pid: number; readonly stamp: string }): boolean =>
   liveProcessStartStamp(aTag.pid) === aTag.stamp
+
+/**
+ * LGT-D7: удалить в `aRoot` каталоги процессов, которых больше нет, — pid не жив или жив, но это уже другой
+ * процесс (другой момент создания). Свой каталог (`aSelfTag`), каталоги живых соседей на общем корне и
+ * всё, что не названо меткой процесса, не трогаются. Нет корня — нечего убирать. Возвращает имена
+ * удалённых; каталог, который не удалось снести (файл держит осиротевший рендер), — в `failed`, его
+ * подберёт следующий старт.
+ */
+export const reapDeadProcessDirs = async (
+  aRoot: string,
+  aSelfTag: string,
+): Promise<{ readonly removed: readonly string[]; readonly failed: readonly string[] }> => {
+  let entries: Dirent[]
+  try {
+    entries = await readdir(aRoot, { withFileTypes: true })
+  } catch {
+    return { removed: [], failed: [] }
+  }
+  const removed: string[] = []
+  const failed: string[] = []
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name === aSelfTag) continue
+    const tag = parseProcessTag(entry.name)
+    if (tag === null || isProcessTagLive(tag)) continue
+    try {
+      await rm(join(aRoot, entry.name), { recursive: true, force: true })
+      removed.push(entry.name)
+    } catch {
+      failed.push(entry.name)
+    }
+  }
+  return { removed, failed }
+}
