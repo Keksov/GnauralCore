@@ -17,7 +17,7 @@
 // `%LOCALAPPDATA%`, ни `server/var` хоста.
 
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test"
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -217,6 +217,55 @@ describe("L2: пути D25 обслуживает модуль, чужие — n
         .toBe(`${path} → 403 {"error":"Audio file access is restricted to same-machine (loopback) callers"}`)
     }
     expect((await call("GET", "/api/projects", undefined, lan))?.status).toBe(200)
+  })
+
+  // F-0099 (QA-I80, LGT-D2): охранник узнаёт ручку тем же разбором пути в сегменты, что и маршрутизатор.
+  // Пока он сравнивал `url.pathname` строкой, лишний слэш вёл к той же ручке мимо него: чужой адрес получал
+  // байты файла вместо 403. Здесь — настоящий WAV в корне доступа, чтобы обход был виден по ответу.
+  test("F-0099: лишние слэши не обходят охранник — чужому адресу 403 на любом написании, loopback — как по точному пути", async () => {
+    const wav = Buffer.alloc(52)
+    wav.write("RIFF", 0); wav.writeUInt32LE(44, 4); wav.write("WAVE", 8); wav.write("fmt ", 12)
+    wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22); wav.writeUInt32LE(8000, 24)
+    wav.writeUInt32LE(16000, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write("data", 36); wav.writeUInt32LE(8, 40)
+    const wavPath = join(filesDir, "f0099.wav")
+    writeFileSync(wavPath, wav)
+    const spellings = (aRoute: string): string[] => [
+      `/api/${aRoute}`,
+      `/api/${aRoute}/`,
+      `/api/${aRoute}//`,
+      `/api/${aRoute.replace("/", "//")}`,
+      `/api//${aRoute}`,
+      `//api/${aRoute}`,
+    ]
+    const lan = serverFrom("192.168.1.20")
+    const show = async (aResponse: Response | null): Promise<string> => {
+      if (aResponse === null) return "null"
+      const type = aResponse.headers.get("content-type") ?? ""
+      const body = type.startsWith("audio/") ? `<${(await aResponse.arrayBuffer()).byteLength} bytes ${type}>` : await aResponse.text()
+      return `${aResponse.status} ${body}`
+    }
+    const guarded = "403 {\"error\":\"Audio file access is restricted to same-machine (loopback) callers\"}"
+    const cases = [
+      { route: "audio/file", query: `?path=${encodeURIComponent(wavPath)}`, lan: guarded, loopback: "200 <52 bytes audio/wav>" },
+      { route: "audio/schedule", query: `?path=${encodeURIComponent(join(filesDir, "f0099.gnaural"))}`, lan: guarded, loopback: "404 {\"error\":\"Audio file not found\"}" },
+      {
+        route: "fs/info",
+        query: "",
+        lan: "200 {\"available\":false,\"url\":null,\"providers\":[]}",
+        loopback: `200 {"available":true,"url":"${gnaural.fsBrowserUrl}","providers":["local"]}`,
+      },
+    ]
+    const actual: string[] = []
+    const expected: string[] = []
+    for (const { route, query, lan: lanAnswer, loopback: loopbackAnswer } of cases) {
+      for (const path of spellings(route)) {
+        actual.push(`LAN ${path} → ${await show(await call("GET", `${path}${query}`, undefined, lan))}`)
+        expected.push(`LAN ${path} → ${lanAnswer}`)
+        actual.push(`loopback ${path} → ${await show(await call("GET", `${path}${query}`))}`)
+        expected.push(`loopback ${path} → ${loopbackAnswer}`)
+      }
+    }
+    expect(actual).toEqual(expected)
   })
 
   test("публичный API: корни доступа — заборчик хоста; статус сессии — простой", async () => {

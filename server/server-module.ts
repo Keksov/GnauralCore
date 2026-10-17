@@ -47,7 +47,7 @@ import { createProjectStore, defaultUserDataRoot, projectIdentityKey, resolvePro
 import { parseVoiceStates, publishLoadedScheduleOnce, voiceMuteItemsByIndex, voiceMuteMapFrom, type ProjectVoiceState } from "./project-voice-state"
 import { createScheduleDumper } from "./schedule-dump"
 import { createScheduleWatcher } from "./schedule-watcher"
-import { createGnauralApiHandler } from "./server-routes"
+import { createGnauralApiHandler, requestPathSegments } from "./server-routes"
 import { createGnauralWsHandler, createTransportCommandHub, type GnauralTransportCommand, type GnauralWsHandler } from "./server-ws"
 import { checkSpectrogramWorkerHealth } from "./spectrogram-bridge"
 import { uiDiagAppend } from "./ui-diag-log"
@@ -573,11 +573,15 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
     // HTTP (до GCY3.6 — начало fetch модуля MindWave): /api/fs/info → loopback-охранник аудио →
     // ручки компонента; всё прочее — null (ручки хоста, хвост 404 каркаса, статика).
     async fetch(aRequest, aServer) {
-      const url = new URL(aRequest.url)
+      // F-0099 (LGT-D2): охранники узнают ручку по тем же сегментам, что и маршрутизатор, — не сравнением
+      // строки пути, которую лишний слэш уводил мимо охранника к той же ручке.
+      const segments = requestPathSegments(new URL(aRequest.url))
+      const isRoute = (...aRoute: string[]): boolean =>
+        segments.length === aRoute.length + 1 && segments[0] === "api" && aRoute.every((aPart, aIndex) => segments[aIndex + 1] === aPart)
 
       // FB-D2: only same-machine (loopback) callers may discover the file-browse server. Remote
       // clients get available:false and cannot reach the 127.0.0.1 bind regardless.
-      if (url.pathname === "/api/fs/info") {
+      if (isRoute("fs", "info")) {
         const clientIp = aServer.requestIP(aRequest)?.address ?? null
         const available = isLoopbackAddress(clientIp)
         return jsonResponse({
@@ -590,7 +594,7 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
       // AC3.2 (audio-panel-cleanup, Q2=b): the audio byte/schedule-serving endpoints now read from the
       // fs-browser roots (the whole machine), so — like the fs-browser itself (FB-D2) — restrict them to
       // loopback callers. A LAN client keeps the UI/WS but cannot pull arbitrary machine files as bytes.
-      if (url.pathname === "/api/audio/file" || url.pathname === "/api/audio/schedule") {
+      if (isRoute("audio", "file") || isRoute("audio", "schedule")) {
         if (!isLoopbackAddress(aServer.requestIP(aRequest)?.address ?? null)) {
           return errorResponse(403, "Audio file access is restricted to same-machine (loopback) callers")
         }

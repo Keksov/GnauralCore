@@ -157,6 +157,14 @@ export interface GnauralApiHandlerDeps {
   readonly beforeProjectRename: (aOldPath: string) => Promise<void>
 }
 
+/**
+ * Путь запроса в сегменты — ЕДИНСТВЕННЫЙ разбор, по которому модуль узнаёт ручку: его зовут и маршрутизатор
+ * ниже, и loopback-охранники модуля (`server-module.ts`). Пустые сегменты отброшены, поэтому лишний слэш
+ * (`/api/audio/file/`, `//api/audio/file`) ведёт к той же ручке — и обязан вести к тому же охраннику
+ * (F-0099, QA-I80, LGT-D2: охранник, сравнивавший строку, пропускал такие написания к байтам файла).
+ */
+export const requestPathSegments = (aUrl: URL): string[] => aUrl.pathname.split("/").filter(Boolean)
+
 /** Разбор `/api/*` компонента: ответ — или `null`, «не моя ручка» (дальше — другие модули, хвост каркаса). */
 export const createGnauralApiHandler = (aDeps: GnauralApiHandlerDeps): ((aRequest: Request) => Promise<Response | null>) => {
   const {
@@ -205,7 +213,7 @@ export const createGnauralApiHandler = (aDeps: GnauralApiHandlerDeps): ((aReques
 
   const handleGnauralApiRequest = async (aRequest: Request): Promise<Response | null> => {
     const url = new URL(aRequest.url)
-    const segments = url.pathname.split("/").filter(Boolean)
+    const segments = requestPathSegments(url)
 
     if (segments[0] !== "api") {
       return null
