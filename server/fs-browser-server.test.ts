@@ -82,12 +82,21 @@ describe("startFsBrowserServer (FB1.3/FB1.4)", () => {
     expect(statBody.size).toBe(64)
   })
 
-  test("responds with permissive CORS and handles OPTIONS preflight", async () => {
-    const res = await fetch(`${browser.url}/fs/roots?provider=${LOCAL_FS_PROVIDER_ID}`)
-    expect(res.headers.get("access-control-allow-origin")).toBe("*")
+  // OG1.2 (origin-guard, OG-D5): CORS не `*`, а отражённый СВОЙ Origin (с `vary: origin`); без Origin
+  // (не-браузерный клиент) разрешать некому — заголовка нет.
+  test("reflects a loopback page's Origin in CORS (not *) and handles OPTIONS preflight", async () => {
+    const res = await fetch(`${browser.url}/fs/roots?provider=${LOCAL_FS_PROVIDER_ID}`, { headers: { origin: "http://localhost:3300" } })
+    expect(res.status).toBe(200)
+    expect(res.headers.get("access-control-allow-origin")).toBe("http://localhost:3300")
+    expect(res.headers.get("vary")).toBe("origin")
 
-    const preflight = await fetch(`${browser.url}/fs/list`, { method: "OPTIONS" })
+    const plain = await fetch(`${browser.url}/fs/roots?provider=${LOCAL_FS_PROVIDER_ID}`)
+    expect(plain.status).toBe(200)
+    expect(plain.headers.get("access-control-allow-origin")).toBeNull()
+
+    const preflight = await fetch(`${browser.url}/fs/list`, { method: "OPTIONS", headers: { origin: "http://127.0.0.1:3391" } })
     expect(preflight.status).toBe(204)
+    expect(preflight.headers.get("access-control-allow-origin")).toBe("http://127.0.0.1:3391")
     expect(preflight.headers.get("access-control-allow-methods")).toContain("GET")
   })
 
@@ -124,12 +133,12 @@ const reasonOf = async (aResponse: Response): Promise<unknown> => {
 }
 
 describe("POST /fs/mkdir (NP7.16, NP-D47)", () => {
-  test("creates the folder: 201, the new folder's FsEntry, permissive CORS — the UI's exact request", async () => {
+  test("creates the folder: 201, the new folder's FsEntry, reflected CORS — the UI's exact request", async () => {
     // EXACTLY what the UI sends (fs-browser-api.ts createDir): POST, no body, no custom header — a
-    // simple cross-origin request that a browser never preflights.
-    const res = await fetch(mkdirUrl(treeRoot, "Новая NP716"), { method: "POST" })
+    // simple cross-origin request that a browser never preflights (it does send the page's Origin).
+    const res = await fetch(mkdirUrl(treeRoot, "Новая NP716"), { method: "POST", headers: { origin: "http://localhost:3300" } })
     expect(res.status).toBe(201)
-    expect(res.headers.get("access-control-allow-origin")).toBe("*")
+    expect(res.headers.get("access-control-allow-origin")).toBe("http://localhost:3300")
     const entry = (await res.json()) as { name: string; path: string; isDir: boolean; kind: string }
     expect(entry).toMatchObject({ name: "Новая NP716", path: join(treeRoot, "Новая NP716"), isDir: true, kind: "dir" })
     expect(existsSync(join(treeRoot, "Новая NP716"))).toBe(true)
@@ -182,7 +191,8 @@ describe("POST /fs/mkdir (NP7.16, NP-D47)", () => {
   })
 
   test("the preflight advertises POST (a client that does send one is not refused)", async () => {
-    const preflight = await fetch(`${browser.url}/fs/mkdir`, { method: "OPTIONS" })
+    // A browser's preflight always carries the page's Origin (OG1.2: the grant is for that Origin).
+    const preflight = await fetch(`${browser.url}/fs/mkdir`, { method: "OPTIONS", headers: { origin: "http://localhost:9000" } })
     expect(preflight.status).toBe(204)
     expect(preflight.headers.get("access-control-allow-methods")).toContain("POST")
   })
@@ -206,6 +216,8 @@ describe("POST /fs/mkdir (NP7.16, NP-D47)", () => {
   })
 
   test("a NON-LOOPBACK caller is refused by the write gate — the handler the server runs", async () => {
+    // (the caller's ADDRESS — defense in depth; the page's Origin and the Host name are the guard of
+    // OG1.2 below, on every route)
     // The 127.0.0.1 bind never lets such a caller reach the socket (see the next test), so the gate
     // is driven through the very handler startFsBrowserServer() dispatches to, with the address the
     // socket would have reported.
@@ -268,6 +280,67 @@ describe("POST /fs/mkdir (NP7.16, NP-D47)", () => {
       socket.once("error", (aError: NodeJS.ErrnoException) => done(aError.code ?? "error"))
     })
     expect({ address: lan.address, connected: outcome === "connected" }).toEqual({ address: lan.address, connected: false })
+  })
+})
+
+// OG1.2 (origin-guard, OG-D5, F-0105): тот же охранник, что у каркаса сервера хоста
+// (`foreignRequestRefusal`, HostKitCore/server/loopback.ts), — на КАЖДОМ маршруте, чтения и
+// предварительный запрос включительно. До OG1.2 чтения не охранялись и отвечали `CORS *`: страница
+// любого сайта, узнавшая порт, читала списки папок машины.
+describe("foreign pages and host names (OG1.2, F-0105)", () => {
+  const readUrls = (): string[] => [
+    `${browser.url}/fs/roots?provider=${LOCAL_FS_PROVIDER_ID}`,
+    `${browser.url}/fs/list?provider=${LOCAL_FS_PROVIDER_ID}&path=${q(treeRoot)}`,
+    `${browser.url}/fs/stat?provider=${LOCAL_FS_PROVIDER_ID}&path=${q(join(treeRoot, "clip.wav"))}`,
+    `${browser.url}/fs/clientlog?msg=hello`,
+  ]
+
+  test("a page from another site may not READ: 403 «not-loopback», no CORS grant", async () => {
+    for (const origin of ["https://example.com", "http://evil.test:3392", "null", "http://127.0.0.1.example.com"]) {
+      for (const url of readUrls()) {
+        const res = await fetch(url, { headers: { origin } })
+        const label = `${origin} ${new URL(url).pathname}`
+        expect(`${label}: ${res.status}`).toBe(`${label}: 403`)
+        expect({ label, cors: res.headers.get("access-control-allow-origin") }).toEqual({ label, cors: null })
+        expect(((await res.json()) as RefusalBody).reason).toBe(FS_NOT_LOOPBACK_REASON)
+      }
+    }
+  })
+
+  test("its preflight is refused too: 403, no CORS grant", async () => {
+    const preflight = await fetch(`${browser.url}/fs/mkdir`, { method: "OPTIONS", headers: { origin: "https://example.com" } })
+    expect(preflight.status).toBe(403)
+    expect(preflight.headers.get("access-control-allow-origin")).toBeNull()
+  })
+
+  test("a loopback page on any port READS, with its own Origin reflected", async () => {
+    for (const origin of ["http://localhost:9000", "http://127.0.0.1:3391", "http://[::1]:3300"]) {
+      for (const url of readUrls()) {
+        const res = await fetch(url, { headers: { origin } })
+        const label = `${origin} ${new URL(url).pathname}`
+        expect(`${label}: ${res.status}`).toBe(`${label}: 200`)
+        expect({ label, cors: res.headers.get("access-control-allow-origin") }).toEqual({ label, cors: origin })
+      }
+    }
+  })
+
+  test("a foreign Host name (DNS rebinding) is refused on reads and the write — the handler the server runs", async () => {
+    const handler = createFsBrowserHandler(registry)
+    for (const host of ["evil.test:3391", "rebind.test"]) {
+      for (const url of readUrls()) {
+        const refused = await handler(new Request(url, { headers: { host } }), "127.0.0.1")
+        const label = `${host} ${new URL(url).pathname}`
+        expect(`${label}: ${refused.status}`).toBe(`${label}: 403`)
+        expect(((await refused.json()) as RefusalBody).reason).toBe(FS_NOT_LOOPBACK_REASON)
+      }
+      const write = await handler(new Request(mkdirUrl(treeRoot, "via-rebind"), { method: "POST", headers: { host } }), "127.0.0.1")
+      expect({ host, status: write.status }).toEqual({ host, status: 403 })
+    }
+    expect(existsSync(join(treeRoot, "via-rebind"))).toBe(false)
+
+    // Teeth: the same handler and request with the server's own host name — answered.
+    const own = await handler(new Request(readUrls()[0] ?? "", { headers: { host: `127.0.0.1:${browser.port}` } }), "127.0.0.1")
+    expect(own.status).toBe(200)
   })
 })
 

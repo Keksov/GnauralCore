@@ -1,8 +1,9 @@
 // FB1.3/FB1.4 (file-browser plan, FB-D2): the file-browse capability lives on its OWN Bun.serve
 // bound to 127.0.0.1, so it is unreachable over the LAN — this is the security boundary the owner
 // chose (a separate loopback bind, not a per-request remote-address check). Transport is plain HTTP
-// REST (GET /fs/roots, /fs/list, /fs/stat), matching the existing audio HTTP endpoints. CORS is
-// permissive because only same-machine browsers can ever reach this port.
+// REST (GET /fs/roots, /fs/list, /fs/stat), matching the existing audio HTTP endpoints. CORS was
+// permissive (`*`) on the reasoning that only same-machine browsers can reach this port — but every
+// web page open in such a browser is one of them (OG1.2 below).
 //
 // NP7.16 (NP-D47): the first WRITE — POST /fs/mkdir («Создать папку» in the folder picker). Reads
 // keep the FB-D2 boundary as it was; the write additionally checks, per request, that the caller is
@@ -11,10 +12,16 @@
 // for its audio endpoints (AC3.2). The Origin check closes the one door the bind leaves open: any
 // web page in the owner's browser may send a simple cross-origin POST to 127.0.0.1, and a page from
 // the internet must not be able to create folders on this disk.
+//
+// OG1.2 (origin-guard, OG-D5, F-0105): the same door was open for READS — CORS `*` let any web page
+// that found the port read this machine's folder listings. Now EVERY route (reads, the write, the
+// client beacon, the preflight) first passes the host server's own guard (`foreignRequestRefusal`,
+// HostKitCore/server/loopback.ts: a loopback Host name, and a loopback page's Origin when there is
+// one), and CORS grants only the caller's own loopback Origin, reflected, instead of `*`.
 
 import { FsCreateDirError, type FsCreateDirFailure, type FsProviderRegistry } from "./fs-browser-provider"
 import { fsLog, FS_SLOW_MS } from "./fs-browser-log"
-import { isLoopbackAddress, isLoopbackOrigin } from "../../HostKitCore/server/loopback"
+import { foreignRequestRefusal, isLoopbackAddress } from "../../HostKitCore/server/loopback"
 
 export interface FsBrowserServer {
   readonly port: number
@@ -32,11 +39,27 @@ export interface FsBrowserServer {
 export { ensureLoopbackNoProxy, isLoopbackAddress, isLoopbackOrigin } from "../../HostKitCore/server/loopback"
 
 const CORS_HEADERS: Record<string, string> = {
-  "access-control-allow-origin": "*",
   // NP7.16: POST for /fs/mkdir. The UI sends it as a SIMPLE request (no body, no custom header), so
   // a browser never preflights it — see the WebView2 preflight stall in GnauralCore/ui/fs-browser-api.ts.
   "access-control-allow-methods": "GET, POST, OPTIONS",
   "access-control-allow-headers": "content-type",
+}
+
+/**
+ * OG1.2 (OG-D5): CORS for THIS caller. A request that reached here passed the guard, so its Origin (if
+ * any) is a loopback page — that Origin, reflected, is the only one granted; no Origin (a non-browser
+ * client) needs no grant. `vary: origin` always: the answer depends on who asks.
+ */
+const withCors = (aResponse: Response, aRequest: Request): Response => {
+  aResponse.headers.set("vary", "origin")
+  const origin = aRequest.headers.get("origin")
+  if (origin !== null && foreignRequestRefusal(aRequest) === null) {
+    aResponse.headers.set("access-control-allow-origin", origin)
+    for (const [name, value] of Object.entries(CORS_HEADERS)) {
+      aResponse.headers.set(name, value)
+    }
+  }
+  return aResponse
 }
 
 const jsonResponse = (aData: unknown, aStatus = 200): Response => {
@@ -45,7 +68,6 @@ const jsonResponse = (aData: unknown, aStatus = 200): Response => {
     headers: {
       "content-type": "application/json; charset=utf-8",
       "cache-control": "no-store",
-      ...CORS_HEADERS,
     },
   })
 }
@@ -89,6 +111,24 @@ const WRITE_ROUTES: ReadonlySet<string> = new Set(["mkdir"])
 export type FsBrowserHandler = (aRequest: Request, aRemoteAddress: string | null) => Promise<Response>
 
 export const createFsBrowserHandler = (aRegistry: FsProviderRegistry): FsBrowserHandler => {
+  const route = createFsBrowserRoutes(aRegistry)
+  return async (aRequest, aRemoteAddress) => {
+    // OG1.2 (OG-D5): the guard comes before EVERYTHING, the preflight included — a foreign page gets
+    // neither an answer nor a CORS grant (withCors grants nothing to it either).
+    const refusal = foreignRequestRefusal(aRequest)
+    if (refusal !== null) {
+      fsLog(`REFUSED ${aRequest.method} ${new URL(aRequest.url).pathname}: ${refusal.header} ${JSON.stringify(refusal.value)} is not loopback`)
+      return withCors(errorResponse(403, refusal.message, FS_NOT_LOOPBACK_REASON), aRequest)
+    }
+    if (aRequest.method === "OPTIONS") {
+      return withCors(new Response(null, { status: 204 }), aRequest)
+    }
+    return withCors(await route(aRequest, aRemoteAddress), aRequest)
+  }
+}
+
+/** Routing of a request that passed the guard; CORS is added by the handler above. */
+const createFsBrowserRoutes = (aRegistry: FsProviderRegistry): FsBrowserHandler => {
   return async (aRequest, aRemoteAddress) => {
     const url = new URL(aRequest.url)
     const segments = url.pathname.split("/").filter(Boolean)
@@ -110,17 +150,12 @@ export const createFsBrowserHandler = (aRegistry: FsProviderRegistry): FsBrowser
       return jsonResponse({ ok: true })
     }
 
-    // NP7.16: the write gate comes BEFORE anything else looks at the request.
-    if (isWrite) {
-      if (!isLoopbackAddress(aRemoteAddress)) {
-        fsLog(`WRITE refused ${url.pathname}: caller ${JSON.stringify(aRemoteAddress)} is not loopback`)
-        return errorResponse(403, "File-browse writes are allowed to loopback callers only", FS_NOT_LOOPBACK_REASON)
-      }
-      const origin = aRequest.headers.get("origin")
-      if (origin !== null && !isLoopbackOrigin(origin)) {
-        fsLog(`WRITE refused ${url.pathname}: page origin ${JSON.stringify(origin)} is not loopback`)
-        return errorResponse(403, "File-browse writes are allowed to loopback pages only", FS_NOT_LOOPBACK_REASON)
-      }
+    // NP7.16: the write gate comes BEFORE anything else looks at the request. Its Origin half moved to
+    // the guard of every route (OG1.2, createFsBrowserHandler); the caller's ADDRESS stays here as
+    // defense in depth (OG-D4).
+    if (isWrite && !isLoopbackAddress(aRemoteAddress)) {
+      fsLog(`WRITE refused ${url.pathname}: caller ${JSON.stringify(aRemoteAddress)} is not loopback`)
+      return errorResponse(403, "File-browse writes are allowed to loopback callers only", FS_NOT_LOOPBACK_REASON)
     }
 
     const providerId = url.searchParams.get("provider") ?? ""
@@ -201,13 +236,10 @@ export const startFsBrowserServer = (aRegistry: FsProviderRegistry): FsBrowserSe
     // The client's timeout+retry (stores/fs-browser.ts) stays as the safety net.
     idleTimeout: 255,
     async fetch(aRequest, aServer) {
-      if (aRequest.method === "OPTIONS") {
-        return new Response(null, { status: 204, headers: CORS_HEADERS })
-      }
-
       const url = new URL(aRequest.url)
       // The beacon endpoint logs itself (as CLIENT ...); don't also wrap it in REQ start/done noise.
-      const quiet = url.pathname.endsWith("/clientlog")
+      // Preflights (answered by the handler since OG1.2) were never logged either.
+      const quiet = url.pathname.endsWith("/clientlog") || aRequest.method === "OPTIONS"
       const reqId = ++requestSeq
       const startedAt = Date.now()
       const qProvider = url.searchParams.get("provider")
@@ -244,7 +276,7 @@ export const startFsBrowserServer = (aRegistry: FsProviderRegistry): FsBrowserSe
       } catch (error) {
         const message = error instanceof Error ? error.message : "File-browse request failed"
         fsLog(`REQ throw ${label} ms=${Date.now() - startedAt} error=${message}`)
-        return errorResponse(500, message)
+        return withCors(errorResponse(500, message), aRequest)
       } finally {
         settled = true
         clearInterval(watchdog)
