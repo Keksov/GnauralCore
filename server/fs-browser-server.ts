@@ -14,7 +14,7 @@
 
 import { FsCreateDirError, type FsCreateDirFailure, type FsProviderRegistry } from "./fs-browser-provider"
 import { fsLog, FS_SLOW_MS } from "./fs-browser-log"
-import { isLoopbackAddress } from "../../HostKitCore/server/loopback"
+import { isLoopbackAddress, isLoopbackOrigin } from "../../HostKitCore/server/loopback"
 
 export interface FsBrowserServer {
   readonly port: number
@@ -27,24 +27,9 @@ export interface FsBrowserServer {
 // комментариями (F-0012 — там). Реэкспорт оставлен, чтобы потребители этого файла (server.ts,
 // ui-ws-handler.ts) и его тест не менялись. С GCY3.5 (файл переехал в GnauralCore/server) хост берёт
 // охранники у HostKitCore напрямую; реэкспортом пользуется только тест этого файла.
-export { ensureLoopbackNoProxy, isLoopbackAddress } from "../../HostKitCore/server/loopback"
-
-/**
- * NP7.16: is this `Origin` header a page served from THIS machine? Hosts only — any port: the UI is
- * served by the main server (prod), by quasar dev on :9000, or by a uitest sandbox on its own port.
- * `null` (file://, sandboxed frames) and anything unparsable are not loopback.
- */
-export const isLoopbackOrigin = (aOrigin: string): boolean => {
-  let hostname: string
-  try {
-    hostname = new URL(aOrigin).hostname
-  } catch {
-    return false
-  }
-  // NOT isLoopbackAddress(): that one judges socket addresses and accepts any «127.» prefix, while a
-  // page's host is a NAME — «127.0.0.1.example.com» starts the same way and is somebody's website.
-  return hostname === "localhost" || hostname === "[::1]" || /^127(\.\d{1,3}){3}$/.test(hostname)
-}
+// OG1.1 (origin-guard, OG-D3): `isLoopbackOrigin` (NP7.16) переехал туда же, тело побайтно, — им
+// судит каждый запрос и каркас сервера хоста; реэкспорт — для теста этого файла.
+export { ensureLoopbackNoProxy, isLoopbackAddress, isLoopbackOrigin } from "../../HostKitCore/server/loopback"
 
 const CORS_HEADERS: Record<string, string> = {
   "access-control-allow-origin": "*",
