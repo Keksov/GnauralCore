@@ -1761,17 +1761,22 @@ watch(() => audio.selectedPath, () => {
 </script>
 
 <style scoped>
-/* GT10.17: the audio-settings dialog wrapper (hosts the settings card). */
+/* GT10.17: the audio-settings dialog wrapper (hosts the settings card). The height is FIXED, like
+   the width (owner 2026-10-22: the window must not resize when another section is picked on the
+   left) — a max-height alone let the card follow each section's own height. */
 .audio-page__settings-dialog {
   display: flex;
   flex-direction: column;
+  height: 85vh;
   max-height: 85vh;
   max-width: 820px;
   width: 92vw;
 }
-/* GT10.29/GT10.45: the body (two panes) scrolls; header (X) and footer (Close) stay visible. */
+/* GT10.29/GT10.45: the body (two panes) takes the rest of the fixed height and scrolls inside;
+   header (X) and footer (Close) stay visible. */
 .audio-page__settings-dialog-body {
-  min-height: 320px;
+  flex: 1 1 0;
+  min-height: 0;
   overflow: hidden;
 }
 .audio-page__settings-nav {
