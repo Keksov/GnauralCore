@@ -1,172 +1,177 @@
 <template>
-  <!-- GT10.45 (owner 2026-07-13): cache-only settings, no wrapping card/frame — the dialog's right
-       pane already provides the container. The "Audio presets" block was removed. -->
+  <!-- GT10.45 (owner 2026-07-13): no wrapping card/frame — the dialog's right pane already provides
+       the container. The "Audio presets" block was removed.
+       Владелец 2026-10-22: бывший раздел «Кеш» разложен по теме на три раздела диалога — «Проекты»,
+       «Журнал Undo», «Аудио-кэш»; какой из них показать, говорит `section`. Вкладка одна: логика и
+       её замки (settings-tab-actions.test.ts, project-settings-failure.test.ts) остаются при ней. -->
   <div class="gnaural-settings-tab">
-    <!-- project-store PR3.1 (PR-D6, owner req 3/8): the user-data folder where per-file project
-         folders live. Empty = the built-in default (%LOCALAPPDATA%\KKSoundCore). -->
-    <div>
-      <div class="text-h6">{{ $t('settings.projectsTitle') }}</div>
-      <div class="text-caption text-grey-7">{{ $t('settings.projectsSubtitle') }}</div>
-    </div>
-    <q-input
-      v-model="userDataRoot"
-      dense
-      outlined
-      :label="$t('settings.projectsRootLabel')"
-      :placeholder="projectSettings?.effectiveUserDataRoot ?? ''"
-      :hint="$t('settings.projectsRootHint', { effective: projectSettings?.effectiveUserDataRoot ?? '' })"
-      :error="projectsError !== null"
-      :error-message="projectsError ?? undefined"
-      :loading="projectsSaving"
-    >
-      <template #after>
+    <template v-if="section === 'projects'">
+      <!-- project-store PR3.1 (PR-D6, owner req 3/8): the user-data folder where per-file project
+           folders live. Empty = the built-in default (%LOCALAPPDATA%\KKSoundCore). -->
+      <div>
+        <div class="text-h6">{{ $t('settings.projectsTitle') }}</div>
+        <div class="text-caption text-grey-7">{{ $t('settings.projectsSubtitle') }}</div>
+      </div>
+      <q-input
+        v-model="userDataRoot"
+        dense
+        outlined
+        :label="$t('settings.projectsRootLabel')"
+        :placeholder="projectSettings?.effectiveUserDataRoot ?? ''"
+        :hint="$t('settings.projectsRootHint', { effective: projectSettings?.effectiveUserDataRoot ?? '' })"
+        :error="projectsError !== null"
+        :error-message="projectsError ?? undefined"
+        :loading="projectsSaving"
+      >
+        <template #after>
+          <q-btn
+            flat
+            dense
+            :label="$t('settings.projectsRootSave')"
+            :disable="projectsSaving || userDataRoot === (projectSettings?.userDataRoot ?? '')"
+            @click="saveProjectSettings"
+          />
+        </template>
+      </q-input>
+
+      <!-- project-store PR4.1-PR4.3 + PR5.1/PR5.2: the projects list — status, re-link, delete,
+           orphan GC, one-file export/import, reveal in Explorer. -->
+      <div class="row items-center no-wrap">
+        <div class="text-subtitle2">{{ $t('settings.projectsListTitle') }}</div>
+        <q-space />
+        <q-btn flat dense round icon="refresh" :loading="projectsLoading" :aria-label="$t('settings.projectsRefresh')" @click="loadProjects" />
+        <q-btn flat dense icon="upload_file" :label="$t('settings.projectsImport')" @click="pickImportFile" />
         <q-btn
+          v-if="orphanCount > 0"
           flat
           dense
-          :label="$t('settings.projectsRootSave')"
-          :disable="projectsSaving || userDataRoot === (projectSettings?.userDataRoot ?? '')"
-          @click="saveProjectSettings"
+          color="negative"
+          icon="auto_delete"
+          :label="`${$t('settings.projectsGc')} (${orphanCount})`"
+          @click="gcOrphans"
         />
-      </template>
-    </q-input>
-
-    <!-- project-store PR4.1-PR4.3 + PR5.1/PR5.2: the projects list — status, re-link, delete,
-         orphan GC, one-file export/import, reveal in Explorer. -->
-    <div class="row items-center no-wrap">
-      <div class="text-subtitle2">{{ $t('settings.projectsListTitle') }}</div>
-      <q-space />
-      <q-btn flat dense round icon="refresh" :loading="projectsLoading" :aria-label="$t('settings.projectsRefresh')" @click="loadProjects" />
-      <q-btn flat dense icon="upload_file" :label="$t('settings.projectsImport')" @click="pickImportFile" />
-      <q-btn
-        v-if="orphanCount > 0"
-        flat
-        dense
-        color="negative"
-        icon="auto_delete"
-        :label="`${$t('settings.projectsGc')} (${orphanCount})`"
-        @click="gcOrphans"
-      />
-      <input ref="importInputRef" type="file" accept=".json,.scpexport.json" class="hidden" @change="onImportFilePicked" />
-    </div>
-
-    <!-- QF11 (F-0077): отказ загрузки списка — на месте, словами интерфейса (как у аудио-кэша ниже).
-         Пока он показан, «Проектов пока нет» не пишется: список не пуст, а не прочитан. -->
-    <q-banner v-if="projectsListError !== null" dense rounded class="bg-red-1 text-red-10">{{ projectsListError }}</q-banner>
-    <q-list v-if="projects.length > 0" bordered separator class="rounded-borders">
-      <q-item v-for="project in projects" :key="project.id" dense>
-        <q-item-section>
-          <q-item-label>
-            {{ sourceBaseName(project) }}
-            <q-badge v-if="project.sourceStatus === 'missing'" color="negative" class="q-ml-sm">
-              {{ $t('settings.projectsMissing') }}
-            </q-badge>
-          </q-item-label>
-          <q-item-label caption class="gnaural-settings-tab__path">{{ project.source.path }}</q-item-label>
-          <!-- UG4.2 (undo-global-journal, req 6): the on-disk undo-journal size, next to the rest
-               of the project's temp-file info. -->
-          <q-item-label v-if="(project.undoJournalBytes ?? 0) > 0" caption>
-            {{ $t('settings.projectsUndoSize') }}: {{ formatBytes(project.undoJournalBytes ?? 0) }}
-          </q-item-label>
-          <!-- PTF3.1 (владелец 2026-08-10): одно число «занимает проект» — папка проекта целиком,
-               включая рабочие копии расписания в её tmp/, ПЛЮС кэши того же исходного файла. -->
-          <q-item-label caption>
-            {{ $t('settings.projectsTotalSize') }}: <b>{{ formatBytes(projectTotalBytes(project)) }}</b>
-            <span v-if="projectCacheBytes(project) > 0">
-              ({{ $t('settings.projectsSizeOfWhichCache') }} {{ formatBytes(projectCacheBytes(project)) }})
-            </span>
-          </q-item-label>
-        </q-item-section>
-        <q-item-section side>
-          <div class="row no-wrap items-center">
-            <q-btn flat dense round size="sm" icon="link" :aria-label="$t('settings.projectsRelink')" @click="relinkProject(project)" />
-            <q-btn flat dense round size="sm" icon="download" :aria-label="$t('settings.projectsExport')" @click="exportProject(project)" />
-            <q-btn flat dense round size="sm" icon="folder_open" :aria-label="$t('settings.projectsReveal')" @click="revealProject(project)" />
-            <q-btn flat dense round size="sm" icon="delete" color="negative" :aria-label="$t('settings.projectsDelete')" @click="deleteProject(project)" />
-          </div>
-        </q-item-section>
-      </q-item>
-    </q-list>
-    <div v-else-if="projectsListError === null" class="text-caption text-grey-7">{{ $t('settings.projectsEmpty') }}</div>
-
-    <q-separator />
-
-    <!-- UG4.1 (undo-global-journal, req 5): undo-journal auto-clean. Defaults keep everything;
-         0 in a numeric field = no limit. -->
-    <div>
-      <div class="text-h6">{{ $t('settings.undoTitle') }}</div>
-      <div class="text-caption text-grey-7">{{ $t('settings.undoSubtitle') }}</div>
-    </div>
-    <div class="gnaural-settings-tab__undo-grid">
-      <q-input
-        :model-value="undoSettings.maxSteps" dense outlined type="number" min="0"
-        :label="$t('settings.undoMaxSteps')"
-        @update:model-value="(v) => patchUndoSettings({ maxSteps: toLimit(v) })"
-      />
-      <q-input
-        :model-value="undoSettings.maxAgeDays" dense outlined type="number" min="0"
-        :label="$t('settings.undoMaxAgeDays')"
-        @update:model-value="(v) => patchUndoSettings({ maxAgeDays: toLimit(v) })"
-      />
-      <q-input
-        :model-value="undoSettings.maxSizeKb" dense outlined type="number" min="0"
-        :label="$t('settings.undoMaxSizeKb')"
-        @update:model-value="(v) => patchUndoSettings({ maxSizeKb: toLimit(v) })"
-      />
-    </div>
-    <q-checkbox
-      :model-value="undoSettings.clearOnClose" dense
-      :label="$t('settings.undoClearOnClose')"
-      @update:model-value="(v) => patchUndoSettings({ clearOnClose: v === true })"
-    />
-
-    <q-separator />
-
-    <!-- GT6.2 (owner req. 13, GT-D11): audio cache management. -->
-    <div class="row items-center no-wrap">
-      <div>
-        <div class="text-h6">{{ $t('settings.cacheTitle') }}</div>
-        <div class="text-caption text-grey-7">{{ $t('settings.cacheSubtitle') }}</div>
+        <input ref="importInputRef" type="file" accept=".json,.scpexport.json" class="hidden" @change="onImportFilePicked" />
       </div>
-      <q-space />
-      <q-btn flat dense round icon="refresh" :loading="cacheLoading" :aria-label="$t('settings.cacheRefresh')" @click="loadCache" />
-    </div>
 
-    <q-banner v-if="cacheError !== null" dense rounded class="bg-red-1 text-red-10">{{ cacheError }}</q-banner>
-    <template v-else-if="cacheSummary !== null">
-      <div class="text-body2">{{ $t('settings.cacheTotal') }}: <b>{{ formatBytes(cacheSummary.totalBytes) }}</b></div>
-
-      <q-list v-if="cacheSummary.sources.length > 0" bordered class="rounded-borders">
-        <q-expansion-item v-for="src in cacheSummary.sources" :key="src.sourcePath" dense>
-          <template #header>
-            <q-item-section>
-              <q-item-label>{{ src.sourceName }}</q-item-label>
-              <q-item-label caption class="gnaural-settings-tab__path">{{ src.sourcePath }}</q-item-label>
-            </q-item-section>
-            <q-item-section side>{{ formatBytes(src.totalBytes) }}</q-item-section>
-            <q-item-section side>
-              <q-btn flat dense round icon="delete" color="negative" :aria-label="$t('settings.cacheDeleteSource')" @click.stop="deleteSource(src.sourcePath)" />
-            </q-item-section>
-          </template>
-          <q-list dense>
-            <q-item v-for="e in src.entries" :key="e.cacheFile">
-              <q-item-section><q-item-label caption>{{ e.discriminator || e.kind }} · {{ e.kind }}</q-item-label></q-item-section>
-              <q-item-section side>{{ formatBytes(e.bytes) }}</q-item-section>
-              <q-item-section side>
-                <q-btn flat dense round size="sm" icon="close" :aria-label="$t('settings.cacheDeleteEntry')" @click="deleteEntry(e.cacheFile)" />
-              </q-item-section>
-            </q-item>
-          </q-list>
-        </q-expansion-item>
+      <!-- QF11 (F-0077): отказ загрузки списка — на месте, словами интерфейса (как у аудио-кэша ниже).
+           Пока он показан, «Проектов пока нет» не пишется: список не пуст, а не прочитан. -->
+      <q-banner v-if="projectsListError !== null" dense rounded class="bg-red-1 text-red-10">{{ projectsListError }}</q-banner>
+      <q-list v-if="projects.length > 0" bordered separator class="rounded-borders">
+        <q-item v-for="project in projects" :key="project.id" dense>
+          <q-item-section>
+            <q-item-label>
+              {{ sourceBaseName(project) }}
+              <q-badge v-if="project.sourceStatus === 'missing'" color="negative" class="q-ml-sm">
+                {{ $t('settings.projectsMissing') }}
+              </q-badge>
+            </q-item-label>
+            <q-item-label caption class="gnaural-settings-tab__path">{{ project.source.path }}</q-item-label>
+            <!-- UG4.2 (undo-global-journal, req 6): the on-disk undo-journal size, next to the rest
+                 of the project's temp-file info. -->
+            <q-item-label v-if="(project.undoJournalBytes ?? 0) > 0" caption>
+              {{ $t('settings.projectsUndoSize') }}: {{ formatBytes(project.undoJournalBytes ?? 0) }}
+            </q-item-label>
+            <!-- PTF3.1 (владелец 2026-08-10): одно число «занимает проект» — папка проекта целиком,
+                 включая рабочие копии расписания в её tmp/, ПЛЮС кэши того же исходного файла. -->
+            <q-item-label caption>
+              {{ $t('settings.projectsTotalSize') }}: <b>{{ formatBytes(projectTotalBytes(project)) }}</b>
+              <span v-if="projectCacheBytes(project) > 0">
+                ({{ $t('settings.projectsSizeOfWhichCache') }} {{ formatBytes(projectCacheBytes(project)) }})
+              </span>
+            </q-item-label>
+          </q-item-section>
+          <q-item-section side>
+            <div class="row no-wrap items-center">
+              <q-btn flat dense round size="sm" icon="link" :aria-label="$t('settings.projectsRelink')" @click="relinkProject(project)" />
+              <q-btn flat dense round size="sm" icon="download" :aria-label="$t('settings.projectsExport')" @click="exportProject(project)" />
+              <q-btn flat dense round size="sm" icon="folder_open" :aria-label="$t('settings.projectsReveal')" @click="revealProject(project)" />
+              <q-btn flat dense round size="sm" icon="delete" color="negative" :aria-label="$t('settings.projectsDelete')" @click="deleteProject(project)" />
+            </div>
+          </q-item-section>
+        </q-item>
       </q-list>
-      <div v-else class="text-caption text-grey-7">{{ $t('settings.cacheEmpty') }}</div>
+      <div v-else-if="projectsListError === null" class="text-caption text-grey-7">{{ $t('settings.projectsEmpty') }}</div>
+    </template>
 
-      <div v-if="cacheSummary.orphans.length > 0" class="text-caption text-grey-7">
-        {{ $t('settings.cacheOrphans') }} — {{ formatBytes(cacheSummary.orphanBytes) }} ({{ cacheSummary.orphans.length }})
+    <template v-else-if="section === 'undo'">
+      <!-- UG4.1 (undo-global-journal, req 5): undo-journal auto-clean. Defaults keep everything;
+           0 in a numeric field = no limit. -->
+      <div>
+        <div class="text-h6">{{ $t('settings.undoTitle') }}</div>
+        <div class="text-caption text-grey-7">{{ $t('settings.undoSubtitle') }}</div>
+      </div>
+      <div class="gnaural-settings-tab__undo-grid">
+        <q-input
+          :model-value="undoSettings.maxSteps" dense outlined type="number" min="0"
+          :label="$t('settings.undoMaxSteps')"
+          @update:model-value="(v) => patchUndoSettings({ maxSteps: toLimit(v) })"
+        />
+        <q-input
+          :model-value="undoSettings.maxAgeDays" dense outlined type="number" min="0"
+          :label="$t('settings.undoMaxAgeDays')"
+          @update:model-value="(v) => patchUndoSettings({ maxAgeDays: toLimit(v) })"
+        />
+        <q-input
+          :model-value="undoSettings.maxSizeKb" dense outlined type="number" min="0"
+          :label="$t('settings.undoMaxSizeKb')"
+          @update:model-value="(v) => patchUndoSettings({ maxSizeKb: toLimit(v) })"
+        />
+      </div>
+      <q-checkbox
+        :model-value="undoSettings.clearOnClose" dense
+        :label="$t('settings.undoClearOnClose')"
+        @update:model-value="(v) => patchUndoSettings({ clearOnClose: v === true })"
+      />
+    </template>
+
+    <template v-else-if="section === 'cache'">
+      <!-- GT6.2 (owner req. 13, GT-D11): audio cache management. -->
+      <div class="row items-center no-wrap">
+        <div>
+          <div class="text-h6">{{ $t('settings.cacheTitle') }}</div>
+          <div class="text-caption text-grey-7">{{ $t('settings.cacheSubtitle') }}</div>
+        </div>
+        <q-space />
+        <q-btn flat dense round icon="refresh" :loading="cacheLoading" :aria-label="$t('settings.cacheRefresh')" @click="loadCache" />
       </div>
 
-      <div class="gnaural-settings-tab__actions">
-        <q-btn flat color="negative" icon="delete_sweep" :label="$t('settings.cacheClearAll')" :disable="cacheSummary.totalBytes === 0" @click="clearAllCache" />
-      </div>
+      <q-banner v-if="cacheError !== null" dense rounded class="bg-red-1 text-red-10">{{ cacheError }}</q-banner>
+      <template v-else-if="cacheSummary !== null">
+        <div class="text-body2">{{ $t('settings.cacheTotal') }}: <b>{{ formatBytes(cacheSummary.totalBytes) }}</b></div>
+
+        <q-list v-if="cacheSummary.sources.length > 0" bordered class="rounded-borders">
+          <q-expansion-item v-for="src in cacheSummary.sources" :key="src.sourcePath" dense>
+            <template #header>
+              <q-item-section>
+                <q-item-label>{{ src.sourceName }}</q-item-label>
+                <q-item-label caption class="gnaural-settings-tab__path">{{ src.sourcePath }}</q-item-label>
+              </q-item-section>
+              <q-item-section side>{{ formatBytes(src.totalBytes) }}</q-item-section>
+              <q-item-section side>
+                <q-btn flat dense round icon="delete" color="negative" :aria-label="$t('settings.cacheDeleteSource')" @click.stop="deleteSource(src.sourcePath)" />
+              </q-item-section>
+            </template>
+            <q-list dense>
+              <q-item v-for="e in src.entries" :key="e.cacheFile">
+                <q-item-section><q-item-label caption>{{ e.discriminator || e.kind }} · {{ e.kind }}</q-item-label></q-item-section>
+                <q-item-section side>{{ formatBytes(e.bytes) }}</q-item-section>
+                <q-item-section side>
+                  <q-btn flat dense round size="sm" icon="close" :aria-label="$t('settings.cacheDeleteEntry')" @click="deleteEntry(e.cacheFile)" />
+                </q-item-section>
+              </q-item>
+            </q-list>
+          </q-expansion-item>
+        </q-list>
+        <div v-else class="text-caption text-grey-7">{{ $t('settings.cacheEmpty') }}</div>
+
+        <div v-if="cacheSummary.orphans.length > 0" class="text-caption text-grey-7">
+          {{ $t('settings.cacheOrphans') }} — {{ formatBytes(cacheSummary.orphanBytes) }} ({{ cacheSummary.orphans.length }})
+        </div>
+
+        <div class="gnaural-settings-tab__actions">
+          <q-btn flat color="negative" icon="delete_sweep" :label="$t('settings.cacheClearAll')" :disable="cacheSummary.totalBytes === 0" @click="clearAllCache" />
+        </div>
+      </template>
     </template>
   </div>
 </template>
@@ -195,6 +200,9 @@ import { useUndoJournalSettings, type UndoJournalSettings } from '../composables
 import { useSharedGtrackLanes } from '../composables/use-gtrack-lanes'
 import { useAudioStore } from '../stores/audio'
 import type { ProjectInfo, ProjectSettingsResponse } from '../protocol'
+
+/** Раздел диалога настроек, который показывает вкладка (владелец 2026-10-22). */
+const props = defineProps<{ section: 'projects' | 'undo' | 'cache' }>()
 
 const { t } = useI18n()
 const $q = useQuasar()
@@ -610,10 +618,14 @@ async function onImportFilePicked(event: Event): Promise<void> {
   }
 }
 
+// Загружается только то, что показывает раздел. Сводка кэша нужна и «Проектам»: место проекта в его
+// строке считается вместе с кэшем того же файла (PTF3.1, `projectTotalBytes`).
 onMounted(() => {
-  void loadCache()
-  void loadProjectSettings()
-  void loadProjects()
+  if (props.section !== 'undo') void loadCache()
+  if (props.section === 'projects') {
+    void loadProjectSettings()
+    void loadProjects()
+  }
 })
 </script>
 

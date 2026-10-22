@@ -5,7 +5,9 @@
   "audio": {
     "openSettings": "Settings",
     "close": "Close",
-    "settingsSubsystemCache": "Cache",
+    "settingsSubsystemProjects": "Projects",
+    "settingsSubsystemUndo": "Undo journal",
+    "settingsSubsystemCache": "Audio cache",
     "settingsSubsystemSpectrogram": "Spectrogram",
     "settingsSubsystemNewProject": "New project",
     "sessionTitle": "Audio Session",

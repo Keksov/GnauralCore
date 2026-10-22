@@ -5,7 +5,9 @@
   "audio": {
     "openSettings": "Настройки",
     "close": "Закрыть",
-    "settingsSubsystemCache": "Кеш",
+    "settingsSubsystemProjects": "Проекты",
+    "settingsSubsystemUndo": "Журнал Undo",
+    "settingsSubsystemCache": "Аудио-кэш",
     "settingsSubsystemSpectrogram": "Спектрограмма",
     "settingsSubsystemNewProject": "Новый проект",
     "sessionTitle": "Аудио-сессия",

@@ -75,7 +75,9 @@
           </q-list>
           <q-separator vertical />
           <div class="audio-page__settings-content">
-            <GnauralSettingsTab v-if="settingsSubsystem === 'cache'" />
+            <GnauralSettingsTab v-if="settingsSubsystem === 'projects'" section="projects" />
+            <GnauralSettingsTab v-if="settingsSubsystem === 'undo'" section="undo" />
+            <GnauralSettingsTab v-if="settingsSubsystem === 'cache'" section="cache" />
             <SpectrogramSettingsTab v-if="settingsSubsystem === 'spectrogram'" />
             <NewProjectSettingsTab v-if="settingsSubsystem === 'new-project'" />
           </div>
@@ -1685,13 +1687,17 @@ function startPlayback() {
 const settingsDialogOpen = ref(false)
 // GT10.45 (owner 2026-07-13): settings dialog is two-pane — a subsystem list on the left drives the
 // content on the right. Subsystems: «Кеш» and «Спектрограмма» (SG1.1); the list is set up to grow.
+// Владелец 2026-10-22: «Кеш» сваливал в кучу разнородное — разложен по теме на «Проекты», «Журнал
+// Undo» и «Аудио-кэш» (одна вкладка GnauralSettingsTab, раздел — её проп `section`).
 const settingsSubsystems = [
+  { id: 'projects' as const, icon: 'folder', labelKey: 'audio.settingsSubsystemProjects' },
+  { id: 'undo' as const, icon: 'history', labelKey: 'audio.settingsSubsystemUndo' },
   { id: 'cache' as const, icon: 'storage', labelKey: 'audio.settingsSubsystemCache' },
   { id: 'spectrogram' as const, icon: 'tune', labelKey: 'audio.settingsSubsystemSpectrogram' },
   // NP3.1 (NP-D16): «Новый проект» — умолчания, из которых собирается новый проект (NP-D23).
   { id: 'new-project' as const, icon: 'note_add', labelKey: 'audio.settingsSubsystemNewProject' },
 ]
-const settingsSubsystem = ref<'cache' | 'spectrogram' | 'new-project'>('cache')
+const settingsSubsystem = ref<(typeof settingsSubsystems)[number]['id']>('projects')
 // SG1.1 (SG-D1 rev): the spectrogram subsystem pane, lazy so the 18-field form + preset manager
 // stay out of AudioPage's eager chunk until Меню→Настройки opens it.
 const SpectrogramSettingsTab = defineAsyncComponent(() => import('../components/SpectrogramSettingsTab.vue'))

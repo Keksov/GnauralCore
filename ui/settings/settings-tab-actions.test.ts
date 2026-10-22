@@ -193,7 +193,9 @@ async function renderTab(aLocale: Locale, aPrepare: (aBindings: Record<string, a
       return bindings
     },
   }
-  const app = createSSRApp(wrapper as unknown as Component)
+  // Раздел «Проекты» (владелец 2026-10-22: вкладка показывает один раздел диалога): шаблонный замок
+  // ниже — про список проектов.
+  const app = createSSRApp(wrapper as unknown as Component, { section: 'projects' })
   ;(app.config.globalProperties as Record<string, unknown>).$t = (aKey: string, aParams?: Record<string, unknown>): string => T[aLocale](aKey, aParams)
   for (const tag of QUASAR_TAGS) {
     app.component(tag, defineComponent({
