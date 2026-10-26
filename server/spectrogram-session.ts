@@ -39,7 +39,8 @@ import type {
  * analysis; `reconfigure` re-analyses on the same source with new params (the worker
  * sets analysis params at open, so a reconfigure is a close+reopen); get-tile /
  * point-query / area-query are forwarded; `close` closes the analysis and releases
- * the source. Calls are serialized per session so state transitions stay ordered.
+ * the source. Calls are serialized per session so state transitions stay ordered — except the WAV
+ * render an open waits for, which runs outside the queue (SWR1.2, see `onOpen`).
  *
  * The transport supplies `resolveSource` (trackId -> authorized {filePath, fileKind}),
  * keeping audio-settings/authorization in the WS layer.
@@ -312,6 +313,19 @@ interface SupersededRevision {
   lastUse: number
 }
 
+/** SWR1.2: what an open is for, decided in its first queued part. */
+interface OpenTarget {
+  readonly source: SpectrogramResolvedSource
+  readonly params: SpectrogramAnalysisParams
+  readonly solo: readonly number[]
+  readonly revKey: string
+}
+
+/** SWR1.2: the first part's verdict — a reply that needed no render, or none (then: acquire). */
+interface OpenDecision {
+  readonly reply?: SpectrogramServerMessage
+}
+
 // One entry per (file, params, solo set) — i.e. per graph on screen — so this only has to outlast a
 // single Save. Bounded anyway: the payload is a schedule's XML, not its samples.
 const REVISION_INDEX_MAX = 64
@@ -378,6 +392,9 @@ export class SpectrogramSession {
   private lastActivity = Date.now()
   private useSeq = 0
   private queue: Promise<unknown> = Promise.resolve()
+  // SWR1.2: per revision key, the end of the last open of that key still in flight — the next open of
+  // the same key starts only after it (see onOpen).
+  private readonly openTails = new Map<string, Promise<void>>()
   private disposed = false
 
   constructor(aOptions: SpectrogramSessionOptions) {
@@ -451,11 +468,15 @@ export class SpectrogramSession {
     // racing a concurrent patch can waste a render, never produce a wrong answer.
     if (aMessage.type === "spectrogram:open") {
       void this.prewarmChunks(aMessage).catch(() => undefined)
+      // SWR1.2: an open queues its parts itself — its render must not hold the queue.
+      return this.onOpen(aMessage).catch((aError: unknown) => this.errorReply(aMessage, aError))
     }
-    const run = this.queue.then(
-      () => this.dispatch(aMessage),
-      () => this.dispatch(aMessage),
-    )
+    return this.enqueue(() => this.dispatch(aMessage))
+  }
+
+  /** Run `aStep` after everything queued before it; the queue goes on whether it fails or not. */
+  private enqueue<T>(aStep: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(aStep, aStep)
     this.queue = run.then(
       () => undefined,
       () => undefined,
@@ -463,15 +484,29 @@ export class SpectrogramSession {
     return run
   }
 
-  private async dispatch(aMessage: SpectrogramClientMessage): Promise<SpectrogramServerMessage> {
+  private errorReply(aMessage: SpectrogramClientMessage, aError: unknown): SpectrogramServerMessage {
+    return {
+      type: "spectrogram:error",
+      requestId: aMessage.requestId,
+      analysisId: (aMessage as { analysisId?: string }).analysisId,
+      error: aError instanceof Error ? aError.message : String(aError),
+    }
+  }
+
+  /** Every queued step starts here: it counts as activity, and a disposed session answers nothing. */
+  private enterQueuedStep(): void {
     this.lastActivity = Date.now()
+    if (this.disposed) {
+      throw new Error("session is disposed")
+    }
+  }
+
+  private async dispatch(aMessage: SpectrogramClientMessage): Promise<SpectrogramServerMessage> {
     try {
-      if (this.disposed) {
-        throw new Error("session is disposed")
-      }
+      this.enterQueuedStep()
       switch (aMessage.type) {
         case "spectrogram:open":
-          return await this.onOpen(aMessage)
+          throw new Error("spectrogram:open is not dispatched through the queue (SWR1.2)")
         case "spectrogram:reconfigure":
           return await this.onReconfigure(aMessage)
         case "spectrogram:get-tile":
@@ -490,12 +525,7 @@ export class SpectrogramSession {
         }
       }
     } catch (error) {
-      return {
-        type: "spectrogram:error",
-        requestId: aMessage.requestId,
-        analysisId: (aMessage as { analysisId?: string }).analysisId,
-        error: error instanceof Error ? error.message : String(error),
-      }
+      return this.errorReply(aMessage, error)
     }
   }
 
@@ -1229,19 +1259,102 @@ export class SpectrogramSession {
     }
   }
 
+  /**
+   * file-switch-render SWR1.2 (SWR-D3, F-0106): an open in three parts.
+   *
+   * MEASURED on the owner's trace (Gnauralcity, 2026-10-22): a dozen files opened within seconds, and
+   * the graphs of the one on screen came four minutes later — the queue rendered every abandoned file
+   * first, because the whole open, render included, was one queued step.
+   *
+   * 1. queued, in arrival order: resolve the source, then everything that decides by session state —
+   *    the in-place patch (IR8.2) and the warm analysis (IR8.9);
+   * 2. outside the queue: `acquire`, i.e. the render (or the wait for the one shared render pass);
+   * 3. queued again: the worker's open-analysis, registering the analysis and the revision, the reply.
+   *
+   * Opens of ONE revision key run whole and in order: the next starts part 1 only after the previous
+   * finished part 3. The incremental machinery (revisions, localizedEditWindows — IR4.1/IR8.2) compares
+   * a Save against the previous revision; two opens of one graph interleaved would compare against the
+   * wrong one and leave stale tiles up — a wrong picture no error reports. Opens of different keys do
+   * not wait for each other.
+   */
   private async onOpen(aMessage: SpectrogramOpenRequest): Promise<SpectrogramServerMessage> {
+    // Released in `finally` on every path, or the key would block every later open of its graph.
+    let leaveChain = (): void => undefined
+    try {
+      const entered = await this.enqueue(async () => {
+        this.enterQueuedStep()
+        const target = await this.openTarget(aMessage)
+        // Joined synchronously after the last await: the chain order IS the queue order.
+        const previous = this.openTails.get(target.revKey)
+        let finish = (): void => undefined
+        const tail = new Promise<void>((aResolve) => {
+          finish = aResolve
+        })
+        this.openTails.set(target.revKey, tail)
+        leaveChain = () => {
+          finish()
+          if (this.openTails.get(target.revKey) === tail) this.openTails.delete(target.revKey)
+        }
+        // The usual case — nothing of this graph in flight — decides in the same queued step, so the
+        // order against the messages around it stays exactly what it was.
+        if (previous === undefined) return { target, decision: await this.openDecide(aMessage, target) }
+        return { target, previous }
+      })
+      const { target } = entered
+      let decision: OpenDecision
+      if (entered.previous === undefined) {
+        decision = entered.decision!
+      } else {
+        await entered.previous
+        decision = await this.enqueue(async () => {
+          this.enterQueuedStep()
+          return await this.openDecide(aMessage, target)
+        })
+      }
+      if (decision.reply !== undefined) return decision.reply
+
+      // GT7.4-R2: acquire the source FIRST (render is mtime-keyed + refcounted; cheap when the file is
+      // unchanged) so the warm-cache key can include the mtime. A file edited+saved in place (same path
+      // + params) then MISSES the warm cache and re-renders instead of returning the stale analysis.
+      // SWR1.2: outside the queue — another file's open, a tile, a close do not wait for this render.
+      const acquireStart = Date.now()
+      const wavHandle = await this.audioSource.acquire(target.source.filePath, target.source.fileKind, target.solo)
+      const acquireMs = Date.now() - acquireStart
+      return await this.enqueue(async () => {
+        try {
+          this.enterQueuedStep()
+        } catch (error) {
+          // The socket went away while the render ran: nobody will release this handle but us.
+          await wavHandle.release().catch(() => undefined)
+          throw error
+        }
+        return await this.openRegister(aMessage, target, wavHandle, acquireMs)
+      })
+    } finally {
+      leaveChain()
+    }
+  }
+
+  /** SWR1.2 part 1: what the open is for — the resolved source and the graph's revision key. */
+  private async openTarget(aMessage: SpectrogramOpenRequest): Promise<OpenTarget> {
     const source = await this.resolveSource(aMessage)
     const params = pickParams(aMessage)
     // GT4.3: a solo voice set (gnaural only) selects a muted-others render; it's part of the cache
     // key so a solo analysis is distinct from the full mix and from other solo sets.
     const solo = this.normalizeSolo(aMessage.soloVoiceIds)
+    return { source, params, solo, revKey: this.revisionKey(source.filePath, source.fileKind, params, solo) }
+  }
+
+  /** SWR1.2 part 1: the answers that need no render — a patch in place or a warm analysis. */
+  private async openDecide(aMessage: SpectrogramOpenRequest, aTarget: OpenTarget): Promise<OpenDecision> {
+    const { source, params, solo } = aTarget
 
     // IR8.2: before paying for a render, ask whether this open is a Save of a file whose analysis is
     // STILL OPEN and whose edit is local. If so the graph can be brought up to date by synthesizing
     // only the edited stretch and splicing it into the live analysis — seconds instead of a full
     // re-render — and the full WAV is produced in the background for the player and the exporter.
     const patched = await this.tryPatchInPlace(source, params, solo, aMessage.requestId)
-    if (patched !== null) return patched
+    if (patched !== null) return { reply: patched }
 
     // IR8.9: a warm analysis needs no render at all — but the acquire below would still wait for one
     // if a background full render happens to be in flight for the same key. MEASURED on the owner's
@@ -1252,19 +1365,25 @@ export class SpectrogramSession {
       warm.lastUse = ++this.useSeq
       this.diag(`open solo=${solo.join(",") || "mix"} analysis=warm total=0 (no acquire)`)
       return {
-        type: "spectrogram:opened",
-        requestId: aMessage.requestId,
-        analysis: warm.info,
-        ...(warm.patchedWindows === undefined ? {} : { patchedWindows: warm.patchedWindows }),
+        reply: {
+          type: "spectrogram:opened",
+          requestId: aMessage.requestId,
+          analysis: warm.info,
+          ...(warm.patchedWindows === undefined ? {} : { patchedWindows: warm.patchedWindows }),
+        },
       }
     }
+    return {}
+  }
 
-    // GT7.4-R2: acquire the source FIRST (render is mtime-keyed + refcounted; cheap when the file is
-    // unchanged) so the warm-cache key can include the mtime. A file edited+saved in place (same path
-    // + params) then MISSES the warm cache and re-renders instead of returning the stale analysis.
-    const acquireStart = Date.now()
-    const wavHandle = await this.audioSource.acquire(source.filePath, source.fileKind, solo)
-    const acquireMs = Date.now() - acquireStart
+  /** SWR1.2 part 3: the WAV is there — open it in the worker, register analysis and revision, reply. */
+  private async openRegister(
+    aMessage: SpectrogramOpenRequest,
+    aTarget: OpenTarget,
+    wavHandle: SpectrogramWavHandle,
+    acquireMs: number,
+  ): Promise<SpectrogramServerMessage> {
+    const { source, params, solo, revKey } = aTarget
     // NP2.6 (NP-D20): у расписания берётся АДРЕС САМОГО ХЭНДЛА — та же строка, под которой лежат его
     // WAV и тайлы (NP2.5 уже учёл в ней длительность из Настроек). Пересчёт по renderInputXml давал
     // бы то же значение только пока обе формулы совпадают, а разойтись им ничто не мешало: значения
@@ -1303,7 +1422,6 @@ export class SpectrogramSession {
     // re-open under the PREVIOUS analysisId and tell the client which windows moved, so it can keep
     // every cached tile outside them instead of starting from an empty cache. Everything else about
     // the open is unchanged — this decides an id and a hint, not how the analysis is built.
-    const revKey = this.revisionKey(source.filePath, source.fileKind, params, solo)
     const superseded = this.revisions.get(revKey)
     const patchedWindows = this.localizedEditWindows(superseded, wavHandle)
 
