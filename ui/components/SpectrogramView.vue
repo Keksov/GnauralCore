@@ -1063,9 +1063,14 @@ function onClick(aEvent: MouseEvent): void {
 // IR5.2: `aKeepFrame` is for a RELOAD of the same path (a Save) — the picture stays up while the
 // server re-renders, instead of the track going blank for the whole round-trip. A path change must
 // never keep it: that frame shows a different file.
+// SWR1.1 (F-0106): a superseded call (a newer one arrived while awaiting) sends no open and sets no
+// view — the newer call does that work.
+let openSeq = 0
 async function openForPath(aFilePath: string | null, aKeepFrame = false): Promise<void> {
+  const mySeq = ++openSeq
   const keep = aKeepFrame && aFilePath !== null && aFilePath !== '' // nothing to reload onto otherwise
   await spec.close(keep ? { keepFrame: true } : undefined)
+  if (mySeq !== openSeq) return
   if (aFilePath === null || aFilePath === '') {
     scheduleDraw()
     return
@@ -1076,6 +1081,7 @@ async function openForPath(aFilePath: string | null, aKeepFrame = false): Promis
       soloVoiceIds: props.soloVoiceIds,
       ...(props.analysis ?? { window: 2048, hop: 512 }),
     })
+    if (mySeq !== openSeq) return
     // Initialize the (possibly shared) time window once per file; a sibling track that
     // already set it wins so stacked tracks stay in sync (SF8.1).
     if (shared === null || shared.view.value === null) {

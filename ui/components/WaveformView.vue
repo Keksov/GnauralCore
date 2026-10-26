@@ -593,9 +593,14 @@ function onPointerLeave(): void {
 // IR5.2: `aKeepFrame` is for a RELOAD of the same path (a Save). The drawn peaks stay while the
 // server re-renders — only `cacheSig` is invalidated, so the refetch below still happens and the
 // wave swaps to the new revision in one step instead of blanking for the whole round-trip.
+// SWR1.1 (F-0106): a superseded call (a newer one arrived while awaiting) sends no open and touches
+// nothing — the newer call does that work.
+let openSeq = 0
 async function openForFile(aFilePath: string | null, aKeepFrame = false): Promise<void> {
+  const mySeq = ++openSeq
   const keep = aKeepFrame && aFilePath !== null && aFilePath !== ''
   await spec.close(keep ? { keepFrame: true } : undefined)
+  if (mySeq !== openSeq) return
   cacheSig = ''
   if (!keep) {
     cacheRaw = []
@@ -612,6 +617,7 @@ async function openForFile(aFilePath: string | null, aKeepFrame = false): Promis
   } catch {
     // ignore — draw shows the empty frame
   }
+  if (mySeq !== openSeq) return
   if (durationSec.value > 0 && (shared === null || shared.view.value === null)) {
     view.value = fullWindow(durationSec.value)
   }

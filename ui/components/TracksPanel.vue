@@ -1775,7 +1775,10 @@ function reloadKeyFor(aVoiceIds?: readonly number[]): number {
 // never spin forever. Drives the loading-placeholder track shown under the curve lanes while a big
 // plan renders (the overall stacks below can't mount until backendAnalysis gives channel count +
 // duration; SpectrogramView's own isPreparing hourglass is unreachable until then).
+// SWR1.1 (F-0106): the flag belongs to the LATEST openMetaAnalysis call — a superseded call neither
+// opens nor clears it, else it blanks the placeholders while the shown file is still rendering.
 const metaRendering = ref(false)
+let metaOpenSeq = 0
 /**
  * IR5.4: `aKeepFrame` for a RELOAD of the same path (a Save). This analysis is headless — it exists
  * only to publish channel count + duration — but `hasSpectrogramData` gates the overall wave and
@@ -1786,16 +1789,18 @@ const metaRendering = ref(false)
  * its own reloadKey. A file switch must NOT keep it — that metadata belongs to a different file.
  */
 async function openMetaAnalysis(path: string | null, aKeepFrame = false): Promise<void> {
+  const mySeq = ++metaOpenSeq
   metaRendering.value = path !== null && path !== ''
   const keep = aKeepFrame && path !== null && path !== ''
   await metaSpec.close(keep ? { keepFrame: true } : undefined)
+  if (mySeq !== metaOpenSeq) return // SWR1.1: a newer call owns the open and the flag
   if (path === null || path === '') return
   try {
     await metaSpec.open({ filePath: path, ...spectrogramStore.analysisParams, channel: 0 })
   } catch {
     // WS/analysis error -> no spectrogram (backend is the only source now)
   } finally {
-    metaRendering.value = false
+    if (mySeq === metaOpenSeq) metaRendering.value = false
   }
 }
 // GT7.4-R2 + owner 2026-07-13: a Save or a voice mute edits the CURRENT .gnaural in place — the
