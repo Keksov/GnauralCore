@@ -337,7 +337,7 @@ import { QSpinnerHourglass, useQuasar, type QBtnDropdown } from 'quasar'
 import type { AudioFileKind, SpectrogramAnalysisParams } from '../protocol'
 import { useI18n } from 'vue-i18n'
 import { audioApi } from '../audio-api'
-import { useSharedGtrackLanes } from '../composables/use-gtrack-lanes'
+import { provideGtrackLanes, useSharedGtrackLanes } from '../composables/use-gtrack-lanes'
 import GnauralSettingsTab from '../settings/GnauralSettingsTab.vue'
 import { useAudioTransport } from '../composables/use-audio-transport'
 import { useAudioFileSelection } from '../composables/use-audio-file-selection'
@@ -467,8 +467,11 @@ const audio = useAudioStore()
 // не может случиться раньше её setup. Значение не используется: важен сам факт создания стора.
 useNewProjectDefaultsStore()
 // PW5.6 (PW-D10): the shared gtrack model (same instance the Треки tab + «Список треков» panel edit),
-// used by the voice-patch save-first guard below.
+// used by the voice-patch save-first guard below. editor-tabs ET2.2 (ET-D9): it is the FACADE of the
+// active tab's layer; the tracks panel gets its layer by inject — for now this same facade, until
+// ET2.5 mounts the panel per tab with that tab's own layer.
 const gtracks = useSharedGtrackLanes()
+provideGtrackLanes(gtracks)
 // SF8.1: stacked spectrogram tracks (stereo L/R) share one time window + area
 // selection so they zoom/pan/select together; reset per file so a new file starts full.
 const spectrogramShared = {

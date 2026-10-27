@@ -1295,7 +1295,7 @@ import { editHintWindows, type EditHintWindow } from '../composables/edit-hint-w
 import { audiblyChanged, scheduleAudibleParts } from '../composables/schedule-audible-parts'
 import { bindProjectViewState } from '../composables/use-project-view-state'
 import { readProjectSectionFor, writeProjectSectionFor } from '../composables/use-project'
-import { isLaneSpectrumAutoRangeOn, laneFocusStop, useSharedGtrackLanes, type GTrackAddPoint, type GTrackBalanceDragMove, type GTrackBeatDragMove, type GTrackDragMove, type GTrackFreeHandPoint, type GTrackPointDragMode, type GTrackPointRef, type GTrackSoloMode, type ResolvedGTrackLane } from '../composables/use-gtrack-lanes'
+import { injectGtrackLanes, isLaneSpectrumAutoRangeOn, laneFocusStop, type GTrackAddPoint, type GTrackBalanceDragMove, type GTrackBeatDragMove, type GTrackDragMove, type GTrackFreeHandPoint, type GTrackPointDragMode, type GTrackPointRef, type GTrackSoloMode, type ResolvedGTrackLane } from '../composables/use-gtrack-lanes'
 // new-project NP7.11 (NP-D39): Free Hand's time axis and what the view does when it changes length.
 // NP7.7 (NP-D32): whether a click's value is lost to the cyclic tail — the status bar says so.
 import { clickValueWrapsToFirst, freeHandAxisSec, freeHandToggleView } from '../composables/free-hand-point'
@@ -1542,9 +1542,10 @@ const spectrumSettingsPanel = useSpectrumSettingsPanelState()
 const soundPrep = useSoundPrep()
 // GT2.2: gtrack editor lanes for the open .gnaural, shown in the spectrogram stack alongside the
 // waveform + spectrum (GT-D2). Lanes appear only for a gnaural file with a loaded schedule.
-// PW5.6 (PW-D10): shared singleton so the AudioPage-hosted «Список треков» panel and this tab edit
-// the SAME gtrack state.
-const gtracks = useSharedGtrackLanes()
+// PW5.6 (PW-D10): the AudioPage-hosted «Список треков» panel and this tab edit the SAME gtrack state.
+// editor-tabs ET2.2 (ET-D9): the layer of THIS panel's tab, from whoever mounts the panel
+// (provideGtrackLanes); the page hands the active tab's facade until ET2.5 mounts a panel per tab.
+const gtracks = injectGtrackLanes()
 // graph-dragbars GD1.2/GD4.2 (GD-D2): every order the drag bars can change, per open file — the
 // vertical sequence of blocks, the graphs inside a lane, and the L/R channels of an overall stack.
 // Created HERE, with the stores, rather than beside the render model that consumes it: the channel

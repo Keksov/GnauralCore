@@ -416,6 +416,14 @@ export const useAudioStore = defineStore('audio', () => {
 
     return gnauralScheduleCache.value[displayFilePath.value] ?? null
   })
+  /**
+   * ET2.2 (ET-D9): расписание ВКЛАДКИ по её пути — то, к чему привязан слой дорожек этой вкладки. Для
+   * активной вкладки gnaural это тот же объект, что `gnauralSchedule`; фоновой вкладке (фаза 3)
+   * `gnauralSchedule` уже не годится — он читает только показанный файл.
+   */
+  function gnauralScheduleFor(aPath: string): GnauralScheduleData | null {
+    return gnauralScheduleCache.value[aPath] ?? null
+  }
   /** ET2.1: расписание `monitorFilePath` (играющего файла движка, а без воспроизведения — показанного). */
   const monitorGnauralSchedule = computed(() => {
     if (activePlaybackMode.value === 'gnaural') {
@@ -1430,6 +1438,7 @@ export const useAudioStore = defineStore('audio', () => {
     displayFilePath,
     displayFileKind,
     gnauralSchedule,
+    gnauralScheduleFor,
     gnauralScheduleLoading,
     gnauralScheduleError,
     transportState,

@@ -3,12 +3,13 @@
 // mode). Config (which voices, which mode, order, hidden) persists per file. Kept in a composable
 // so AudioPage only renders + delegates.
 
-import { computed, effectScope, getCurrentScope, nextTick, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
+import { computed, customRef, effectScope, getCurrentScope, inject, isRef, nextTick, onScopeDispose, provide, ref, shallowRef, watch, type EffectScope, type InjectionKey, type Ref, type ShallowRef } from 'vue'
 
-import type { GnauralScheduleData, ProjectUndoLogBranch, ProjectUndoLogChainResponse, ProjectUndoLogCommit, ProjectUndoLogCommitInput, ProjectUndoLogGcPolicy } from '../protocol'
+import type { AudioFileKind, GnauralScheduleData, ProjectUndoLogBranch, ProjectUndoLogChainResponse, ProjectUndoLogCommit, ProjectUndoLogCommitInput, ProjectUndoLogGcPolicy } from '../protocol'
 
 import { audioApi } from '../audio-api'
-import { useAudioStore } from '../stores/audio'
+import { useAudioStore, type EditorTab } from '../stores/audio'
+import { projectPathKey } from './project-name-rules'
 import { GTrackModel, SCHEDULE_META_FIELDS, clampPointTime, createGTrackHistory, normalizeScheduleData, scheduleContentSignature, trimUndoJournal, type GTrackPoint, type GTrackRebaseReport, type GTrackSchedule, type GTrackScheduleMeta, type GTrackUndoJournal, type GTrackUndoStep, type GTrackVoice, type GTrackVoiceDuplicateOverrides, type GTrackVoiceLaneRef,type GTrackVoiceLaneSnapshot, type GTrackVoiceSpec } from './gtrack-model'
 import { useUndoJournalSettings } from './use-undo-journal-settings'
 import { GTRACK_MODES, pointValue, valuePatchForMode, type GTrackBaseScale, type GTrackMode } from './gtrack-render'
@@ -100,7 +101,7 @@ import {
   type WriteRetryClock,
   type WriteRetryNotice,
 } from './write-retry'
-import { setDeltaIdMismatchReporter, type GTrackVoiceProjectRecord } from './gtrack-model'
+import { withDeltaIdMismatchReporter, type DeltaIdMismatchReporter, type GTrackVoiceProjectRecord } from './gtrack-model'
 // NP2.4 (NP-D5): ключи-карты `Record<путь, …>` объявлены в отдельном чистом модуле — их читает ещё
 // и перенос состояния при переименовании (per-path-storage.ts), и второй список литералов там
 // разошёлся бы с этим файлом при первом же добавлении ключа.
@@ -708,7 +709,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   // directly and `afterEdit` collapses into the two lines it always ended with.
   // F-0003: the proximate cause of the concatenation is a delta replayed against points whose ids
   // it does not know. gtrack-model reports it here rather than importing the trail itself (it is a
-  // pure module). Installed once per composable; harmless when the trail is off.
+  // pure module). One per composable (ET2.2: carried by its models, see below); harmless when the
+  // trail is off.
   /** JPI2.1: last refused journal move, for the panel to surface. Null until one happens. */
   const journalReplayRefused = ref<{ at: number; side: 'before' | 'after'; missing: number } | null>(null)
   // F-0019 (владелец 2026-08-11): тостер «Журнал не смог применить этот шаг… Состояние не изменено —
@@ -717,15 +719,21 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   // просто врёт: никакого «этого шага» пользователь не трогал, а речь о том, что журнал целиком не
   // лёг на файл. Прикидка идёт по ВРЕМЕННЫМ моделям — здесь и отделяем её от живого жеста.
   let replayProbeDepth = 0
+  // ET2.2: временные модели прикидки (undo-log-adoption) своего репортёра не имеют — на время прогона
+  // за них отвечает репортёр ЭТОГО слоя, а не того, что построен последним.
   const withReplayProbe = <T>(aRun: () => T): T => {
     replayProbeDepth += 1
     try {
-      return aRun()
+      return withDeltaIdMismatchReporter(reportDeltaIdMismatch, aRun)
     } finally {
       replayProbeDepth -= 1
     }
   }
-  setDeltaIdMismatchReporter((aInfo) => {
+  // ET2.2 (ET-D9): репортёр — СВОЙ у каждого слоя (вкладки). Прежде он ставился в глобальную ячейку
+  // при постройке слоя, и с двумя слоями отказ любого поднимал флаг последнего построенного. Теперь его
+  // несёт каждая модель слоя (`attachSelectionProbe`), прогон прикидки (`withReplayProbe`) и реконструкция
+  // вида истории трека (`use-track-history-source`, через `reportDeltaIdMismatch` слоя).
+  function reportDeltaIdMismatch(aInfo: Parameters<DeltaIdMismatchReporter>[0]): void {
     // JPI2.1: the move was REFUSED, so nothing is broken — but the owner just pressed undo and
     // nothing happened, and a journal that silently stops working is the very complaint this whole
     // feature came from. Raise it; the panel turns it into a notice.
@@ -743,7 +751,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       points: aInfo.points,
       willGrowTo: aInfo.willGrowTo,
     })
-  })
+  }
 
   /** Post-edit refresh: the graph re-reads the schedule, the journal takes the step. */
   function afterEdit(): void {
@@ -1682,6 +1690,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   // в step-selection.ts (проверяемы юнитами в обе стороны, как того требует F-0010).
   const attachSelectionProbe = (aModel: GTrackModel): GTrackModel => {
     aModel.selectionProbe = () => captureStepSelection(selection.value, aModel.schedule.voices)
+    aModel.deltaIdMismatchReporter = reportDeltaIdMismatch // ET2.2: отказ дельты — флаг ЭТОГО слоя
     return aModel
   }
 
@@ -1896,6 +1905,10 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   let layerDisposed = false
   if (getCurrentScope() !== undefined) {
     onScopeDispose(() => {
+      // ET2.2: слой уходит вместе со своей вкладкой (её заменили или закрыли). Ждущий повтор хозяина
+      // больше не найдёт — серия кончается здесь же и так же, как кончил бы её сам повтор («owner
+      // gone»): плашка «повторяю…» не висит за ушедшим слоем, и брошенная правка не исчезает молча.
+      endWriteRetrySeries('owner gone', true)
       layerDisposed = true
       cancelAutoWriteTimer()
     })
@@ -2502,6 +2515,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       const schedule = normalizeScheduleData(payload.schedule)
       if (schedule === null) return 'failed'
       temp = new GTrackModel(schedule, [], createGTrackHistory())
+      temp.deltaIdMismatchReporter = reportDeltaIdMismatch // ET2.2: реконструкция по жесту — флаг этого слоя
     } catch {
       return 'failed'
     }
@@ -4760,10 +4774,13 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   // un-written tail to head when the shadow proves the file is our own last write — the healing
   // auto-write then rewrites the file. A file touched outside stays the truth instead (JF7.10).
   // So no keepalive contortions for a possibly multi-hundred-KB document body.
+  // ET2.2: the listener belongs to THIS layer — one per tab — and leaves with it.
   if (typeof window !== 'undefined') {
-    window.addEventListener('pagehide', () => {
+    const onPageHide = (): void => {
       if (dirty.value && !saving.value) void saveEdits()
-    })
+    }
+    window.addEventListener('pagehide', onPageHide)
+    if (getCurrentScope() !== undefined) onScopeDispose(() => window.removeEventListener('pagehide', onPageHide))
   }
 
   return {
@@ -4794,6 +4811,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     undoCursor,
     rollbackToCursor,
     journalReplayRefused,
+    // ET2.2: репортёр отказа дельты этого слоя — для дельт, применяемых вне его моделей (вид истории трека).
+    reportDeltaIdMismatch,
     clearUndoHistory,
     resetToInitialAndClearHistory,
     forgetServerJournalState,
@@ -4951,27 +4970,193 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   }
 }
 
-// PW5.6 (PW-D10): a process-wide SINGLETON of the gtrack lane model, so the Треки tab (TracksPanel)
-// and the AudioPage-hosted «Список треков» panel share ONE reactive instance instead of each
-// building its own, divergent one. useGtrackLanes uses no lifecycle hooks (only ref/computed/watch),
-// so it runs safely inside a DETACHED effect scope — its per-file persistence watchers then live for
-// the app's lifetime, which is exactly what a singleton wants. The audio store (itself a singleton)
-// supplies the reactive schedule + file path.
-let sharedGtrackLanes: ReturnType<typeof useGtrackLanes> | null = null
+// ── editor-tabs ET2.2 (ET-D9): СЛОЙ ДОРОЖЕК НА ВКЛАДКУ, ФАСАД АКТИВНОЙ, PROVIDE/INJECT ─────────────────
+//
+// До ET2.2 здесь был ОДИН слой на приложение (PW5.6, PW-D10): привязан к показанному файлу и при смене
+// файла перестраивал модель на месте. Теперь у каждой вкладки свой слой — `useGtrackLanes` над её путём
+// и её расписанием, в своей отсоединённой области (`effectScope(true)`): его наблюдатели обязаны пережить
+// любой компонент, а уходят — вместе с вкладкой (`scope.stop()`: таймеры записи, слушатель `pagehide`,
+// серия повторов — см. `onScopeDispose` в слое).
+//
+// КТО КАКОЙ СЛОЙ БЕРЁТ.
+//   * Поддерево панели дорожек (`TracksPanel` и то, что внутри неё) — через `injectGtrackLanes()`: слой
+//     даёт ей тот, кто её монтирует (`provideGtrackLanes`). Панель по вкладке — шаг ET2.5; до него
+//     страница даёт фасад.
+//   * Всё, что смонтировано один раз на странице (диалоги, источники снимков отсоединённых окон, другие
+//     синглтоны), — через фасад `useSharedGtrackLanes()`. Фасад — НЕ экземпляр: каждый его член
+//     пересылает обращение слою АКТИВНОЙ вкладки в момент обращения. Ref-члены — `customRef`, читающий
+//     `active.value[key].value` (зависимость и от смены вкладки, и от самого значения, без своего кэша —
+//     `triggerRef` внутреннего значения доходит до читателя как раньше); функции — пересылка вызова.
+//     Поэтому `watch(gtracks.model, …)` и `computed(() => gtracks.lanes.value)` идут за активной
+//     вкладкой. Дефект — запомнить ВНУТРЕННЕЕ значение, а не фасад (`const m = gtracks.model.value` на
+//     всю жизнь компонента): такой потребитель останется на старой вкладке (риск плана, замок ET-D11).
+//
+// СКОЛЬКО СЛОЁВ ЖИВЁТ. Слой есть только у АКТИВНОЙ вкладки: уходящая вкладка (в фазе 2 её заменяет
+// открытие другого файла, ET-D10) отдаёт свой слой, возврат строит его заново — журнал принимается с
+// сервера, как сегодня при смене файла. Это и есть режим «Выгружать» (ET-D4), единственный до ET4.1;
+// «Модель и картинка» оставит слои фоновым вкладкам. Без вкладок фасад смотрит на «пустой» слой без файла
+// (как прежний синглтон до первого выбора) — он живёт всё время.
+//
+// Сверка идёт по наблюдателю `audio.activeTab` с обычным сбросом (`pre`): действие стора успевает
+// закончиться, и промежуточные вкладки посреди одного выбора слоёв не плодят и не губят. До сброса фасад
+// смотрит на прежний слой — согласованный (его модель и его путь), в отличие от прежнего синглтона, у
+// которого в этот такт путь был уже новый, а модель старая.
+//
+// Пиния. Реестр берёт стор аудио пинии, активной при ПЕРВОМ вызове, — как прежний синглтон (np713).
 
-export function useSharedGtrackLanes(): ReturnType<typeof useGtrackLanes> {
-  if (sharedGtrackLanes === null) {
+export type GtrackLanes = ReturnType<typeof useGtrackLanes>
+
+interface GtrackLanesTabEntry {
+  readonly path: ShallowRef<string>
+  readonly fileKind: ShallowRef<AudioFileKind>
+  readonly scope: EffectScope
+  readonly lanes: GtrackLanes
+}
+
+export interface GtrackLanesRegistry {
+  readonly active: Readonly<ShallowRef<GtrackLanes>>
+  readonly facade: GtrackLanes
+  readonly forTab: (aPath: string) => GtrackLanes | null
+}
+
+let gtrackLanesRegistry: GtrackLanesRegistry | null = null
+
+function createGtrackLanesFacade(aActive: Readonly<ShallowRef<GtrackLanes>>): GtrackLanes {
+  const members = (): Record<PropertyKey, unknown> => aActive.value as unknown as Record<PropertyKey, unknown>
+  const forwarders = new Map<PropertyKey, unknown>()
+  return new Proxy({} as GtrackLanes, {
+    get(_aTarget, aKey) {
+      const known = forwarders.get(aKey)
+      if (known !== undefined) return known
+      const sample = members()[aKey]
+      let forwarder: unknown
+      if (isRef(sample)) {
+        forwarder = customRef(() => ({
+          get: () => (members()[aKey] as Ref<unknown>).value,
+          set: (aValue: unknown) => {
+            (members()[aKey] as Ref<unknown>).value = aValue
+          },
+        }))
+      } else if (typeof sample === 'function') {
+        forwarder = (...aArgs: unknown[]): unknown => (members()[aKey] as (...a: unknown[]) => unknown)(...aArgs)
+      } else {
+        // Не член слоя (служебные ключи Vue, `then`): отвечать нечем — и запоминать нечего.
+        return sample
+      }
+      forwarders.set(aKey, forwarder)
+      return forwarder
+    },
+    has: (_aTarget, aKey) => aKey in members(),
+    ownKeys: () => Reflect.ownKeys(members()),
+    getOwnPropertyDescriptor: (_aTarget, aKey) => {
+      const descriptor = Reflect.getOwnPropertyDescriptor(members(), aKey)
+      return descriptor === undefined ? undefined : { ...descriptor, configurable: true }
+    },
+  })
+}
+
+/**
+ * ET2.2: реестр слоёв вкладок над стором аудио АКТИВНОЙ пинии. Продакшен берёт его только через
+ * `useSharedGtrackLanes` (один на приложение, в отсоединённой области). Экспорт — шов для замков, как
+ * у `buildTrackHistorySource`: общий реестр один на весь прогон `bun test` и приходит в файл с чужой
+ * моделью, поэтому замок строит свой — на своей пинии, в своей области — и останавливает его целиком.
+ * Останов области реестра останавливает и слои всех его вкладок.
+ */
+export function buildGtrackLanesRegistry(): GtrackLanesRegistry {
+  const audio = useAudioStore()
+  const entries = new Map<string, GtrackLanesTabEntry>()
+  // QF1 (F-0070): плашка «правки не записаны — повторяю…» — глобальная (write-retry-notice.ts); говорят
+  // с ней слои вкладок.
+  const blank = useGtrackLanes(shallowRef(null), shallowRef(null), { publishNotices: true })
+  const active = shallowRef<GtrackLanes>(blank)
+
+  function openEntry(aTab: EditorTab): GtrackLanesTabEntry {
+    const path = shallowRef(aTab.path)
+    const fileKind = shallowRef(aTab.fileKind)
     const scope = effectScope(true)
-    sharedGtrackLanes = scope.run(() => {
-      const audio = useAudioStore()
-      return useGtrackLanes(
-        computed(() => audio.gnauralSchedule),
-        computed(() => audio.displayFilePath),
-        // QF1 (F-0070): плашка «правки не записаны — повторяю…» — глобальная (write-retry-notice.ts).
-        { publishNotices: true },
-      )
-    }) ?? null
-    if (sharedGtrackLanes === null) throw new Error('useSharedGtrackLanes: initialisation failed')
+    const lanes = scope.run(() => useGtrackLanes(
+      computed(() => (fileKind.value === 'gnaural' ? audio.gnauralScheduleFor(path.value) : null)),
+      computed(() => path.value),
+      { publishNotices: true },
+    ))
+    if (lanes === undefined) throw new Error('useSharedGtrackLanes: tab layer initialisation failed')
+    return { path, fileKind, scope, lanes }
   }
-  return sharedGtrackLanes
+
+  function reconcile(): void {
+    const tab = audio.activeTab
+    let current: GtrackLanesTabEntry | null = null
+    if (tab !== null) {
+      const key = projectPathKey(tab.path)
+      current = entries.get(key) ?? null
+      if (current === null) {
+        current = openEntry(tab)
+        entries.set(key, current)
+      } else {
+        // Тот же документ другим написанием пути: слой ведёт путь, под которым его знает стор (кэш
+        // расписаний и записи — по точному пути).
+        current.path.value = tab.path
+        current.fileKind.value = tab.fileKind
+      }
+    }
+    active.value = current?.lanes ?? blank
+    // «Выгружать» (единственный режим до ET4.1): слой уходящей вкладки уходит с ней. Новый уже стоит
+    // в фасаде — останов старого не оставляет фасад смотреть в пустоту ни на такт.
+    for (const [key, entry] of entries) {
+      if (entry === current) continue
+      entries.delete(key)
+      entry.scope.stop()
+    }
+  }
+  watch(() => audio.activeTab, reconcile, { immediate: true })
+  if (getCurrentScope() !== undefined) {
+    onScopeDispose(() => {
+      for (const entry of entries.values()) entry.scope.stop()
+      entries.clear()
+    })
+  }
+
+  return {
+    active,
+    facade: createGtrackLanesFacade(active),
+    forTab: (aPath) => entries.get(projectPathKey(aPath))?.lanes ?? null,
+  }
+}
+
+function gtrackLanesRegistryInstance(): GtrackLanesRegistry {
+  if (gtrackLanesRegistry === null) {
+    gtrackLanesRegistry = effectScope(true).run(buildGtrackLanesRegistry) ?? null
+    if (gtrackLanesRegistry === null) throw new Error('useSharedGtrackLanes: initialisation failed')
+  }
+  return gtrackLanesRegistry
+}
+
+/** ET2.2 (ET-D9): фасад слоя АКТИВНОЙ вкладки — для диалогов, отсоединённых окон и синглтонов страницы. */
+export function useSharedGtrackLanes(): GtrackLanes {
+  return gtrackLanesRegistryInstance().facade
+}
+
+/** ET2.2: сам слой активной вкладки как реактивное значение (меняется вместе с активной вкладкой). */
+export function activeGtrackLanes(): Readonly<ShallowRef<GtrackLanes>> {
+  return gtrackLanesRegistryInstance().active
+}
+
+/** ET2.2: слой открытой вкладки по пути файла; `null` — у вкладки слоя нет (её нет или она выгружена). */
+export function gtrackLanesForTab(aPath: string): GtrackLanes | null {
+  return gtrackLanesRegistryInstance().forTab(aPath)
+}
+
+const GTRACK_LANES_KEY: InjectionKey<GtrackLanes> = Symbol('gtrack-lanes')
+
+/** ET2.2 (ET-D9): дать поддереву (панели дорожек вкладки) её слой. Зовётся в setup монтирующего. */
+export function provideGtrackLanes(aLanes: GtrackLanes): void {
+  provide(GTRACK_LANES_KEY, aLanes)
+}
+
+/**
+ * ET2.2 (ET-D9): слой своей вкладки в поддереве панели дорожек. Без поставщика — фасад активной (так
+ * панель живёт до ET2.5, где её монтируют по вкладке).
+ */
+export function injectGtrackLanes(): GtrackLanes {
+  return inject(GTRACK_LANES_KEY, null) ?? useSharedGtrackLanes()
 }

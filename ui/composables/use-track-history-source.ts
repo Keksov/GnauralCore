@@ -9,6 +9,7 @@
 // branches, deep server history, tags, clearing — no: those belong to the whole document and live in
 // the main journal panel.
 import { computed, effectScope, type ComputedRef, type Ref } from 'vue'
+import { withDeltaIdMismatchReporter } from './gtrack-model'
 import { useGtrackLanes, useSharedGtrackLanes } from './use-gtrack-lanes'
 import { useTrackEditor } from './use-track-editor'
 import {
@@ -102,7 +103,9 @@ export function buildTrackHistorySource(
       const clamped = Math.max(0, Math.min(Math.floor(target), view.length))
       const from = cursor.value
       if (clamped === from) return false
-      const states = reconstructVoiceStates(currentStates(), view, from, clamped)
+      // editor-tabs ET2.2: дельты здесь применяются вне модели — отказ (F-0003) говорит слою, чей это журнал.
+      const states = withDeltaIdMismatchReporter(gtracks.reportDeltaIdMismatch, () =>
+        reconstructVoiceStates(currentStates(), view, from, clamped))
       if (states.size === 0) return false
       return gtracks.applyEditTransaction((m) => {
         for (const [voiceId, s] of states) {

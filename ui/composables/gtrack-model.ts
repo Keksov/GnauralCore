@@ -750,11 +750,27 @@ export type DeltaIdMismatchReporter = (aInfo: {
   readonly willGrowTo: number
 }) => void
 
-let deltaMismatchReporter: DeltaIdMismatchReporter | null = null
+// editor-tabs ET2.2 (ET-D9): there is no process-wide reporter any more. Every open tab has its own
+// lane layer, and a refused move must raise the flag of the tab whose journal refused it — the old
+// global slot (`setDeltaIdMismatchReporter`) belonged to whichever layer was built LAST. Resolution,
+// nearest first: the model's own reporter (`GTrackModel.deltaIdMismatchReporter`), then the one
+// installed for a synchronous run (`withDeltaIdMismatchReporter` — a layer's temporary models during
+// an adoption probe, the track-history reconstruction). Nothing installed — nothing reported.
+let scopedDeltaMismatchReporter: DeltaIdMismatchReporter | null = null
 
-export function setDeltaIdMismatchReporter(aReporter: DeltaIdMismatchReporter | null): void {
-  deltaMismatchReporter = aReporter
+/** ET2.2: run `aRun` (synchronously) with `aReporter` answering for every delta applied inside it. */
+export function withDeltaIdMismatchReporter<T>(aReporter: DeltaIdMismatchReporter | null, aRun: () => T): T {
+  if (aReporter === null) return aRun()
+  const outer = scopedDeltaMismatchReporter
+  scopedDeltaMismatchReporter = aReporter
+  try {
+    return aRun()
+  } finally {
+    scopedDeltaMismatchReporter = outer
+  }
 }
+
+const currentDeltaMismatchReporter = (): DeltaIdMismatchReporter | null => scopedDeltaMismatchReporter
 
 /** Are the ids this delta expects to find actually present? Cheap (a Set + one pass). */
 function deltaIdMismatch(
@@ -782,9 +798,10 @@ function reportDeltaIdMismatch(
   deltas: readonly GTrackPointDelta[],
   side: 'before' | 'after',
 ): void {
-  if (deltaMismatchReporter === null) return
+  const reporter = currentDeltaMismatchReporter()
+  if (reporter === null) return
   const info = deltaIdMismatch(points, deltas, side)
-  if (info !== null) deltaMismatchReporter({ side, ...info })
+  if (info !== null) reporter({ side, ...info })
 }
 
 /**
@@ -1300,6 +1317,10 @@ export class GTrackModel {
    *  реплея и усыновления его нет — их шаги пометки не получают, и это честно: восстановленный
    *  чужой жест ничего не знает про выделение. */
   public selectionProbe: (() => GTrackStepSelection | null) | null = null
+
+  /** editor-tabs ET2.2: кому сказать об отказе дельты (F-0003, JPI2.1) — слою дорожек СВОЕЙ вкладки.
+   *  Ставит слой дорожек; без него отвечает тот, что установлен на время прогона (`withDeltaIdMismatchReporter`). */
+  public deltaIdMismatchReporter: DeltaIdMismatchReporter | null = null
 
   // point-serial PS-D1/PS-D2: per-voice monotonic serial counters — on the MODEL, not the voice
   // (a voice-level field would enter content signatures through the voice spread). Seeded at
@@ -2186,15 +2207,21 @@ export class GTrackModel {
       if (voice === undefined) continue // a voice the state no longer has — applyDelta skips it too
       if (pointsDeltaApplicable(voice.points, delta.points, side)) continue
       const info = deltaIdMismatch(voice.points, delta.points, side)
-      deltaMismatchReporter?.({ side, ...(info ?? { expected: 0, missing: 0, points: voice.points.length, willGrowTo: 0 }) })
+      const reporter = this.deltaIdMismatchReporter ?? currentDeltaMismatchReporter()
+      reporter?.({ side, ...(info ?? { expected: 0, missing: 0, points: voice.points.length, willGrowTo: 0 }) })
       return false
     }
     return true
   }
 
   /** Swap a step's voices into `current` (undo -> before, redo -> after), producing a fresh top-level
-   *  reference so the Vue layer re-reads. */
+   *  reference so the Vue layer re-reads. ET2.2: the point reconstruction inside reports to THIS
+   *  model's reporter when it has one (the live model of a tab's layer). */
   private applyDelta(step: GTrackUndoStep, side: 'before' | 'after'): void {
+    withDeltaIdMismatchReporter(this.deltaIdMismatchReporter, () => this.applyDeltaUnscoped(step, side))
+  }
+
+  private applyDeltaUnscoped(step: GTrackUndoStep, side: 'before' | 'after'): void {
     // JF6.2/JF6.4: the document-level part first — a step may carry ONLY this (a flag flip or a
     // renamed author changes no point), so it must not sit behind the voices guard below.
     if (step.schedule !== undefined) {
