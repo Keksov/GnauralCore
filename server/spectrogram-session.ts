@@ -272,7 +272,7 @@ interface CachedAnalysis {
   analysisId: string
   key: string
   filePath: string
-  fileKind: string
+  fileKind: AudioFileKind
   wavHandle: SpectrogramWavHandle
   params: SpectrogramAnalysisParams
   /** GT4.3: normalized solo voice-id set this analysis was rendered for (part of the cache key). */
@@ -285,6 +285,12 @@ interface CachedAnalysis {
    * it (older build): the analysisId, i.e. a copy of its own, as before.
    */
   samplesKey: string
+  /**
+   * F-0108 (SRE-D2): the content address of what this analysis holds NOW — the handle's at open, the
+   * new revision's after a patch (wavHandle stays the full open's: it is the assembly recipe's base).
+   * A reopen with new params takes its cache key and its tile disk address from here.
+   */
+  contentHash: string
   lastUse: number
   /** SF11.2: per-analysis computed-tile cache (insertion-order LRU). */
   tiles: Map<string, SpectrogramTile>
@@ -782,6 +788,7 @@ export class SpectrogramSession {
         )
         // F-0107 (SWR-D13): the patch moved this analysis to the new version's copy.
         live.samplesKey = stringOf(patchedReply.samplesKey) || live.samplesKey
+        live.contentHash = contentHash // F-0108 (SRE-D2): as soon as the samples are the new version's
         patchedRanges.push(`${window.firstFrame}+${window.frameCount}`)
         patchedChunks.push({ path: chunkPath, firstFrame: window.firstFrame, frameCount: window.frameCount })
       }
@@ -1519,6 +1526,7 @@ export class SpectrogramSession {
         info,
         sampleBytes: this.estimateSampleBytes(info),
         samplesKey: stringOf(response.samplesKey) || analysisId,
+        contentHash: wavHandle.contentHash,
         // SWR-D14: as old as the open that asked for it, not as the moment its render ended.
         lastUse: aArrivalUse,
         tiles: new Map(),
@@ -1579,62 +1587,132 @@ export class SpectrogramSession {
     if (existing === undefined) {
       throw new Error("no open analysis to reconfigure")
     }
-    // The worker sets analysis params at open -> reconfigure is a close + reopen on
-    // the same source (kept acquired), producing a new analysisId. crash-restart is
-    // transparent because the manager respawns and we re-open below.
-    await this.manager.send({ cmd: "close-analysis", analysisId: aMessage.analysisId }).catch(() => undefined)
-    this.analyses.delete(aMessage.analysisId)
+    // The worker sets analysis params at open -> reconfigure is a reopen on the same audio, producing
+    // a new analysisId.
+    //
+    // F-0108 (SRE-D3): the reopen reads the samples the old analysis holds NOW. After a patch (IR8.2)
+    // they are the edited audio, while wavHandle.wavPath is still the WAV of the full open — reopened
+    // from that file, the graph showed the audio from before the edit. So the new analysis joins the
+    // old one's copy by `samplesKey`, and it is opened BEFORE the old one is closed: closing first
+    // would release the only reference to the patched copy.
     const params = { ...existing.params, ...pickParams(aMessage) }
-
+    const solote = existing.soloVoiceIds.length === 0 ? "mix" : existing.soloVoiceIds.join(",")
+    const started = Date.now()
     const analysisId = randomUUID()
+    const workerParams = {
+      cmd: "open-analysis",
+      analysisId,
+      tileCacheDir: this.tileCacheDir,
+      ...toWorkerParams(params),
+    }
+    let wavHandle = existing.wavHandle
+    let contentHash = existing.contentHash
+    // Цепочка кусков описывает wavHandle; хэндл тот же — переносится, чтобы не разорваться.
+    let assemblyChunks = [...existing.assemblyChunks]
+    let source: "shared" | "reacquired" = "shared"
+    let response: WorkerResponse
     try {
-      const response = this.requireOk(
-        await this.manager.send({
-          cmd: "open-analysis",
-          analysisId,
-          input: existing.wavHandle.wavPath,
-          tileCacheDir: this.tileCacheDir,
-          tileContentHash: existing.wavHandle.contentHash,
-          ...toWorkerParams(params),
-        }, OPEN_ANALYSIS_TIMEOUT_MS),
-        "reconfigure (reopen)",
-      )
-      const info = toAnalysisInfo(analysisId, response)
-      this.analyses.set(analysisId, {
-        analysisId,
-        // NP2.6: тот же хэндл, что и у прежнего анализа (реконфигурация — это переоткрытие на том же
-        // звуке), поэтому и ревизия берётся из него — см. onOpen, включая дословную ветку `mtime:`.
-        key: this.cacheKey(
-          existing.filePath,
-          existing.fileKind,
-          params,
-          existing.soloVoiceIds,
-          existing.wavHandle.renderInputXml === undefined
-            ? `mtime:${existing.wavHandle.mtimeMs}`
-            : existing.wavHandle.contentHash,
-        ),
-        filePath: existing.filePath,
-        fileKind: existing.fileKind,
-        wavHandle: existing.wavHandle,
-        params,
-        soloVoiceIds: existing.soloVoiceIds,
-        info,
-        sampleBytes: this.estimateSampleBytes(info),
-        samplesKey: stringOf(response.samplesKey) || analysisId,
-        lastUse: ++this.useSeq,
-        tiles: new Map(),
-        // Цепочка кусков описывает wavHandle, а он тот же — переносится, чтобы не разорваться.
-        assemblyChunks: [...existing.assemblyChunks],
-      })
-      await this.evictLru(analysisId)
-      return {
-        type: "spectrogram:reconfigured",
-        requestId: aMessage.requestId,
-        analysis: info,
-      }
+      response = await this.manager.send({
+        ...workerParams,
+        input: existing.wavHandle.wavPath,
+        // SRE-D2: the tile disk cache is addressed by what the samples ARE, not by the open's revision.
+        tileContentHash: contentHash,
+        samplesKey: existing.samplesKey,
+      }, OPEN_ANALYSIS_TIMEOUT_MS)
     } catch (error) {
-      await existing.wavHandle.release().catch(() => undefined)
+      await this.closeAnalysis(existing.analysisId)
       throw error
+    }
+    const joined = response.ok === true && stringOf(response.samplesKey) === existing.samplesKey
+    if (!joined) {
+      const unknownCopy = response.ok !== true && String(response.error ?? "").includes("unknown samplesKey")
+      if (response.ok === true) {
+        // A worker older than SRE1.1 ignores `samplesKey` and decodes `input` — the pre-edit file.
+        await this.manager.send({ cmd: "close-analysis", analysisId }).catch(() => undefined)
+      } else if (!unknownCopy) {
+        await this.closeAnalysis(existing.analysisId)
+        throw new Error(`reconfigure (reopen) failed: ${response.error ?? "unknown worker error"}`)
+      }
+      // SRE-D4: the copy is gone (a restarted worker keeps none) — reopen from the source's CURRENT
+      // state: the cache after a background render, the SA2.2 assembly, or a render.
+      source = "reacquired"
+      try {
+        wavHandle = await this.audioSource.acquire(existing.filePath, existing.fileKind, existing.soloVoiceIds)
+      } catch (error) {
+        await this.closeAnalysis(existing.analysisId)
+        throw error
+      }
+      contentHash = wavHandle.contentHash
+      assemblyChunks = [] // the chain described the old handle
+      try {
+        response = this.requireOk(
+          await this.manager.send({
+            ...workerParams,
+            input: wavHandle.wavPath,
+            tileContentHash: contentHash,
+          }, OPEN_ANALYSIS_TIMEOUT_MS),
+          "reconfigure (reopen)",
+        )
+      } catch (error) {
+        await wavHandle.release().catch(() => undefined)
+        await this.closeAnalysis(existing.analysisId)
+        throw error
+      }
+    }
+
+    // The old analysis goes now: out of the map BEFORE evictLru, so it is never counted as alive.
+    this.analyses.delete(existing.analysisId)
+    await this.manager.send({ cmd: "close-analysis", analysisId: existing.analysisId }).catch(() => undefined)
+    if (wavHandle !== existing.wavHandle) await existing.wavHandle.release().catch(() => undefined)
+
+    const info = toAnalysisInfo(analysisId, response)
+    this.analyses.set(analysisId, {
+      analysisId,
+      // NP2.6: ревизия — та же, что у открытия, включая дословную ветку `mtime:` (см. openRegister);
+      // SRE-D2: но для расписания — адрес того, что анализ держит сейчас, а не его первого открытия.
+      key: this.cacheKey(
+        existing.filePath,
+        existing.fileKind,
+        params,
+        existing.soloVoiceIds,
+        wavHandle.renderInputXml === undefined ? `mtime:${wavHandle.mtimeMs}` : contentHash,
+      ),
+      filePath: existing.filePath,
+      fileKind: existing.fileKind,
+      wavHandle,
+      params,
+      soloVoiceIds: existing.soloVoiceIds,
+      info,
+      sampleBytes: this.estimateSampleBytes(info),
+      samplesKey: stringOf(response.samplesKey) || analysisId,
+      contentHash,
+      lastUse: ++this.useSeq,
+      tiles: new Map(),
+      assemblyChunks,
+    })
+
+    // SRE-D5: the revision record moves with the graph. Left under the old params' key, it pointed at
+    // the closed analysis, and the next edit after the change took a full render instead of a patch.
+    const oldRevKey = this.revisionKey(existing.filePath, existing.fileKind, existing.params, existing.soloVoiceIds)
+    const record = this.revisions.get(oldRevKey)
+    if (record !== undefined && record.analysisId === existing.analysisId) {
+      // Shared: the record's text IS the content of the copy the new analysis joined. Reacquired: the
+      // new handle's text — the content it was rendered or assembled for.
+      const renderInputXml = source === "shared" ? record.renderInputXml : wavHandle.renderInputXml
+      if (renderInputXml !== undefined) {
+        this.rememberRevision(
+          this.revisionKey(existing.filePath, existing.fileKind, params, existing.soloVoiceIds),
+          { analysisId, renderInputXml, info, lastUse: this.useSeq },
+        )
+      }
+    }
+    this.diag(`reconfigure solo=${solote} source=${source} ms=${Date.now() - started}`)
+
+    await this.evictLru(analysisId)
+    return {
+      type: "spectrogram:reconfigured",
+      requestId: aMessage.requestId,
+      analysis: info,
     }
   }
 

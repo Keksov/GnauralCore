@@ -1,0 +1,430 @@
+// spectrum-reconfigure-edit SRE1.2 (F-0108, QA-I85): a change of the analysis params after an edit shows
+// the CURRENT audio, not the audio of the graph's first open.
+//
+// Measured in the triage (2026-10-27, real Gnaural.exe and worker): open (window 2048) -> edit a point ->
+// reopen (the patch IR8.2 ran) -> `spectrogram:reconfigure` to 4096 -> the tile at 24-30 s equalled, byte
+// for byte, a fresh analysis of the WAV from BEFORE the edit. The reconfigure closed the analysis and
+// reopened `wavHandle.wavPath` — the full open's WAV — while the edit lived only in the worker's patched
+// copy of the samples. Now (SRE-D2..D5) the reopen joins that copy by `samplesKey`, opened before the old
+// analysis is closed; the analysis knows its current content address; a worker without the copy
+// (restarted) gets the source's current state; the revision record moves to the new params' key.
+//
+// Two layers: stand-ins for the worker and the source (the order of commands, addresses, the fallback,
+// the record), and the real stack (the picture itself; either executable absent: red, unless
+// GNAURAL_EXE_LOCKS / SPECTRUMCORE_WORKER_LOCKS=skip, GCY-D34).
+
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { afterAll, describe, expect, test } from "bun:test"
+
+import { computeChangedRange, frameToSec } from "./gnaural-changed-range"
+import { gnauralExeLocksEnabled } from "./gnaural-exe-locks"
+import { resolveGnauralExecutablePath } from "./gnaural-path"
+import type { SpectrogramAudioSource, SpectrogramWavHandle } from "./spectrogram-audio-source"
+import { SpectrogramWorkerManager, type WorkerResponse } from "./spectrogram-bridge"
+import { spectrogramWorkerLocksEnabled } from "./spectrogram-worker-locks"
+import { SpectrogramSession } from "./spectrogram-session"
+import type { SpectrogramServerMessage } from "./protocol"
+
+const dirs: string[] = []
+afterAll(async () => {
+  await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true }).catch(() => undefined)))
+})
+
+/** Two binaural voices of six 8 s entries; `aEdits` sets voice 0's volume per entry index. */
+const schedule = (aEdits: Readonly<Record<number, number>> = {}): string => {
+  const durations = [8, 8, 8, 8, 8, 8]
+  const entries = durations
+    .map((duration, k) => {
+      const volume = aEdits[k] ?? 0.5
+      return (
+        `<entry duration="${duration}" basefreq="${200 + k * 10}" beatfreq="${4 + k}"` +
+        ` volume_left="${volume}" volume_right="${volume}"/>`
+      )
+    })
+    .join("")
+  const steady = durations
+    .map(() => '<entry duration="8" basefreq="300" beatfreq="6" volume_left="0.4" volume_right="0.4"/>')
+    .join("")
+  const voice = (id: number, body: string): string =>
+    `<voice><id>${id}</id><type>0</type><description>v${id}</description>` +
+    `<voice_mute>0</voice_mute><voice_mono>0</voice_mono><entries>${body}</entries></voice>`
+  return (
+    '<?xml version="1.0" encoding="UTF-8"?>\n<gnaural><title>reconfigure-edit</title>' +
+    "<loops>1</loops><overallvolume_left>1.0</overallvolume_left>" +
+    "<overallvolume_right>1.0</overallvolume_right><stereoswap>0</stereoswap>" +
+    voice(0, entries) +
+    voice(1, steady) +
+    "</gnaural>"
+  )
+}
+
+// ---------------------------------------------------------------------------------------------------
+// (б) Stand-ins: the worker keeps copies the way the real one does since SWR3.1 + SRE1.1.
+
+const RATE = 44100
+const DURATION_SEC = 48
+
+interface Acquired {
+  readonly handle: SpectrogramWavHandle
+  released: boolean
+}
+
+const stack = () => {
+  const dir = mkdtempSync(join(tmpdir(), "sre12-reconfigure-"))
+  const schedulePath = join(dir, "plan.gnaural")
+  writeFileSync(schedulePath, "")
+  const state = { xml: schedule() }
+  const hashOf = (aXml: string): string => `h${Bun.hash(aXml).toString(16)}`
+
+  const commands: Record<string, unknown>[] = []
+  const held = new Set<string>()
+  const behaviour = { ignoresSamplesKey: false } // a worker built before SRE1.1
+  const worker = {
+    send: async (aCommand: Record<string, unknown>): Promise<WorkerResponse> => {
+      commands.push(aCommand)
+      if (aCommand.cmd === "open-analysis") {
+        let samplesKey = `c:${String(aCommand.tileContentHash)}#0`
+        if (aCommand.samplesKey !== undefined && !behaviour.ignoresSamplesKey) {
+          samplesKey = String(aCommand.samplesKey)
+          if (!held.has(samplesKey)) return { ok: false, error: `unknown samplesKey ${samplesKey}` } as WorkerResponse
+        }
+        held.add(samplesKey)
+        const window = Number(aCommand.window)
+        return {
+          ok: true,
+          sampleRate: RATE,
+          windowSize: window,
+          hopSize: 512,
+          fftLength: window,
+          zeroPaddingFactor: 1,
+          binCount: window / 2 + 1,
+          frameCount: Math.floor((DURATION_SEC * RATE - window) / 512) + 1,
+          durationS: DURATION_SEC,
+          channelCount: 1,
+          data: "magnitude",
+          fscale: "linear",
+          scale: "db",
+          startHz: 0,
+          stopHz: 22050,
+          mode: "mono",
+          samplesKey,
+        } as WorkerResponse
+      }
+      if (aCommand.cmd === "patch-analysis") {
+        const samplesKey = `p:${String(aCommand.tileContentHash)}#0`
+        held.add(samplesKey)
+        return { ok: true, samplesKey } as WorkerResponse
+      }
+      return { ok: true } as WorkerResponse
+    },
+    shutdown: async () => undefined,
+  }
+
+  const acquired: Acquired[] = []
+  const ranges: (readonly [number, number])[] = []
+  const assemblies: { readonly contentHash: string; readonly previousWavPath: string; readonly chunks: number }[] = []
+  const source = {
+    peekRenderInput: async () => state.xml,
+    gnauralContentHashFor: (aXml: string) => hashOf(aXml),
+    acquire: async (): Promise<SpectrogramWavHandle> => {
+      const xml = state.xml
+      const entry: Acquired = {
+        handle: {
+          wavPath: join(dir, `full-${acquired.length}.wav`),
+          fileKind: "gnaural",
+          rendered: true,
+          mtimeMs: 0,
+          contentHash: hashOf(xml),
+          renderInputXml: xml,
+          release: async () => {
+            entry.released = true
+          },
+        },
+        released: false,
+      }
+      acquired.push(entry)
+      return entry.handle
+    },
+    renderRangeToWav: async (_file: string, _solo: readonly number[], aStartSec: number, aEndSec: number, aOut: string) => {
+      writeFileSync(aOut, Buffer.alloc(64, 1))
+      ranges.push([aStartSec, aEndSec])
+      return { firstFrame: Math.round(aStartSec * RATE), frameCount: Math.round((aEndSec - aStartSec) * RATE) }
+    },
+    registerWavAssembly: (aContentHash: string, aRecipe: { previousWavPath: string; chunks: readonly unknown[] }) => {
+      assemblies.push({ contentHash: aContentHash, previousWavPath: aRecipe.previousWavPath, chunks: aRecipe.chunks.length })
+    },
+    dispose: async () => undefined,
+  }
+
+  const diag: string[] = []
+  const session = new SpectrogramSession({
+    resolveSource: async () => ({ filePath: schedulePath, fileKind: "gnaural" }),
+    audioSource: source as unknown as SpectrogramAudioSource,
+    workerManager: worker as unknown as SpectrogramWorkerManager,
+    ownsDependencies: false,
+    chunkTempDir: join(dir, "chunk-temp"),
+    diag: (aLine) => diag.push(aLine),
+  })
+
+  let seq = 0
+  const open = async (aWindow: number): Promise<Extract<SpectrogramServerMessage, { type: "spectrogram:opened" }>> => {
+    const reply = await session.handle({ type: "spectrogram:open", requestId: `o${(seq += 1)}`, window: aWindow, hop: 512 })
+    if (reply.type !== "spectrogram:opened") throw new Error(`expected opened, got ${JSON.stringify(reply)}`)
+    return reply
+  }
+  const reconfigure = async (aAnalysisId: string, aWindow: number) => {
+    const reply = await session.handle({
+      type: "spectrogram:reconfigure",
+      requestId: `r${(seq += 1)}`,
+      analysisId: aAnalysisId,
+      window: aWindow,
+    })
+    if (reply.type !== "spectrogram:reconfigured") throw new Error(`expected reconfigured, got ${JSON.stringify(reply)}`)
+    return reply
+  }
+  /** Open at aWindow, edit, open again: the patch must have run (else every later check proves nothing). */
+  const openAndPatch = async (aWindow: number, aEdits: Readonly<Record<number, number>>): Promise<string> => {
+    const first = await open(aWindow)
+    state.xml = schedule(aEdits)
+    const patchesBefore = diag.filter((aLine) => aLine.startsWith("patch ") && aLine.includes("ranges=")).length
+    const second = await open(aWindow)
+    expect(diag.filter((aLine) => aLine.startsWith("patch ") && aLine.includes("ranges=")).length).toBe(patchesBefore + 1)
+    expect(second.analysis.analysisId).toBe(first.analysis.analysisId)
+    return first.analysis.analysisId
+  }
+  const dispose = async (): Promise<void> => {
+    await session.dispose()
+    rmSync(dir, { recursive: true, force: true })
+  }
+  return { state, hashOf, commands, held, behaviour, acquired, ranges, assemblies, diag, open, reconfigure, openAndPatch, dispose }
+}
+
+describe("reconfigure after an edit reopens the CURRENT audio (F-0108, stand-ins)", () => {
+  test("joins the patched copy by samplesKey, at the current address, before closing the old analysis", async () => {
+    const s = stack()
+    try {
+      const oldId = await s.openAndPatch(2048, { 3: 0.95 })
+      const current = s.hashOf(s.state.xml)
+      const acquiresBefore = s.acquired.length
+      const mark = s.commands.length
+
+      const reply = await s.reconfigure(oldId, 4096)
+
+      const sent = s.commands.slice(mark)
+      const openAt = sent.findIndex((aCommand) => aCommand.cmd === "open-analysis")
+      const closeAt = sent.findIndex((aCommand) => aCommand.cmd === "close-analysis" && aCommand.analysisId === oldId)
+      expect(openAt).toBeGreaterThanOrEqual(0)
+      expect(closeAt).toBeGreaterThan(openAt) // closing first would release the patched copy
+      expect(sent[openAt]).toMatchObject({ samplesKey: `p:${current}#0`, tileContentHash: current, window: 4096 })
+      expect(sent.filter((aCommand) => aCommand.cmd === "open-analysis").length).toBe(1)
+      expect(s.acquired.length).toBe(acquiresBefore) // no render, no new WAV
+      expect(s.acquired[0]!.released).toBe(false) // the handle passes to the new analysis
+      expect(s.diag).toContainEqual(expect.stringMatching(/^reconfigure solo=mix source=shared ms=\d+$/))
+
+      // SRE-D2: the new analysis answers to the CURRENT revision — the next open with these params is warm.
+      const again = await s.open(4096)
+      expect(again.analysis.analysisId).toBe(reply.analysis.analysisId)
+      expect(s.acquired.length).toBe(acquiresBefore)
+    } finally {
+      await s.dispose()
+    }
+  })
+
+  test("a worker without the copy (restarted): reopen from the source's current state, old handle released, chain reset", async () => {
+    const s = stack()
+    try {
+      const oldId = await s.openAndPatch(2048, { 3: 0.95 })
+      const current = s.hashOf(s.state.xml)
+      s.held.clear() // a restarted worker holds no copies
+      const mark = s.commands.length
+      const acquiresBefore = s.acquired.length
+
+      const reply = await s.reconfigure(oldId, 4096)
+
+      const opens = s.commands.slice(mark).filter((aCommand) => aCommand.cmd === "open-analysis")
+      expect(opens.length).toBe(2)
+      expect(opens[0]!.samplesKey).toBe(`p:${current}#0`) // refused: unknown samplesKey
+      const reacquired = s.acquired.slice(acquiresBefore)
+      expect(reacquired.length).toBe(1)
+      expect(reacquired[0]!.handle.contentHash).toBe(current) // the CURRENT revision, not the first open's
+      expect(opens[1]!.samplesKey).toBeUndefined()
+      expect(opens[1]).toMatchObject({ input: reacquired[0]!.handle.wavPath, tileContentHash: current, window: 4096 })
+      expect(s.acquired[0]!.released).toBe(true) // the first open's handle is let go
+      expect(reacquired[0]!.released).toBe(false)
+      expect(s.diag).toContainEqual(expect.stringMatching(/^reconfigure solo=mix source=reacquired ms=\d+$/))
+
+      // The assembly chain restarts from the new handle: the next patch's recipe has only its own chunks.
+      const assembliesBefore = s.assemblies.length
+      const rangesBefore = s.ranges.length
+      s.state.xml = schedule({ 3: 0.95, 1: 0.8 })
+      const patched = await s.open(4096)
+      expect(patched.analysis.analysisId).toBe(reply.analysis.analysisId)
+      const recipe = s.assemblies[assembliesBefore]
+      expect(recipe?.previousWavPath).toBe(reacquired[0]!.handle.wavPath)
+      expect(recipe?.chunks).toBe(s.ranges.length - rangesBefore)
+    } finally {
+      await s.dispose()
+    }
+  })
+
+  test("a worker that ignores samplesKey (built before SRE1.1) is caught: its copy is dropped, the source is reacquired", async () => {
+    // Plan risk «two hosts, two worker bundles»: an outdated bundle decodes `input` — the pre-edit file —
+    // and answers ok. The answer's samplesKey betrays it.
+    const s = stack()
+    try {
+      const oldId = await s.openAndPatch(2048, { 3: 0.95 })
+      const current = s.hashOf(s.state.xml)
+      s.behaviour.ignoresSamplesKey = true
+      const mark = s.commands.length
+      const acquiresBefore = s.acquired.length
+
+      const reply = await s.reconfigure(oldId, 4096)
+
+      const sent = s.commands.slice(mark)
+      const opens = sent.filter((aCommand) => aCommand.cmd === "open-analysis")
+      expect(opens.length).toBe(2)
+      expect(sent).toContainEqual({ cmd: "close-analysis", analysisId: opens[0]!.analysisId }) // the wrong copy goes
+      expect(s.acquired.slice(acquiresBefore).map((aEntry) => aEntry.handle.contentHash)).toEqual([current])
+      expect(opens[1]!.analysisId).toBe(reply.analysis.analysisId)
+      expect(s.diag).toContainEqual(expect.stringMatching(/^reconfigure solo=mix source=reacquired /))
+    } finally {
+      await s.dispose()
+    }
+  })
+
+  test("the revision record moves to the new params: the next edit patches from the CURRENT text", async () => {
+    const s = stack()
+    try {
+      const oldId = await s.openAndPatch(2048, { 3: 0.95 })
+      const edited = s.state.xml
+      const reply = await s.reconfigure(oldId, 4096)
+      const rangesBefore = s.ranges.length
+      const patchesBefore = s.commands.filter((aCommand) => aCommand.cmd === "patch-analysis").length
+
+      s.state.xml = schedule({ 3: 0.95, 1: 0.8 })
+      const next = await s.open(4096)
+
+      expect(next.analysis.analysisId).toBe(reply.analysis.analysisId) // patched in place, not re-opened
+      expect(next.patchedWindows?.length ?? 0).toBeGreaterThan(0)
+      const patches = s.commands.filter((aCommand) => aCommand.cmd === "patch-analysis").slice(patchesBefore)
+      expect(patches.length).toBeGreaterThan(0)
+      expect(patches.every((aCommand) => aCommand.analysisId === reply.analysis.analysisId)).toBe(true)
+      // Diffed against the text the analysis HOLDS (after the first edit): only the second edit's stretch.
+      const expected = computeChangedRange(edited, s.state.xml)
+      if (expected.kind !== "range") throw new Error(`expected a local edit, got ${expected.kind}`)
+      expect(s.ranges.slice(rangesBefore)).toEqual(
+        expected.audioIntervals.map((aInterval) => [frameToSec(aInterval.startFrame), frameToSec(aInterval.endFrame)] as const),
+      )
+    } finally {
+      await s.dispose()
+    }
+  })
+
+  test("the old analysis is out of the count before eviction: a full session evicts no other graph", async () => {
+    const s = stack()
+    try {
+      // ANALYSIS_CACHE_MAX = 6 graphs of one file; the reconfigure holds two analyses for a moment.
+      const windows = [256, 512, 1024, 2048, 4096, 8192]
+      const ids: string[] = []
+      for (const window of windows) ids.push((await s.open(window)).analysis.analysisId)
+      await s.reconfigure(ids[0]!, 16384)
+      expect(s.diag.filter((aLine) => aLine.startsWith("analysis evicted"))).toEqual([])
+    } finally {
+      await s.dispose()
+    }
+  })
+})
+
+// ---------------------------------------------------------------------------------------------------
+// (в) The real stack: the picture after an edit and a window change is the edited audio's.
+
+const { gnauralExePath, gnauralCwd } = resolveGnauralExecutablePath()
+const canRun =
+  gnauralExeLocksEnabled("spectrogram-session-reconfigure.test.ts") &&
+  spectrogramWorkerLocksEnabled("spectrogram-session-reconfigure.test.ts")
+
+const PARAMS = { hop: 512, winFunc: "hann", data: "magnitude", fscale: "log", scale: "log" } as const
+
+async function fullRender(aSchedulePath: string, aOutPath: string): Promise<void> {
+  const child = Bun.spawn([gnauralExePath, aSchedulePath, "-o", aOutPath], {
+    cwd: gnauralCwd,
+    stdout: "ignore",
+    stderr: "pipe",
+  })
+  const [stderr, exitCode] = await Promise.all([new Response(child.stderr).text(), child.exited])
+  if (exitCode !== 0) throw new Error(`render failed: ${stderr}`)
+}
+
+describe.skipIf(!canRun)("reconfigure after an edit shows the edited audio (F-0108, real stack)", () => {
+  test("the tile after an edit and a window change equals a fresh analysis of the edited WAV", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "sre12-real-"))
+    dirs.push(dir)
+    const schedulePath = join(dir, "plan.gnaural")
+    await writeFile(schedulePath, schedule(), "utf8")
+
+    const diag: string[] = []
+    const session = new SpectrogramSession({
+      resolveSource: async () => ({ filePath: schedulePath, fileKind: "gnaural" }),
+      diag: (line) => diag.push(line),
+    })
+    const truth = new SpectrogramWorkerManager()
+    try {
+      const open = async (aRequestId: string) => {
+        const message = await session.handle({ type: "spectrogram:open", requestId: aRequestId, window: 2048, ...PARAMS })
+        if (message.type !== "spectrogram:opened") throw new Error(`expected opened, got ${message.type}`)
+        return message
+      }
+      const first = await open("o1")
+      await writeFile(schedulePath, schedule({ 3: 0.95 }), "utf8")
+      await open("o2")
+      expect(diag.some((line) => line.startsWith("patch ") && line.includes("ranges="))).toBe(true) // the patch ran
+
+      const reconfigured = await session.handle({
+        type: "spectrogram:reconfigure",
+        requestId: "r1",
+        analysisId: first.analysis.analysisId,
+        window: 4096,
+      })
+      if (reconfigured.type !== "spectrogram:reconfigured") throw new Error(`expected reconfigured, got ${JSON.stringify(reconfigured)}`)
+
+      const tile = await session.handle({
+        type: "spectrogram:get-tile",
+        requestId: "t1",
+        analysisId: reconfigured.analysis.analysisId,
+        timeStartSec: 24,
+        timeEndSec: 30,
+        zoom: 0,
+        viewBinCount: 128,
+      })
+      if (tile.type !== "spectrogram:tile") throw new Error(`expected tile, got ${JSON.stringify(tile)}`)
+
+      const truthTile = async (aId: string, aSchedule: string): Promise<string> => {
+        const schedulePathT = join(dir, `${aId}.gnaural`)
+        const wav = join(dir, `${aId}.wav`)
+        await writeFile(schedulePathT, aSchedule, "utf8")
+        await fullRender(schedulePathT, wav)
+        expect((await truth.send({ cmd: "open-analysis", analysisId: aId, input: wav, window: 4096, ...PARAMS }, 120_000)).ok).toBe(true)
+        const response = await truth.send(
+          { cmd: "get-tile", analysisId: aId, timeStartSec: 24, timeEndSec: 30, zoom: 0, viewBinCount: 128 },
+          120_000,
+        )
+        expect(response.ok).toBe(true)
+        return String(response.binsB64)
+      }
+      const edited = await truthTile("EDITED", schedule({ 3: 0.95 }))
+      const before = await truthTile("BEFORE", schedule())
+      expect(edited === before).toBe(false) // control: the edit is visible in this tile
+      // Before the fix: the pre-edit picture, byte for byte (the triage's measurement).
+      expect(`before: ${tile.tile.binsB64 === before}, edited: ${tile.tile.binsB64 === edited}`).toBe(
+        "before: false, edited: true",
+      )
+      expect(diag.some((line) => line.startsWith("reconfigure solo=mix source=shared "))).toBe(true)
+    } finally {
+      await truth.shutdown()
+      await session.dispose()
+    }
+  }, 180_000)
+})
