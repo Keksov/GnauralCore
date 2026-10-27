@@ -279,6 +279,12 @@ interface CachedAnalysis {
   soloVoiceIds: readonly number[]
   info: SpectrogramAnalysisInfo
   sampleBytes: number
+  /**
+   * F-0107 (SWR-D12): the worker's decoded copy this analysis reads — one per content and channel,
+   * shared by every analysis of it. The budget counts each copy once. A worker that does not report
+   * it (older build): the analysisId, i.e. a copy of its own, as before.
+   */
+  samplesKey: string
   lastUse: number
   /** SF11.2: per-analysis computed-tile cache (insertion-order LRU). */
   tiles: Map<string, SpectrogramTile>
@@ -634,16 +640,31 @@ export class SpectrogramSession {
     return Math.max(0, Math.round(aInfo.durationSec * aInfo.sampleRate) * 4)
   }
 
-  /** Evict least-recently-used analyses past the count / byte caps (never aKeepId). */
+  /**
+   * Evict least-recently-used analyses past the count / byte caps (never aKeepId).
+   *
+   * F-0107 (SWR-D14): the bytes are the worker's decoded copies, and analyses of one content share
+   * one copy (`samplesKey`) — counted per analysis, a 73-minute file's four graphs (778 MB each) did
+   * not fit 3 GB and the fourth open evicted one of the file's own graphs, still on screen.
+   */
   private async evictLru(aKeepId: string): Promise<void> {
-    const overBudget = (): boolean => {
-      let total = 0
+    const decodedBytes = (): number => {
+      const copies = new Map<string, number>()
       for (const entry of this.analyses.values()) {
-        total += entry.sampleBytes
+        copies.set(entry.samplesKey, entry.sampleBytes)
       }
-      return total > ANALYSIS_CACHE_BUDGET_BYTES
+      let total = 0
+      for (const bytes of copies.values()) total += bytes
+      return total
     }
-    while ((this.analyses.size > ANALYSIS_CACHE_MAX || overBudget()) && this.analyses.size > 1) {
+    for (;;) {
+      const reason =
+        this.analyses.size > ANALYSIS_CACHE_MAX
+          ? "count"
+          : decodedBytes() > ANALYSIS_CACHE_BUDGET_BYTES
+            ? "budget"
+            : null
+      if (reason === null || this.analyses.size <= 1) break
       let victim: CachedAnalysis | undefined
       for (const entry of this.analyses.values()) {
         if (entry.analysisId === aKeepId) {
@@ -656,6 +677,13 @@ export class SpectrogramSession {
       if (victim === undefined) {
         break
       }
+      // Silent, an eviction showed up only as a graph's «no active analysis» much later.
+      this.diag(
+        `analysis evicted reason=${reason} file=${victim.filePath.split(/[\\/]/).pop()} ` +
+          `solo=${victim.soloVoiceIds.join(",") || "mix"} window=${victim.info.windowSize} ` +
+          `analyses=${this.analyses.size} decodedMB=${Math.round(decodedBytes() / 1e6)} ` +
+          `samplesKey=${victim.samplesKey}`,
+      )
       await this.closeAnalysis(victim.analysisId)
     }
   }
@@ -741,7 +769,7 @@ export class SpectrogramSession {
           return null // IR-D11: unsupported schedule -> today's full path
         }
         // Splice by the window the renderer ACTUALLY used, never by the one we asked for.
-        this.requireOk(
+        const patchedReply = this.requireOk(
           await this.manager.send({
             cmd: "patch-analysis",
             analysisId: live.analysisId,
@@ -751,6 +779,8 @@ export class SpectrogramSession {
           }, OPEN_ANALYSIS_TIMEOUT_MS),
           "patch-analysis",
         )
+        // F-0107 (SWR-D13): the patch moved this analysis to the new version's copy.
+        live.samplesKey = stringOf(patchedReply.samplesKey) || live.samplesKey
         patchedRanges.push(`${window.firstFrame}+${window.frameCount}`)
         patchedChunks.push({ path: chunkPath, firstFrame: window.firstFrame, frameCount: window.frameCount })
       }
@@ -1278,6 +1308,10 @@ export class SpectrogramSession {
    * not wait for each other.
    */
   private async onOpen(aMessage: SpectrogramOpenRequest): Promise<SpectrogramServerMessage> {
+    // F-0107 (SWR-D14): the analysis this open registers is as old as the open. Since the render runs
+    // outside the queue, an abandoned file's render can end AFTER the shown file is drawn; aged by its
+    // registration, it pushed the shown file's graphs out past the count cap.
+    const arrivalUse = ++this.useSeq
     // Released in `finally` on every path, or the key would block every later open of its graph.
     let leaveChain = (): void => undefined
     try {
@@ -1328,7 +1362,7 @@ export class SpectrogramSession {
           await wavHandle.release().catch(() => undefined)
           throw error
         }
-        return await this.openRegister(aMessage, target, wavHandle, acquireMs)
+        return await this.openRegister(aMessage, target, wavHandle, acquireMs, arrivalUse)
       })
     } finally {
       leaveChain()
@@ -1382,6 +1416,7 @@ export class SpectrogramSession {
     aTarget: OpenTarget,
     wavHandle: SpectrogramWavHandle,
     acquireMs: number,
+    aArrivalUse: number,
   ): Promise<SpectrogramServerMessage> {
     const { source, params, solo, revKey } = aTarget
     // NP2.6 (NP-D20): у расписания берётся АДРЕС САМОГО ХЭНДЛА — та же строка, под которой лежат его
@@ -1404,7 +1439,8 @@ export class SpectrogramSession {
     const solote = solo.length === 0 ? "mix" : solo.join(",")
     const cached = this.findByKey(key)
     if (cached !== undefined) {
-      cached.lastUse = ++this.useSeq
+      // SWR-D14: no younger than the open — an abandoned one must not refresh a warm entry.
+      cached.lastUse = Math.max(cached.lastUse, aArrivalUse)
       this.diag(`open solo=${solote} acquireMs=${acquireMs} analysis=warm total=${acquireMs}`)
       await wavHandle.release().catch(() => undefined)
       return {
@@ -1474,7 +1510,9 @@ export class SpectrogramSession {
         soloVoiceIds: solo,
         info,
         sampleBytes: this.estimateSampleBytes(info),
-        lastUse: ++this.useSeq,
+        samplesKey: stringOf(response.samplesKey) || analysisId,
+        // SWR-D14: as old as the open that asked for it, not as the moment its render ended.
+        lastUse: aArrivalUse,
         tiles: new Map(),
         assemblyChunks: [],
         ...(reported === undefined ? {} : { patchedWindows: reported }),
@@ -1574,6 +1612,7 @@ export class SpectrogramSession {
         soloVoiceIds: existing.soloVoiceIds,
         info,
         sampleBytes: this.estimateSampleBytes(info),
+        samplesKey: stringOf(response.samplesKey) || analysisId,
         lastUse: ++this.useSeq,
         tiles: new Map(),
         // Цепочка кусков описывает wavHandle, а он тот же — переносится, чтобы не разорваться.
@@ -1718,6 +1757,8 @@ export class SpectrogramSession {
   private requireAnalysis(aAnalysisId: string): string {
     const entry = this.analyses.get(aAnalysisId)
     if (entry === undefined) {
+      // F-0107: what the graph then shows as an error — said where the evictions are said.
+      this.diag(`request for unknown analysis id=${aAnalysisId} (evicted or closed)`)
       throw new Error("no active analysis; send spectrogram:open first")
     }
     entry.lastUse = ++this.useSeq
