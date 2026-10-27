@@ -8,6 +8,7 @@ import type {
   AudioRenderState,
   AudioScheduleChangedEvent,
   AudioScheduleLoadedEvent,
+  AudioStartedBy,
   AudioStatusEvent,
   AudioTransportState,
   GnauralScheduleData,
@@ -86,6 +87,12 @@ interface SelectedAudioFile {
   readonly isDir: boolean
 }
 
+/** editor-tabs ET2.1 (ET-D1): вкладка редактора — открытый в нём файл. Один файл — не больше одной вкладки. */
+export interface EditorTab {
+  readonly path: string
+  readonly fileKind: AudioFileKind
+}
+
 // audio-panel-cleanup AC-D3: recent-files clicks call selectPath with only a path, so the file kind
 // is derived from the extension (mirrors selectExternalPath, which gets it from the open dialog).
 const AUDIO_FILE_EXTENSIONS = new Map<string, AudioFileKind>([
@@ -147,6 +154,9 @@ export const useAudioStore = defineStore('audio', () => {
   const activeFileKind = ref<AudioFileKind | null>(null)
   const remoteFilePath = ref<string | null>(null)
   const remoteFileKind = ref<AudioFileKind | null>(null)
+  // ET1.3/ET-D20: кто запустил `remoteFilePath` — пользователь (`client`) или хост (`host`: ЭЭГ-режимы и
+  // replay MindWave). Едет вместе с путём: снимок без пути его не трогает.
+  const remoteStartedBy = ref<AudioStartedBy | null>(null)
   const remotePositionSec = ref(0)
   // TP2.2: 1-based current loop reported by gnaural during multi-loop playback (null when idle or a
   // single-loop / older cli). The position resets each loop, so the client cannot derive this.
@@ -192,6 +202,10 @@ export const useAudioStore = defineStore('audio', () => {
   // Поэтому перекрывается ТОЛЬКО снимок, противоречащий СВЕЖЕЙ команде пользователя: пока
   // `freshSelection` пуст, `handleStatus` работает буква в букву как раньше. На свежей странице он
   // пуст всегда — выбор при загрузке не восстанавливается (SF20, см. `selectedPath` выше).
+  //
+  // ET2.1 (ET-D25): показ больше не приколот к движку, и свежий выбор не перебивает прикол, а только
+  // запрещает вкладке играющего файла (`engineTab`) заменить выбранную, пока сервер не подчинился; долг
+  // остановки он объявляет по-прежнему. Пересматривается вместе с замками F-0041/F-0045 в ET3.4.
   const freshSelection = ref<FreshSelectionCommand | null>(null)
 
   /**
@@ -253,6 +267,21 @@ export const useAudioStore = defineStore('audio', () => {
   const remoteStopDebt = ref<number | null>(null)
   let stopDebtCounter = 0
 
+  // ── editor-tabs ET2.1 (ET-D1, ET-D10, ET-D25) — ВКЛАДКИ. ФАЗА 2: СПИСОК ДЛИНОЙ НЕ БОЛЬШЕ ОДНОГО ───
+  //
+  // Вкладку открывает выбор файла: `selectPath`/`selectExternalPath` сохраняют имя и смысл «открыть этот
+  // файл в редакторе» = открыть или активировать (ET-D1). В фазе 2 открытие ДРУГОГО файла заменяет
+  // единственную вкладку, `selectPath(null)` её закрывает (ET-D10). Вторая вкладка появляется в фазе 3.
+  //
+  // Поэтому в фазе 2 вкладка пользователя — это и есть выбор (`selectedNode`), ВЫВЕДЕННАЯ из него, а не
+  // вторая копия: копия расходилась бы с выбором у всякого, кто ставит его мимо `selectPath` (так делают
+  // юниты на настоящих синглтонах — измерено: 43 красных при отдельном списке). Своим состоянием список
+  // станет в ET3.1, когда вкладок несколько.
+  const userTab = computed<EditorTab | null>(() => {
+    const node = selectedNode.value
+    return node === null || node.isDir ? null : { path: node.path, fileKind: node.fileKind }
+  })
+
   const selectedFileKind = computed(() => selectedNode.value?.fileKind ?? null)
   const activePlaybackMode = computed<AudioFileKind | null>(() => {
     if (remoteTransportState.value !== 'idle') {
@@ -269,51 +298,86 @@ export const useAudioStore = defineStore('audio', () => {
 
     return null
   })
-  // FSC3.3/FSC3.4: ВЫБОР ПОЛЬЗОВАТЕЛЯ ВЫИГРЫВАЕТ У ПОКАЗА, пока сервер ему не подчинился.
+  // ── ET2.1 (ET-D3, ET-D20, ET-D21, ET-D25): ПОКАЗАН = АКТИВНАЯ ВКЛАДКА, ИГРАЕТ — ОТДЕЛЬНО ───────────
   //
-  // До этой правки показ при живой gnaural-сессии был ЖЁСТКО приколот к `remoteFilePath`, и поэтому
-  // выбор нового файла менял только надпись на кнопке (она читает `selectedPath`), а весь редактор
-  // — дорожки, кривые, волна, спектр — оставался на старом файле. Ровно это владелец сообщал трижды.
+  // До ET2.1 показ был ПРИКОЛОТ к движку: при живой gnaural-сессии `displayFilePath` равнялся
+  // `remoteFilePath`, а «свежий выбор» (FSC3.3/FSC3.4) перебивал прикол, пока сервер не подчинился
+  // выбору. Теперь показ — это активная вкладка, а играющий файл — `playingFilePath`, два значения.
+  //
+  // Вкладка ИГРАЮЩЕГО ПОЛЬЗОВАТЕЛЬСКОГО файла (`engineTab`). Пока движок играет файл, запущенный клиентом
+  // (`startedBy: 'client'`), а выбор пользователя не ждёт подчинения сервера (`freshSelection` пуст), показ
+  // идёт за ним: так после F5 или во второй вкладке браузера видно то, что играет (ET-D20, замок T-73), и
+  // окно идёт за файлом, который запустило другое окно (T-73 случай 3, T-75). В фазе 2 вкладка одна, и
+  // `engineTab` ЗАМЕНЯЕТ её на время, пока движок занят: после остановки показ возвращается к выбранному,
+  // а надпись «Текущий файл» (`selectedPath`) всё это время ведёт выбор — ровно как до ET2.1 (ET-D10).
+  // Неподтверждённый выбор сильнее снимка (ET-D25, F-0045): тогда показ на выбранном, а движку объявлен
+  // долг остановки. В фазе 3 следование пересматривается (ET3.4, ET-D3).
+  //
+  // Файл ХОСТА (ЭЭГ-режимы и replay MindWave играют сгенерированный файл) вкладки не получает: редактор
+  // остаётся на своей (ET-D21) — единственное сознательное отличие фазы 2 от прежнего поведения. Он виден
+  // в мониторинге (`monitorFilePath`) и в архиве.
   //
   // Врать о ТРАНСПОРТЕ при этом нельзя: `activePlaybackMode`, `canStop`, `remoteTransportState`
-  // остаются правдой — на сервере действительно ещё играет старый файл. Именно эту правду и
-  // показывает `unconfirmedRemoteFilePath` ниже. Подменяется ТОЛЬКО показ файла.
-  const displayMode = computed<AudioFileKind | null>(() => {
-    if (freshSelection.value !== null) {
-      return freshSelection.value.fileKind
+  // остаются правдой о движке; расхождение «выбрано одно — играет другое» показывает
+  // `unconfirmedRemoteFilePath` ниже.
+  const engineTab = computed<EditorTab | null>(() => {
+    if (activePlaybackMode.value !== 'gnaural' || freshSelection.value !== null) {
+      return null
     }
 
-    return activePlaybackMode.value ?? selectedFileKind.value
+    if (remoteStartedBy.value !== 'client' || remoteFilePath.value === null || remoteFileKind.value === null) {
+      return null
+    }
+
+    return { path: remoteFilePath.value, fileKind: remoteFileKind.value }
+  })
+  /** ET2.1: активная вкладка — та, что показывает редактор. */
+  const activeTab = computed<EditorTab | null>(() => engineTab.value ?? userTab.value)
+  /** ET2.1: вкладки, как их видит редактор (фаза 2 — не больше одной; `engineTab` заменяет выбранную). */
+  const editorTabs = computed<readonly EditorTab[]>(() => (activeTab.value === null ? [] : [activeTab.value]))
+  // Локальный wav/flac играет только файл активной вкладки: выбор другого файла синхронно зовёт
+  // `stopLocalPlayback()`. Прикол показа к `wavSourcePath` оставлен ради запасного wav у flac (тот же
+  // файл в другом виде) — как было.
+  const displayMode = computed<AudioFileKind | null>(() => {
+    if (isLocalAudioFileKind(activePlaybackMode.value)) {
+      return activePlaybackMode.value
+    }
+
+    return activeTab.value?.fileKind ?? null
   })
   const displayFilePath = computed(() => {
-    if (freshSelection.value !== null) {
-      return freshSelection.value.path
-    }
-
-    if (activePlaybackMode.value === 'gnaural') {
-      return remoteFilePath.value
-    }
-
-    if (activePlaybackMode.value === 'wav') {
+    if (isLocalAudioFileKind(activePlaybackMode.value)) {
       return wavSourcePath.value
     }
 
-    return selectedPath.value
+    return activeTab.value?.path ?? null
   })
   const displayFileKind = computed(() => {
-    if (freshSelection.value !== null) {
-      return freshSelection.value.fileKind
-    }
-
-    if (activePlaybackMode.value === 'gnaural') {
-      return remoteFileKind.value
-    }
-
     if (isLocalAudioFileKind(activePlaybackMode.value)) {
       return localFileKind.value
     }
 
-    return selectedFileKind.value
+    return activeTab.value?.fileKind ?? null
+  })
+  /** ET2.1 (ET-D3): что звучит сейчас — файл движка или локального проигрывателя; `null` — ничего. */
+  const playingFilePath = computed<string | null>(() => {
+    if (activePlaybackMode.value === 'gnaural') {
+      return remoteFilePath.value
+    }
+
+    if (isLocalAudioFileKind(activePlaybackMode.value)) {
+      return wavSourcePath.value
+    }
+
+    return null
+  })
+  /**
+   * ET2.1 (ET-D3, ET-D21): файл страницы мониторинга MindWave (BodyMonitorCore `MonitoringPage`) — ИГРАЮЩИЙ
+   * файл движка (в ЭЭГ-режиме это сгенерированный файл, у которого нет вкладки), а без воспроизведения —
+   * активная вкладка.
+   */
+  const monitorFilePath = computed<string | null>(() => {
+    return activePlaybackMode.value === 'gnaural' ? remoteFilePath.value : displayFilePath.value
   })
   /**
    * FSC3.3 (решение FSC-D9 п.4) — ЧТО НА САМОМ ДЕЛЕ ИГРАЕТ НА СЕРВЕРЕ, пока остановка не
@@ -351,6 +415,14 @@ export const useAudioStore = defineStore('audio', () => {
     }
 
     return gnauralScheduleCache.value[displayFilePath.value] ?? null
+  })
+  /** ET2.1: расписание `monitorFilePath` (играющего файла движка, а без воспроизведения — показанного). */
+  const monitorGnauralSchedule = computed(() => {
+    if (activePlaybackMode.value === 'gnaural') {
+      return remoteFilePath.value === null ? null : (gnauralScheduleCache.value[remoteFilePath.value] ?? null)
+    }
+
+    return gnauralSchedule.value
   })
   const gnauralScheduleLoading = computed(() => {
     return displayMode.value === 'gnaural' && displayFilePath.value !== null && gnauralScheduleLoadingPaths.value[displayFilePath.value] === true
@@ -1144,6 +1216,9 @@ export const useAudioStore = defineStore('audio', () => {
       cancelPendingLocalStart()
     }
 
+    // ET2.1 (ET-D10): выбор и есть единственная вкладка — другой файл её заменяет, `null` закрывает.
+    // Остановку звука при замене вкладки играющего файла делает общая точка выбора
+    // (`use-audio-file-selection`): вебсокет стору недоступен.
     selectedNode.value = nextNode
     selectedPath.value = nextSelectedPath
     // FSC3.4: свежая команда — ДО загрузки расписания, чтобы показ переключился в этом же такте.
@@ -1189,6 +1264,7 @@ export const useAudioStore = defineStore('audio', () => {
       cancelPendingLocalStart()
     }
 
+    // ET2.1: открыть или активировать вкладку — то же, что в selectPath.
     selectedNode.value = node
     selectedPath.value = path
     // FSC3.4: та же запись, что и в selectPath — одна на оба маршрута выбора.
@@ -1227,6 +1303,11 @@ export const useAudioStore = defineStore('audio', () => {
     activeFileKind.value = event.fileKind ?? null
     remoteFilePath.value = event.filePath ?? remoteFilePath.value
     remoteFileKind.value = event.fileKind ?? remoteFileKind.value
+    if (event.filePath !== undefined) {
+      // ET-D20: метка принадлежит файлу снимка; сервер без ET1.3 её не шлёт — тогда «неизвестно»,
+      // и вкладку по снимку такой файл не получает.
+      remoteStartedBy.value = event.startedBy ?? null
+    }
     remotePositionSec.value = event.positionSec ?? 0
     remoteDurationSec.value = event.durationSec ?? (event.transportState === 'loading' ? 0 : remoteDurationSec.value)
 
@@ -1338,6 +1419,13 @@ export const useAudioStore = defineStore('audio', () => {
     selectedNode,
     selectedFileKind,
     activePlaybackMode,
+    // ET2.1 (ET-D10): вкладки редактора и активная; показан ≠ играет; значения мониторинга (ET-D3, ET-D21).
+    editorTabs,
+    activeTab,
+    playingFilePath,
+    monitorFilePath,
+    monitorGnauralSchedule,
+    remoteStartedBy,
     displayMode,
     displayFilePath,
     displayFileKind,
