@@ -18,6 +18,11 @@ export interface SoundPrepState {
   readonly preparing: boolean
   /** Номер готовящегося набора для текста «готовлю звук N из M». */
   readonly current: number
+  /**
+   * editor-tabs ET1.2 (ET-D13): чьи наборы в текущей волне — пути файлов, как их разрешил сервер.
+   * Пустой список — волны нет (или сервер старше ET1.2 и путей не прислал).
+   */
+  readonly filePaths: readonly string[]
 }
 
 /** Подписка живёт, пока жив компонент-хозяин (панель дорожек). */
@@ -26,6 +31,7 @@ export function useSoundPrep(): SoundPrepState {
   const state = reactive({
     ready: 0,
     total: 0,
+    filePaths: [] as readonly string[],
     get preparing(): boolean {
       return this.total > 0 && this.ready < this.total
     },
@@ -37,6 +43,8 @@ export function useSoundPrep(): SoundPrepState {
     if (aMessage.type !== 'spectrogram:sound-prep') return
     state.ready = aMessage.ready
     state.total = aMessage.total
+    // Сервер старой сборки поля не шлёт: «чьи наборы — неизвестно», а не падение на undefined.
+    state.filePaths = Array.isArray(aMessage.filePaths) ? [...aMessage.filePaths] : []
   })
   onBeforeUnmount(off)
   return state

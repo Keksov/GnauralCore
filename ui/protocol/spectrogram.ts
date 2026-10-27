@@ -104,6 +104,19 @@ export interface SpectrogramCloseRequest {
   readonly analysisId: string
 }
 
+/**
+ * editor-tabs ET1.2 (ET-D24): освободить НАСОВСЕМ все анализы одного файла на этом сокете — фоновая или
+ * закрытая вкладка редактора. В отличие от `spectrogram:close`, который держит анализ тёплым (SF7.3) до
+ * вытеснения, этот закрывает их в воркере сразу, и воркер отпускает общую копию звука файла с последним
+ * из них (F-0107). Открытие этого файла, пришедшее РАНЬШЕ и ещё ждущее рендер вне очереди (SWR1.2),
+ * анализ уже не регистрирует — отвечает ошибкой. Пути сравниваются правилом идентичности проекта.
+ */
+export interface SpectrogramReleaseFileRequest {
+  readonly type: "spectrogram:release-file"
+  readonly requestId: string
+  readonly filePath: string
+}
+
 // SF24.1: waveform peaks (min/max envelope + RMS per bucket) over a time range at a
 // requested resolution — the backend-computed waveform (variant A).
 export interface SpectrogramGetPeaksRequest {
@@ -124,6 +137,7 @@ export type SpectrogramClientMessage =
   | SpectrogramPointQueryRequest
   | SpectrogramAreaQueryRequest
   | SpectrogramCloseRequest
+  | SpectrogramReleaseFileRequest
 
 // ── server -> client ───────────────────────────────────────────────────────
 
@@ -273,6 +287,14 @@ export interface SpectrogramClosedMessage {
   readonly analysisId: string
 }
 
+/** ET1.2: ответ на `spectrogram:release-file` — сколько анализов файла закрыто (0 — их не было). */
+export interface SpectrogramFileReleasedMessage {
+  readonly type: "spectrogram:file-released"
+  readonly requestId: string
+  readonly filePath: string
+  readonly released: number
+}
+
 export interface SpectrogramErrorMessage {
   readonly type: "spectrogram:error"
   readonly requestId: string
@@ -308,6 +330,12 @@ export interface SpectrogramSoundPrepMessage {
   readonly ready: number
   /** Сколько наборов «соло» готовится в текущей волне. */
   readonly total: number
+  /**
+   * editor-tabs ET1.2 (ET-D13): файлы, чей звук готовится в текущей волне, — пути в том виде, в каком
+   * их разрешил сервер. Волна по файлам НЕ делится (это ET4.4): `ready`/`total` по-прежнему общие на
+   * сокет, а список говорит, чьи это наборы. Пустой — когда волны нет.
+   */
+  readonly filePaths: readonly string[]
 }
 
 export type SpectrogramServerMessage =
@@ -318,6 +346,7 @@ export type SpectrogramServerMessage =
   | SpectrogramPointMessage
   | SpectrogramAreaMessage
   | SpectrogramClosedMessage
+  | SpectrogramFileReleasedMessage
   | SpectrogramErrorMessage
   | SpectrogramSoundPrepMessage
 
@@ -329,6 +358,7 @@ const SPECTROGRAM_CLIENT_TYPES: ReadonlySet<string> = new Set([
   "spectrogram:point-query",
   "spectrogram:area-query",
   "spectrogram:close",
+  "spectrogram:release-file",
 ])
 
 /** Narrow an arbitrary parsed WS payload to a spectrogram client message. */
@@ -336,10 +366,17 @@ export const isSpectrogramClientMessage = (aValue: unknown): aValue is Spectrogr
   if (typeof aValue !== "object" || aValue === null) {
     return false
   }
-  const candidate = aValue as { type?: unknown; requestId?: unknown }
-  return (
-    typeof candidate.type === "string" &&
-    SPECTROGRAM_CLIENT_TYPES.has(candidate.type) &&
-    typeof candidate.requestId === "string"
-  )
+  const candidate = aValue as { type?: unknown; requestId?: unknown; filePath?: unknown }
+  if (
+    typeof candidate.type !== "string" ||
+    !SPECTROGRAM_CLIENT_TYPES.has(candidate.type) ||
+    typeof candidate.requestId !== "string"
+  ) {
+    return false
+  }
+  // ET1.2: освобождение без пути не значит ничего — «все файлы» так не говорят (для этого закрытие сокета).
+  if (candidate.type === "spectrogram:release-file") {
+    return typeof candidate.filePath === "string" && candidate.filePath.trim() !== ""
+  }
+  return true
 }

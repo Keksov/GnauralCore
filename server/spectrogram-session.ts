@@ -10,6 +10,7 @@ import {
   type SpectrogramWavHandle,
 } from "./spectrogram-audio-source"
 import type { WavSpliceChunk } from "./wav-splice"
+import { projectIdentityKey } from "./project-store"
 import { SpectrogramWorkerManager, type WorkerResponse } from "./spectrogram-bridge"
 import type {
   AudioFileKind,
@@ -24,6 +25,7 @@ import type {
   SpectrogramOpenRequest,
   SpectrogramPointResult,
   SpectrogramReconfigureRequest,
+  SpectrogramReleaseFileRequest,
   SpectrogramScale,
   SpectrogramServerMessage,
   SpectrogramSoundPrepMessage,
@@ -388,7 +390,12 @@ export class SpectrogramSession {
   private readonly backgroundRenders = new Map<string, boolean>()
   // SA3.1: текущая волна подготовки звука, revKey -> {набор, дошёл ли до ГОТОВ}. Счёт для человека
   // идёт по НАБОРАМ «соло» (несколько графиков одного набора — одна работа с его точки зрения).
-  private readonly soundPrep = new Map<string, { readonly solo: string; done: boolean }>()
+  // ET1.2 (ET-D13): и файл набора — сообщение называет, чьи наборы в волне (сама волна по файлам не делится).
+  private readonly soundPrep = new Map<string, { readonly solo: string; readonly filePath: string; done: boolean }>()
+  // ET1.2 (ET-D24): счётчик освобождений по файлу (ключ — projectIdentityKey). Открытие запоминает его в
+  // первой части и сверяет перед регистрацией: изменился — файл освободили, пока шёл рендер, и анализ
+  // регистрировать некому (иначе освобождённое вернулось бы третьим путём F-0107 — поздним открытием).
+  private readonly releaseEpochs = new Map<string, number>()
   // F-0029 (TW2.1): анализы с идущей фоновой достройкой тайлового кэша -> просит ли новая правка ещё круг.
   private readonly tileWarms = new Map<string, boolean>()
   // IR8.8: edited stretches already synthesized for the CURRENT revision, shared across analyses.
@@ -434,8 +441,9 @@ export class SpectrogramSession {
     }
     const total = bySolo.size
     const ready = [...bySolo.values()].filter((aDone) => aDone).length
+    const filePaths = [...new Set([...this.soundPrep.values()].map((aEntry) => aEntry.filePath))]
     try {
-      this.onSoundPrep({ type: "spectrogram:sound-prep", requestId: "", ready, total })
+      this.onSoundPrep({ type: "spectrogram:sound-prep", requestId: "", ready, total, filePaths })
     } catch {
       // Транспорт умер — состояние осталось в следе, как и раньше.
     }
@@ -452,13 +460,13 @@ export class SpectrogramSession {
    * Поэтому подготовка объявляется, КАК ТОЛЬКО решено, что правка локальна и звук будет
    * готовиться, а не когда до него дошла очередь.
    */
-  private beginSoundPrep(aRevKey: string, aSoloLabel: string): void {
+  private beginSoundPrep(aRevKey: string, aSoloLabel: string, aFilePath: string): void {
     // Прошлая волна закончилась целиком — новая правка начинает новую, и счёт «N из M» стартует
     // заново. Пока хоть один набор не ГОТОВ, волна общая: поздний участник увеличивает M.
     if ([...this.soundPrep.values()].every((aEntry) => aEntry.done)) this.soundPrep.clear()
     const existing = this.soundPrep.get(aRevKey)
     if (existing !== undefined && !existing.done) return // уже объявлен — не мигать
-    this.soundPrep.set(aRevKey, { solo: aSoloLabel, done: false })
+    this.soundPrep.set(aRevKey, { solo: aSoloLabel, filePath: aFilePath, done: false })
     this.publishSoundPrep()
   }
 
@@ -531,6 +539,8 @@ export class SpectrogramSession {
           return await this.onAreaQuery(aMessage)
         case "spectrogram:close":
           return await this.onClose(aMessage)
+        case "spectrogram:release-file":
+          return await this.onReleaseFile(aMessage)
         default: {
           const unknownMessage = aMessage as { type?: string; requestId?: string }
           throw new Error(`unknown spectrogram message type: ${String(unknownMessage.type)}`)
@@ -750,7 +760,7 @@ export class SpectrogramSession {
 
       // Решено: правка локальна, звук этого набора будет готовиться — и работа начинается прямо
       // сейчас, с синтеза куска. Именно с этой секунды выход из программы теряет подготовку.
-      this.beginSoundPrep(revKey, solote)
+      this.beginSoundPrep(revKey, solote, aSource.filePath)
       patchAnnounced = true
 
       // NP2.6 (NP-D20): адрес содержимого — у источника (см. sourceRevision). Этим же хешем
@@ -1195,7 +1205,7 @@ export class SpectrogramSession {
     // SA3.1: прошлая волна подготовки закончилась целиком — новая правка начинает новую, и счёт
     // «N из M» стартует заново. Пока хоть один набор не ГОТОВ, волна общая: поздний участник
     // просто увеличивает M.
-    this.beginSoundPrep(aRevKey, aSolo.join(",") || "mix")
+    this.beginSoundPrep(aRevKey, aSolo.join(",") || "mix", aSource.filePath)
     this.backgroundRenders.set(aRevKey, false)
     const run = async (): Promise<void> => {
       for (;;) {
@@ -1326,6 +1336,9 @@ export class SpectrogramSession {
       const entered = await this.enqueue(async () => {
         this.enterQueuedStep()
         const target = await this.openTarget(aMessage)
+        // ET1.2: the release count of this file as the open found it — in arrival order, since a
+        // release is queued like this step. Checked again before anything is registered.
+        const epoch = this.releaseEpochOf(target.source.filePath)
         // Joined synchronously after the last await: the chain order IS the queue order.
         const previous = this.openTails.get(target.revKey)
         let finish = (): void => undefined
@@ -1339,10 +1352,10 @@ export class SpectrogramSession {
         }
         // The usual case — nothing of this graph in flight — decides in the same queued step, so the
         // order against the messages around it stays exactly what it was.
-        if (previous === undefined) return { target, decision: await this.openDecide(aMessage, target, arrivalUse) }
-        return { target, previous }
+        if (previous === undefined) return { target, epoch, decision: await this.openDecide(aMessage, target, arrivalUse) }
+        return { target, epoch, previous }
       })
-      const { target } = entered
+      const { target, epoch } = entered
       let decision: OpenDecision
       if (entered.previous === undefined) {
         decision = entered.decision!
@@ -1350,6 +1363,9 @@ export class SpectrogramSession {
         await entered.previous
         decision = await this.enqueue(async () => {
           this.enterQueuedStep()
+          // ET1.2: waited behind an earlier open of its graph while the file was released — the open
+          // was asked before the release, and nobody wants its answer now.
+          this.assertNotReleased(target, epoch)
           return await this.openDecide(aMessage, target, arrivalUse)
         })
       }
@@ -1365,8 +1381,13 @@ export class SpectrogramSession {
       return await this.enqueue(async () => {
         try {
           this.enterQueuedStep()
+          // ET1.2 (ET-D24): the file was released while its render ran outside the queue. Registering
+          // now would bring back exactly what the release closed — the third path of F-0107, a late
+          // open, aimed at a file nobody shows.
+          this.assertNotReleased(target, epoch)
         } catch (error) {
-          // The socket went away while the render ran: nobody will release this handle but us.
+          // The socket went away (or the file was released) while the render ran: nobody will release
+          // this handle but us.
           await wavHandle.release().catch(() => undefined)
           throw error
         }
@@ -1375,6 +1396,21 @@ export class SpectrogramSession {
     } finally {
       leaveChain()
     }
+  }
+
+  /** ET1.2: how many times this file has been released on this session (0 — never). */
+  private releaseEpochOf(aFilePath: string): number {
+    return this.releaseEpochs.get(projectIdentityKey(aFilePath)) ?? 0
+  }
+
+  /** ET1.2: refuse an open whose file was released after the open arrived. */
+  private assertNotReleased(aTarget: OpenTarget, aEpoch: number): void {
+    if (this.releaseEpochOf(aTarget.source.filePath) === aEpoch) return
+    this.diag(
+      `open dropped: file released file=${aTarget.source.filePath.split(/[\\/]/).pop()} ` +
+        `solo=${aTarget.solo.join(",") || "mix"}`,
+    )
+    throw new Error("file released while the open was in flight")
   }
 
   /** SWR1.2 part 1: what the open is for — the resolved source and the graph's revision key. */
@@ -1838,6 +1874,35 @@ export class SpectrogramSession {
       entry.lastUse = ++this.useSeq
     }
     return { type: "spectrogram:closed", requestId: aMessage.requestId, analysisId: aMessage.analysisId }
+  }
+
+  /**
+   * editor-tabs ET1.2 (ET-D24): close EVERY analysis of one file for good — a background or closed
+   * editor tab. Unlike onClose this frees now: each analysis is closed in the worker, and the worker
+   * drops the file's shared decoded copy with the last of them (F-0107, SWR-D12). The revision index
+   * is kept, as on eviction — a few KB that let a return to the file reuse its ids (IR5.1).
+   *
+   * Queued like everything but the render: an open that arrived earlier has already noted the release
+   * count (part 1), so if its render is still running outside the queue it finds the count moved and
+   * registers nothing (`assertNotReleased`). An open that arrives later is a new request and opens.
+   */
+  private async onReleaseFile(aMessage: SpectrogramReleaseFileRequest): Promise<SpectrogramServerMessage> {
+    const key = projectIdentityKey(aMessage.filePath)
+    this.releaseEpochs.set(key, (this.releaseEpochs.get(key) ?? 0) + 1)
+    const victims = [...this.analyses.values()].filter((aEntry) => projectIdentityKey(aEntry.filePath) === key)
+    for (const victim of victims) {
+      await this.closeAnalysis(victim.analysisId)
+    }
+    this.diag(
+      `file released file=${aMessage.filePath.split(/[\\/]/).pop()} analyses=${victims.length} ` +
+        `left=${this.analyses.size}`,
+    )
+    return {
+      type: "spectrogram:file-released",
+      requestId: aMessage.requestId,
+      filePath: aMessage.filePath,
+      released: victims.length,
+    }
   }
 
   private requireAnalysis(aAnalysisId: string): string {
