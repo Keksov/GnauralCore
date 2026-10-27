@@ -37,7 +37,6 @@ import {
   closeCurrentProject,
   isolateSectionWritesForTests,
   openProjectForFile,
-  setProjectGoneHandler,
   unwrittenProjectSectionsFailure,
   useProject,
   writeProjectSectionNowFor,
@@ -215,9 +214,8 @@ beforeAll(() => {
   }) ?? null
   restoreSections = isolateSectionWritesForTests(clock)
   restoreOpenClock = useProjectModule.setProjectOpenRetryClockForTests?.(clock) ?? null
-  // «Проект исчез» (замок C3) зовёт обработчик слоя дорожек — свой, чтобы общий синглтон не переукоренял
-  // журнал чужого файла (замечание 4 критика QF8).
-  previousGoneHandler = setProjectGoneHandler(() => undefined)
+  // «Проект исчез» (замок C3): слой дорожек чужого файла на наше событие не отвечает — подписка слоя
+  // сверяет путь события со своим (замечание 4 критика QF8, ET2.2); подменять обработчик больше незачем.
 })
 
 beforeEach(() => {
@@ -226,11 +224,8 @@ beforeEach(() => {
   timers = []
 })
 
-let previousGoneHandler: ((aProjectId: string) => void) | null = null
-
 afterAll(async () => {
   await settled()
-  setProjectGoneHandler(previousGoneHandler)
   closeCurrentProject() // открытый здесь проект — не проект соседних файлов набора
   restoreOpenClock?.()
   restoreSections?.()

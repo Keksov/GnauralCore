@@ -383,7 +383,7 @@ function continueSectionSeries(
     forgetProjectCache(aTarget.projectId)
     // F-0013 «переукоренить СРАЗУ» (замечание 5 критика): журнал файла на экране указывает в проект,
     // которого нет, — без этого первая правка после переоткрытия получила бы 409 и выпала из журнала.
-    if (current) projectGoneHandler?.(aTarget.projectId)
+    if (current) emitProjectGone(aTarget.projectId, aTarget.path)
   }
   const now = aReg.clock.now()
   const previous = aReg.retries.get(key)
@@ -784,6 +784,8 @@ interface PendingUndoLogState {
   head: string | null
   /** F-0024: consecutive failed sends — feeds the retry backoff and resets on the first success. */
   failures: number
+  /** editor-tabs ET2.2: документ, чьи коммиты в очереди, — по нему слой своей вкладки узнаёт свои события. */
+  path: string | null
 }
 
 // F-0024 (ночной прогон 2026-08-12): `main` замер на первом же коммите, а файл продолжал писаться
@@ -807,29 +809,41 @@ export function setUndoLogAppendTimeoutMs(aMs: number): void {
 const pendingUndoLog = new Map<string, PendingUndoLogState>() // key = projectId
 const pendingUndoLogRefs = new Map<string, { patch: UndoLogRefsPatch; timer: ReturnType<typeof setTimeout> }>()
 
-let undoLogAppendResultHandler: ((projectId: string, result: ProjectUndoLogAppendResponse) => void) | null = null
+// editor-tabs ET2.2 (ET-D9): слушатели — ПОДПИСКИ, а не одна ячейка. Прежде слой дорожек ставил себя в
+// ячейку при постройке; со слоем на вкладку её забирал построенный последним, а остановленный слой
+// оставался в ней (закрыли последнюю вкладку — обработчики у мёртвого слоя). Теперь каждый слой
+// подписывается сам, отписывается со своей областью и по ПУТИ события узнаёт, его ли это файл.
+type ProjectGoneListener = (aProjectId: string, aPath: string | null) => void
+type UndoLogAppendResultListener = (aProjectId: string, aPath: string | null, aResult: ProjectUndoLogAppendResponse) => void
+const undoLogAppendResultListeners = new Set<UndoLogAppendResultListener>()
 /** F-0013: проект исчез под нами (404) — слой журнала должен переукорениться СРАЗУ, а не через
  *  ещё одну правку. */
-let projectGoneHandler: ((projectId: string) => void) | null = null
+const projectGoneListeners = new Set<ProjectGoneListener>()
 
-/** The lanes layer registers here to track the synced tip and react to a 409 resync (VL4.2).
- *  QF8: returns the previous handler — a lock that installs its own puts the shared one back. */
-export function setProjectGoneHandler(handler: ((projectId: string) => void) | null): ((projectId: string) => void) | null {
-  const previous = projectGoneHandler
-  projectGoneHandler = handler
-  return previous
+/** F-0013, QF8: проект файла на экране исчез. Возвращает отписку. */
+export function onProjectGone(aListener: ProjectGoneListener): () => void {
+  projectGoneListeners.add(aListener)
+  return () => {
+    projectGoneListeners.delete(aListener)
+  }
 }
 
-export function setUndoLogAppendResultHandler(
-  handler: ((projectId: string, result: ProjectUndoLogAppendResponse) => void) | null,
-): void {
-  undoLogAppendResultHandler = handler
+/** VL4.2: результат записи пачки журнала — слой следит за вершиной и отвечает на 409. Возвращает отписку. */
+export function onUndoLogAppendResult(aListener: UndoLogAppendResultListener): () => void {
+  undoLogAppendResultListeners.add(aListener)
+  return () => {
+    undoLogAppendResultListeners.delete(aListener)
+  }
+}
+
+function emitProjectGone(aProjectId: string, aPath: string | null): void {
+  for (const listener of [...projectGoneListeners]) listener(aProjectId, aPath)
 }
 
 function getPendingUndoLog(projectId: string): PendingUndoLogState {
   let state = pendingUndoLog.get(projectId)
   if (state === undefined) {
-    state = { commits: [], gc: undefined, timer: null, inFlight: false, inFlightPromise: null, head: null, failures: 0 }
+    state = { commits: [], gc: undefined, timer: null, inFlight: false, inFlightPromise: null, head: null, failures: 0, path: null }
     pendingUndoLog.set(projectId, state)
   }
   return state
@@ -860,7 +874,7 @@ async function sendUndoLogBatch(projectId: string): Promise<void> {
       result = await projectApi.appendUndoLog(request, undefined, false, undoLogAppendTimeoutMs)
       state.failures = 0
       state.commits = dropAcknowledgedUndoLogCommits(state.commits, result)
-      undoLogAppendResultHandler?.(projectId, result)
+      for (const listener of [...undoLogAppendResultListeners]) listener(projectId, state.path, result)
     } catch (error) {
       // Network failure: keep the batch pending — the next queue call re-schedules, duplicates
       // are skipped server-side.
@@ -877,7 +891,7 @@ async function sendUndoLogBatch(projectId: string): Promise<void> {
         const current = isCurrentProjectId(projectId)
         forgetProjectCache(projectId)
         state.commits = []
-        if (current) projectGoneHandler?.(projectId)
+        if (current) emitProjectGone(projectId, state.path)
       } else {
         state.failures += 1
       }
@@ -972,6 +986,7 @@ export function queueProjectUndoLogCommitsFor(
       return
     }
     const state = getPendingUndoLog(project.id)
+    state.path = path
     state.commits.push(...commits)
     if (options.gc !== undefined) {
       state.gc = options.gc

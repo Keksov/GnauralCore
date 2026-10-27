@@ -9,7 +9,7 @@ import type { AudioFileKind, GnauralScheduleData, ProjectUndoLogBranch, ProjectU
 
 import { audioApi } from '../audio-api'
 import { useAudioStore, type EditorTab } from '../stores/audio'
-import { projectPathKey } from './project-name-rules'
+import { isSameProjectPath, projectPathKey } from './project-name-rules'
 import { GTrackModel, SCHEDULE_META_FIELDS, clampPointTime, createGTrackHistory, normalizeScheduleData, scheduleContentSignature, trimUndoJournal, type GTrackPoint, type GTrackRebaseReport, type GTrackSchedule, type GTrackScheduleMeta, type GTrackUndoJournal, type GTrackUndoStep, type GTrackVoice, type GTrackVoiceDuplicateOverrides, type GTrackVoiceLaneRef,type GTrackVoiceLaneSnapshot, type GTrackVoiceSpec } from './gtrack-model'
 import { useUndoJournalSettings } from './use-undo-journal-settings'
 import { GTRACK_MODES, pointValue, valuePatchForMode, type GTrackBaseScale, type GTrackMode } from './gtrack-render'
@@ -29,8 +29,8 @@ import {
   readProjectShadowFor,
   readProjectUndoLogBranchesFor,
   readProjectUndoLogChainFor,
-  setProjectGoneHandler,
-  setUndoLogAppendResultHandler,
+  onProjectGone,
+  onUndoLogAppendResult,
   UNDO_PUT_DEBOUNCE_MS,
   writeProjectSectionFor,
   writeProjectShadowFor,
@@ -2674,7 +2674,10 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   // позиции и ПЕРЕОТПРАВЛЯЕМ журнал сессии целиком: prevSteps=[] заставляет syncUndoLog начать с
   // нуля — базовый снимок и все шаги. Без этого сессия дописывалась бы в никуда и после
   // перезапуска панель была бы пуста (ровно то, что владелец увидел).
-  setProjectGoneHandler(() => {
+  // ET2.2: событие чужого файла (другой вкладки, ушедшего файла) этого слоя не касается.
+  const ownsEventPath = (aPath: string | null): boolean => isSameProjectPath(aPath, filePath.value)
+  const offProjectGone = onProjectGone((_aProjectId, aPath) => {
+    if (!ownsEventPath(aPath)) return
     journalDiag('undo-log: проект исчез — переукореняю журнал сессии', {})
     undoLogPositions = [null]
     undoLogMainTip = null
@@ -2684,7 +2687,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     if (m !== null && undoLogReady) syncUndoLog(m, [])
   })
 
-  setUndoLogAppendResultHandler((_projectId, result) => {
+  const offUndoLogAppendResult = onUndoLogAppendResult((_projectId, aPath, result) => {
+    if (!ownsEventPath(aPath)) return
     if (result.rejectedFrom === null) {
       // OB3.4 (req 5): the fork's abandoned tail is a branch only once main moved past it — the
       // first CONFIRMED append after a fork invalidates the list, and the panel (bottom section
@@ -2698,7 +2702,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       }
       return
     }
-    console.warn(`[undo-log] append rejected at ${result.rejectedFrom} (chain diverged?) — pending discarded, main tip re-synced`)
+    console.warn(`[undo-log] append rejected at ${result.rejectedFrom} for ${String(filePath.value)} (chain diverged?) — pending discarded, main tip re-synced`)
     const key = filePath.value
     if (key !== null) discardPendingUndoLogFor(key)
     undoLogMainTip = result.refs.main
@@ -2713,6 +2717,12 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       undoLogDeltasSinceSnapshot = 0
     }
   })
+  if (getCurrentScope() !== undefined) {
+    onScopeDispose(() => {
+      offProjectGone()
+      offUndoLogAppendResult()
+    })
+  }
 
   // UG4.1b + VL-D6: a settings change refreshes the doomed marking immediately and hands the
   // new GC policy to the server (an empty append runs GC only when the policy is violated);

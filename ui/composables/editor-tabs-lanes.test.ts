@@ -5,6 +5,8 @@
 //   * отказ дельты (F-0003, JPI2.1) поднимает флаг СВОЕГО слоя, а не построенного последним (прежде
 //     репортёр был одной глобальной ячейкой, которую забирал каждый новый слой);
 //   * `pagehide` — по слою: остановленный слой свой слушатель снимает, живой — держит;
+//   * подписки на события журнала (результат записи пачки, «проект исчез») — по слою: событие получает
+//     слой СВОЕГО файла, остановленный слой отписан (прежде — одна ячейка, которую забирал последний слой);
 //   * реестр вкладок: фасад (`useSharedGtrackLanes`) отдаёт слой АКТИВНОЙ вкладки и переключается вместе с
 //     ней — и ref-члены фасада (наблюдатель, взятый ДО переключения, видит модель новой вкладки), и
 //     функции; ушедшая вкладка отдаёт свой слой («Выгружать», ET-D4), возврат строит его заново.
@@ -35,7 +37,7 @@ const originalInfo = console.info
 const originalWarn = console.warn
 const { useAudioStore } = await import('../stores/audio')
 const { audioApi } = await import('../audio-api')
-const { closeCurrentProject } = await import('./use-project')
+const { closeCurrentProject, flushPendingProjectWritesAwaited, queueProjectUndoLogCommitsFor } = await import('./use-project')
 const { GTrackModel } = await import('./gtrack-model')
 const { buildGtrackLanesRegistry, useGtrackLanes } = await import('./use-gtrack-lanes')
 
@@ -47,6 +49,9 @@ const originalFetchSchedule = mutableAudioApi.fetchSchedule
 
 const A = 'C:/tabs-et22/a.gnaural'
 const B = 'C:/tabs-et22/b.gnaural'
+/** Пара первого теста — свои проекты: его хвостовые пачки журнала не попадают в счёт второго. */
+const A1 = 'C:/tabs-et22/a1.gnaural'
+const B1 = 'C:/tabs-et22/b1.gnaural'
 
 /** Один голос, четыре сегмента; база растёт с номером — у A и B разные значения. */
 const scheduleFixture = (aBase: number): Schedule => ({
@@ -88,20 +93,25 @@ const scheduleFixture = (aBase: number): Schedule => ({
 }) as unknown as Schedule
 
 let previousPinia: Pinia | undefined
-/** Пачки журнала, ушедшие в проекты A и B. */
+/** Дебаунс журнала (250 мс) и секций (500 мс) с запасом: всё, что заведено тестами, успело встать в очередь. */
+const UNDO_SETTLE_MS = 700
+/** Пачки журнала, ушедшие в проекты этого файла (`et22-…`). */
 const ownBatches: { readonly id: string; readonly commits: number }[] = []
+/** Проекты, чьи пачки журнала стаб отвергает (rejectedFrom), и счёт отвергнутых. */
+const rejectAppendFor = new Set<string>()
+let rejectedAppends = 0
 
 beforeAll(() => {
   previousPinia = getActivePinia()
   console.info = () => { /* слои рассказывают о себе; проверки читают состояние, не текст */ }
   console.warn = () => { /* отказ дельты честно кричит в консоль — здесь это предмет, а не шум */ }
   const json = (aBody: unknown): Response => new Response(JSON.stringify(aBody), { headers: { 'content-type': 'application/json' } })
-  const projectIdOf = (aPath: string): string => `et22-${aPath === A ? 'a' : 'b'}`
+  const projectIdOf = (aPath: string): string => `et22-${aPath.slice(aPath.lastIndexOf('/') + 1, -'.gnaural'.length)}`
   globalThis.fetch = (async (aInput: unknown, aInit?: RequestInit) => {
     const url = typeof aInput === 'string' ? aInput : String((aInput as { url?: string })?.url ?? '')
     if (url.includes('/api/projects/open')) {
       const body = JSON.parse(String(aInit?.body ?? '{}')) as { path?: string }
-      const path = body.path === B ? B : A
+      const path = body.path ?? A
       return json({
         id: projectIdOf(path),
         dir: `C:/probe/projects/${projectIdOf(path)}`,
@@ -119,21 +129,34 @@ beforeAll(() => {
       const batch = JSON.parse(String(aInit?.body ?? '{}')) as { id?: string; commits?: unknown[] }
       // Собираем только СВОИ проекты (QA-I66): очередь журнала — модуль на весь прогон, сюда же
       // приезжают пачки соседних файлов. Подтверждаем — все, ровно сколько приняли.
-      if (batch.id === projectIdOf(A) || batch.id === projectIdOf(B)) ownBatches.push({ id: batch.id, commits: (batch.commits ?? []).length })
-      return json({ id: batch.id, appended: (batch.commits ?? []).length, skipped: 0, rejectedFrom: null, refs: { main: null, head: null, tags: {} } })
+      if (batch.id?.startsWith('et22-') === true) ownBatches.push({ id: batch.id, commits: (batch.commits ?? []).length })
+      // Отказ цепочки (409-ответ VL4.2) — по заказу теста, только своему проекту.
+      const rejecting = batch.id !== undefined && rejectAppendFor.has(batch.id)
+      if (rejecting) rejectedAppends += 1
+      return json({
+        id: batch.id,
+        appended: rejecting ? 0 : (batch.commits ?? []).length,
+        skipped: 0,
+        rejectedFrom: rejecting ? 'et22-cut' : null,
+        refs: { main: null, head: null, tags: {} },
+      })
     }
     if (url.includes('/api/projects/undo-log')) return json({ commits: [], refs: { main: null, head: null, tags: {} }, hasMore: false })
     if (url.includes('/api/projects/section')) return json({ section: null })
     return json({})
   }) as unknown as typeof fetch
-  mutableAudioApi.fetchSchedule = async (aPath: string): Promise<Schedule> => scheduleFixture(aPath === A ? 200 : 300)
+  mutableAudioApi.fetchSchedule = async (aPath: string): Promise<Schedule> => scheduleFixture(aPath === A || aPath === A1 ? 200 : 300)
 })
 
 afterEach(() => {
   closeCurrentProject()
 })
 
-afterAll(() => {
+afterAll(async () => {
+  // Отложенные записи секций и пачки журнала слоёв этого файла — дописать СЕЙЧАС, в свой стаб: очереди
+  // модульные, и их таймеры иначе долетели бы в стаб следующего файла (поймано на f0073).
+  await Bun.sleep(UNDO_SETTLE_MS)
+  await flushPendingProjectWritesAwaited(2000)
   mutableAudioApi.fetchSchedule = originalFetchSchedule
   globalThis.fetch = originalFetch
   console.info = originalInfo
@@ -190,8 +213,8 @@ describe('ET2.2: два слоя дорожек — у каждого своя �
     const scopeB = effectScope(true)
     try {
       // A строится ПЕРВЫМ: до ET2.2 глобальный репортёр после постройки B принадлежал B.
-      const lanesA = scopeA.run(() => useGtrackLanes(shallowRef(scheduleFixture(200)), shallowRef(A)))!
-      const lanesB = scopeB.run(() => useGtrackLanes(shallowRef(scheduleFixture(300)), shallowRef(B)))!
+      const lanesA = scopeA.run(() => useGtrackLanes(shallowRef(scheduleFixture(200)), shallowRef(A1)))!
+      const lanesB = scopeB.run(() => useGtrackLanes(shallowRef(scheduleFixture(300)), shallowRef(B1)))!
       expect(await until(() => lanesA.model.value !== null && lanesB.model.value !== null)).toBe(true)
       expect(pageHideListeners()).toBe(2) // по слушателю на слой
 
@@ -229,9 +252,30 @@ describe('ET2.2: два слоя дорожек — у каждого своя �
       expect(lanesB.journalReplayRefused.value).not.toBeNull()
       expect(lanesA.journalReplayRefused.value).toBe(refusedA)
 
+      // --- результат записи журнала — только слою СВОЕГО файла (подписка, не ячейка) --------------
+      const warns: string[] = []
+      console.warn = (...aArgs: unknown[]) => void warns.push(aArgs.map(String).join(' '))
+      const rejectedLines = (): string[] => warns.filter((aLine) => aLine.includes('[undo-log] append rejected'))
+      rejectAppendFor.add('et22-a1')
+      expect(editPoint(lanesA, 701)).toBe(true)
+      expect(await until(() => rejectedLines().length > 0)).toBe(true)
+      await Bun.sleep(50)
+      expect(rejectedLines().length).toBe(1) // ответил один слой — A, а не B
+      expect(rejectedLines()[0]).toContain(A1)
+
       // --- pagehide: остановленный слой свой слушатель снимает ------------------------------------
       scopeA.stop()
       expect(pageHideListeners()).toBe(1)
+
+      // --- остановленный слой отписан: отказ пачки его файла ему больше не приходит ---------------
+      warns.length = 0
+      const rejectedBefore = rejectedAppends
+      queueProjectUndoLogCommitsFor(A1, [{ cid: 'et22-after-stop', parent: null, type: 'delta', atMs: 1, payload: {} }] as never, { flush: true })
+      expect(await until(() => rejectedAppends > rejectedBefore)).toBe(true)
+      await Bun.sleep(50)
+      expect(rejectedLines()).toEqual([])
+      rejectAppendFor.clear()
+      console.warn = () => { /* назад к тишине файла */ }
     } finally {
       scopeA.stop()
       scopeB.stop()

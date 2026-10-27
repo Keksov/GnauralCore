@@ -21,8 +21,8 @@
 // ДИСЦИПЛИНА ОБЩЕГО ПРОГОНА (`bun test` делит модули между файлами). Состояние серий секций — СВОЁ
 // (isolateSectionWritesForTests): серия, оставленная соседним файлом, не поднимает здесь плашку и не
 // портит счёт, а наши — её не трогают (замечание 3 критика QF8: прежде 6 красных от одной чужой серии).
-// Обработчик «проект исчез» — тоже свой (setProjectGoneHandler возвращает прежний): общий синглтон
-// слоя дорожек не переукореняет из-за нас журнал чужого файла (замечание 4). Свои пути и id (`f0073-…`),
+// Обработчик «проект исчез» — своя подписка (onProjectGone, снимается в afterAll); слой дорожек чужого
+// файла наше событие не переукореняет — он отвечает только на свой путь (замечание 4, ET2.2). Свои пути и id (`f0073-…`),
 // стаб отвечает только своим; часы, `fetch`, Notify и обработчик возвращаются в afterAll.
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
 import { Notify, type QNotifyCreateOptions } from 'quasar'
@@ -42,7 +42,7 @@ import {
   pendingSectionRetryCount,
   queueProjectUndoLogCommitsFor,
   readProjectSectionFor,
-  setProjectGoneHandler,
+  onProjectGone,
   unwrittenProjectSectionsFailure,
   useProject,
   writeProjectSectionFor,
@@ -115,7 +115,7 @@ let offNotice: (() => void) | null = null
 let offEvents: (() => void) | null = null
 let offToasts: (() => void) | null = null
 let restoreSections: (() => void) | null = null
-let previousGoneHandler: ((aProjectId: string) => void) | null = null
+let offGone: (() => void) | null = null
 
 // ── Часы повтора секций ───────────────────────────────────────────────────────────────────────────
 
@@ -263,7 +263,7 @@ beforeAll(() => {
     if (aFailure.label === '/api/projects/section') editToasts.push(aFailure.message)
   })
   restoreSections = isolateSectionWritesForTests(clock)
-  previousGoneHandler = setProjectGoneHandler((aProjectId) => {
+  offGone = onProjectGone((aProjectId) => {
     goneHandled.push(aProjectId)
   })
 })
@@ -275,7 +275,7 @@ beforeEach(() => {
 
 afterAll(async () => {
   await settled()
-  setProjectGoneHandler(previousGoneHandler)
+  offGone?.()
   restoreSections?.()
   offToasts?.()
   offEvents?.()
