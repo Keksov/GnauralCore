@@ -14,7 +14,10 @@
 // No Gnaural.exe and no worker: the source and the worker are stand-ins. The worker answers the way the
 // real one does since SWR3.1 — one `samplesKey` per decoded (content, channel).
 
-import { describe, expect, test } from "bun:test"
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { basename, join } from "node:path"
+import { afterAll, describe, expect, test } from "bun:test"
 
 import type { SpectrogramWorkerManager, WorkerResponse } from "./spectrogram-bridge"
 import type { SpectrogramAudioSource, SpectrogramWavHandle } from "./spectrogram-audio-source"
@@ -43,7 +46,9 @@ const controlledSource = (): { source: SpectrogramAudioSource; renders: Render[]
               wavPath: `${aFilePath}.wav`,
               fileKind: "wav",
               rendered: false,
-              mtimeMs: 1,
+              // The file's own mtime: a later open of the same graph then finds this analysis warm by
+              // revision (IR8.9) exactly as in the app — that is the path the client's second open takes.
+              mtimeMs: statSync(aFilePath).mtimeMs,
               contentHash: `hash:${aFilePath}`,
               release: async () => undefined,
             }),
@@ -61,7 +66,7 @@ const sharingWorker = (): SpectrogramWorkerManager => {
       if (aCommand.cmd === "open-analysis") {
         const input = String(aCommand.input)
         const window = Number(aCommand.window)
-        const durationS = input.startsWith("long") ? LONG_SEC : SHORT_SEC
+        const durationS = basename(input).startsWith("long") ? LONG_SEC : SHORT_SEC
         return {
           ok: true,
           sampleRate: 44100,
@@ -89,10 +94,19 @@ const sharingWorker = (): SpectrogramWorkerManager => {
   return fake as unknown as SpectrogramWorkerManager
 }
 
+/** Real (empty) files: the warm lookup stats them. The stand-in source never reads them. */
+const filesDir = mkdtempSync(join(tmpdir(), "swr32-eviction-"))
+afterAll(() => rmSync(filesDir, { recursive: true, force: true }))
+const fileFor = (aName: string): string => {
+  const path = join(filesDir, aName)
+  writeFileSync(path, "", { flag: "a" })
+  return path
+}
+
 const newSession = (): { session: SpectrogramSession; renders: Render[] } => {
   const { source, renders } = controlledSource()
   const session = new SpectrogramSession({
-    resolveSource: async (aMessage) => ({ filePath: aMessage.filePath ?? "", fileKind: "wav" }),
+    resolveSource: async (aMessage) => ({ filePath: fileFor(aMessage.filePath ?? ""), fileKind: "wav" }),
     audioSource: source,
     workerManager: sharingWorker(),
     ownsDependencies: false,
@@ -174,7 +188,50 @@ describe("the session keeps the analyses a graph on screen asks for (F-0107)", (
       expect(await tileVerdicts(session, shownIds)).toEqual(["alive", "alive", "alive", "alive"])
       // Only now the abandoned renders end: eight analyses, the cap is six.
       for (const render of renders.slice(0, WINDOWS.length)) render.finish()
-      await Promise.all(abandoned)
+      // A late open that misses the warm analysis renders again (in the app: from the WAV cache) —
+      // finish whatever render appears until every abandoned open is answered.
+      let answered = false
+      void Promise.all(abandoned).then(() => {
+        answered = true
+      })
+      for (let k = 0; k < 50 && !answered; k += 1) {
+        await settle()
+        for (const render of renders) render.finish()
+      }
+      expect(answered).toBe(true)
+      expect(await tileVerdicts(session, shownIds)).toEqual(["alive", "alive", "alive", "alive"])
+    } finally {
+      await session.dispose()
+    }
+  })
+
+  test("a second open of an abandoned graph, decided late by the warm analysis, does not make it younger than the shown file", async () => {
+    // As the client sends it (scenario-analysis-eviction, 2026-10-27): each abandoned file is opened
+    // twice for ONE analysis — the panel's and the waveform's. The second waits in its key's chain and
+    // is decided only after the render, by the warm analysis; that late hit made the abandoned analysis
+    // the youngest, and the shown file's panel analysis was evicted instead.
+    const { session, renders } = newSession()
+    const openOne = (aFile: string): Promise<SpectrogramServerMessage> =>
+      session.handle({ type: "spectrogram:open", requestId: `open-${(requestSeq += 1)}`, filePath: aFile, window: 2048, hop: 512 })
+    try {
+      const abandoned: Promise<SpectrogramServerMessage>[] = []
+      for (const file of ["short-a1", "short-a2", "short-a3"]) abandoned.push(openOne(file), openOne(file))
+      await waitForRenders(renders, 3) // the second open of each waits in its chain: no render yet
+      const shown = openGraphs(session, "short-shown-c")
+      await waitForRenders(renders, 3 + WINDOWS.length)
+      for (const render of renders.slice(3)) render.finish()
+      const shownIds = (await Promise.all(shown)).map(analysisIdOf)
+      expect(await tileVerdicts(session, shownIds)).toEqual(["alive", "alive", "alive", "alive"])
+      // The abandoned renders end: 3 + 4 = 7 analyses, the cap is six — one must go, and not the shown's.
+      let answered = false
+      void Promise.all(abandoned).then(() => {
+        answered = true
+      })
+      for (let k = 0; k < 50 && !answered; k += 1) {
+        for (const render of renders) render.finish()
+        await settle()
+      }
+      expect(answered).toBe(true)
       expect(await tileVerdicts(session, shownIds)).toEqual(["alive", "alive", "alive", "alive"])
     } finally {
       await session.dispose()

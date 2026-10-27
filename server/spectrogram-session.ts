@@ -709,6 +709,7 @@ export class SpectrogramSession {
     aParams: SpectrogramAnalysisParams,
     aSolo: readonly number[],
     aRequestId: string,
+    aArrivalUse: number,
   ): Promise<SpectrogramServerMessage | null> {
     if (aSource.fileKind !== "gnaural") return null
     const revKey = this.revisionKey(aSource.filePath, aSource.fileKind, aParams, aSolo)
@@ -808,7 +809,7 @@ export class SpectrogramSession {
         aSolo,
         contentHash,
       )
-      live.lastUse = ++this.useSeq
+      live.lastUse = Math.max(live.lastUse, aArrivalUse) // SWR-D14: as old as the open
       const windows = changed.graphIntervals.map((interval) => ({
         startSec: frameToSec(interval.startFrame),
         endSec: frameToSec(interval.endFrame),
@@ -1331,7 +1332,7 @@ export class SpectrogramSession {
         }
         // The usual case — nothing of this graph in flight — decides in the same queued step, so the
         // order against the messages around it stays exactly what it was.
-        if (previous === undefined) return { target, decision: await this.openDecide(aMessage, target) }
+        if (previous === undefined) return { target, decision: await this.openDecide(aMessage, target, arrivalUse) }
         return { target, previous }
       })
       const { target } = entered
@@ -1342,7 +1343,7 @@ export class SpectrogramSession {
         await entered.previous
         decision = await this.enqueue(async () => {
           this.enterQueuedStep()
-          return await this.openDecide(aMessage, target)
+          return await this.openDecide(aMessage, target, arrivalUse)
         })
       }
       if (decision.reply !== undefined) return decision.reply
@@ -1380,14 +1381,18 @@ export class SpectrogramSession {
   }
 
   /** SWR1.2 part 1: the answers that need no render — a patch in place or a warm analysis. */
-  private async openDecide(aMessage: SpectrogramOpenRequest, aTarget: OpenTarget): Promise<OpenDecision> {
+  private async openDecide(
+    aMessage: SpectrogramOpenRequest,
+    aTarget: OpenTarget,
+    aArrivalUse: number,
+  ): Promise<OpenDecision> {
     const { source, params, solo } = aTarget
 
     // IR8.2: before paying for a render, ask whether this open is a Save of a file whose analysis is
     // STILL OPEN and whose edit is local. If so the graph can be brought up to date by synthesizing
     // only the edited stretch and splicing it into the live analysis — seconds instead of a full
     // re-render — and the full WAV is produced in the background for the player and the exporter.
-    const patched = await this.tryPatchInPlace(source, params, solo, aMessage.requestId)
+    const patched = await this.tryPatchInPlace(source, params, solo, aMessage.requestId, aArrivalUse)
     if (patched !== null) return { reply: patched }
 
     // IR8.9: a warm analysis needs no render at all — but the acquire below would still wait for one
@@ -1396,7 +1401,10 @@ export class SpectrogramSession {
     // here is the mtime in the key, and a plain stat answers that for free.
     const warm = await this.findWarmByRevision(source, params, solo)
     if (warm !== undefined) {
-      warm.lastUse = ++this.useSeq
+      // SWR-D14: no younger than the open. A second open of an abandoned graph waits in its key's chain
+      // and lands here only after the render; refreshed to "now", the abandoned analysis outlived the
+      // shown file's (measured: scenario-analysis-eviction, 2026-10-27).
+      warm.lastUse = Math.max(warm.lastUse, aArrivalUse)
       this.diag(`open solo=${solo.join(",") || "mix"} analysis=warm total=0 (no acquire)`)
       return {
         reply: {
