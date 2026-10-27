@@ -233,7 +233,10 @@ describe("L-W3: открытие и закрытие сокета", () => {
     expect(sent).toEqual([JSON.stringify({ type: "audio_status", transportState: "idle", renderState: "idle" })])
   })
 
-  test("close снимает подписку на расписание именно этого сокета; повторный close — ничего", async () => {
+  // ET1.1: замысел прежнего замка прежний — close снимает подписки ИМЕННО этого сокета, повторный close
+  // ничего не делает. Менялась только семантика подписки: раньше второй путь ЗАМЕНЯЛ первый (снимался один
+  // a2), теперь пути копятся, и close снимает все пути сокета в порядке подписки (a, затем a2).
+  test("close снимает подписки на расписание именно этого сокета; повторный close — ничего", async () => {
     const { trace, handler } = spyStand()
     const a = fakeSocket()
     const b = fakeSocket()
@@ -245,9 +248,9 @@ describe("L-W3: открытие и закрытие сокета", () => {
     trace.length = 0
     handler.close(a.socket)
     handler.close(a.socket)
-    expect(trace).toEqual(["unwatch C:\\a2.gnaural"])
+    expect(trace).toEqual(["unwatch C:\\a.gnaural", "unwatch C:\\a2.gnaural"])
     handler.close(b.socket)
-    expect(trace).toEqual(["unwatch C:\\a2.gnaural", "unwatch C:\\b.gnaural"])
+    expect(trace).toEqual(["unwatch C:\\a.gnaural", "unwatch C:\\a2.gnaural", "unwatch C:\\b.gnaural"])
   })
 
   test("подписчики хаба: по порядку подписки, отписка работает", () => {
@@ -259,6 +262,152 @@ describe("L-W3: открытие и закрытие сокета", () => {
     off1()
     hub.emit("stop")
     expect(heard).toEqual(["1 start", "2 start", "2 stop"])
+  })
+})
+
+// ET1.1 (ET-D23): сокет наблюдает НЕСКОЛЬКО файлов (вкладки редактора). Подписка добавляет путь,
+// `audio_unsubscribe_schedule` снимает один, `filePath: null` — все пути сокета, закрытие — все пути сокета.
+describe("ET1.1: многопутевая подписка сокета на расписания", () => {
+  const A = "C:\\p\\a.gnaural"
+  const B = "C:\\p\\b.gnaural"
+  const subscribe = (aHandler: ReturnType<typeof spyStand>["handler"], aSocket: HostSocket, aPath: string | null) =>
+    aHandler.message(aSocket, JSON.stringify({ type: "audio_subscribe_schedule", filePath: aPath }))
+  const unsubscribe = (aHandler: ReturnType<typeof spyStand>["handler"], aSocket: HostSocket, aPath: string) =>
+    aHandler.message(aSocket, JSON.stringify({ type: "audio_unsubscribe_schedule", filePath: aPath }))
+
+  test("два пути одного сокета наблюдаются оба, второй не снимает первый", async () => {
+    const { trace, handler } = spyStand()
+    const { socket } = fakeSocket()
+    await withLog(trace, async () => {
+      await subscribe(handler, socket, A)
+      await subscribe(handler, socket, B)
+    })
+    expect(trace).toEqual([
+      "log [ui:ws] audio_subscribe_schedule", `watch ${A}`,
+      "log [ui:ws] audio_subscribe_schedule", `watch ${B}`,
+    ])
+  })
+
+  test("повтор подписки на тот же путь не удваивает наблюдение; одна отписка снимает его целиком", async () => {
+    const { trace, handler } = spyStand()
+    const { socket } = fakeSocket()
+    await withLog([], async () => {
+      await subscribe(handler, socket, A)
+      await subscribe(handler, socket, A)
+    })
+    expect(trace).toEqual([`watch ${A}`])
+    await withLog([], () => unsubscribe(handler, socket, A))
+    expect(trace).toEqual([`watch ${A}`, `unwatch ${A}`])
+  })
+
+  test("отписка снимает только свой путь; неизвестный путь — no-op; строка лога одна на отписку", async () => {
+    const { trace, handler } = spyStand()
+    const { socket } = fakeSocket()
+    await withLog([], async () => {
+      await subscribe(handler, socket, A)
+      await subscribe(handler, socket, B)
+    })
+    trace.length = 0
+    await withLog(trace, () => unsubscribe(handler, socket, A))
+    expect(trace).toEqual(["log [ui:ws] audio_unsubscribe_schedule", `unwatch ${A}`])
+    trace.length = 0
+    await withLog(trace, async () => {
+      await unsubscribe(handler, socket, A)
+      await unsubscribe(handler, socket, "C:\\p\\never.gnaural")
+    })
+    expect(trace).toEqual(["log [ui:ws] audio_unsubscribe_schedule", "log [ui:ws] audio_unsubscribe_schedule"])
+    // B осталась: закрытие снимает ровно её.
+    trace.length = 0
+    handler.close(socket)
+    expect(trace).toEqual([`unwatch ${B}`])
+  })
+
+  test("отписка одного сокета не трогает наблюдение того же пути другим сокетом", async () => {
+    const { trace, handler } = spyStand()
+    const a = fakeSocket()
+    const b = fakeSocket()
+    await withLog([], async () => {
+      await subscribe(handler, a.socket, A)
+      await subscribe(handler, b.socket, A)
+    })
+    expect(trace).toEqual([`watch ${A}`, `watch ${A}`])
+    await withLog([], () => unsubscribe(handler, b.socket, B))
+    expect(trace).toEqual([`watch ${A}`, `watch ${A}`])
+    await withLog([], () => unsubscribe(handler, b.socket, A))
+    expect(trace).toEqual([`watch ${A}`, `watch ${A}`, `unwatch ${A}`])
+  })
+
+  test("filePath: null снимает ВСЕ пути этого сокета и не трогает чужой", async () => {
+    const { trace, handler } = spyStand()
+    const a = fakeSocket()
+    const b = fakeSocket()
+    await withLog([], async () => {
+      await subscribe(handler, a.socket, A)
+      await subscribe(handler, a.socket, B)
+      await subscribe(handler, b.socket, A)
+    })
+    trace.length = 0
+    await withLog([], () => subscribe(handler, a.socket, null))
+    expect(trace).toEqual([`unwatch ${A}`, `unwatch ${B}`])
+    // Повтор — no-op; чужая подписка жива и снимается закрытием её сокета.
+    await withLog([], () => subscribe(handler, a.socket, null))
+    expect(trace).toEqual([`unwatch ${A}`, `unwatch ${B}`])
+    handler.close(a.socket)
+    expect(trace).toEqual([`unwatch ${A}`, `unwatch ${B}`])
+    handler.close(b.socket)
+    expect(trace).toEqual([`unwatch ${A}`, `unwatch ${B}`, `unwatch ${A}`])
+  })
+
+  test("close снимает все пути этого сокета и не трогает чужой", async () => {
+    const { trace, handler } = spyStand()
+    const a = fakeSocket()
+    const b = fakeSocket()
+    await withLog([], async () => {
+      await subscribe(handler, a.socket, A)
+      await subscribe(handler, a.socket, B)
+      await subscribe(handler, b.socket, B)
+    })
+    trace.length = 0
+    handler.close(a.socket)
+    expect(trace).toEqual([`unwatch ${A}`, `unwatch ${B}`])
+    handler.close(b.socket)
+    expect(trace).toEqual([`unwatch ${A}`, `unwatch ${B}`, `unwatch ${B}`])
+  })
+
+  test("releaseScheduleWatchers: путь в другом регистре снимается у ВСЕХ сокетов, прочие пути остаются", async () => {
+    const { trace, handler } = spyStand()
+    const a = fakeSocket()
+    const b = fakeSocket()
+    await withLog([], async () => {
+      await subscribe(handler, a.socket, A)
+      await subscribe(handler, a.socket, B)
+      await subscribe(handler, b.socket, "C:\\P\\A.GNAURAL")
+    })
+    trace.length = 0
+    handler.releaseScheduleWatchers("c:\\p\\a.gnaural")
+    expect(trace).toEqual([`unwatch ${A}`, "unwatch C:\\P\\A.GNAURAL"])
+    // Освобождённое не снимается повторно закрытием; остаток — только B первого сокета.
+    handler.close(a.socket)
+    handler.close(b.socket)
+    expect(trace).toEqual([`unwatch ${A}`, "unwatch C:\\P\\A.GNAURAL", `unwatch ${B}`])
+    // Неизвестный путь — no-op.
+    handler.releaseScheduleWatchers("C:\\p\\none.gnaural")
+    expect(trace.length).toBe(3)
+  })
+
+  test("заявка и гард: годная отписка заявлена, null / пусто / без пути / не строка — нет", () => {
+    expect(isGnauralWsMessage({ type: "audio_unsubscribe_schedule", filePath: A })).toBe(true)
+    for (const value of [
+      { type: "audio_unsubscribe_schedule", filePath: null },
+      { type: "audio_unsubscribe_schedule", filePath: "" },
+      { type: "audio_unsubscribe_schedule", filePath: "   " },
+      { type: "audio_unsubscribe_schedule" },
+      { type: "audio_unsubscribe_schedule", filePath: 5 },
+    ]) {
+      expect([JSON.stringify(value), isGnauralWsMessage(value)]).toEqual([JSON.stringify(value), false])
+    }
+    // Форма `null` у подписки остаётся годной (замок гардов MindWave; смысл — «снять все»).
+    expect(isGnauralWsMessage({ type: "audio_subscribe_schedule", filePath: null })).toBe(true)
   })
 })
 

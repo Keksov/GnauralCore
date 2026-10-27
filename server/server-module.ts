@@ -496,6 +496,11 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
       scheduleWatcher.unwatch(sessionWatchedPath)
       sessionWatchedPath = null
     }
+    // ET1.1: то же — для наблюдателей СОКЕТОВ (подписки вкладок редактора, `audio_subscribe_schedule`).
+    // Раньше их не отпускал никто, а открытый наблюдатель на файле или его папке на Windows даёт
+    // EPERM/EBUSY на rename. Сравнение — той же свёрткой внутри обработчика; `wsHandler` заведён ниже
+    // по файлу, но хук зовётся уже после сборки модуля.
+    wsHandler.releaseScheduleWatchers(aOldPath)
     // Сохранение редактора не атомарно одним вызовом: временный файл рядом, проверка
     // движком, и только потом rename поверх. Переименовать документ посреди этой тройки
     // значит потерять правку.

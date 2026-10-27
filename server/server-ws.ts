@@ -22,6 +22,7 @@ import { isLoopbackAddress } from "../../HostKitCore/server/loopback"
 import { resolveAllowedAudioFilePath } from "./audio-file-utils"
 import type { GnauralSession } from "./gnaural-session"
 import { isSpectrogramClientMessage, isValidAudioBrowserMessage } from "./protocol"
+import { projectIdentityKey } from "./project-store"
 import { SpectrogramAudioSource, type SpectrogramWavCacheFn } from "./spectrogram-audio-source"
 import { SpectrogramSession, type SpectrogramSourceResolver } from "./spectrogram-session"
 import { uiDiagAppend } from "./ui-diag-log"
@@ -109,10 +110,31 @@ export interface GnauralWsHandler extends HostServerModuleWs {
    * уборки (временные куски заплаток); новых сессий после этого не заводится. Зовёт `dispose` модуля.
    */
   readonly disposeSpectrogramSessions: () => Promise<void>
+  /**
+   * ET1.1: отпустить у ВСЕХ сокетов каждый наблюдаемый путь, совпадающий с `aOldPath` по идентичности проекта
+   * (`projectIdentityKey`, регистр расходится штатно). Зовёт хук переименования проекта модуля — наблюдатель
+   * на файле держит хэндл, и на Windows rename падает EPERM/EBUSY. Остальные пути сокетов не трогает.
+   */
+  readonly releaseScheduleWatchers: (aOldPath: string) => void
 }
 
 export const createGnauralWsHandler = (aContext: GnauralWsContext): GnauralWsHandler => {
-  const socketWatchedPath = new Map<HostSocket, string>()
+  // ET1.1 (ET-D23): сокет может наблюдать НЕСКОЛЬКО файлов (вкладки редактора). Множество, а не список:
+  // повторная подписка на тот же литеральный путь не должна удваивать счёт ссылок вотчера
+  // (он считает по строке буквально), иначе одно закрытие не снимет наблюдение.
+  const socketWatchedPaths = new Map<HostSocket, Set<string>>()
+
+  const unwatchSocketPath = (aSocket: HostSocket, aPath: string): void => {
+    const paths = socketWatchedPaths.get(aSocket)
+    if (paths === undefined || !paths.delete(aPath)) {
+      return
+    }
+    aContext.scheduleWatcher.unwatch(aPath)
+    if (paths.size === 0) {
+      socketWatchedPaths.delete(aSocket)
+    }
+  }
+
   const socketSpectrogram = new Map<HostSocket, SpectrogramSession>()
   let spectrogramShutDown = false
 
@@ -188,10 +210,8 @@ export const createGnauralWsHandler = (aContext: GnauralWsContext): GnauralWsHan
     aSocket: HostSocket,
     aContext: GnauralWsContext,
   ): void => {
-    const watchedPath = socketWatchedPath.get(aSocket)
-    if (watchedPath !== undefined) {
-      aContext.scheduleWatcher.unwatch(watchedPath)
-      socketWatchedPath.delete(aSocket)
+    for (const watchedPath of [...(socketWatchedPaths.get(aSocket) ?? [])]) {
+      unwatchSocketPath(aSocket, watchedPath)
     }
 
     const spectrogram = socketSpectrogram.get(aSocket)
@@ -302,15 +322,29 @@ export const createGnauralWsHandler = (aContext: GnauralWsContext): GnauralWsHan
       }
 
       if (parsed.type === "audio_subscribe_schedule") {
-        const previousPath = socketWatchedPath.get(aSocket)
-        if (previousPath !== undefined) {
-          aContext.scheduleWatcher.unwatch(previousPath)
-          socketWatchedPath.delete(aSocket)
+        // ET1.1 (ET-D23): путь ДОБАВЛЯЕТСЯ к наблюдаемым сокетом, а не заменяет прежний. `null` — «снять все
+        // подписки этого сокета»: форма осталась годной (её держит корпус замка гардов MindWave и зовёт
+        // страница при размонтировании), её смысл теперь — полный сброс.
+        if (parsed.filePath === null) {
+          for (const watchedPath of [...(socketWatchedPaths.get(aSocket) ?? [])]) {
+            unwatchSocketPath(aSocket, watchedPath)
+          }
+          return
         }
-        if (parsed.filePath !== null) {
+        let paths = socketWatchedPaths.get(aSocket)
+        if (paths === undefined) {
+          paths = new Set<string>()
+          socketWatchedPaths.set(aSocket, paths)
+        }
+        if (!paths.has(parsed.filePath)) {
           aContext.scheduleWatcher.watch(parsed.filePath)
-          socketWatchedPath.set(aSocket, parsed.filePath)
+          paths.add(parsed.filePath)
         }
+        return
+      }
+
+      if (parsed.type === "audio_unsubscribe_schedule") {
+        unwatchSocketPath(aSocket, parsed.filePath)
         return
       }
     } catch (error) {
@@ -324,6 +358,16 @@ export const createGnauralWsHandler = (aContext: GnauralWsContext): GnauralWsHan
     open: (aSocket) => handleUiOpen(aSocket, aContext),
     message: (aSocket, aText) => handleUiMessage(aSocket, aText, aContext),
     close: (aSocket) => handleUiClose(aSocket, aContext),
+    releaseScheduleWatchers: (aOldPath) => {
+      const oldKey = projectIdentityKey(aOldPath)
+      for (const [socket, paths] of [...socketWatchedPaths]) {
+        for (const watchedPath of [...paths]) {
+          if (projectIdentityKey(watchedPath) === oldKey) {
+            unwatchSocketPath(socket, watchedPath)
+          }
+        }
+      }
+    },
     disposeSpectrogramSessions: async () => {
       spectrogramShutDown = true
       const sessions = [...socketSpectrogram.values()]

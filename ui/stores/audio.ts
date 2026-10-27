@@ -129,9 +129,12 @@ const isLocalAudioFileKind = (
 
 export const useAudioStore = defineStore('audio', () => {
   const audioElement = createAudioElement()
-  let gnauralScheduleRequestId = 0
+  // ET1.1: загрузки расписаний отменяются ПО ПУТИ (в редакторе будет несколько открытых файлов, и загрузка
+  // одного не должна обрывать загрузку другого). `id` — номер заявки из общего счётчика: поздний ответ
+  // вытесненной заявки того же пути узнаётся по несовпадению с `pending.get(path).id`.
+  let gnauralScheduleRequestSeq = 0
+  const gnauralSchedulePending = new Map<string, { readonly id: number; readonly controller: AbortController }>()
   let wavLoadRequestId = 0
-  let gnauralScheduleAbortController: AbortController | null = null
   let wavLoadAbortController: AbortController | null = null
   // SF20: no auto-load on Audio-tab open — the last file is NOT restored into the selection.
   const selectedPath = ref<string | null>(null)
@@ -156,7 +159,9 @@ export const useAudioStore = defineStore('audio', () => {
   const wavObjectUrl = ref<string | null>(null)
   const wavSourcePath = ref<string | null>(null)
   const gnauralScheduleCache = ref<Record<string, GnauralScheduleData>>({})
-  const gnauralScheduleLoadingPath = ref<string | null>(null)
+  // ET1.1: пути, расписание которых грузится СЕЙЧАС (раньше — один путь). Запись заменяется целиком,
+  // как кэш выше.
+  const gnauralScheduleLoadingPaths = ref<Record<string, true>>({})
   const gnauralScheduleErrorPath = ref<string | null>(null)
   const gnauralScheduleErrorMessage = ref<string | null>(null)
   const pendingLocalStartPath = ref<string | null>(null)
@@ -348,7 +353,7 @@ export const useAudioStore = defineStore('audio', () => {
     return gnauralScheduleCache.value[displayFilePath.value] ?? null
   })
   const gnauralScheduleLoading = computed(() => {
-    return displayMode.value === 'gnaural' && displayFilePath.value !== null && gnauralScheduleLoadingPath.value === displayFilePath.value
+    return displayMode.value === 'gnaural' && displayFilePath.value !== null && gnauralScheduleLoadingPaths.value[displayFilePath.value] === true
   })
   const gnauralScheduleError = computed(() => {
     if (
@@ -509,15 +514,34 @@ export const useAudioStore = defineStore('audio', () => {
     wavLoading.value = false
   }
 
-  function cancelPendingGnauralScheduleLoad(): void {
-    gnauralScheduleRequestId += 1
-
-    if (gnauralScheduleAbortController !== null) {
-      gnauralScheduleAbortController.abort()
-      gnauralScheduleAbortController = null
+  function setGnauralScheduleLoading(aPath: string, aLoading: boolean): void {
+    if ((gnauralScheduleLoadingPaths.value[aPath] === true) === aLoading) {
+      return
     }
 
-    gnauralScheduleLoadingPath.value = null
+    if (aLoading) {
+      gnauralScheduleLoadingPaths.value = { ...gnauralScheduleLoadingPaths.value, [aPath]: true }
+      return
+    }
+
+    const { [aPath]: _removed, ...rest } = gnauralScheduleLoadingPaths.value
+    gnauralScheduleLoadingPaths.value = rest
+  }
+
+  /** ET1.1: с путём — отменяет загрузку ТОЛЬКО этого пути; без — все (закрытие области видимости стора). */
+  function cancelPendingGnauralScheduleLoad(aPath?: string): void {
+    if (aPath === undefined) {
+      for (const pending of gnauralSchedulePending.values()) {
+        pending.controller.abort()
+      }
+      gnauralSchedulePending.clear()
+      gnauralScheduleLoadingPaths.value = {}
+      return
+    }
+
+    gnauralSchedulePending.get(aPath)?.controller.abort()
+    gnauralSchedulePending.delete(aPath)
+    setGnauralScheduleLoading(aPath, false)
   }
 
   function setGnauralSchedule(filePath: string, schedule: GnauralScheduleData, source = 'unknown'): void {
@@ -531,9 +555,7 @@ export const useAudioStore = defineStore('audio', () => {
       [filePath]: schedule,
     }
 
-    if (gnauralScheduleLoadingPath.value === filePath) {
-      gnauralScheduleLoadingPath.value = null
-    }
+    setGnauralScheduleLoading(filePath, false)
 
     if (gnauralScheduleErrorPath.value === filePath) {
       gnauralScheduleErrorPath.value = null
@@ -597,20 +619,21 @@ export const useAudioStore = defineStore('audio', () => {
       return
     }
 
-    cancelPendingGnauralScheduleLoad()
+    // ET1.1: вытесняется только прежняя загрузка ЭТОГО пути; загрузки других путей идут своим чередом.
+    cancelPendingGnauralScheduleLoad(filePath)
 
-    const requestId = gnauralScheduleRequestId + 1
+    gnauralScheduleRequestSeq += 1
+    const requestId = gnauralScheduleRequestSeq
     const abortController = new AbortController()
-    gnauralScheduleRequestId = requestId
-    gnauralScheduleAbortController = abortController
-    gnauralScheduleLoadingPath.value = filePath
+    gnauralSchedulePending.set(filePath, { id: requestId, controller: abortController })
+    setGnauralScheduleLoading(filePath, true)
     gnauralScheduleErrorPath.value = null
     gnauralScheduleErrorMessage.value = null
 
     try {
       const schedule = await audioApi.fetchSchedule(filePath, abortController.signal)
 
-      if (abortController.signal.aborted || requestId !== gnauralScheduleRequestId) {
+      if (abortController.signal.aborted || gnauralSchedulePending.get(filePath)?.id !== requestId) {
         return
       }
 
@@ -644,12 +667,9 @@ export const useAudioStore = defineStore('audio', () => {
         ? error.message
         : 'Failed to load the selected Gnaural schedule.'
     } finally {
-      if (gnauralScheduleAbortController === abortController) {
-        gnauralScheduleAbortController = null
-      }
-
-      if (requestId === gnauralScheduleRequestId && gnauralScheduleLoadingPath.value === filePath) {
-        gnauralScheduleLoadingPath.value = null
+      if (gnauralSchedulePending.get(filePath)?.id === requestId) {
+        gnauralSchedulePending.delete(filePath)
+        setGnauralScheduleLoading(filePath, false)
       }
     }
   }
@@ -1270,6 +1290,8 @@ export const useAudioStore = defineStore('audio', () => {
     // JF8.1: the server's file watcher saw the .gnaural change. Since write-through (JF-D2) that is
     // usually OUR OWN save coming back ~300 ms later — a second, unbidden reload of a file we just
     // wrote ourselves.
+    // ET1.1: событие несёт путь, и перезагружается ТОЛЬКО он; загрузка по пути отменяет лишь прежнюю
+    // загрузку того же пути, так что чужое событие не обрывает загрузку другого открытого файла.
     void loadGnauralSchedule(event.filePath, true, 'ws-watcher')
   }
 

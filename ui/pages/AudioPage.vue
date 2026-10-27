@@ -1719,14 +1719,20 @@ onMounted(async () => {
   }
 })
 
-// FSC3.2 (FSC-D4) — ТРИ ВЫЗОВА `audio_subscribe_schedule` НИЖЕ. Они идут ПРЯМО через
-// `wsService.send`, мимо `sendAudioMessage`, то есть у них нет даже `setClientError`. Разобраны
-// поимённо; общее для всех трёх — ЧТО ТЕРЯЕТСЯ ПРИ НЕУДАЧЕ и ПОЧЕМУ ЭТО САМО ЧИНИТСЯ.
+// FSC3.2 (FSC-D4) — ВЫЗОВЫ `audio_subscribe_schedule` / `audio_unsubscribe_schedule` НИЖЕ (три места).
+// Они идут ПРЯМО через `wsService.send`, мимо `sendAudioMessage`, то есть у них нет даже
+// `setClientError`. Разобраны поимённо; общее для всех — ЧТО ТЕРЯЕТСЯ ПРИ НЕУДАЧЕ и ПОЧЕМУ ЭТО САМО
+// ЧИНИТСЯ.
+//
+// ET1.1 (ET-D23): подписки сокета на сервере НАКАПЛИВАЮТСЯ — путь добавляется `audio_subscribe_schedule`,
+// снимается `audio_unsubscribe_schedule`, а `audio_subscribe_schedule` с `filePath: null` снимает ВСЕ.
+// Страница по-прежнему показывает один файл, поэтому у неё в каждый момент не больше одной подписки.
 //
 // Подписка говорит серверу, за каким .gnaural следить, чтобы прислать `audio_schedule_changed`,
 // когда файл поменяли снаружи (JF8.1). Потеря подписки не портит ни расписание, ни звук: теряются
 // только уведомления о ВНЕШНЕЙ правке файла. И она восстанавливается сама — наблюдатель за
-// `connectionState` ниже переподписывается на КАЖДОМ переходе в `connected`.
+// `connectionState` ниже подписывается на текущий файл на КАЖДОМ переходе в `connected` (у нового
+// сокета подписок нет, отписывать нечего).
 //
 // ОГОВОРКА, КОТОРУЮ НАДО ЗНАТЬ: самолечение работает, только пока переход в `connected`
 // действительно случается. На полуоткрытом сокете (F-0043) `connectionState` навсегда остаётся
@@ -1735,26 +1741,35 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   // (1) Отписка при уходе со страницы. ПУТЬ ОЧИСТКИ — ровно случай, для которого в
   // ui/stores/replay.ts заведена пометка `void` (:649, :665, :720): говорить некому, страница
-  // уходит, а сервер снимает подписку и сам, когда сокет закроется.
+  // уходит, а сервер снимает подписку и сам, когда сокет закроется. `null` = «снять все подписки сокета».
   void wsService.send({ type: 'audio_subscribe_schedule', filePath: null })
   delete (window as unknown as { __appcoreRequestExit?: () => void }).__appcoreRequestExit
 })
 
 watch(() => audio.selectedFileKind === 'gnaural' ? audio.selectedPath : null, (gnauralPath, previousGnauralPath) => {
   if (gnauralPath === previousGnauralPath) return
-  // (2) Смена подписки при смене файла. Выброшено видимо: при неудаче сервер продолжит следить за
-  // прежним файлом, а наблюдатель (3) переподпишется на следующем подключении. Своего сообщения
-  // пользователю здесь нет намеренно — «не доехало уведомление о внешней правке» не тот повод,
-  // ради которого стоит закрывать экран красной плашкой поверх работы.
-  void wsService.send({ type: 'audio_subscribe_schedule', filePath: gnauralPath })
+  // (2) Смена подписки при смене файла: снять прежний путь, добавить новый (ET1.1 — подписка больше не
+  // заменяет прежнюю сама). Выброшено видимо: при неудаче сервер продолжит следить за прежним файлом
+  // (лишнее уведомление о нём клиенту безвредно), а наблюдатель (3) подпишется заново на следующем
+  // подключении. Своего сообщения пользователю здесь нет намеренно — «не доехало уведомление о внешней
+  // правке» не тот повод, ради которого стоит закрывать экран красной плашкой поверх работы.
+  if (previousGnauralPath !== null && previousGnauralPath !== undefined) {
+    void wsService.send({ type: 'audio_unsubscribe_schedule', filePath: previousGnauralPath })
+  }
+  if (gnauralPath !== null) {
+    void wsService.send({ type: 'audio_subscribe_schedule', filePath: gnauralPath })
+  }
 })
 
 watch(() => wsService.connectionState.value, (state) => {
   if (state !== 'connected') return
   // (3) Восстановление подписки после каждого подключения — это и есть тот самый самолечащий путь.
   // Выброшено видимо: сокет только что перешёл в `connected`, отказ здесь возможен лишь в гонке, а
-  // следующий переход в `connected` повторит попытку.
-  void wsService.send({ type: 'audio_subscribe_schedule', filePath: audio.selectedFileKind === 'gnaural' ? audio.selectedPath : null })
+  // следующий переход в `connected` повторит попытку. ET1.1: у свежего сокета подписок нет, поэтому
+  // без файла слать нечего (раньше `null` здесь означал «ничего не наблюдать»).
+  const gnauralPath = audio.selectedFileKind === 'gnaural' ? audio.selectedPath : null
+  if (gnauralPath === null) return
+  void wsService.send({ type: 'audio_subscribe_schedule', filePath: gnauralPath })
 }, { immediate: true })
 
 // SF8.3: build the spectrum only on an explicit user action -- selecting a file -- NOT on mount

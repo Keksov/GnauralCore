@@ -48,9 +48,22 @@ export interface AudioSetVolumeRequest {
   readonly right: number
 }
 
+/**
+ * ET1.1 (ET-D23): подписка сокета на внешние правки .gnaural. Путь ДОБАВЛЯЕТСЯ к уже наблюдаемым этим
+ * сокетом (повтор того же пути — no-op); снять один путь — `AudioUnsubscribeScheduleRequest`.
+ * `filePath: null` — «снять ВСЕ подписки этого сокета». Решение ET1.1: форма `null` оставлена годной —
+ * замок `MindWaveCore/server/browser-message-guards.test.ts` держит вердикты гардов на фиксированном
+ * корпусе, где `{filePath: null}` годен, и страница зовёт её при размонтировании.
+ */
 export interface AudioSubscribeScheduleRequest {
   readonly type: "audio_subscribe_schedule"
   readonly filePath: string | null
+}
+
+/** ET1.1 (ET-D23): снять наблюдение ОДНОГО пути у этого сокета; неизвестный путь — no-op. */
+export interface AudioUnsubscribeScheduleRequest {
+  readonly type: "audio_unsubscribe_schedule"
+  readonly filePath: string
 }
 
 export type AudioBrowserMessage =
@@ -61,6 +74,7 @@ export type AudioBrowserMessage =
   | AudioSeekRequest
   | AudioSetVolumeRequest
   | AudioSubscribeScheduleRequest
+  | AudioUnsubscribeScheduleRequest
 
 export interface AudioStatusEvent {
   readonly type: "audio_status"
@@ -169,6 +183,10 @@ export const isValidAudioBrowserMessage = (value: unknown): value is AudioBrowse
 
   if (value.type === "audio_subscribe_schedule") {
     return value.filePath === null || (typeof value.filePath === "string" && value.filePath.trim() !== "")
+  }
+
+  if (value.type === "audio_unsubscribe_schedule") {
+    return typeof value.filePath === "string" && value.filePath.trim() !== ""
   }
 
   return false
