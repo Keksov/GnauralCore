@@ -23,7 +23,7 @@ import { join } from "node:path"
 
 import type { HostSocket } from "../../HostKitCore/server/start"
 import { configureDiagnosticsDir } from "./diagnostics-dir"
-import { FIXTURE_A, makeHarness, restoreInstalledEngine } from "./gnaural-fake-engine"
+import { FIXTURE_A, FIXTURE_B, makeHarness, restoreInstalledEngine, waitFor } from "./gnaural-fake-engine"
 import type { GnauralSession } from "./gnaural-session"
 import {
   createGnauralWsHandler,
@@ -62,8 +62,8 @@ const spyStand = (aOptions: { readonly onCommand?: (aCommand: GnauralTransportCo
       trace.push("beginStart")
       return 7
     },
-    start: async (aFilePath: string, aRoots?: readonly string[], aToken?: number) => {
-      trace.push(`start ${aFilePath} roots=${JSON.stringify(aRoots)} token=${String(aToken)}`)
+    start: async (aFilePath: string, aRoots?: readonly string[], aToken?: number, aStartedBy?: string) => {
+      trace.push(`start ${aFilePath} roots=${JSON.stringify(aRoots)} token=${String(aToken)} by=${String(aStartedBy)}`)
     },
     stop: () => trace.push("stop"),
     pause: () => trace.push("pause"),
@@ -151,7 +151,7 @@ describe("L-W3: заявка модуля", () => {
 })
 
 describe("L-W3: ветки аудио-команд — порядок побочных эффектов", () => {
-  test("audio_start: лог → команда транспорта → beginStart → start с корнями и токеном", async () => {
+  test("audio_start: лог → команда транспорта → beginStart → start с корнями, токеном и «client» (ET-D20)", async () => {
     const { trace, handler } = spyStand()
     const { socket, sent } = fakeSocket()
     await withLog(trace, () => handler.message(socket, JSON.stringify({ type: "audio_start", filePath: "C:\\a.gnaural" })))
@@ -159,7 +159,7 @@ describe("L-W3: ветки аудио-команд — порядок побоч
       "log [ui:ws] audio_start",
       "emit start",
       "beginStart",
-      "start C:\\a.gnaural roots=[\"R:\\\\roots\"] token=7",
+      "start C:\\a.gnaural roots=[\"R:\\\\roots\"] token=7 by=client",
     ])
     expect(sent).toEqual([])
   })
@@ -453,5 +453,115 @@ describe("L-W3: окно F-0042 (путь 5) у audio_start — в модуле"
     expect(harness.engine.spawnCount()).toBe(0)
     expect(harness.published()).not.toContain("loading")
     expect(harness.published()).not.toContain("playing")
+  })
+})
+
+describe("ET1.3 (ET-D20): audio_status.startedBy — кто запустил движок", () => {
+  const harnessHandler = () => {
+    const harness = makeHarness()
+    harness.engine.openAckGate()
+    const handler = createGnauralWsHandler({
+      audioSession: harness.session,
+      getAudioAccessRoots: async () => [join(FIXTURE_A, "..", "..")],
+      scheduleWatcher: { watch: () => undefined, unwatch: () => undefined },
+      spectrogramWavCache: (() => { throw new Error("не должен зваться") }) as never,
+      spectrogramTileCacheDir: "",
+      spectrogramChunkCacheDir: "",
+      projectVoiceMuteMap: async () => new Map(),
+      projectTempDir: async () => null,
+      fallbackDurationSec: () => null,
+      emitTransportCommand: () => undefined,
+    })
+    return { harness, handler }
+  }
+
+  /** Последний опубликованный сессией audio_status. */
+  const lastStatus = (aHarness: ReturnType<typeof makeHarness>) => {
+    const statuses = aHarness.events().filter((aEvent) => aEvent.type === "audio_status")
+    return statuses[statuses.length - 1] as { filePath?: string; transportState: string; startedBy?: string }
+  }
+
+  const waitPlaying = (aHarness: ReturnType<typeof makeHarness>, aFilePath: string) =>
+    waitFor(
+      () => lastStatus(aHarness)?.transportState === "playing" && lastStatus(aHarness)?.filePath === aFilePath,
+      `играет ${aFilePath}`,
+    )
+
+  test("до первого запуска поля нет (в снимке при открытии сокета тоже)", () => {
+    const { harness, handler } = harnessHandler()
+    const { socket, sent } = fakeSocket()
+    expect(harness.session.getStatus().startedBy).toBeUndefined()
+    handler.open(socket)
+    expect(JSON.parse(sent[0])).not.toHaveProperty("startedBy")
+  })
+
+  test("старт клиентом (audio_start по ws): статус и снимок при открытии сокета несут «client»", async () => {
+    const { harness, handler } = harnessHandler()
+    const { socket } = fakeSocket()
+    await withLog([], () => handler.message(socket, JSON.stringify({ type: "audio_start", filePath: FIXTURE_A })))
+    await waitPlaying(harness, FIXTURE_A)
+    expect(harness.session.getStatus().startedBy).toBe("client")
+    expect(lastStatus(harness).startedBy).toBe("client")
+    const late = fakeSocket()
+    handler.open(late.socket)
+    expect(JSON.parse(late.sent[0])).toMatchObject({ transportState: "playing", filePath: FIXTURE_A, startedBy: "client" })
+  })
+
+  test("старт хостом (session.start без довода — путь API модуля): «host», в снимке тоже", async () => {
+    const { harness, handler } = harnessHandler()
+    await harness.session.start(FIXTURE_A, [join(FIXTURE_A, "..", "..")])
+    await waitPlaying(harness, FIXTURE_A)
+    expect(lastStatus(harness).startedBy).toBe("host")
+    const late = fakeSocket()
+    handler.open(late.socket)
+    expect(JSON.parse(late.sent[0])).toMatchObject({ filePath: FIXTURE_A, startedBy: "host" })
+  })
+
+  test("перезапуск: хост играл A, клиент стартует B — после перезапуска «client»; прежний A до этого остаётся «host»", async () => {
+    const { harness, handler } = harnessHandler()
+    const { socket } = fakeSocket()
+    await harness.session.start(FIXTURE_A, [join(FIXTURE_A, "..", "..")])
+    await waitPlaying(harness, FIXTURE_A)
+    expect(lastStatus(harness).startedBy).toBe("host")
+
+    const publishedBefore = harness.events().length
+    await withLog([], () => handler.message(socket, JSON.stringify({ type: "audio_start", filePath: FIXTURE_B })))
+    await waitPlaying(harness, FIXTURE_B)
+    expect(lastStatus(harness).startedBy).toBe("client")
+    // Во время `stopping` ещё виден прежний файл A — и его запустил хост; метка не перескочила раньше файла.
+    const during = harness.events().slice(publishedBefore).filter((aEvent) => aEvent.type === "audio_status") as Array<{
+      filePath?: string
+      startedBy?: string
+    }>
+    for (const status of during) {
+      expect([status.filePath, status.startedBy]).toEqual(
+        status.filePath === FIXTURE_A ? [FIXTURE_A, "host"] : [FIXTURE_B, "client"],
+      )
+    }
+    expect(during.some((aStatus) => aStatus.filePath === FIXTURE_A)).toBe(true)
+  })
+
+  test("перезапуск обратный: клиент играл A, хост стартует B — после перезапуска «host»", async () => {
+    const { harness, handler } = harnessHandler()
+    const { socket } = fakeSocket()
+    await withLog([], () => handler.message(socket, JSON.stringify({ type: "audio_start", filePath: FIXTURE_A })))
+    await waitPlaying(harness, FIXTURE_A)
+    expect(lastStatus(harness).startedBy).toBe("client")
+
+    await harness.session.start(FIXTURE_B, [join(FIXTURE_A, "..", "..")])
+    await waitPlaying(harness, FIXTURE_B)
+    expect(lastStatus(harness).startedBy).toBe("host")
+  })
+
+  test("быстрая ветка (тот же загруженный файл после стопа): метка берётся из нового запроса", async () => {
+    const { harness, handler } = harnessHandler()
+    const { socket } = fakeSocket()
+    await harness.session.start(FIXTURE_A, [join(FIXTURE_A, "..", "..")])
+    await waitPlaying(harness, FIXTURE_A)
+    harness.session.stop()
+    await waitFor(() => lastStatus(harness).transportState === "idle", "стоп дошёл до idle")
+    await withLog([], () => handler.message(socket, JSON.stringify({ type: "audio_start", filePath: FIXTURE_A })))
+    await waitPlaying(harness, FIXTURE_A)
+    expect(lastStatus(harness).startedBy).toBe("client")
   })
 })

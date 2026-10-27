@@ -12,6 +12,7 @@ import type {
   AudioRenderState,
   AudioScheduleLoadedEvent,
   AudioServerEvent,
+  AudioStartedBy,
   AudioStatusEvent,
   AudioTransportState,
   GnauralScheduleData,
@@ -261,8 +262,19 @@ export interface GnauralSession {
    * `aStartToken` — токен от `beginStart()`. Если он разошёлся с текущим поколением к моменту
    * исполнения, запуск бросается ЦЕЛИКОМ: движку не уходит ничего, транспорт остаётся там, где
    * его оставил стоп. Без токена поведение прежнее — снимок берётся здесь же, в `start()`.
+   *
+   * `aStartedBy` (ET-D20) — кто запускает: `"client"` — пользователь (`audio_start` по вебсокету),
+   * `"host"` — хост через API модуля. Уходит в `audio_status.startedBy` для этого файла; при
+   * перезапуске поверх играющего берётся из ЭТОГО запроса, а не из прежнего запуска. Умолчание
+   * `"host"`: сгенерированный файл, ошибочно названный пользовательским, получил бы вкладку
+   * редактора — это худшая из двух ошибок. Оба боевых вызывающих всё равно передают значение явно.
    */
-  start(aFilePath: string, aAllowedRoots?: readonly string[], aStartToken?: number): Promise<void>
+  start(
+    aFilePath: string,
+    aAllowedRoots?: readonly string[],
+    aStartToken?: number,
+    aStartedBy?: AudioStartedBy,
+  ): Promise<void>
   stop(): void
   pause(): void
   resume(): void
@@ -287,6 +299,8 @@ class GnauralPlaybackSession implements GnauralSession {
   private activeRunId: string | null = null
   private activeFilePath: string | undefined
   private activeFileKind: AudioFileKind | undefined
+  // ET-D20: кто запустил `activeFilePath`. Выставляется ровно там же, где activeFilePath.
+  private activeStartedBy: AudioStartedBy | undefined
   private loadedFilePath: string | undefined
   private loadedFileKind: AudioFileKind | undefined
   private loadedSchedule: GnauralScheduleData | null = null
@@ -309,6 +323,8 @@ class GnauralPlaybackSession implements GnauralSession {
   private pendingRestartRequest: {
     readonly filePath: string,
     readonly fileKind: AudioFileKind,
+    /** ET-D20: кто запросил перезапуск — тот же файл после правки (resume) наследует прежнего. */
+    readonly startedBy: AudioStartedBy | undefined,
     /** Where to resume after the restart; omitted = from the top (a plain Start). */
     readonly atPositionSec?: number,
   } | null = null
@@ -342,6 +358,7 @@ class GnauralPlaybackSession implements GnauralSession {
       renderState: this.renderState,
       filePath: this.activeFilePath,
       fileKind: this.activeFileKind,
+      startedBy: this.activeStartedBy,
       runId: this.activeRunId ?? undefined,
       positionSec: this.positionSec,
       durationSec: this.durationSec,
@@ -365,6 +382,7 @@ class GnauralPlaybackSession implements GnauralSession {
     aFilePath: string,
     aAllowedRoots: readonly string[] = [],
     aStartToken?: number,
+    aStartedBy: AudioStartedBy = "host",
   ): Promise<void> {
     // Снимок поколения берётся СИНХРОННО здесь, а не внутри runStart: стоп, пришедший между
     // постановкой в очередь и её исполнением, обязан отменить именно этот запуск. Снимок внутри
@@ -420,6 +438,7 @@ class GnauralPlaybackSession implements GnauralSession {
         this.pendingRestartRequest = {
           filePath: resolvedFile.filePath,
           fileKind: resolvedFile.fileKind,
+          startedBy: aStartedBy,
         }
         this.publishStatus()
         this.sendCommand({ cmd: "stop" })
@@ -443,6 +462,7 @@ class GnauralPlaybackSession implements GnauralSession {
       if (canStartLoadedFileDirectly) {
         this.activeFilePath = resolvedFile.filePath
         this.activeFileKind = resolvedFile.fileKind
+        this.activeStartedBy = aStartedBy
         this.pendingStartAfterLoad = false
         // Владелец 2026-08-25: пока `start` летит к движку, транспорт обязан быть `loading`, а не
         // `idle`. При `idle` у клиента `canStop` ложен, кнопка показывает «Старт», и пользователю
@@ -471,7 +491,7 @@ class GnauralPlaybackSession implements GnauralSession {
       // A `load` rewinds Gnaural to 0, so the parked cursor has to be replayed after `start`
       // (seeking between load and start hangs it for seconds — measured; see handleAck "load").
       this.pendingSeekPositionSec = desiredStartSec > 0 ? desiredStartSec : null
-      this.transitionToLoading(resolvedFile.filePath, resolvedFile.fileKind)
+      this.transitionToLoading(resolvedFile.filePath, resolvedFile.fileKind, aStartedBy)
     }
 
     const queuedStart = this.startQueue.then(runStart, runStart)
@@ -554,7 +574,12 @@ class GnauralPlaybackSession implements GnauralSession {
       if (staleRevision) {
         this.pendingLoadMtimeMs = currentMtimeMs
         this.pendingStartAfterLoad = false
-        this.pendingRestartRequest = { filePath, fileKind, atPositionSec: this.positionSec ?? 0 }
+        this.pendingRestartRequest = {
+          filePath,
+          fileKind,
+          startedBy: this.activeStartedBy,
+          atPositionSec: this.positionSec ?? 0,
+        }
         this.transportState = "stopping"
         this.publishStatus()
         this.sendCommand({ cmd: "stop" })
@@ -721,9 +746,14 @@ class GnauralPlaybackSession implements GnauralSession {
     this.sendStartCommand()
   }
 
-  private transitionToLoading(aFilePath: string, aFileKind: AudioFileKind): void {
+  private transitionToLoading(
+    aFilePath: string,
+    aFileKind: AudioFileKind,
+    aStartedBy: AudioStartedBy | undefined,
+  ): void {
     this.activeFilePath = aFilePath
     this.activeFileKind = aFileKind
+    this.activeStartedBy = aStartedBy
     this.durationSec = undefined
     // Start where the user parked the cursor. A seek made before playback started is kept in
     // pendingSeekPositionSec (it could not reach Gnaural — no process yet) and is applied right
@@ -1013,7 +1043,7 @@ class GnauralPlaybackSession implements GnauralSession {
           // here: the line above just wiped pendingSeekPositionSec, so re-arm it for the reload.
           const atSec = restartRequest.atPositionSec ?? 0
           this.pendingSeekPositionSec = atSec > 0 ? atSec : null
-          this.transitionToLoading(restartRequest.filePath, restartRequest.fileKind)
+          this.transitionToLoading(restartRequest.filePath, restartRequest.fileKind, restartRequest.startedBy)
           return
         }
         this.transportState = "idle"

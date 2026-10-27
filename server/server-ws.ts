@@ -291,6 +291,8 @@ export const createGnauralWsHandler = (aContext: GnauralWsContext): GnauralWsHan
           parsed.filePath,
           await aContext.getAudioAccessRoots(),
           startToken,
+          // ET-D20: старт по `audio_start` клиента — пользовательский (получит вкладку редактора).
+          "client",
         )
         return
       }

@@ -76,12 +76,23 @@ export type AudioBrowserMessage =
   | AudioSubscribeScheduleRequest
   | AudioUnsubscribeScheduleRequest
 
+/**
+ * ET-D20. Кто запустил движок: `client` — пользователь (`audio_start` клиента по вебсокету),
+ * `host` — хост через API модуля (ЭЭГ-режимы, replay MindWave: сгенерированные временные файлы).
+ */
+export type AudioStartedBy = "client" | "host"
+
 export interface AudioStatusEvent {
   readonly type: "audio_status"
   readonly transportState: AudioTransportState
   readonly renderState: AudioRenderState
   readonly filePath?: string
   readonly fileKind?: AudioFileKind
+  /**
+   * ET-D20. Кто запустил движок для текущего `filePath`: пользовательский старт получает вкладку
+   * редактора, сгенерированный хостом — нет. Отсутствует, пока в этом процессе ничего не запускали.
+   */
+  readonly startedBy?: AudioStartedBy
   readonly runId?: string
   readonly renderRunId?: string
   readonly positionSec?: number

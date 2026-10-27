@@ -580,7 +580,9 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
 
   const api: GnauralServerApi = {
     beginStart: () => gnauralSession.beginStart(),
-    start: (aFilePath, aAllowedRoots, aStartToken) => gnauralSession.start(aFilePath, aAllowedRoots, aStartToken),
+    // ET-D20: API модуля — путь хоста (ЭЭГ-режимы, replay: сгенерированные файлы без вкладки).
+    // Хост не может назвать старт пользовательским: четвёртого довода в сигнатуре API нет.
+    start: (aFilePath, aAllowedRoots, aStartToken) => gnauralSession.start(aFilePath, aAllowedRoots, aStartToken, "host"),
     stop: () => gnauralSession.stop(),
     pause: () => gnauralSession.pause(),
     resume: () => gnauralSession.resume(),
