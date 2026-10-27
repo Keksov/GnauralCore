@@ -141,4 +141,89 @@ describe.skipIf(!canRun)("analyses of one content share one decode; a patch copi
       await manager.shutdown()
     }
   }, 180_000)
+
+  // spectrum-reconfigure-edit SRE1.1 (F-0108, QA-I85, SRE-D3): a change of the analysis params reopens
+  // the graph. The reopen used to decode the file of the FIRST open — the audio from before the edit,
+  // while the edit lived only in the patched copy. `samplesKey` joins that copy as it is now. `input`
+  // below is deliberately the pre-edit file: any decode of it would show the old picture.
+  test("open-analysis by samplesKey reads the patched copy, not the input file; an unknown key is an error", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "sre11-reopen-"))
+    dirs.push(dir)
+    const before = tone(SECONDS, 440, 0.3)
+    const chunk = tone(PATCH_SEC, 1000, 0.5)
+    const after = Float64Array.from(before)
+    after.set(chunk, PATCH_START_SEC * RATE)
+    const beforeWav = join(dir, "before.wav")
+    const chunkWav = join(dir, "chunk.wav")
+    const afterWav = join(dir, "after.wav")
+    await writeFile(beforeWav, wavBytes(before))
+    await writeFile(chunkWav, wavBytes(chunk))
+    await writeFile(afterWav, wavBytes(after))
+
+    const manager = new SpectrogramWorkerManager()
+    const send = async (aCommand: Record<string, unknown>): Promise<WorkerResponse> => {
+      const response = await manager.send(aCommand, 120_000)
+      expect(`${String(aCommand.cmd)}: ${String(response.ok)} ${String(response.error ?? "")}`).toBe(`${String(aCommand.cmd)}: true `)
+      return response
+    }
+    const tile = async (aId: string): Promise<string> =>
+      String(
+        (
+          await send({
+            cmd: "get-tile",
+            analysisId: aId,
+            timeStartSec: PATCH_START_SEC - 1,
+            timeEndSec: PATCH_START_SEC + PATCH_SEC + 1,
+            zoom: 0,
+            viewBinCount: 128,
+          })
+        ).binsB64,
+      )
+
+    try {
+      await send({ cmd: "open-analysis", analysisId: "A", input: beforeWav, window: 4096, hop: 512, tileContentHash: "v1" })
+      const patched = await send({
+        cmd: "patch-analysis",
+        analysisId: "A",
+        input: chunkWav,
+        startSample: PATCH_START_SEC * RATE,
+        tileContentHash: "v2",
+      })
+      expect(patched.samplesKey).toBe("p:v2#0")
+      expect(patched.decodedBytes).toBe(ONE_COPY_BYTES) // the sole holder patched in place
+
+      // The reopen with a new window, as the host does it: the new analysis first, on the old one's copy.
+      const reopened = await send({
+        cmd: "open-analysis",
+        analysisId: "R",
+        input: beforeWav,
+        window: 2048,
+        hop: 512,
+        tileContentHash: "v2",
+        samplesKey: patched.samplesKey,
+      })
+      expect(reopened.samplesKey).toBe("p:v2#0")
+      expect(reopened.decodedBytes).toBe(ONE_COPY_BYTES) // joined, decoded nothing
+      await send({ cmd: "close-analysis", analysisId: "A" })
+      const reopenedTile = await tile("R") // the copy outlives its first holder
+
+      await send({ cmd: "open-analysis", analysisId: "TRUTH", input: afterWav, window: 2048, hop: 512, tileContentHash: "v3" })
+      await send({ cmd: "open-analysis", analysisId: "OLD", input: beforeWav, window: 2048, hop: 512, tileContentHash: "v1" })
+      expect(await tile("TRUTH")).not.toBe(await tile("OLD")) // control: the edit is visible in this tile
+      expect(reopenedTile).toBe(await tile("TRUTH"))
+
+      // A copy the worker does not hold (a restarted worker): an error, and nothing decoded.
+      const held = Number((await send({ cmd: "open-analysis", analysisId: "Q", input: beforeWav, window: 2048, hop: 512, samplesKey: "p:v2#0" })).decodedBytes)
+      const unknown = await manager.send(
+        { cmd: "open-analysis", analysisId: "U", input: beforeWav, window: 2048, hop: 512, tileContentHash: "v9", samplesKey: "p:v9#0" },
+        120_000,
+      )
+      expect(unknown.ok).toBe(false)
+      expect(String(unknown.error)).toContain("unknown samplesKey p:v9#0")
+      const again = await send({ cmd: "open-analysis", analysisId: "Q2", input: beforeWav, window: 2048, hop: 512, samplesKey: "p:v2#0" })
+      expect(Number(again.decodedBytes)).toBe(held)
+    } finally {
+      await manager.shutdown()
+    }
+  }, 180_000)
 })
