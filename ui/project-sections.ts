@@ -26,7 +26,6 @@ export const PROJECT_SECTIONS = {
   laneSpectrum: 'per-lane spectrum settings overrides (composables/use-gtrack-lanes.ts)',
   mixExcluded: 'voices excluded from the overall mix, stamped with the journal position (composables/use-gtrack-lanes.ts)',
   waveform: 'the Tracks tab\'s display preferences (components/TracksPanel.vue)',
-  viewAudio: 'the audio page\'s spectrogram time/frequency window (pages/AudioPage.vue via composables/use-project-view-state.ts)',
   viewTracks: 'the Tracks tab\'s spectrogram time/frequency window (components/TracksPanel.vue via composables/use-project-view-state.ts)',
   voiceState: 'voice colour / hidden / muted (composables/use-voice-state.ts; the server render reads it, server/server-module.ts)',
   panelLayout: 'the panel dock layout tree (composables/use-project-panel-layout.ts)',

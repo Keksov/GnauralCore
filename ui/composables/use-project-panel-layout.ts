@@ -4,60 +4,24 @@
 // fallback for files without their own layout. Opening a file applies its stored layout when
 // present; when absent the current (= global) layout simply stays. Mirrors bindProjectViewState
 // (use-project-view-state.ts) including its applying/restorePending guards.
-import { watch } from 'vue'
+// editor-tabs ET2.6 (ET-D5): the file is the ACTIVE TAB's; switching tabs applies the new file's
+// layout, and an identical tree is not reassigned (the rule lives in panel-layout-tab-binding.ts).
 import { usePanelLayout } from '@panel/use-panel-layout'
 import { LAYOUT_VERSION, deserializeLayout } from '@panel/layout-model'
+import { bindPanelLayoutToTab } from './panel-layout-tab-binding'
 import { readProjectSectionFor, writeProjectSectionFor } from './use-project'
 
 const SECTION_NAME = 'panelLayout'
 
-/** Wire the singleton layout tree to the open file's project section. Call once (AudioPage). */
+/** Wire the singleton layout tree to the active tab's project section. Call once (AudioPage). */
 export function bindProjectPanelLayout(options: { readonly filePath: () => string | null }): void {
   const layout = usePanelLayout()
-  let applying = false
-  let restorePending = false
-  let restoreReqId = 0
-
-  watch(
-    () => options.filePath(),
-    (path) => {
-      const reqId = ++restoreReqId
-      restorePending = true
-      if (path === null) {
-        restorePending = false
-        return
-      }
-      void readProjectSectionFor<unknown>(path, SECTION_NAME).then((stored) => {
-        if (reqId !== restoreReqId || path !== options.filePath()) {
-          return
-        }
-        restorePending = false
-        if (stored === null) {
-          return // файл без своей раскладки — остаётся текущая (глобальная)
-        }
-        // Той же whitelist-валидацией, что читает localStorage: битая секция просто игнорируется.
-        const tree = deserializeLayout(JSON.stringify(stored))
-        if (tree === null) {
-          return
-        }
-        applying = true
-        try {
-          layout.tree.value = tree
-        } finally {
-          applying = false
-        }
-      })
-    },
-  )
-
-  watch(layout.tree, (tree) => {
-    if (applying || restorePending) {
-      return
-    }
-    const path = options.filePath()
-    if (path === null) {
-      return
-    }
-    writeProjectSectionFor(path, SECTION_NAME, { v: LAYOUT_VERSION, root: tree })
+  bindPanelLayoutToTab({
+    tree: layout.tree,
+    filePath: options.filePath,
+    read: (path) => readProjectSectionFor<unknown>(path, SECTION_NAME),
+    // Той же whitelist-валидацией, что читает localStorage: битая секция просто игнорируется.
+    parse: (stored) => deserializeLayout(JSON.stringify(stored)),
+    write: (path, tree) => writeProjectSectionFor(path, SECTION_NAME, { v: LAYOUT_VERSION, root: tree }),
   })
 }

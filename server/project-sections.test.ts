@@ -319,7 +319,8 @@ describe("а) имена секций в коде компонента ⇔ ре�
     expect(realScan.uses.get("voiceState")).toContain("server/server-module.ts: getSection")
     // Форма-объект прочитана: имя окна спектрограммы — свойство `sectionName` опций bindProjectViewState.
     expect(realScan.uses.get("viewTracks")).toContain("ui/components/TracksPanel.vue: bindProjectViewState")
-    expect(realScan.uses.get("viewAudio")).toContain("ui/pages/AudioPage.vue: bindProjectViewState")
+    // ET-D18: секции окна AudioPage больше нет — ни в коде, ни в реестре.
+    expect(realScan.uses.has("viewAudio")).toBe(false)
   })
 })
 

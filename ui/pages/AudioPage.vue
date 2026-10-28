@@ -335,8 +335,6 @@ import {
   fullWindow,
   isFullWindow,
   zoomWindow,
-  type SpectrogramSelection,
-  type TimeWindow,
 } from '../composables/spectrogram-viewport'
 import { QSpinnerHourglass, useQuasar, type QBtnDropdown } from 'quasar'
 import type { AudioFileKind, SpectrogramAnalysisParams } from '../protocol'
@@ -352,7 +350,6 @@ import { useWsService } from '../composables/use-ws'
 import { GNAURAL_HOST_MENU_ITEMS_KEY } from '../plugin'
 import GnauralTransportControls from '../components/GnauralTransportControls.vue'
 import FileOpenDialog from '../components/FileOpenDialog.vue'
-import { bindProjectViewState } from '../composables/use-project-view-state'
 import { bindProjectPanelLayout } from '../composables/use-project-panel-layout'
 import { bindOverallGraphsToProject } from '../composables/use-overall-graphs'
 import { flushPendingProjectWrites, useProject } from '../composables/use-project'
@@ -486,15 +483,6 @@ const tabPaneKey = computed<string>(() => {
   const path = tabPaneLanes.value.filePath.value
   return path === null ? '' : projectPathKey(path)
 })
-// SF8.1: stacked spectrogram tracks (stereo L/R) share one time window + area
-// selection so they zoom/pan/select together; reset per file so a new file starts full.
-const spectrogramShared = {
-  view: ref<TimeWindow | null>(null),
-  selection: ref<SpectrogramSelection | null>(null),
-  commitSeq: ref(0),
-  // SF15.1: shared frequency window (bin-axis fractions) so stacked tracks freq-zoom together.
-  freqView: ref<{ lo: number; hi: number } | null>(null),
-}
 const trackStateBusy = ref(false)
 const exportingFormat = ref<ExportAudioFileKind | null>(null)
 // MR2.1 (menu-redesign): export dialog state (type + filename), opened from Меню → Файл → Экспорт.
@@ -1449,23 +1437,9 @@ const spectrogramLoadingLabel = computed(() => {
   return t('audio.spectrogramLoading')
 })
 
-// Reset the shared spectrogram view/selection when the file changes (fresh full view).
-watch(() => audio.displayFilePath, () => {
-  spectrogramShared.view.value = null
-  spectrogramShared.selection.value = null
-  spectrogramShared.freqView.value = null
-})
-// project-store PR2.3 (PR-D13): the time/freq windows are per-file project state — restored on
-// open, written back debounced. Registered right after the reset watch (ordering contract).
-bindProjectViewState({
-  sectionName: 'viewAudio',
-  filePath: () => audio.displayFilePath,
-  view: spectrogramShared.view,
-  freqView: spectrogramShared.freqView,
-})
 // PL6.1 (PL-D6, owner: «Автоматически»): раскладка панелей — тоже per-file секция проекта;
 // файл без своей раскладки наследует текущую (глобальную).
-bindProjectPanelLayout({ filePath: () => audio.displayFilePath })
+bindProjectPanelLayout({ filePath: () => audio.activeTab?.path ?? null })
 // new-project NP5.4 (NP-D9): свёрнутость общих блоков — тоже per-file секция проекта
 // (`overallGraphs`), а общий ключ localStorage остался умолчанием редактора. Правило «какое из
 // трёх значений показать» живёт в `composables/overall-graphs-state.ts`; сюда приходит только

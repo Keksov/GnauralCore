@@ -1,6 +1,7 @@
 // project-store PR2.3 (PR-D13): per-file persistence of a shared spectrogram viewport (time +
 // frequency windows) into a project section. Two independent surfaces use it with their own
-// sections: AudioPage ('viewAudio') and TracksPanel ('viewTracks'). The area SELECTION is
+// sections: TracksPanel ('viewTracks') today (AudioPage's 'viewAudio' went away with its orphaned
+// shared state, ET-D18; the binding is generic by `sectionName`). The area SELECTION is
 // intentionally ephemeral and never persisted (plan PR2.3).
 import { watch, type Ref } from 'vue'
 import { readProjectSectionFor, writeProjectSectionFor } from './use-project'
