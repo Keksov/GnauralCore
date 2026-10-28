@@ -1295,6 +1295,7 @@ import { editHintWindows, type EditHintWindow } from '../composables/edit-hint-w
 import { audiblyChanged, scheduleAudibleParts } from '../composables/schedule-audible-parts'
 import { bindProjectViewState } from '../composables/use-project-view-state'
 import { readProjectSectionFor, writeProjectSectionFor } from '../composables/use-project'
+import { isSameProjectPath } from '../composables/project-name-rules'
 import { injectGtrackLanes, isLaneSpectrumAutoRangeOn, laneFocusStop, type GTrackAddPoint, type GTrackBalanceDragMove, type GTrackBeatDragMove, type GTrackDragMove, type GTrackFreeHandPoint, type GTrackPointDragMode, type GTrackPointRef, type GTrackSoloMode, type ResolvedGTrackLane } from '../composables/use-gtrack-lanes'
 // new-project NP7.11 (NP-D39): Free Hand's time axis and what the view does when it changes length.
 // NP7.7 (NP-D32): whether a click's value is lost to the cyclic tail — the status bar says so.
@@ -1373,8 +1374,16 @@ interface Props {
    * свою ветку «а был ли реестр».
    */
   commands?: readonly EditorCommand[]
+  /**
+   * editor-tabs ET2.5 (ET-D9): панель — ВКЛАДКИ; хоткеи окна слушает только панель активной вкладки
+   * (слушатели снимаются, пока она не активна). В фазе 2 и в режиме «Выгружать» смонтирована одна
+   * панель — активной вкладки; фоновые смонтированные панели появятся в «Модель и картинка» (ET4.1).
+   * Умолчание `true`: отсутствующий boolean-проп Vue приводит к `false`, а панель без вкладок обязана
+   * слышать клавиши, как сегодня.
+   */
+  active?: boolean
 }
-const props = withDefaults(defineProps<Props>(), { commands: () => [] })
+const props = withDefaults(defineProps<Props>(), { commands: () => [], active: true })
 const emit = defineEmits<{
   (event: 'seek', sec: number): void
   /** Space hotkey — AudioPage owns the transport, so toggling play is delegated up. */
@@ -1476,6 +1485,9 @@ function onRemoveVoiceOfLane(aLane: ResolvedGTrackLane): void {
 
 function handleSeek(aSec: number): void {
   localPlayheadSec.value = aSec // persistent local cursor (survives an idle transport)
+  // editor-tabs ET2.5 (ET-D3, п. 14 владельца): клик по графику в НЕиграющей вкладке ставит только её
+  // локальный плейхед — играющий файл (другая вкладка, файл хоста ЭЭГ/replay) не перематывается.
+  if (!transportIsOurs.value) return
   // GT10.32 (owner 2026-07-12) gated the REAL seek to a live session, because seeking an idle
   // gnaural raised "Gnaural session is not active". That made the cursor purely cosmetic while
   // stopped: the session never learned where it was, so Play rewound to 0 and the playhead
@@ -1527,11 +1539,21 @@ const audio = useAudioStore()
 // GT10.32 (owner 2026-07-12): the Tracks playhead shows the real position while playing, else the
 // persistent local cursor (handleSeek above). Declared here — the immediate watch getters need the
 // audio store, so this must come AFTER `audio` is created (else a TDZ ReferenceError at setup).
-const gtrackPlayheadSec = computed(() =>
-  audio.transportState === 'playing' ? displayedPositionSec.value : (localPlayheadSec.value ?? displayedPositionSec.value),
-)
-watch(() => audio.transportState, (st) => { if (st === 'playing') localPlayheadSec.value = null })
-watch(() => audio.displayFilePath, () => { localPlayheadSec.value = null })
+//
+// editor-tabs ET2.5 (ET-D3): «показан» и «играет» — два значения. Транспорт принадлежит этой панели, если
+// играет файл её вкладки (путь её слоя) или не играет ничего; иначе (играет другая вкладка, файл хоста
+// ЭЭГ/replay — ET-D21) плейхед транспорта здесь не рисуется — только свой локальный, поставленный кликом.
+// Сброс локального плейхеда при смене файла (прежний наблюдатель `displayFilePath`) не нужен: панель
+// монтируется по вкладке (`:key` — путь), и у файла своя панель со своим плейхедом.
+const transportIsOurs = computed(() => {
+  const playing = audio.playingFilePath
+  return playing === null || isSameProjectPath(playing, gtracks.filePath.value)
+})
+const gtrackPlayheadSec = computed(() => {
+  if (!transportIsOurs.value) return localPlayheadSec.value
+  return audio.transportState === 'playing' ? displayedPositionSec.value : (localPlayheadSec.value ?? displayedPositionSec.value)
+})
+watch(() => audio.transportState, (st) => { if (st === 'playing' && transportIsOurs.value) localPlayheadSec.value = null })
 const spectrogramStore = useSpectrogramStore()
 // SG3.1 (SG-D7): per-channel individual overrides for the overall spectrogram (else the program level).
 const spectrumOverrides = useOverallSpectrumOverridesStore()
@@ -4418,15 +4440,33 @@ watch(() => audio.displayFilePath, (path) => { void openMetaAnalysis(path) })
 // по нему ищут скроллер и фокус-стопы.
 const rootEl = ref<HTMLElement | null>(null)
 
+// editor-tabs ET2.5 (ET-D9): хоткеи окна — только у панели активной вкладки.
+let windowHotkeysOn = false
+let panelMounted = false
+function setWindowHotkeys(aOn: boolean): void {
+  if (aOn === windowHotkeysOn) return
+  windowHotkeysOn = aOn
+  if (aOn) {
+    window.addEventListener('keydown', handleTracksKeyDownCapture, true) // AH1.5: must beat QBtn
+    window.addEventListener('keydown', handleTracksKeyDown)
+  } else {
+    window.removeEventListener('keydown', handleTracksKeyDownCapture, true)
+    window.removeEventListener('keydown', handleTracksKeyDown)
+  }
+}
+watch(() => props.active, (aActive) => {
+  if (panelMounted) setWindowHotkeys(aActive)
+})
+
 onMounted(() => {
-  window.addEventListener('keydown', handleTracksKeyDownCapture, true) // AH1.5: must beat QBtn
-  window.addEventListener('keydown', handleTracksKeyDown)
+  panelMounted = true
+  setWindowHotkeys(props.active)
   void openMetaAnalysis(audio.displayFilePath)
 })
 
 onBeforeUnmount(() => {
-  window.removeEventListener('keydown', handleTracksKeyDownCapture, true)
-  window.removeEventListener('keydown', handleTracksKeyDown)
+  panelMounted = false
+  setWindowHotkeys(false)
   if (newLaneTimer !== null) clearTimeout(newLaneTimer)
   if (freeHandNoticeTimer !== null) clearTimeout(freeHandNoticeTimer) // NP6.2: срок отказа режима
   metaSpec.dispose()

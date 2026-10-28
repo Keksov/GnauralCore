@@ -193,6 +193,10 @@
                      панели зовёт ту же команду, что и пункт меню, — не копию обработчика.
                      `@remove-voice` — обратный ход того же правила: выпадашка дорожки называет
                      голос, а подтверждение и удаление ведёт ЭТА страница, одним жестом с меню. -->
+                <!-- editor-tabs ET2.5 (ET-D9): панель дорожек — ВКЛАДКИ. Рамка монтируется по вкладке
+                     (ключ — путь файла слоя активной вкладки; ключ и слой меняются в одном такте) и отдаёт
+                     панели слой её вкладки. В фазе 2 и в «Выгружать» рамка одна — активной вкладки. -->
+                <editor-tab-pane :key="tabPaneKey" :lanes="tabPaneLanes">
                 <tracks-panel
                   :position-sec="displayedPositionSec"
                   :commands="editorCommands"
@@ -226,6 +230,7 @@
                     />
                   </template>
                 </tracks-panel>
+                </editor-tab-pane>
               </div>
 
             </div>
@@ -337,7 +342,9 @@ import { QSpinnerHourglass, useQuasar, type QBtnDropdown } from 'quasar'
 import type { AudioFileKind, SpectrogramAnalysisParams } from '../protocol'
 import { useI18n } from 'vue-i18n'
 import { audioApi } from '../audio-api'
-import { flushAllGtrackLanesBeforeExit, provideGtrackLanes, useSharedGtrackLanes } from '../composables/use-gtrack-lanes'
+import { activeGtrackLanes, flushAllGtrackLanesBeforeExit, useSharedGtrackLanes } from '../composables/use-gtrack-lanes'
+import { projectPathKey } from '../composables/project-name-rules'
+import EditorTabPane from '../components/EditorTabPane.vue'
 import GnauralSettingsTab from '../settings/GnauralSettingsTab.vue'
 import { useAudioTransport } from '../composables/use-audio-transport'
 import { useAudioFileSelection } from '../composables/use-audio-file-selection'
@@ -468,10 +475,17 @@ const audio = useAudioStore()
 useNewProjectDefaultsStore()
 // PW5.6 (PW-D10): the shared gtrack model (same instance the Треки tab + «Список треков» panel edit),
 // used by the voice-patch save-first guard below. editor-tabs ET2.2 (ET-D9): it is the FACADE of the
-// active tab's layer; the tracks panel gets its layer by inject — for now this same facade, until
-// ET2.5 mounts the panel per tab with that tab's own layer.
+// active tab's layer; the tracks panel gets its own tab's layer by inject (EditorTabPane, ET2.5).
 const gtracks = useSharedGtrackLanes()
-provideGtrackLanes(gtracks)
+// editor-tabs ET2.5 (ET-D9): the tab frame of the tracks panel. The layer is the ACTIVE tab's (a
+// shallowRef — the template unwraps it to the plain layer object, never into a reactive proxy), and
+// the key is derived from that same layer, so a tab change swaps both in one tick: the new frame is
+// born with its own tab's layer. No tab — the blank layer, key ''.
+const tabPaneLanes = activeGtrackLanes()
+const tabPaneKey = computed<string>(() => {
+  const path = tabPaneLanes.value.filePath.value
+  return path === null ? '' : projectPathKey(path)
+})
 // SF8.1: stacked spectrogram tracks (stereo L/R) share one time window + area
 // selection so they zoom/pan/select together; reset per file so a new file starts full.
 const spectrogramShared = {
