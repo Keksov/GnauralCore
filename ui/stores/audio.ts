@@ -413,6 +413,40 @@ export const useAudioStore = defineStore('audio', () => {
   }
 
   /**
+   * ET3.2 (ET-D2): «Переименовать» и «Сохранить как» МЕНЯЮТ ПУТЬ вкладки — вкладка документа остаётся на
+   * своём месте в полосе и дальше ведёт новый путь (как сегодня — список недавних и карты по пути).
+   * Открывает новый путь вызывающий, обычным выбором файла: вкладка с этим путём уже есть — активация.
+   * Если новый путь уже открыт другой вкладкой, прежняя просто закрывается в списке (одна вкладка на файл).
+   */
+  function renameTab(aFrom: string, aTo: string, aFileKind: AudioFileKind): void {
+    const tabs = userTabs.value
+    const index = tabs.findIndex((aTab) => sameTabPath(aTab.path, aFrom))
+    if (index < 0) return
+    const next = [...tabs]
+    if (tabs.some((aTab, aAt) => aAt !== index && sameTabPath(aTab.path, aTo))) next.splice(index, 1)
+    else next[index] = { path: aTo, fileKind: aFileKind }
+    openTabs.value = next
+  }
+
+  /**
+   * ET3.2 (ET-D20): старт при живой сессии, запущенной пользователем, — вкладка ИГРАЮЩЕГО файла
+   * открывается (если её нет среди восстановленных) и становится активной. ТИХО: без «свежего выбора»
+   * (`noteUserSelection`) — выбор играющего файла по FS-D7 объявил бы долг остановки, а старт не трогает
+   * живую сессию (QA-I71). Файл хоста (ЭЭГ, replay) вкладки не получает (ET-D21). Ничего не делает, если
+   * движок не играет пользовательский файл.
+   */
+  function adoptPlayingTab(): boolean {
+    const engine = engineTab.value
+    if (engine === null) return false
+    rememberOpenTab(engine)
+    selectedNode.value = { path: engine.path, isDir: false, fileKind: engine.fileKind }
+    selectedPath.value = engine.path
+    void openProjectForFile(engine.path)
+    if (engine.fileKind === 'gnaural') void loadGnauralSchedule(engine.path)
+    return true
+  }
+
+  /**
    * ET3.1 (ET-D6): посеять список вкладок при восстановлении после перезапуска — БЕЗ загрузки: фоновые
    * вкладки только в полосе и загружаются при первой активации; активную открывает вызывающий выбором
    * файла. Дубликаты одного файла сводятся к первой.
@@ -1528,6 +1562,9 @@ export const useAudioStore = defineStore('audio', () => {
     closeTab,
     moveTab,
     seedTabs,
+    // ET3.2: путь вкладки за переименованием/копией; вкладка играющего файла на старте.
+    renameTab,
+    adoptPlayingTab,
     playingFilePath,
     monitorFilePath,
     monitorGnauralSchedule,

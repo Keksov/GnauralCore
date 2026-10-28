@@ -57,8 +57,9 @@ describe('ET3.1: что идёт в ключ', () => {
       v: 1,
       tabs: [{ path: A.path, fileKind: 'gnaural' }, { path: C.path, fileKind: 'wav' }],
       active: A.path,
+      clean: false,
     })
-    expect(JSON.parse(serializeEditorTabs([], null))).toEqual({ v: 1, tabs: [], active: null })
+    expect(JSON.parse(serializeEditorTabs([], null))).toEqual({ v: 1, tabs: [], active: null, clean: false })
   })
 
   test('активная при сохранении: выбор пользователя; нет в списке — активная вкладка стора; иначе null', () => {
@@ -76,10 +77,18 @@ describe('ET3.1: что идёт в ключ', () => {
   })
 })
 
+describe('ET3.2 (ET-D22): признак штатного выхода', () => {
+  test('сеанс пишет clean:false, штатный выход — clean:true; значение без поля (до ET3.2) — чистое', () => {
+    expect(parseSavedEditorTabs(serializeEditorTabs([A], A.path))?.clean).toBe(false)
+    expect(parseSavedEditorTabs(serializeEditorTabs([A], A.path, true))?.clean).toBe(true)
+    expect(parseSavedEditorTabs(JSON.stringify({ v: 1, tabs: [A], active: A.path }))?.clean).toBe(true)
+  })
+})
+
 describe('ET3.1: разбор не доверяет хранилищу', () => {
   test('круг: что записали, то и прочли', () => {
     const raw = serializeEditorTabs([A, B, C], B.path)
-    expect(parseSavedEditorTabs(raw)).toEqual({ tabs: [A, B, C], active: B.path })
+    expect(parseSavedEditorTabs(raw)).toEqual({ tabs: [A, B, C], active: B.path, clean: false })
   })
 
   test('нет значения, пустая строка, не JSON, не объект, чужая версия, нет списка — «пусто»', () => {
@@ -102,7 +111,7 @@ describe('ET3.1: разбор не доверяет хранилищу', () => {
       ],
       active: C.path,
     })
-    expect(parseSavedEditorTabs(raw)).toEqual({ tabs: [A, C], active: C.path })
+    expect(parseSavedEditorTabs(raw)).toEqual({ tabs: [A, C], active: C.path, clean: true })
     expect(parseSavedEditorTabs(JSON.stringify({ v: 1, tabs: [{ path: '', fileKind: 'wav' }], active: null }))).toBeNull()
     expect(parseSavedEditorTabs(JSON.stringify({ v: 1, tabs: [], active: null }))).toBeNull()
   })
@@ -113,12 +122,12 @@ describe('ET3.1: разбор не доверяет хранилищу', () => {
       tabs: [{ path: A.path, fileKind: 'gnaural' }, { path: 'c:\\TABS\\A.gnaural', fileKind: 'gnaural' }, { path: B.path, fileKind: 'gnaural' }],
       active: 'c:\\TABS\\A.gnaural',
     })
-    expect(parseSavedEditorTabs(raw)).toEqual({ tabs: [A, B], active: A.path })
+    expect(parseSavedEditorTabs(raw)).toEqual({ tabs: [A, B], active: A.path, clean: true })
   })
 
   test('активная, которой нет среди вкладок (или не строка), — null; список цел', () => {
-    expect(parseSavedEditorTabs(JSON.stringify({ v: 1, tabs: [A], active: 'C:/gone.gnaural' }))).toEqual({ tabs: [A], active: null })
-    expect(parseSavedEditorTabs(JSON.stringify({ v: 1, tabs: [A], active: 7 }))).toEqual({ tabs: [A], active: null })
+    expect(parseSavedEditorTabs(JSON.stringify({ v: 1, tabs: [A], active: 'C:/gone.gnaural' }))).toEqual({ tabs: [A], active: null, clean: true })
+    expect(parseSavedEditorTabs(JSON.stringify({ v: 1, tabs: [A], active: 7 }))).toEqual({ tabs: [A], active: null, clean: true })
   })
 })
 
@@ -173,7 +182,7 @@ describe('ET3.1: ключ в хранилище', () => {
   test('запись идёт под именем хоста; чтение возвращает записанное', () => {
     saveEditorTabs([A, C], C.path)
     expect([...storageMap.keys()]).toEqual(['mindwave-editor-tabs'])
-    expect(loadSavedEditorTabs()).toEqual({ tabs: [A, C], active: C.path })
+    expect(loadSavedEditorTabs()).toEqual({ tabs: [A, C], active: C.path, clean: false })
   })
 
   test('под префиксом другого хоста — своё имя ключа', () => {

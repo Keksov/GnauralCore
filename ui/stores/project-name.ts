@@ -497,6 +497,11 @@ export const useProjectNameStore = defineStore('project-name', () => {
     // вышла бы вторая копия того хвоста, которую никто не сверяет с первой.
     if (pending.afterCopy === 'hand-over') return finish({ kind: 'copied', path })
 
+    // editor-tabs ET3.2 (ET-D2): «Переименовать» и «Сохранить как» МЕНЯЮТ ПУТЬ ВКЛАДКИ — вкладка документа
+    // остаётся на своём месте в полосе и дальше ведёт новый путь; открытие ниже её лишь активирует.
+    // Без этого рядом с документом осталась бы вкладка старого пути (у переименования — несуществующего).
+    audio.renameTab(pending.sourcePath, path, 'gnaural')
+
     try {
       aPorts.openPath(path, 'gnaural')
     } catch (error) {

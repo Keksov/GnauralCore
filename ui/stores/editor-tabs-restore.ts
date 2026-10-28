@@ -46,6 +46,8 @@ import {
 } from '../composables/editor-tabs-persist'
 import { projectPathKey } from '../composables/project-name-rules'
 import { useAudioStore } from './audio'
+import { useUndoJournalSettings } from '../composables/use-undo-journal-settings'
+import { markJournalWipeOnOpen } from '../composables/journal-wipe-on-open'
 
 /** Срок одной проверки существования. Дольше — файл считается существующим (см. шапку). */
 const EXISTENCE_PROBE_TIMEOUT_MS = 5_000
@@ -136,6 +138,11 @@ export const useEditorTabsRestoreStore = defineStore('editor-tabs-restore', () =
     const audio = useAudioStore()
     const saved = loadSavedEditorTabs()
     if (saved === null) return { kind: 'skipped', reason: 'nothing-saved' }
+    // ET3.2 (ET-D22): прошлый сеанс не закрыт штатно — журналы его вкладок с «очищать журнал при
+    // закрытии» никто не стёр; стирает первое открытие каждой (journal-wipe-on-open.ts).
+    if (!saved.clean && useUndoJournalSettings().settings.value.clearOnClose) {
+      markJournalWipeOnOpen(saved.tabs.map((aTab) => aTab.path))
+    }
 
     const probe = aOptions.probeMissing ?? probeMissingPaths
     let missingKeys: ReadonlySet<string>
@@ -161,6 +168,12 @@ export const useEditorTabsRestoreStore = defineStore('editor-tabs-restore', () =
       })
     const vacancy = await settledVacancy(readVacancy)
     if (vacancy.kind === 'skip') {
+      // ET3.2 (ET-D20): старт при живой сессии, запущенной пользователем, — вкладка ИГРАЮЩЕГО файла
+      // открывается (если её нет среди восстановленных) и становится активной, тихо, без остановки
+      // (QA-I71). Файл хоста (ЭЭГ, replay) вкладки не получает — `adoptPlayingTab` его не берёт.
+      if (vacancy.reason === 'playback-busy' && audio.adoptPlayingTab()) {
+        return { kind: 'restored', activated: audio.activeTab?.path ?? null, missing: plan.missing, activationSkipped: 'playback-busy' }
+      }
       return {
         kind: 'restored',
         activated: null,
@@ -233,9 +246,24 @@ export const useEditorTabsRestoreStore = defineStore('editor-tabs-restore', () =
     persistScope = null
   }
 
+  /**
+   * ET3.2 (ET-D22): штатный выход — записать список вкладок с признаком `clean` (журналы дописаны и, при
+   * «очищать журнал при закрытии», стёрты). Следующий старт по нему не стирает журналов ещё раз.
+   */
+  function markCleanExit(): void {
+    const audio = useAudioStore()
+    const tabs: PersistedTab[] = audio.userTabs.map((aTab) => ({ path: aTab.path, fileKind: aTab.fileKind }))
+    const active = persistedActivePath(tabs, audio.selectedPath, audio.activeTab?.path ?? null)
+    persistScope?.stop()
+    persistScope = null
+    lastWritten = serializeEditorTabs(tabs, active, true)
+    saveEditorTabs(tabs, active, true)
+  }
+
   return {
     restoreTabsAtStartup,
     persistTabs,
+    markCleanExit,
     stopPersistingForTests,
   }
 })

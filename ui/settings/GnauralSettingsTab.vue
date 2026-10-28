@@ -203,7 +203,15 @@ import { useAudioStore } from '../stores/audio'
 import type { ProjectInfo, ProjectSettingsResponse } from '../protocol'
 
 /** Раздел диалога настроек, который показывает вкладка (владелец 2026-10-22). */
-const props = defineProps<{ section: 'projects' | 'undo' | 'cache' }>()
+const props = defineProps<{
+  section: 'projects' | 'undo' | 'cache'
+  /**
+   * editor-tabs ET3.2 (ET-D15): закрыть вкладку файла удалённого проекта — порт страницы (общая точка
+   * выбора: остановка звука у играющего, без дописывания). Нет порта — вкладка остаётся (вкладка без
+   * проекта переоткроет его при первой записи, F-0013).
+   */
+  closeTab?: (aPath: string) => Promise<void>
+}>()
 
 const { t } = useI18n()
 const $q = useQuasar()
@@ -478,6 +486,8 @@ async function removeProject(project: ProjectInfo): Promise<void> {
     }
   }
   forgetJournalIfOpen(project)
+  // ET3.2 (ET-D15): «удаление проекта закрывает его вкладку (играющий файл — с остановкой)».
+  if (isOpenProject(project) && props.closeTab !== undefined) await props.closeTab(project.source.path)
   await loadProjects()
 }
 

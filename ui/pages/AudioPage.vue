@@ -61,7 +61,7 @@
           </q-list>
           <q-separator vertical />
           <div class="audio-page__settings-content">
-            <GnauralSettingsTab v-if="settingsSubsystem === 'projects'" section="projects" />
+            <GnauralSettingsTab v-if="settingsSubsystem === 'projects'" section="projects" :close-tab="closeTabOfDeletedProject" />
             <GnauralSettingsTab v-if="settingsSubsystem === 'undo'" section="undo" />
             <GnauralSettingsTab v-if="settingsSubsystem === 'cache'" section="cache" />
             <SpectrogramSettingsTab v-if="settingsSubsystem === 'spectrogram'" />
@@ -339,7 +339,8 @@ import GnauralTransportControls from '../components/GnauralTransportControls.vue
 import FileOpenDialog from '../components/FileOpenDialog.vue'
 import { bindProjectPanelLayout } from '../composables/use-project-panel-layout'
 import { bindOverallGraphsToProject } from '../composables/use-overall-graphs'
-import { flushPendingProjectWrites, useProject } from '../composables/use-project'
+import { clearProjectUndoLogFor, discardPendingUndoLogFor, flushPendingProjectWrites, useProject } from '../composables/use-project'
+import { useUndoJournalSettings } from '../composables/use-undo-journal-settings'
 import { writeVoiceStatePatches } from '../composables/use-voice-state'
 import { liveVoiceMuteItems } from '../composables/voice-state-model'
 import { documentDirectory } from '../composables/audio-file-ref'
@@ -550,7 +551,12 @@ void editorTabsRestore
       })
     }
 
-    return startupProject.openDefaultProjectAtStartup({ openPath: fileSelection.selectExternalPath })
+    return startupProject.openDefaultProjectAtStartup({ openPath: fileSelection.selectExternalPath }).then((aStarted) => {
+      // ET3.2 (ET-D26): редактор заняли восстановленные вкладки — noname не открыт, но его путь нужен
+      // «Проект → Новый» и «Сохранить как» noname: узнаём его, ничего не открывая.
+      if (restored.kind === 'restored' && aStarted.kind === 'skipped') void startupProject.learnDefaultProjectPath()
+      return aStarted
+    })
   })
   .then((outcome) => {
     if (outcome.kind !== 'failed') return
@@ -982,6 +988,8 @@ watch(
 const menuDropdownRef = ref<QBtnDropdown | null>(null)
 
 const exiting = ref(false)
+// ET3.2 (ET-D22): настройка журнала, которую читает выход («очищать журнал при закрытии»).
+const { settings: undoJournalSettingsForExit } = useUndoJournalSettings()
 
 function exitApp(): void {
   // F-0014 (владелец, 2026-08-10): «если в момент закрытия программы не закончилась запись журнала
@@ -1004,6 +1012,18 @@ function exitApp(): void {
       // Выход не имеет права застрять из-за ошибки записи — но и молчать не будем.
       console.warn('[exit] запись перед выходом не завершилась штатно')
     }
+    // ET3.2 (ET-D22): «очищать журнал при закрытии» — выход закрывает все вкладки: их журналы, только что
+    // дописанные, стираются (в том же общем сроке выхода). Затем список вкладок помечается «закрыт
+    // штатно» — следующий старт не стирает журналов при открытии (это делает только аварийный выход).
+    if (undoJournalSettingsForExit.value.clearOnClose) {
+      const paths = audio.userTabs.map((aTab) => aTab.path)
+      for (const path of paths) discardPendingUndoLogFor(path)
+      await Promise.race([
+        Promise.allSettled(paths.map((aPath) => clearProjectUndoLogFor(aPath))),
+        new Promise((aResolve) => setTimeout(aResolve, 3000)),
+      ])
+    }
+    editorTabsRestore.markCleanExit()
     // Страховка на случай путей, которые не проходят через ожидание выше (детач-окна и т. п.).
     flushPendingProjectWrites()
     // AppCore binds window.__appcoreExit() to terminate its run loop — window.close() alone only
@@ -1437,6 +1457,14 @@ function onTabStripClose(aTab: EditorTabStripTab): void {
 
 function onTabStripMove(aFrom: number, aTo: number): void {
   audio.moveTab(aFrom, aTo)
+}
+
+/**
+ * ET3.2 (ET-D15): удаление проекта из Настроек закрывает его вкладку (играющий файл — с остановкой) —
+ * общей точкой выбора, но без дописывания и стирания: и то и другое воссоздало бы удалённый проект.
+ */
+function closeTabOfDeletedProject(aPath: string): Promise<void> {
+  return fileSelection.closeTab(aPath, { projectDeleted: true })
 }
 
 function buildExportFileName(filePath: string, format: ExportAudioFileKind): string {

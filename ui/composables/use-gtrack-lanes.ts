@@ -10,6 +10,7 @@ import type { AudioFileKind, GnauralScheduleData, ProjectUndoLogBranch, ProjectU
 import { audioApi } from '../audio-api'
 import { useAudioStore, type EditorTab } from '../stores/audio'
 import { isSameProjectPath, projectPathKey } from './project-name-rules'
+import { takeJournalWipeOnOpen } from './journal-wipe-on-open'
 import { GTrackModel, SCHEDULE_META_FIELDS, clampPointTime, createGTrackHistory, normalizeScheduleData, scheduleContentSignature, trimUndoJournal, type GTrackPoint, type GTrackRebaseReport, type GTrackSchedule, type GTrackScheduleMeta, type GTrackUndoJournal, type GTrackUndoStep, type GTrackVoice, type GTrackVoiceDuplicateOverrides, type GTrackVoiceLaneRef,type GTrackVoiceLaneSnapshot, type GTrackVoiceSpec } from './gtrack-model'
 import { useUndoJournalSettings } from './use-undo-journal-settings'
 import { GTRACK_MODES, pointValue, valuePatchForMode, type GTrackBaseScale, type GTrackMode } from './gtrack-render'
@@ -1340,7 +1341,11 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       // JF7.10: the file's own signature, taken BEFORE anything touches the model — the one thing
       // that answers «показывает ли редактор файл или что-то из журнала» without interpretation.
       const fileSig = m.currentSignature
-      if (undoJournalSettings.value.clearOnClose) {
+      // editor-tabs ET3.2 (ET-D22): «очищать при закрытии» стирает журнал при закрытии вкладки и выходе,
+      // а НЕ при открытии — открытием теперь бывает и переключение вкладки («Выгружать»), и восстановление
+      // после перезапуска. На открытии стирается только журнал, помеченный аварийным выходом прошлого
+      // сеанса (journal-wipe-on-open.ts).
+      if (undoJournalSettings.value.clearOnClose && takeJournalWipeOnOpen(key)) {
         if (undoChain.commits.length > 0) void clearProjectUndoLogFor(key)
       } else if (undoChain.commits.length > 0) {
         // F-0019: обе прикидки идут по ВРЕМЕННЫМ моделям — отказ внутри них не жест пользователя.
@@ -2209,7 +2214,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
    *  flush would refuse to carry (VL4.1). */
   function queueUndoLogSnapshot(m: UndoLogModelView, sig: string, schedule: unknown): void {
     const key = filePath.value
-    if (key === null || !undoLogReady || undoJournalSettings.value.clearOnClose) return
+    // ET3.2 (ET-D22): журнал пишется и при «очищать при закрытии» — стирает его закрытие вкладки и выход.
+    if (key === null || !undoLogReady) return
     const position = m.historyCursor
     const parent = undoLogPositions[position] ?? null
     if (parent === null && undoLogPositions.some((cid) => cid !== null && cid !== undefined)) {
@@ -2256,7 +2262,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
    *  redo tail just shortens the map — its commits stay in the log as an orphan branch (VL-D2). */
   function syncUndoLog(m: UndoLogModelView, prevSteps: readonly GTrackUndoStep[]): void {
     const key = filePath.value
-    if (key === null || !undoLogReady || undoJournalSettings.value.clearOnClose) return
+    // ET3.2 (ET-D22): журнал пишется и при «очищать при закрытии» — стирает его закрытие вкладки и выход.
+    if (key === null || !undoLogReady) return
     const perfStart = perfNow()
 
     const steps = m.historySteps
@@ -2732,17 +2739,13 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   // UG4.1b + VL-D6: a settings change refreshes the doomed marking immediately and hands the
   // new GC policy to the server (an empty append runs GC only when the policy is violated);
   // clearOnClose ON wipes the server log, OFF re-roots on the next edit.
-  watch(undoJournalSettings, (next, prev) => {
+  watch(undoJournalSettings, (next) => {
     refreshPersistedIds(computePersistedJournal())
     const key = filePath.value
     if (key === null) return
-    if (next.clearOnClose && prev !== undefined && !prev.clearOnClose) {
-      discardPendingUndoLogFor(key)
-      void clearProjectUndoLogFor(key)
-      undoLogPositions = [null]
-      undoLogMainTip = null
-      undoLogLastSentHead = null
-    } else if (!next.clearOnClose && undoLogReady) {
+    // ET3.2 (ET-D22): включение «очищать при закрытии» журнал сейчас не стирает — сотрут его закрытие
+    // вкладки или выход; до тех пор он пишется, как без настройки.
+    if (!next.clearOnClose && undoLogReady) {
       queueProjectUndoLogCommitsFor(key, [], { gc: undoLogGcPolicy(), flush: true })
     }
   })

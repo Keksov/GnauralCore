@@ -29,6 +29,8 @@ import type { AudioFileKind } from '../protocol'
 
 import { useAudioStore } from '../stores/audio'
 import { gtrackLanesForTab } from './use-gtrack-lanes'
+import { clearProjectUndoLogFor, discardPendingUndoLogFor } from './use-project'
+import { useUndoJournalSettings } from './use-undo-journal-settings'
 import { isSameProjectPath } from './project-name-rules'
 
 export interface AudioFileSelectionOptions {
@@ -74,8 +76,11 @@ export interface AudioFileSelection {
    * editor-tabs ET3.1 (ET-D2, ET-D3): закрыть вкладку файла. Сперва дописываются отложенные записи слоя
    * этой вкладки (если слой есть); закрытие вкладки играющего файла останавливает звук; закрытие
    * АКТИВНОЙ идёт тем же порядком, что выбор файла (`selectWith`): соседняя вкладка активируется.
+   * ET3.2 (ET-D22): при «очищать журнал при закрытии» журнал файла стирается после закрытия.
+   * `projectDeleted` (ET-D15, удаление проекта из Настроек): ни дописывания, ни стирания — и то и другое
+   * открыло бы проект заново, то есть воссоздало бы только что удалённую папку (F-0013).
    */
-  closeTab(aPath: string): Promise<void>
+  closeTab(aPath: string, aOptions?: { readonly projectDeleted?: boolean }): Promise<void>
 }
 
 export function useAudioFileSelection(aOptions: AudioFileSelectionOptions): AudioFileSelection {
@@ -186,14 +191,23 @@ export function useAudioFileSelection(aOptions: AudioFileSelectionOptions): Audi
         audio.selectExternalPath(aPath, aFileKind)
       })
     },
-    async closeTab(aPath: string): Promise<void> {
+    async closeTab(aPath: string, aOptions: { readonly projectDeleted?: boolean } = {}): Promise<void> {
+      const projectDeleted = aOptions.projectDeleted === true
       // ET-D2: «дописать её отложенные записи» — дописывает слой этой вкладки (в режиме «Выгружать»
       // слой есть только у активной). Отказ записи вкладку не держит: незаписанное лечит журнал при
       // следующем открытии (JF7.10), как при уходе со страницы; слой сам говорит об отказе плашкой.
-      try {
-        await gtrackLanesForTab(aPath)?.flushPendingWritesBeforeExit()
-      } catch (error) {
-        console.warn('[tabs] закрытие вкладки: запись не дописана —', error instanceof Error ? error.message : error)
+      if (!projectDeleted) {
+        try {
+          await gtrackLanesForTab(aPath)?.flushPendingWritesBeforeExit()
+        } catch (error) {
+          console.warn('[tabs] закрытие вкладки: запись не дописана —', error instanceof Error ? error.message : error)
+        }
+      }
+      // ET-D22: «очищать журнал при закрытии» — закрытие вкладки и есть закрытие. Журнал дописан выше и
+      // стирается целиком; отложенные пачки отбрасываются, чтобы не легли поверх стёртого.
+      if (!projectDeleted && useUndoJournalSettings().settings.value.clearOnClose) {
+        discardPendingUndoLogFor(aPath)
+        void clearProjectUndoLogFor(aPath)
       }
       const active = audio.activeTab
       const playing = audio.playingFilePath

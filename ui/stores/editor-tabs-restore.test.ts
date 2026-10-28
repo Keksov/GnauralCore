@@ -258,8 +258,21 @@ describe('ET3.1: правило «редактор свободен»', () => {
     expect(opened).toEqual([B])
   })
 
-  test('движок играет файл: вкладки в полосе, но не открываются (чужой звук не убиваем)', async () => {
+  // ET3.2 (ET-D20): движок играет файл ПОЛЬЗОВАТЕЛЯ — его вкладка открывается и становится активной ТИХО
+  // (без выбора файла: выбор остановил бы звук, QA-I71); прежде, в ET3.1, вкладки только вставали в полосу.
+  test('движок играет файл пользователя: вкладки в полосе, вкладка играющего добавлена и активна, выбором ничего не открыто', async () => {
     audio.handleStatus(status('playing', D, 'client'))
+    saveFromPreviousRun([A, B], A)
+    const { opened, openPath } = openRecorder()
+    const outcome = await restore.restoreTabsAtStartup({ openPath, probeMissing: probeMissing() })
+    expect(outcome).toEqual({ kind: 'restored', activated: D, missing: [], activationSkipped: 'playback-busy' })
+    expect(opened).toEqual([])
+    expect(userPaths()).toEqual([A, B, D])
+    expect(audio.remoteStopDebt).toBeNull()
+  })
+
+  test('движок играет файл ХОСТА (ЭЭГ): вкладки в полосе, но не открываются; файлу хоста вкладки нет (ET-D21)', async () => {
+    audio.handleStatus(status('playing', D, 'host'))
     saveFromPreviousRun([A, B], A)
     const { opened, openPath } = openRecorder()
     const outcome = await restore.restoreTabsAtStartup({ openPath, probeMissing: probeMissing() })
@@ -304,7 +317,7 @@ describe('ET3.1: запись списка', () => {
 
     release(new Set())
     await pending
-    expect(loadSavedEditorTabs()).toEqual({ tabs: savedTabs(A, B), active: B })
+    expect(loadSavedEditorTabs()).toEqual({ tabs: savedTabs(A, B), active: B, clean: false })
   })
 
   test('открыть, переставить, сменить активную, закрыть — каждое меняет ключ', async () => {
@@ -316,11 +329,11 @@ describe('ET3.1: запись списка', () => {
     audio.selectExternalPath(B, 'gnaural')
     audio.selectExternalPath(C, 'gnaural')
     await flush()
-    expect(loadSavedEditorTabs()).toEqual({ tabs: savedTabs(A, B, C), active: C })
+    expect(loadSavedEditorTabs()).toEqual({ tabs: savedTabs(A, B, C), active: C, clean: false })
 
     audio.moveTab(2, 0)
     await flush()
-    expect(loadSavedEditorTabs()).toEqual({ tabs: savedTabs(C, A, B), active: C })
+    expect(loadSavedEditorTabs()).toEqual({ tabs: savedTabs(C, A, B), active: C, clean: false })
 
     audio.selectExternalPath(A, 'gnaural')
     await flush()
@@ -328,7 +341,7 @@ describe('ET3.1: запись списка', () => {
 
     audio.closeTab(C)
     await flush()
-    expect(loadSavedEditorTabs()).toEqual({ tabs: savedTabs(A, B), active: A })
+    expect(loadSavedEditorTabs()).toEqual({ tabs: savedTabs(A, B), active: A, clean: false })
   })
 
   test('временная вкладка файла, который играет другое окно, в ключ не попадает; активная — выбор пользователя', async () => {
@@ -339,7 +352,7 @@ describe('ET3.1: запись списка', () => {
     audio.handleStatus(status('playing', D, 'client'))
     await flush()
     expect(audio.editorTabs.map((aTab) => aTab.path)).toEqual([A, D])
-    expect(loadSavedEditorTabs()).toEqual({ tabs: savedTabs(A), active: A })
+    expect(loadSavedEditorTabs()).toEqual({ tabs: savedTabs(A), active: A, clean: false })
   })
 })
 

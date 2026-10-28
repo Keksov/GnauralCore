@@ -284,10 +284,33 @@ export const useStartupProjectStore = defineStore('startup-project', () => {
     return { kind: 'opened', path: result.path, created: result.created }
   }
 
+  /**
+   * editor-tabs ET3.2 (ET-D6, ET-D26): УЗНАТЬ путь noname, НЕ открывая его. С вкладками перезапуск
+   * восстанавливает вкладки прошлого запуска, и старт noname не открывает (редактор занят) — а путь
+   * noname нужен «Проект → Новый» (NP3.3) и «Сохранить как» / «Переименовать» noname (NP3.4): только по
+   * нему они опознают noname. Та же ручка, что у старта (идемпотентна: файл создаётся, только если его
+   * нет), — и, как во второй сверке старта, родившийся из заготовки noname получает вид заготовки в своих
+   * хранилищах, экрана владельца не трогая (QF10). Путь уже известен — запроса нет. Не бросает.
+   */
+  async function learnDefaultProjectPath(): Promise<string | null> {
+    if (defaultProjectPath.value !== null) return defaultProjectPath.value
+    const sentDefaults = { ...useNewProjectDefaultsStore().defaults }
+    try {
+      const result = await createDefaultProjectRetryingBusy(sentDefaults)
+      defaultProjectPath.value = result.path
+      if (result.created) storeNonameViewTemplate(result.path, sentDefaults)
+      return result.path
+    } catch (error) {
+      console.warn('[startup-project] путь noname не получен:', describeProjectApiFailure(error).message)
+      return null
+    }
+  }
+
   return {
     state,
     failure,
     defaultProjectPath,
     openDefaultProjectAtStartup,
+    learnDefaultProjectPath,
   }
 })

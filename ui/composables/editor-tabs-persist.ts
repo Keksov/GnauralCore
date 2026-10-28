@@ -5,9 +5,14 @@
 // в полосе сразу, загружаются при первой активации. Исчезнувший файл не открывается — одна плашка со
 // списком. Пустой список — как сегодня (noname)».
 //
-// ЧТО В КЛЮЧЕ. `{ v: 1, tabs: [{ path, fileKind }], active: path | null }` — ТОЛЬКО вкладки, открытые
+// ЧТО В КЛЮЧЕ. `{ v: 1, tabs: [{ path, fileKind }], active: path | null, clean: boolean }` — ТОЛЬКО вкладки, открытые
 // пользователем (`audio.userTabs`); временная вкладка файла, который играет по запуску другого окна
 // (ET-D3), в нём не бывает: после перезапуска её откроет снимок движка, а не память.
+//
+// `clean` (ET3.2, ET-D22): сеанс закрыт ШТАТНО (выход «Выход» дописал и, при «очищать журнал при
+// закрытии», стёр журналы вкладок). Во время сеанса пишется `false`; прочитанное `false` значит аварийный
+// выход — восстановленные вкладки с этой настройкой стирают журнал при первом открытии. Значение без
+// поля (до ET3.2) считается чистым: обновление программы не стирает ничьих журналов.
 //
 // Разбор не доверяет хранилищу: битый JSON, чужая версия, не та форма — «пусто» (старт как сегодня);
 // отдельная запись с неверной формой отбрасывается, повторы одного файла сводятся к первой.
@@ -29,6 +34,8 @@ export interface SavedEditorTabs {
   readonly tabs: readonly PersistedTab[]
   /** Путь активной вкладки; `null` — активной не было (или её нет в списке). */
   readonly active: string | null
+  /** ET3.2: прошлый сеанс закрыт штатно (см. шапку). */
+  readonly clean: boolean
 }
 
 const FILE_KINDS: readonly string[] = ['wav', 'flac', 'gnaural'] satisfies readonly AudioFileKind[]
@@ -55,11 +62,12 @@ export function persistedActivePath(
 }
 
 /** Значение ключа: вкладки пользователя по порядку и активная. */
-export function serializeEditorTabs(aTabs: readonly PersistedTab[], aActivePath: string | null): string {
+export function serializeEditorTabs(aTabs: readonly PersistedTab[], aActivePath: string | null, aClean = false): string {
   return JSON.stringify({
     v: 1,
     tabs: aTabs.map((aTab) => ({ path: aTab.path, fileKind: aTab.fileKind })),
     active: aActivePath,
+    clean: aClean,
   })
 }
 
@@ -89,7 +97,7 @@ export function parseSavedEditorTabs(aRaw: string | null): SavedEditorTabs | nul
 
   const savedActive = typeof parsed.active === 'string' ? parsed.active : null
   const active = tabs.find((aTab) => isSameProjectPath(aTab.path, savedActive))?.path ?? null
-  return { tabs, active }
+  return { tabs, active, clean: parsed.clean !== false }
 }
 
 export interface TabRestorePlan {
@@ -106,7 +114,7 @@ export interface TabRestorePlan {
  * не открывается и в полосу не попадает (ET-D6); активной становится сохранённая, если цела, иначе
  * первая из оставшихся.
  */
-export function planTabRestore(aSaved: SavedEditorTabs, aExists: (aPath: string) => boolean): TabRestorePlan {
+export function planTabRestore(aSaved: Pick<SavedEditorTabs, 'tabs' | 'active'>, aExists: (aPath: string) => boolean): TabRestorePlan {
   const seed: PersistedTab[] = []
   const missing: string[] = []
   for (const tab of aSaved.tabs) {
@@ -137,9 +145,9 @@ export function loadSavedEditorTabs(): SavedEditorTabs | null {
 }
 
 /** Записать вкладки. Отказ хранилища не ломает работу: список остаётся в памяти. */
-export function saveEditorTabs(aTabs: readonly PersistedTab[], aActivePath: string | null): void {
+export function saveEditorTabs(aTabs: readonly PersistedTab[], aActivePath: string | null, aClean = false): void {
   try {
-    localStorage.setItem(viewKey('editor-tabs'), serializeEditorTabs(aTabs, aActivePath))
+    localStorage.setItem(viewKey('editor-tabs'), serializeEditorTabs(aTabs, aActivePath, aClean))
   } catch {
     // Ignore storage failures and keep the in-memory list working.
   }
