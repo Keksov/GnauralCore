@@ -4,7 +4,9 @@
        Владелец 2026-10-22: бывший раздел «Кеш» разложен по теме на три раздела диалога — «Проекты»,
        «Журнал Undo», «Аудио-кэш» (ET5.4: и «Внешний вид»); какой из них показать, говорит `section`. Вкладка одна: логика и
        её замки (settings-tab-actions.test.ts, project-settings-failure.test.ts) остаются при ней. -->
-  <div class="gnaural-settings-tab">
+  <!-- ET5.5 (ET-D29, владелец п. 27): «Проекты» и «Аудио-кэш» занимают ровно высоту панели диалога, а их
+       списки прокручиваются ВНУТРИ себя (`--fill`, `__scroll-list`) — заголовки, поле папки и кнопки на месте. -->
+  <div class="gnaural-settings-tab" :class="{ 'gnaural-settings-tab--fill': section === 'projects' || section === 'cache' }">
     <template v-if="section === 'projects'">
       <!-- project-store PR3.1 (PR-D6, owner req 3/8): the user-data folder where per-file project
            folders live. Empty = the built-in default (%LOCALAPPDATA%\KKSoundCore). -->
@@ -56,7 +58,7 @@
       <!-- QF11 (F-0077): отказ загрузки списка — на месте, словами интерфейса (как у аудио-кэша ниже).
            Пока он показан, «Проектов пока нет» не пишется: список не пуст, а не прочитан. -->
       <q-banner v-if="projectsListError !== null" dense rounded class="bg-red-1 text-red-10">{{ projectsListError }}</q-banner>
-      <q-list v-if="projects.length > 0" bordered separator class="rounded-borders">
+      <q-list v-if="projects.length > 0" bordered separator class="rounded-borders gnaural-settings-tab__scroll-list" data-settings-scroll-list="projects">
         <q-item v-for="project in projects" :key="project.id" dense>
           <q-item-section>
             <q-item-label>
@@ -162,7 +164,7 @@
       <template v-else-if="cacheSummary !== null">
         <div class="text-body2">{{ $t('settings.cacheTotal') }}: <b>{{ formatBytes(cacheSummary.totalBytes) }}</b></div>
 
-        <q-list v-if="cacheSummary.sources.length > 0" bordered class="rounded-borders">
+        <q-list v-if="cacheSummary.sources.length > 0" bordered class="rounded-borders gnaural-settings-tab__scroll-list" data-settings-scroll-list="cache">
           <q-expansion-item v-for="src in cacheSummary.sources" :key="src.sourcePath" dense>
             <template #header>
               <q-item-section>
@@ -695,6 +697,19 @@ onMounted(() => {
   display: grid;
   gap: 12px;
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+}
+
+/* ET5.5 (ET-D29): раздел со списком — ровно высота панели; список берёт оставшееся место и прокручивается сам.
+   min-height у списка задан явно: без него (min-height: auto = высота содержимого) список не сжимается. */
+.gnaural-settings-tab--fill {
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.gnaural-settings-tab--fill .gnaural-settings-tab__scroll-list {
+  flex: 1 1 auto;
+  min-height: 96px;
+  overflow-y: auto;
 }
 
 /* ET4.2: режим фоновой вкладки — столбик «переключатель + строка пояснения под ним». */

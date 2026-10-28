@@ -1913,7 +1913,11 @@ watch(() => audio.selectedPath, () => {
   color: var(--q-primary);
   font-weight: 600;
 }
+/* ET5.5 (ET-D29): колонка — раздел со списком (`gnaural-settings-tab--fill`) занимает ровно её высоту и
+   прокручивает список сам; прочие разделы, выше панели, прокручиваются панелью, как было. */
 .audio-page__settings-content {
+  display: flex;
+  flex-direction: column;
   flex: 1 1 auto;
   min-width: 0;
   overflow: auto;
