@@ -205,11 +205,12 @@ describe("ET4.4: бюджет байт — жертва давний фонов�
       await openGraphs(h.session, "short-a", [2048])
       await openGraphs(h.session, "short-b", [2048])
       await openGraphs(h.session, "short-a", [2048])
-      expect(h.demands).toEqual(["short-a:background", "short-b:background"])
+      // ET5.1: открытие ставит своему файлу «живой» спрос сразу, прежний показанный уходит в фон.
+      expect(h.demands).toEqual(["short-a:active", "short-a:background", "short-b:active", "short-b:background", "short-a:active"])
       // Освобождённый файл (закрытая вкладка) открытием другого файла не «воскресает» в фон.
       await h.session.handle({ type: "spectrogram:release-file", requestId: "rel", filePath: fileFor("short-a"), reason: "closed" })
       await openGraphs(h.session, "short-c", [2048])
-      expect(h.demands.filter((aDemand) => aDemand.startsWith("short-a"))).toEqual(["short-a:background", "short-a:closed"])
+      expect(h.demands.filter((aDemand) => aDemand.startsWith("short-a"))).toEqual(["short-a:active", "short-a:background", "short-a:active", "short-a:closed"])
     } finally {
       await h.session.dispose()
     }

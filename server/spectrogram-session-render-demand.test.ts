@@ -20,7 +20,7 @@ const PARAMS = { window: 2048, hop: 512 } as const
 const A = "C:\\tabs\\A.wav"
 const B = "C:\\tabs\\B.wav"
 
-const newSession = () => {
+const newSession = (aRenderGate?: Promise<void>) => {
   const acquires: Array<{ filePath: string; options: SpectrogramAcquireOptions | undefined }> = []
   const demands: Array<{ filePath: string; state: FileDemandState }> = []
   let dropped = 0
@@ -35,6 +35,7 @@ const newSession = () => {
   const source = {
     acquire: async (aFilePath: string, _aKind: string, _aSolo: unknown, aOptions?: SpectrogramAcquireOptions) => {
       acquires.push({ filePath: aFilePath, options: aOptions })
+      if (aRenderGate !== undefined) await aRenderGate // «рендер идёт»
       return handleOf(aFilePath)
     },
     setFileDemand: (aFilePath: string, aState: FileDemandState) => {
@@ -95,13 +96,16 @@ describe("ET4.3: сессия спектрограммы -> спрос вкла�
     await release(session, A, "background")
     await release(session, A, "closed")
     expect(demands).toEqual([
-      // ET4.4 (ET-D24): открытие B само переводит показанный до того A в фон — первая запись от него.
+      // ET5.1: открытие — сразу «живой» спрос своего файла; ET4.4: открытие B переводит показанный A в фон.
+      { filePath: A, state: "active" },
       { filePath: A, state: "background" },
+      { filePath: B, state: "active" },
       { filePath: A, state: "background" },
       { filePath: A, state: "background" },
       { filePath: A, state: "closed" },
     ])
-    expect(demands.some((aEntry) => aEntry.filePath === B)).toBe(false)
+    // Чужой файл освобождения не трогают: у B только его открытие.
+    expect(demands.filter((aEntry) => aEntry.filePath === B)).toEqual([{ filePath: B, state: "active" }])
   })
 
   test("открытие после освобождения — новое открытие, оно снова оживляет спрос", async () => {
@@ -130,5 +134,23 @@ describe("ET4.3: сессия спектрограммы -> спрос вкла�
     for (const bad of ["Closed", "", "abandoned", 1, null, true, {}]) {
       expect(isSpectrogramClientMessage({ ...base, reason: bad })).toBe(false)
     }
+  })
+
+  test("ET5.1: возврат на вкладку, пока рендер её файла идёт, сразу возвращает «живой» спрос (не после рендера)", async () => {
+    // Найдено замком scenario-et-f0106-tabs: открытие возврата ждёт в цепочке своего ключа ревизии, пока
+    // кончится рендер прежнего открытия, а спрос ставил только acquire — после конца рендера.
+    let finishRender = (): void => undefined
+    const gate = new Promise<void>((aResolve) => { finishRender = aResolve })
+    const { session, demands } = newSession(gate)
+    const first = open(session, A)
+    for (let k = 0; k < 20; k += 1) await new Promise((aResolve) => setTimeout(aResolve, 0))
+    await release(session, A, "background") // вкладка ушла в фон, рендер идёт
+    const again = open(session, A) // возврат: ждёт в цепочке ключа
+    for (let k = 0; k < 20; k += 1) await new Promise((aResolve) => setTimeout(aResolve, 0))
+    const forA = demands.filter((aEntry) => aEntry.filePath === A).map((aEntry) => aEntry.state)
+    expect(forA.at(-1)).toBe("active") // ДО конца рендера
+    expect(forA).toContain("background")
+    finishRender()
+    await Promise.all([first, again])
   })
 })

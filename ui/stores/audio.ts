@@ -366,6 +366,15 @@ export const useAudioStore = defineStore('audio', () => {
     const next = [...tabs]
     if (tabs.some((aTab, aAt) => aAt !== index && sameTabPath(aTab.path, aTo))) next.splice(index, 1)
     else next[index] = { path: aTo, fileKind: aFileKind }
+    // ET5.1 (найдено замком scenario-et-tab-life): выбор, стоявший на прежнем пути, переезжает вместе с
+    // вкладкой. Иначе `userTabs` дописывал прежний путь неявной вкладкой выбора, а следующий
+    // `rememberOpenTab` (открытие нового пути) записывал эту копию в список — в полосе оставалась вкладка
+    // несуществующего файла.
+    const selected = userTab.value
+    if (selected !== null && sameTabPath(selected.path, aFrom)) {
+      selectedNode.value = { path: aTo, isDir: false, fileKind: aFileKind }
+      selectedPath.value = aTo
+    }
     openTabs.value = next
   }
 

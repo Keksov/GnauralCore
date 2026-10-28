@@ -1476,6 +1476,11 @@ export class SpectrogramSession {
       this.diag(`file background (shown: ${aFilePath.split(/[\\/]/).pop()}) file=${otherPath.split(/[\\/]/).pop()}`)
     }
     this.shownFiles.set(key, aFilePath)
+    // ET5.1 (найдено замком scenario-et-f0106-tabs): показ — это и живой спрос на рендер файла, СРАЗУ, в
+    // порядке очереди. Открытие возврата на вкладку ждёт в цепочке своего ключа ревизии (SWR1.2), пока не
+    // кончится рендер, начатый прежним открытием, — и спрос, поставленный только в `acquire`, приходил после
+    // конца рендера: рендер активной вкладки так и шёл в idle (ET-D8: «активация возвращает обычный»).
+    this.audioSource.setFileDemand?.(aFilePath, "active")
   }
 
   private releaseEpochOf(aFilePath: string): number {

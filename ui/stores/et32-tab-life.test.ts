@@ -146,6 +146,20 @@ describe('ET3.2 (ET-D2): «Переименовать» и «Сохранить 
     expect(userPaths()).toEqual([A2, B])
   })
 
+  test('ET5.1: переименование АКТИВНОЙ вкладки и открытие нового пути — вкладки прежнего пути в полосе нет', () => {
+    // Найдено замком scenario-et-tab-life: выбор оставался на прежнем пути, и открытие нового пути записывало
+    // в список неявную вкладку несуществующего файла: [A, B2, C, B].
+    confirmIdle()
+    audio.selectExternalPath(A, 'gnaural')
+    audio.selectExternalPath(B, 'gnaural')
+    audio.selectExternalPath(C, 'gnaural')
+    audio.selectExternalPath(B, 'gnaural')
+    audio.renameTab(B, A2, 'gnaural') // так зовёт project-name перед открытием нового пути
+    audio.selectExternalPath(A2, 'gnaural')
+    expect(userPaths()).toEqual([A, A2, C])
+    expect(audio.activeTab?.path).toBe(A2)
+  })
+
   test('новый путь уже открыт другой вкладкой — прежняя уходит (одна вкладка на файл)', () => {
     confirmIdle()
     audio.selectExternalPath(A, 'gnaural')
