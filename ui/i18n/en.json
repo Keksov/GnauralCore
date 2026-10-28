@@ -10,6 +10,7 @@
     "settingsSubsystemCache": "Audio cache",
     "settingsSubsystemSpectrogram": "Spectrogram",
     "settingsSubsystemNewProject": "New project",
+    "settingsSubsystemAppearance": "Appearance",
     "sessionTitle": "Audio Session",
     "sessionSubtitle": "Gnaural transport is live for .gnaural files, and .wav/.flac playback runs locally in the browser.",
     "fileType": "File type",
@@ -807,6 +808,7 @@
   "settings": {
     "projectsTitle": "Projects",
     "projectsSubtitle": "Every opened file gets a project folder (track layout, undo journal, …) under the user data folder.",
+    "appearanceTabsTitle": "Tabs",
     "backgroundModeTitle": "Background editor tabs",
     "backgroundModeSubtitle": "What a tab keeps while another one is open. A change applies to all background tabs at once.",
     "backgroundModeUnload": "Unload",

@@ -2,7 +2,7 @@
   <!-- GT10.45 (owner 2026-07-13): no wrapping card/frame — the dialog's right pane already provides
        the container. The "Audio presets" block was removed.
        Владелец 2026-10-22: бывший раздел «Кеш» разложен по теме на три раздела диалога — «Проекты»,
-       «Журнал Undo», «Аудио-кэш»; какой из них показать, говорит `section`. Вкладка одна: логика и
+       «Журнал Undo», «Аудио-кэш» (ET5.4: и «Внешний вид»); какой из них показать, говорит `section`. Вкладка одна: логика и
        её замки (settings-tab-actions.test.ts, project-settings-failure.test.ts) остаются при ней. -->
   <div class="gnaural-settings-tab">
     <template v-if="section === 'projects'">
@@ -91,8 +91,13 @@
         </q-item>
       </q-list>
       <div v-else-if="projectsListError === null" class="text-caption text-grey-7">{{ $t('settings.projectsEmpty') }}</div>
+    </template>
 
-      <!-- editor-tabs ET4.2 (ET-D4, owner req. 4): what a background editor tab keeps. Three modes, the default
+    <template v-else-if="section === 'appearance'">
+      <div class="text-h6" data-settings-subsection="tabs">{{ $t('settings.appearanceTabsTitle') }}</div>
+      <!-- editor-tabs ET5.4 (ET-D28, владелец п. 26): раздел «Внешний вид», подраздел «Вкладки» — сюда перенесён
+           выбор режима фоновой вкладки (был в «Проектах»).
+           ET4.2 (ET-D4, owner req. 4): what a background editor tab keeps. Three modes, the default
            «Модель и картинка»; a change applies at once to every background tab (the layer registry watches
            the ref). Same radio form as the neighbouring settings, a one-line hint per option. -->
       <div class="gnaural-settings-tab__background-mode" data-background-mode>
@@ -223,7 +228,7 @@ import type { ProjectInfo, ProjectSettingsResponse } from '../protocol'
 
 /** Раздел диалога настроек, который показывает вкладка (владелец 2026-10-22). */
 const props = defineProps<{
-  section: 'projects' | 'undo' | 'cache'
+  section: 'projects' | 'undo' | 'cache' | 'appearance'
   /**
    * editor-tabs ET3.2 (ET-D15): закрыть вкладку файла удалённого проекта — порт страницы (общая точка
    * выбора: остановка звука у играющего, без дописывания). Нет порта — вкладка остаётся (вкладка без

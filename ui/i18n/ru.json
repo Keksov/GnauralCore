@@ -10,6 +10,7 @@
     "settingsSubsystemCache": "Аудио-кэш",
     "settingsSubsystemSpectrogram": "Спектрограмма",
     "settingsSubsystemNewProject": "Новый проект",
+    "settingsSubsystemAppearance": "Внешний вид",
     "sessionTitle": "Аудио-сессия",
     "sessionSubtitle": "Транспорт Gnaural уже работает для файлов .gnaural, а .wav/.flac воспроизводятся локально в браузере.",
     "fileType": "Тип файла",
@@ -807,6 +808,7 @@
   "settings": {
     "projectsTitle": "Проекты",
     "projectsSubtitle": "Для каждого открываемого файла в папке пользовательских данных создаётся папка проекта (настройки дорожек, журнал undo и т.п.).",
+    "appearanceTabsTitle": "Вкладки",
     "backgroundModeTitle": "Фоновые вкладки редактора",
     "backgroundModeSubtitle": "Что держит вкладка, пока открыта другая. Смена действует сразу на все фоновые вкладки.",
     "backgroundModeUnload": "Выгружать",

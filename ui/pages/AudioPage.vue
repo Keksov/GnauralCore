@@ -67,6 +67,7 @@
             <GnauralSettingsTab v-if="settingsSubsystem === 'cache'" section="cache" />
             <SpectrogramSettingsTab v-if="settingsSubsystem === 'spectrogram'" />
             <NewProjectSettingsTab v-if="settingsSubsystem === 'new-project'" />
+            <GnauralSettingsTab v-if="settingsSubsystem === 'appearance'" section="appearance" />
           </div>
         </div>
         <q-separator />
@@ -1780,6 +1781,8 @@ const settingsSubsystems = [
   { id: 'spectrogram' as const, icon: 'tune', labelKey: 'audio.settingsSubsystemSpectrogram' },
   // NP3.1 (NP-D16): «Новый проект» — умолчания, из которых собирается новый проект (NP-D23).
   { id: 'new-project' as const, icon: 'note_add', labelKey: 'audio.settingsSubsystemNewProject' },
+  // editor-tabs ET5.4 (ET-D28, владелец п. 26): «Внешний вид», подраздел «Вкладки» — режим фоновых вкладок.
+  { id: 'appearance' as const, icon: 'palette', labelKey: 'audio.settingsSubsystemAppearance' },
 ]
 const settingsSubsystem = ref<(typeof settingsSubsystems)[number]['id']>('projects')
 // SG1.1 (SG-D1 rev): the spectrogram subsystem pane, lazy so the 18-field form + preset manager
