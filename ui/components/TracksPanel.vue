@@ -10,6 +10,7 @@
   <div
     ref="rootEl"
     class="audio-page__output-section audio-page__output-section--spectrogram"
+    :data-tab-panel-active="active ? 'true' : 'false'"
     :data-time-view="timeViewHook"
     :data-audio-sec="spectrogramDuration.toFixed(3)"
   >
@@ -21,7 +22,7 @@
     <!-- GT2.7: schedule (dump) problems were previously invisible here — the gtrack lanes silently
          didn't appear. Surface them so a failed/slow dump is obvious. -->
     <q-banner
-      v-if="audio.displayMode === 'gnaural' && audio.gnauralScheduleError !== null"
+      v-if="panelMode === 'gnaural' && audio.gnauralScheduleError !== null"
       dense rounded class="bg-orange-1 text-orange-10 q-mb-md"
     >
       {{ audio.gnauralScheduleError }}
@@ -80,7 +81,7 @@
                (see <view-mode-dropdown> in the waveform / spectrogram headers below). -->
           <!-- GT9.2 (owner req. 42): schedule problems (lint) badge — count + severity colour. -->
           <q-btn
-            v-if="audio.displayMode === 'gnaural' && diagnosticsBadgeCount > 0"
+            v-if="panelMode === 'gnaural' && diagnosticsBadgeCount > 0"
             dense flat round size="sm"
             icon="report_problem"
             :color="diagnosticsBadgeColor"
@@ -105,7 +106,7 @@
                `v-if` по типу документа — как у соседей (у wav/flac расписания нет вовсе), а
                `:disable` — слово самого реестра о том же. -->
           <q-btn
-            v-if="audio.displayMode === 'gnaural' && addVoiceCommand !== null"
+            v-if="panelMode === 'gnaural' && addVoiceCommand !== null"
             dense flat no-caps size="sm"
             icon="person_add"
             :label="t('audio.menuProjectAddVoice')"
@@ -117,7 +118,7 @@
           </q-btn>
           <!-- GT2.2: add a gtrack editor lane (only for a gnaural file). -->
           <q-btn
-            v-if="audio.displayMode === 'gnaural'"
+            v-if="panelMode === 'gnaural'"
             dense flat no-caps size="sm"
             icon="add"
             :label="t('audio.gtrackAddLane')"
@@ -138,7 +139,7 @@
                открытый вопрос плана, ответ на который обязан звучать и здесь, и в статус-строке.
                Строка уточнения ОДНА на оба места: две разошлись бы. -->
           <q-btn
-            v-if="audio.displayMode === 'gnaural'"
+            v-if="panelMode === 'gnaural'"
             dense flat round size="sm"
             icon="draw"
             :color="freeHand ? 'primary' : undefined"
@@ -159,7 +160,7 @@
           <!-- PI2.3 (point-inspector-panel): «Параметры точки» toggle — the AudioPage-hosted @panel.
                PI-D7: user-controlled open, decoupled from the selection; only in the gnaural editor. -->
           <q-btn
-            v-if="audio.displayMode === 'gnaural'"
+            v-if="panelMode === 'gnaural'"
             dense flat round size="sm"
             icon="adjust"
             :color="pointInspectorPanel.open ? 'primary' : undefined"
@@ -172,7 +173,7 @@
           <!-- UG3.1 (undo-global-journal): «Журнал операций» toggle — the AudioPage-hosted @panel
                with the undo action log (two-step rollback). Only meaningful for a gnaural editor. -->
           <q-btn
-            v-if="audio.displayMode === 'gnaural'"
+            v-if="panelMode === 'gnaural'"
             dense flat round size="sm"
             icon="history"
             :color="undoJournalPanel.open ? 'primary' : undefined"
@@ -207,7 +208,7 @@
                points address the ONE module singleton useSchedulePropsPanelState() — one panel,
                one state, one label. -->
           <q-btn
-            v-if="audio.displayMode === 'gnaural'"
+            v-if="panelMode === 'gnaural'"
             dense flat round size="sm"
             icon="tune"
             :color="schedulePropsPanel.open ? 'primary' : undefined"
@@ -469,7 +470,7 @@
                 class="tracks-panel__gtrack-underlay"
                 :style="{ opacity: block.lane.soloWaveOpacity }"
                 :scale="block.lane.soloWaveScale"
-                :file-path="audio.displayFilePath"
+                :file-path="panelFilePath"
                 :reload-key="reloadKeyFor(block.lane.voiceIds)"
                 :solo-voice-ids="block.lane.voiceIds"
                 :analysis="laneSpectrogramAnalysis(block.lane.id)"
@@ -482,7 +483,7 @@
               <spectrogram-view
                 v-else-if="g.firstCurve && (laneInlineKind(block.lane) === 'spectrum' || laneInlineKind(block.lane) === 'overlay')"
                 class="tracks-panel__gtrack-underlay"
-                :file-path="audio.displayFilePath"
+                :file-path="panelFilePath"
                 :reload-key="reloadKeyFor(block.lane.voiceIds)"
                 :solo-voice-ids="block.lane.voiceIds"
                 :analysis="laneSpectrogramAnalysis(block.lane.id)"
@@ -559,7 +560,7 @@
               :data-graph-lane="block.lane.id"
             >
               <waveform-view
-                :file-path="audio.displayFilePath"
+                :file-path="panelFilePath"
                 :reload-key="reloadKeyFor(block.lane.voiceIds)"
                 :solo-voice-ids="block.lane.voiceIds"
                 :analysis="laneSpectrogramAnalysis(block.lane.id)"
@@ -590,7 +591,7 @@
               :data-graph-lane="block.lane.id"
             >
               <spectrogram-view
-                :file-path="audio.displayFilePath"
+                :file-path="panelFilePath"
                 :reload-key="reloadKeyFor(block.lane.voiceIds)"
                 :solo-voice-ids="block.lane.voiceIds"
                 :analysis="laneSpectrogramAnalysis(block.lane.id)"
@@ -756,7 +757,7 @@
             <div class="tracks-panel__graph-wrap">
             <waveform-view
               :ref="(el) => setPrimaryWaveformRef(el, wIndex)"
-              :file-path="audio.displayFilePath"
+              :file-path="panelFilePath"
               :reload-key="reloadKeyFor(gtracks.mixVoiceIds.value)"
               :solo-voice-ids="gtracks.mixVoiceIds.value"
               :analysis="spectrogramAnalysisForChannel(wtrack.channel)"
@@ -896,7 +897,7 @@
           <div class="tracks-panel__graph-wrap">
           <spectrogram-view
             :ref="(el) => setPrimarySpectrogramRef(el, index)"
-            :file-path="audio.displayFilePath"
+            :file-path="panelFilePath"
             :reload-key="reloadKeyFor(gtracks.mixVoiceIds.value)"
             :solo-voice-ids="gtracks.mixVoiceIds.value"
             :analysis="track.analysis"
@@ -1201,7 +1202,7 @@
           <div class="audio-page__minimap-wrap">
             <spectrogram-minimap
               :duration-sec="viewAxisSec"
-              :file-path="audio.displayFilePath"
+              :file-path="panelFilePath"
               :reload-key="reloadKeyFor()"
               :analysis="spectrogramTracks[0]?.analysis"
               :render="overallSpectrumRender(spectrogramTracks[0]?.channel ?? 0)"
@@ -1251,7 +1252,7 @@
 // ('<host prefix>tracks-*' — MindWave 'mindwave-tracks-*', GCY4.3), so the frozen tab and this one never
 // influence each other.
 
-import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch, type Ref } from 'vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, provide, ref, watch, type Ref } from 'vue'
 import { Dialog, useQuasar } from 'quasar'
 import { useI18n } from 'vue-i18n'
 
@@ -1296,6 +1297,8 @@ import { audiblyChanged, scheduleAudibleParts } from '../composables/schedule-au
 import { bindProjectViewState } from '../composables/use-project-view-state'
 import { readProjectSectionFor, writeProjectSectionFor } from '../composables/use-project'
 import { isSameProjectPath } from '../composables/project-name-rules'
+import { provideTabPanelActive } from '../composables/tab-panel-activity'
+import { useWsService } from '../composables/use-ws'
 import { injectGtrackLanes, isLaneSpectrumAutoRangeOn, laneFocusStop, type GTrackAddPoint, type GTrackBalanceDragMove, type GTrackBeatDragMove, type GTrackDragMove, type GTrackFreeHandPoint, type GTrackPointDragMode, type GTrackPointRef, type GTrackSoloMode, type ResolvedGTrackLane } from '../composables/use-gtrack-lanes'
 // new-project NP7.11 (NP-D39): Free Hand's time axis and what the view does when it changes length.
 // NP7.7 (NP-D32): whether a click's value is lost to the cyclic tail — the status bar says so.
@@ -1574,14 +1577,47 @@ const soundPrep = useSoundPrep()
 // editor-tabs ET2.2 (ET-D9): the layer of THIS panel's tab, from whoever mounts the panel
 // (provideGtrackLanes); the page hands the active tab's facade until ET2.5 mounts a panel per tab.
 const gtracks = injectGtrackLanes()
+// editor-tabs ET4.1 (ET-D4, «Модель и картинка»): панель ФОНОВОЙ вкладки смонтирована, но скрыта, и
+// показывает СВОЙ файл, а не «показанный» стором (`audio.displayFilePath` — файл активной вкладки). У
+// активной панели всё буква в букву как раньше (в том числе прикол показа к запасному wav у flac, пока он
+// играет); у фоновой — путь, вид и расписание её вкладки, неизменные, пока она в фоне: ни один
+// наблюдатель пути в скрытой панели от переключения вкладок не срабатывает.
+// Фоновая панель живёт в KeepAlive страницы (её разметки в документе нет, экземпляр цел): «активна» —
+// это и проп, и то, что KeepAlive её не убрал (onDeactivated/onActivated — неотрендеренному экземпляру
+// новые пропсы не приходят).
+const keptAliveActive = ref(true)
+onActivated(() => { keptAliveActive.value = true })
+onDeactivated(() => { keptAliveActive.value = false })
+// И главное — активна только панель вкладки, которая сейчас АКТИВНА В СТОРЕ. Стор меняет показанный файл
+// сразу, а KeepAlive сообщает уходящей панели о деактивации в конце того же цикла отрисовки: без этого
+// условия уходящая панель в этом промежутке взяла бы `audio.displayFilePath` — файл НОВОЙ вкладки — и её
+// графики открыли бы чужой файл, стерев свой кадр (замерено пробой ET4.1: часы на обоих каналах при возврате).
+const ownTabShown = computed(() => {
+  const own = gtracks.filePath.value
+  const tab = audio.activeTab
+  return own === null ? tab === null : tab !== null && isSameProjectPath(tab.path, own)
+})
+const panelActive = computed(() => props.active && keptAliveActive.value && ownTabShown.value)
+provideTabPanelActive(panelActive)
+const panelFilePath = computed<string | null>(() => (panelActive.value ? audio.displayFilePath : gtracks.filePath.value))
+const panelMode = computed(() => {
+  if (panelActive.value) return audio.displayMode
+  const path = gtracks.filePath.value
+  return path === null ? null : (audio.editorTabs.find((aTab) => isSameProjectPath(aTab.path, path))?.fileKind ?? null)
+})
+const panelSchedule = computed(() => {
+  if (panelActive.value) return audio.gnauralSchedule
+  const path = gtracks.filePath.value
+  return panelMode.value === 'gnaural' && path !== null ? audio.gnauralScheduleFor(path) : null
+})
 // graph-dragbars GD1.2/GD4.2 (GD-D2): every order the drag bars can change, per open file — the
 // vertical sequence of blocks, the graphs inside a lane, and the L/R channels of an overall stack.
 // Created HERE, with the stores, rather than beside the render model that consumes it: the channel
 // order below is derived from it, and anything watching that order evaluates its source during
 // setup — a `const` declared further down would be in its temporal dead zone, which is a crash that
 // vue-tsc and the build both call clean.
-const graphLayout = useGraphLayout(computed(() => audio.displayFilePath))
-const showGtracks = computed(() => audio.displayMode === 'gnaural' && gtracks.visibleLanes.value.length > 0)
+const graphLayout = useGraphLayout(computed(() => panelFilePath.value))
+const showGtracks = computed(() => panelMode.value === 'gnaural' && gtracks.visibleLanes.value.length > 0)
 // PW5.6c: «Список треков» is hosted at the AudioPage level (dockable full editor height, cross-tab);
 // this shared store is toggled by the header button below.
 const tracksListPanel = useTracksListPanelState()
@@ -1731,7 +1767,7 @@ function setFreeHand(aOn: boolean): void {
 // (`v-if` / `when` по displayMode). Без этого владелец, открывший wav из включённого режима, унёс бы
 // в новый документ и подавленный `seek`, и строку состояния, обещающую точку по клику, — при том что
 // выключить режим стало бы нечем: кнопки на месте нет.
-watch(() => audio.displayMode, (aMode) => { if (aMode !== 'gnaural') setFreeHand(false) })
+watch(() => panelMode.value, (aMode) => { if (aMode !== 'gnaural') setFreeHand(false) })
 
 /**
  * NP-D14: что показывает статус-строка. Отказ правила сильнее пояснения режима — он и новее, и
@@ -1775,7 +1811,7 @@ function onFreeHandPoint(laneId: number, mode: GTrackMode, e: GTrackFreeHandPoin
 // spectrogram buffer is missing (e.g. AndromedaHell renders a 868 MB WAV from 4900 loops that the
 // GT7.2/GT7.4 (thin client): spectrogram metadata (channel count, duration, ready gate) comes from
 // the BACKEND analysis — the client WAV decode is gone (GT7.3 moved the wave overlay to getPeaks).
-const metaSpec = useSpectrogram({ refetchDebounceMs: 400, diagLabel: 'meta' })
+const metaSpec = useSpectrogram({ refetchDebounceMs: 400, diagLabel: 'meta', active: panelActive })
 const backendAnalysis = computed(() => metaSpec.analysis.value)
 // GT7.4-R2 (owner 2026-07-13): bumped after a Save to force the spectrogram/waveform tracks to
 // re-open (fresh render) so they reflect the just-saved edit.
@@ -1788,16 +1824,22 @@ const scheduleChangeSeq = ref(0)
 // (a non-voice field like loops/overall volume, or a change in the set of voices).
 const voiceChangeSeq = ref<ReadonlyMap<number, number>>(new Map())
 const structuralChangeSeq = ref(0)
+// ET4.1: возвратов этой панели из фона. Анализы фоновой вкладки освобождены — возврат обязан открыть их
+// заново, и делает это тем же ключом перезагрузки, что «Сохранить»: каждый график переоткрывается, СОХРАНЯЯ
+// кадр (IR5.2), и свежие тайлы заменяют его. Входит в ключ каждого графика.
+const activationSeq = ref(0)
 /**
  * The reload key for a view rendering `aVoiceIds`. An empty/absent set means the full mix (see
  * mixVoiceIds), which every content change affects; otherwise only the voices in the set count.
  */
 function reloadKeyFor(aVoiceIds?: readonly number[]): number {
-  if (aVoiceIds === undefined || aVoiceIds.length === 0) return scheduleChangeSeq.value
+  // ET4.1: ключ — пара (возвраты, правки), сложенная в число: правки растут на 1, возвраты сдвигают на 1e6.
+  const activation = activationSeq.value * 1_000_000
+  if (aVoiceIds === undefined || aVoiceIds.length === 0) return activation + scheduleChangeSeq.value
   let seq = structuralChangeSeq.value
   const seqByVoice = voiceChangeSeq.value
   for (const voiceId of aVoiceIds) seq = Math.max(seq, seqByVoice.get(voiceId) ?? 0)
-  return seq
+  return activation + seq
 }
 // The backend render+analysis that gates the overall graphs (hasSpectrogramData) is in flight. True
 // for exactly the metaSpec.open() span and cleared on BOTH success and failure (finally) so it can
@@ -1838,7 +1880,7 @@ async function openMetaAnalysis(path: string | null, aKeepFrame = false): Promis
 // schedule changes to force a fresh render (muted voices drop out of the mix). A file switch changes
 // the path and is handled by the displayFilePath watch + each view's own filePath watch, so guard on
 // the path to avoid a redundant double render on open.
-let lastSchedulePath: string | null = audio.displayFilePath
+let lastSchedulePath: string | null = panelFilePath.value
 // Owner 2026-07-15: compare the schedule's CONTENT, not the object identity. Gnaural re-emits the
 // schedule on every `load` — i.e. on every first Play of a file — with identical data, which used
 // to bump the key and re-run the whole STFT for nothing (visible as the graphs redrawing on Play).
@@ -1854,13 +1896,13 @@ const scheduleSignature = (aSchedule: unknown): string => (aSchedule == null ? '
 // identical — measured on the owner's ForestMeditation: `voicesChanged=none` followed by a full
 // re-render of a 264 MB mix.
 const scheduleParts = scheduleAudibleParts
-let lastScheduleSignature = scheduleSignature(audio.gnauralSchedule)
-let lastScheduleParts = scheduleParts(audio.gnauralSchedule)
+let lastScheduleSignature = scheduleSignature(panelSchedule.value)
+let lastScheduleParts = scheduleParts(panelSchedule.value)
 // IR7.4: the previous schedule OBJECT (not just its signature) — the optimistic edit hint needs the
 // entries' absolute times, which a signature has thrown away.
-let lastScheduleData: GnauralScheduleData | null = audio.gnauralSchedule ?? null
-watch(() => audio.gnauralSchedule, (schedule) => {
-  const path = audio.displayFilePath
+let lastScheduleData: GnauralScheduleData | null = panelSchedule.value ?? null
+watch(() => panelSchedule.value, (schedule) => {
+  const path = panelFilePath.value
   const signature = scheduleSignature(schedule)
   const contentChanged = signature !== lastScheduleSignature
   lastScheduleSignature = signature
@@ -1874,6 +1916,11 @@ watch(() => audio.gnauralSchedule, (schedule) => {
   // (title/author/description) and the repeat count leave every rendered sample where it was, and
   // re-opening the meta analysis for them is what put the hourglass over an untouched picture.
   const audibleEdit = audiblyChanged(previousParts, parts)
+  // ET4.1: в фоне ничего не переоткрываем — анализы освобождены; возврат переоткроет всё по своему ключу.
+  if (!panelActive.value) {
+    lastSchedulePath = path
+    return
+  }
   if (contentChanged && !audibleEdit && path !== null && path === lastSchedulePath) {
     resynthDiag('panel', 'schedule changed, but NOTHING AUDIBLE (no reload keys, no re-open)')
     lastSchedulePath = path
@@ -1922,6 +1969,27 @@ watch(() => audio.gnauralSchedule, (schedule) => {
     resynthDiag('panel', 'schedule reloaded, content IDENTICAL (no reload keys bumped)')
   }
   lastSchedulePath = path
+})
+// ET4.1 (ET-D4, «Модель и картинка»): уход в фон — анализы файла на сервере освобождаются ОДНИМ сообщением
+// (`spectrogram:release-file`, ET1.2): воркер отпускает и общую копию звука (F-0107). Графики закрывают
+// свои анализы сами, оставляя кадр (use-spectrogram). Возврат — ключ перезагрузки и мета-анализ заново,
+// оба с кадром. Подсказка правки прошлого «Сохранить» к возврату отношения не имеет — снимается, иначе
+// графики размыли бы её участок как пересчитываемый.
+const ws = useWsService()
+let releaseSeq = 0
+watch(panelActive, (aActive) => {
+  const path = panelFilePath.value
+  if (!aActive) {
+    if (path === null || path === '') return
+    releaseSeq += 1
+    resynthDiag('panel', 'tab -> background: release-file', { file: path.split(/[\\/]/).pop() ?? path })
+    ws.sendSpectrogram({ type: 'spectrogram:release-file', requestId: `tab-release-${releaseSeq}-${Date.now()}`, filePath: path })
+    return
+  }
+  resynthDiag('panel', 'tab -> active: reopen keeping frame')
+  spectrogramShared.editWindows.value = []
+  activationSeq.value += 1
+  void openMetaAnalysis(path, true)
 })
 // Backend analysis is available -> render the stack.
 const hasSpectrogramData = computed(() => backendAnalysis.value !== null)
@@ -2063,8 +2131,8 @@ const noSpectrogramLabel = computed(() => t('audio.tracksNoData'))
 // renders/analyzes and the client only fetches views.
 const openStages = computed<{ key: string; label: string; active: boolean }[]>(() => {
   const stages: { key: string; label: string; active: boolean }[] = []
-  if (audio.displayFilePath === null) return stages
-  if (audio.displayMode === 'gnaural') {
+  if (panelFilePath.value === null) return stages
+  if (panelMode.value === 'gnaural') {
     stages.push({ key: 'schedule', label: t('audio.stageSchedule'), active: audio.gnauralScheduleLoading })
     stages.push({ key: 'render', label: t('audio.stageRender'), active: audio.spectrogramLoading })
   }
@@ -2494,7 +2562,7 @@ interface LaneSoloShape { soloMode: GTrackSoloMode; soloInline: boolean; voiceId
 /** LS-D16: the same lane plus its per-graph hide flags (what the inline underlay has to respect). */
 type LaneSoloHiddenShape = LaneSoloShape & { soloWaveHidden: boolean; soloSpectrumHidden: boolean }
 function laneSoloActive(lane: LaneSoloShape): boolean {
-  return lane.soloMode !== 'off' && audio.displayMode === 'gnaural' && lane.voiceIds.length > 0
+  return lane.soloMode !== 'off' && panelMode.value === 'gnaural' && lane.voiceIds.length > 0
 }
 // LS-D16 (owner 2026-08-14): the «Аудио-графики» checkbox governs the lane's audio graphs whatever
 // their placement, so the INLINE underlay obeys the same hidden flags the sub-lanes do — otherwise
@@ -2598,7 +2666,7 @@ function openTrackEditor(laneId: number): void {
 // sessions), resolved here because this is where the lanes are.
 function rememberTrackEditorTarget(laneId: number): void {
   const lane = gtracks.lanes.value.find((l) => l.id === laneId)
-  const filePath = audio.displayFilePath
+  const filePath = panelFilePath.value
   if (lane === undefined || filePath === null) return
   writeTrackEditorTargetMemo({ filePath, voiceIds: [...lane.voiceIds] })
 }
@@ -2606,7 +2674,7 @@ function rememberTrackEditorTarget(laneId: number): void {
 // Restore once the document's lanes exist — they arrive after the panel state does. Only ever fills an
 // EMPTY target: a user click always wins, and reopening another file must not inherit this track.
 watch(
-  () => [audio.displayFilePath, gtracks.lanes.value] as const,
+  () => [panelFilePath.value, gtracks.lanes.value] as const,
   ([filePath, lanes]) => {
     if (lanes.length === 0) return
     // F-0023 (владелец 2026-08-12: «перезаписал файл из бекапа — программа этого не заметила»).
@@ -2789,7 +2857,7 @@ const hiddenTrackList = computed<HiddenTrackEntry[]>(() => {
   if (showWaveform.value) out.push(...hiddenChannelEntries('waveform'))
   if (showSpectrogram.value) out.push(...hiddenChannelEntries('spectrogram'))
   // GT2.2: hidden gtrack lanes (only relevant while a gnaural is open).
-  if (audio.displayMode === 'gnaural') {
+  if (panelMode.value === 'gnaural') {
     for (const lane of gtracks.hiddenLanes.value) {
       out.push({ key: `gtrack:${lane.id}`, label: gtrackLaneLabel(lane), restore: () => gtracks.setLaneHidden(lane.id, false) })
     }
@@ -2911,7 +2979,7 @@ const showSpectrogram = computed(() => viewMode.value !== 'waveform')
 // wave/spectrum") only applies to GNAURAL schedules, which have voices. A plain audio file
 // (flac/wav/mp3/…) has NO voices, so hasMixVoices would be false and wrongly hide its wave+spectrum
 // (leaving only the minimap + the "all excluded" message). Non-gnaural files always render.
-const overallMixActive = computed(() => audio.displayMode !== 'gnaural' || gtracks.hasMixVoices.value)
+const overallMixActive = computed(() => panelMode.value !== 'gnaural' || gtracks.hasMixVoices.value)
 const waveformOverlay = computed(() => viewMode.value === 'overlay')
 
 // GT11.10 (owner 2026-07-14) / PW5.4: fold the OVERALL waveform / spectrogram stacks from a header bar
@@ -2977,11 +3045,11 @@ function applyWaveformPrefsObject(prefs: ReturnType<typeof loadWaveformPrefs>): 
   }
 }
 let waveformRestoreReqId = 0
-watch(() => audio.displayFilePath, (path) => {
+watch(() => panelFilePath.value, (path) => {
   const reqId = ++waveformRestoreReqId
   if (path === null) return
   void readProjectSectionFor<ReturnType<typeof loadWaveformPrefs>>(path, 'waveform').then((stored) => {
-    if (reqId !== waveformRestoreReqId || path !== audio.displayFilePath) return
+    if (reqId !== waveformRestoreReqId || path !== panelFilePath.value) return
     // Section absent -> the editor defaults (PR-D13: absence means "no project override").
     applyWaveformPrefsObject(stored !== null && typeof stored === 'object' ? stored : loadWaveformPrefs())
   })
@@ -2997,7 +3065,7 @@ watch([viewMode, waveformScales, waveformColors, waveformOpacities, minimapMode,
   } catch {
     // ignore
   }
-  const path = audio.displayFilePath
+  const path = panelFilePath.value
   if (path !== null) writeProjectSectionFor(path, 'waveform', prefs)
 }, { deep: true })
 interface WaveformTrack {
@@ -3133,7 +3201,7 @@ function onOverallResizeUp(ev: PointerEvent): void {
 }
 
 // Reset the shared spectrogram view/selection when the file changes (fresh full view).
-watch(() => audio.displayFilePath, () => {
+watch(() => panelFilePath.value, () => {
   spectrogramShared.view.value = null
   spectrogramShared.selection.value = null
   spectrogramShared.freqView.value = null
@@ -3143,7 +3211,7 @@ watch(() => audio.displayFilePath, () => {
 // restored on open, written back debounced. Registered right after the reset watch (ordering).
 bindProjectViewState({
   sectionName: 'viewTracks',
-  filePath: () => audio.displayFilePath,
+  filePath: () => panelFilePath.value,
   view: spectrogramShared.view,
   freqView: spectrogramShared.freqView,
 })
@@ -3211,14 +3279,14 @@ function loadTimeFormatMap(): Record<string, TimeFormat> {
 const timeFormatMap = ref<Record<string, TimeFormat>>(loadTimeFormatMap())
 // The saved pick for the current file, if any; otherwise auto-pick from the duration.
 const timeFormat = computed<TimeFormat>(() => {
-  const path = audio.displayFilePath
+  const path = panelFilePath.value
   const saved = path !== null ? timeFormatMap.value[path] : undefined
   // NP7.7: picked from the number the bar SHOWS — a format fitted to another length would print it
   // with the wrong precision.
   return saved ?? autoPickFormat(statusBarDurationSec.value)
 })
 function setTimeFormat(fmt: TimeFormat): void {
-  const path = audio.displayFilePath
+  const path = panelFilePath.value
   if (path === null) return
   timeFormatMap.value = { ...timeFormatMap.value, [path]: fmt }
   try {
@@ -3514,7 +3582,7 @@ const trackEditorNav = computed(() => spectrogramNavRef.value ?? waveformNavRef.
 // SERVER-side — server.ts::dumpGnauralSchedule via project-voice-state.ts::applyVoiceStateToDump
 // (VSD2.1, F-0037/QA-I44). Two names to grep, so this line can be checked instead of believed.
 function isVoiceMuted(aVoiceId: number): boolean {
-  return audio.gnauralSchedule?.voices.find((v) => v.id === aVoiceId)?.muted ?? false
+  return panelSchedule.value?.voices.find((v) => v.id === aVoiceId)?.muted ?? false
 }
 
 // BK8a (owner 2026-07-13): the same mute mirrored on each lane (button above the eye). A lane groups
@@ -3551,7 +3619,7 @@ function forgetSolo(): void {
   soloLaneId.value = null
   soloSnapshot = null
 }
-watch(() => audio.displayFilePath, forgetSolo)
+watch(() => panelFilePath.value, forgetSolo)
 
 async function applyMutePatches(aPatches: readonly VoiceMutePatch[]): Promise<boolean> {
   if (aPatches.length === 0) return true
@@ -3674,7 +3742,7 @@ function contractSelectionToPoint(aSide: 'left' | 'right'): void {
 // protocol carries neither a loop nor a region message — so both keys are gated on a wav/flac being
 // the thing that plays (or that is on display and would start playing).
 function localPlaybackAvailable(): boolean {
-  const kind = audio.activePlaybackMode ?? audio.displayMode
+  const kind = audio.activePlaybackMode ?? panelMode.value
   return kind === 'wav' || kind === 'flac'
 }
 function playRegionFromSelection(aLoop: boolean): void {
@@ -3966,7 +4034,7 @@ const TRACKS_HOTKEYS: readonly HotkeyCommand<null>[] = [
     group: 'edit',
     // Режим осмыслен только там, где есть кривые: у wav/flac расписания нет вовсе, и кнопки тулбара
     // там тоже нет (`v-if` по displayMode) — иначе `A` включала бы невидимый режим.
-    when: () => audio.displayMode === 'gnaural',
+    when: () => panelMode.value === 'gnaural',
     run: () => setFreeHand(!freeHand.value),
   },
   // GT10.22: Alt+Arrow big-step lives in PointInspectorView (its own window listener) so it works in
@@ -4438,7 +4506,7 @@ function handleTracksKeyDownCapture(event: KeyboardEvent): void {
 
 // GT7.2: keep the backend metadata analysis open for the current display file. channelCount +
 // durationSec don't depend on the FFT params, so it's opened once per file (no reconfigure needed).
-watch(() => audio.displayFilePath, (path) => { void openMetaAnalysis(path) })
+watch(() => panelFilePath.value, (path) => { void openMetaAnalysis(path) })
 
 // LP1.2 (LP-D6): здесь жила привязка выплывающих панелей к рамке редактора (GT10.27,
 // --tp-top/left/right/bottom + слушатели resize/scroll): фиксированные флайауты уезжали со
@@ -4462,14 +4530,16 @@ function setWindowHotkeys(aOn: boolean): void {
     window.removeEventListener('keydown', handleTracksKeyDown)
   }
 }
-watch(() => props.active, (aActive) => {
+// ET4.1: хоткеи окна — только у АКТИВНОЙ панели (фоновая в KeepAlive снимает их, иначе Пробел ушёл бы
+// дважды).
+watch(panelActive, (aActive) => {
   if (panelMounted) setWindowHotkeys(aActive)
 })
 
 onMounted(() => {
   panelMounted = true
-  setWindowHotkeys(props.active)
-  void openMetaAnalysis(audio.displayFilePath)
+  setWindowHotkeys(panelActive.value)
+  void openMetaAnalysis(panelFilePath.value)
 })
 
 onBeforeUnmount(() => {

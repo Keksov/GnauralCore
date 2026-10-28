@@ -17,6 +17,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { injectTabPanelActive } from '../composables/tab-panel-activity'
 import { useI18n } from 'vue-i18n'
 import type { SpectrogramAnalysisParams } from '../protocol'
 
@@ -107,7 +108,26 @@ function timeForX(canvas: HTMLCanvasElement, x: number): number {
   return frac * d
 }
 
+// editor-tabs ET4.1 (ET-D4, «Модель и картинка»): в панели ФОНОВОЙ вкладки (скрыта, холст нулевого
+// размера) график не рисует и не слушает наблюдатель размера — иначе перерисовка стёрла бы кадр, который
+// при возврате обязан стоять сразу. Пропущенное помечается и выполняется один раз по возврату.
+const panelActive = injectTabPanelActive()
+let missedWhileHidden = false
+function skipWhileHidden(): boolean {
+  if (panelActive.value) return false
+  missedWhileHidden = true
+  return true
+}
+watch(panelActive, (aActive) => {
+  if (!aActive || !missedWhileHidden) return
+  missedWhileHidden = false
+  applyMinimapView()
+  void fetchMinimapPeaks()
+  scheduleDraw()
+})
+
 function draw(): void {
+  if (skipWhileHidden()) return
   const canvas = canvasEl.value
   if (canvas === null) return
   const ctx = canvas.getContext('2d')
@@ -392,6 +412,7 @@ watch(() => [props.view, props.durationSec], () => scheduleDraw(), { deep: true 
 onMounted(() => {
   if (typeof ResizeObserver !== 'undefined' && canvasEl.value !== null) {
     resizeObserver = new ResizeObserver(() => {
+      if (skipWhileHidden()) return
       // width change -> re-pick the whole-clip zoom so the thumbnail stays ~1 col/px.
       applyMinimapView()
       void fetchMinimapPeaks()

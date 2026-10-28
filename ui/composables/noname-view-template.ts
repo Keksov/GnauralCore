@@ -35,7 +35,7 @@
 import { projectApi } from '../project-api'
 import { applyGtrackLanesTemplate } from './gtrack-lanes-template'
 import { buildNonameTemplateSchedule, type NewProjectDefaults } from './noname-template'
-import { storeTemplateLanesFor } from './use-gtrack-lanes'
+import { dropBackgroundGtrackLanes, storeTemplateLanesFor } from './use-gtrack-lanes'
 import { applyOverallGraphsTemplate, storeOverallGraphsTemplate } from './use-overall-graphs'
 import { NEW_VOICE_LANE } from './voice-actions'
 
@@ -123,7 +123,13 @@ export async function resetNonameWithView(
   const sent = { ...aDefaults }
   const path = (await projectApi.resetDefaultProject(sent, undefined, aNonamePath)).path
   if (aTarget === 'on-screen') applyNonameViewTemplate(path, sent)
-  else storeNonameViewTemplate(path, sent)
+  else {
+    storeNonameViewTemplate(path, sent)
+    // editor-tabs ET4.1 (ET-D4): в «Модель и картинка» noname мог остаться ФОНОВОЙ вкладкой с прежними
+    // дорожками в памяти — сброс хранилищ до него не доходит, и возврат показал бы старое (T-118). Слой
+    // выбрасывается без дописывания: следующее открытие построит его из сброшенных хранилищ.
+    dropBackgroundGtrackLanes(path)
+  }
 
   return path
 }

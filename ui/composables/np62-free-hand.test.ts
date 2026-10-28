@@ -318,8 +318,9 @@ describe('NP6.2: режим, кнопка и статус-строка (NP-D14)'
   // переживший смену документа, стало бы нечем выключить, а строка состояния обещала бы точку по
   // клику там, где её никто не поставит.
   test('смена документа на не-расписание выключает режим', () => {
-    expect(PANEL).toContain("watch(() => audio.displayMode, (aMode) => { if (aMode !== 'gnaural') setFreeHand(false) })")
-    expect(hotkeyEntry('freeHand')).toContain("when: () => audio.displayMode === 'gnaural'")
+    // editor-tabs ET4.1: вид документа — СВОЕЙ панели (у активной он и есть `audio.displayMode`).
+    expect(PANEL).toContain("watch(() => panelMode.value, (aMode) => { if (aMode !== 'gnaural') setFreeHand(false) })")
+    expect(hotkeyEntry('freeHand')).toContain("when: () => panelMode.value === 'gnaural'")
   })
 
   test('кнопка тулбара — тоггл с иконкой draw', () => {

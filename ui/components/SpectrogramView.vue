@@ -143,6 +143,7 @@
 
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { injectTabPanelActive } from '../composables/tab-panel-activity'
 import { useI18n } from 'vue-i18n'
 import type { SpectrogramAnalysisParams, SpectrogramAreaResult } from '../protocol'
 import AppTooltip from '@tooltip/AppTooltip.vue'
@@ -450,7 +451,26 @@ function getOffscreen(aWidth: number, aHeight: number): HTMLCanvasElement {
   return offscreen
 }
 
+// editor-tabs ET4.1 (ET-D4, «Модель и картинка»): в панели ФОНОВОЙ вкладки (скрыта, холст нулевого
+// размера) график не рисует и не слушает наблюдатель размера — иначе перерисовка стёрла бы кадр, который
+// при возврате обязан стоять сразу. Пропущенное помечается и выполняется один раз по возврату.
+const panelActive = injectTabPanelActive()
+let missedWhileHidden = false
+function skipWhileHidden(): boolean {
+  if (panelActive.value) return false
+  missedWhileHidden = true
+  return true
+}
+watch(panelActive, (aActive) => {
+  if (!aActive || !missedWhileHidden) return
+  missedWhileHidden = false
+  applyView()
+  scheduleDraw()
+  scheduleDrawPlayhead()
+})
+
 function draw(): void {
+  if (skipWhileHidden()) return
   const canvas = canvasEl.value
   if (canvas === null) return
   const ctx = canvas.getContext('2d')
@@ -628,6 +648,7 @@ function drawAxes(
 // The playhead, on its own transparent canvas above the body. Redrawn on playback / view / resize
 // only — the body (which recomputes every visible tile's RGBA) is never touched by a moving cursor.
 function drawPlayhead(): void {
+  if (skipWhileHidden()) return
   const canvas = overlayEl.value
   if (canvas === null) return
   const ctx = canvas.getContext('2d')
@@ -1208,6 +1229,7 @@ watch(analysisKey, () => {
 onMounted(() => {
   if (typeof ResizeObserver !== 'undefined' && canvasEl.value !== null) {
     resizeObserver = new ResizeObserver(() => {
+      if (skipWhileHidden()) return
       applyView()
       scheduleDraw()
       scheduleDrawPlayhead()

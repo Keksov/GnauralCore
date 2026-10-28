@@ -36,6 +36,7 @@ const originalFetch = globalThis.fetch
 const originalInfo = console.info
 const originalWarn = console.warn
 const { useAudioStore } = await import('../stores/audio')
+const { backgroundTabMode } = await import('./background-tab-mode')
 const { audioApi } = await import('../audio-api')
 const { closeCurrentProject, flushPendingProjectWritesAwaited, queueProjectUndoLogCommitsFor } = await import('./use-project')
 const { GTrackModel } = await import('./gtrack-model')
@@ -284,10 +285,12 @@ describe('ET2.2: два слоя дорожек — у каждого своя �
 })
 
 describe('ET2.2: реестр вкладок — фасад отдаёт слой активной и переключается вместе с ней', () => {
-  test('открыть A, правка, открыть B (замена вкладки), вернуться к A', () => withFakeWindow(async (pageHideListeners) => {
+  // ET4.1: с режимом фона по умолчанию «Модель и картинка» поведение фазы 2/3 — режим «Выгружать» (ET-D4).
+  test('«Выгружать»: открыть A, правка, открыть B, вернуться к A', () => withFakeWindow(async (pageHideListeners) => {
     setActivePinia(createPinia())
     const audio = useAudioStore()
     const scope = effectScope(true)
+    backgroundTabMode.value = 'unload'
     try {
       const registry = scope.run(buildGtrackLanesRegistry)!
       const facade = registry.facade
@@ -358,7 +361,85 @@ describe('ET2.2: реестр вкладок — фасад отдаёт сло�
       expect(pageHideListeners()).toBe(1)
     } finally {
       scope.stop()
+      backgroundTabMode.value = 'model-and-frame'
     }
     expect(pageHideListeners()).toBe(0) // останов реестра останавливает и слои вкладок
+  }))
+})
+
+describe('ET4.1 (ET-D4): «Модель и картинка» — фоновая вкладка держит слой с историей', () => {
+  test('уход в фон слой не трогает; возврат — тот же слой и та же история; закрытие вкладки останавливает слой', () => withFakeWindow(async (pageHideListeners) => {
+    setActivePinia(createPinia())
+    const audio = useAudioStore()
+    const scope = effectScope(true)
+    expect(backgroundTabMode.value).toBe('model-and-frame') // режим по умолчанию
+    try {
+      const registry = scope.run(buildGtrackLanesRegistry)!
+      const facade = registry.facade
+      expect(registry.mounted.value).toEqual([])
+
+      audio.selectExternalPath(A, 'gnaural')
+      await audio.loadGnauralSchedule(A)
+      expect(await until(() => facade.model.value !== null)).toBe(true)
+      const layerA = registry.active.value
+      expect(facade.applyEditTransaction((aModel) => { aModel.movePoint(0, 1, 12, 'baseFreq', 777) }, 'point-edit')).toBe(true)
+      expect(layerA.canUndo.value).toBe(true)
+
+      // --- B: A уходит в фон, но остаётся ----------------------------------------------------------
+      audio.selectExternalPath(B, 'gnaural')
+      await audio.loadGnauralSchedule(B)
+      expect(await until(() => registry.active.value !== layerA && facade.model.value !== null)).toBe(true)
+      const layerB = registry.active.value
+      expect(registry.forTab(A)).toBe(layerA)
+      expect(layerA.canUndo.value).toBe(true) // история A в памяти
+      expect(layerA.getVoice(0)!.points[1]!.baseFreq).toBe(777)
+      expect(facade.canUndo.value).toBe(false) // фасад — на B, история A в B не видна
+      expect(registry.mounted.value.map((aLayer) => [aLayer.lanes, aLayer.active])).toEqual([[layerB, true], [layerA, false]])
+      expect(registry.live()).toHaveLength(2)
+      expect(pageHideListeners()).toBe(3) // «пустой» + A + B
+
+      // --- назад к A: ТОТ ЖЕ слой, история на месте (журнал заново не принимался) ---------------------
+      audio.selectExternalPath(A, 'gnaural')
+      expect(await until(() => registry.active.value === layerA)).toBe(true)
+      expect(facade.canUndo.value).toBe(true)
+      expect(facade.getVoice(0)!.points[1]!.baseFreq).toBe(777)
+      expect(registry.mounted.value.map((aLayer) => [aLayer.lanes, aLayer.active])).toEqual([[layerA, true], [layerB, false]])
+      expect(pageHideListeners()).toBe(3)
+
+      // --- выбросить фоновый слой без дописывания (NP-D44 «Сохранить как» из noname): активный не трогается ---
+      expect(registry.dropBackground(A)).toBe(false) // A активна
+      const layerBBefore = registry.forTab(B)
+      expect(registry.dropBackground(B)).toBe(true)
+      expect(registry.forTab(B)).toBeNull()
+      expect(registry.mounted.value.map((aLayer) => aLayer.lanes)).toEqual([layerA])
+      expect(pageHideListeners()).toBe(2)
+      // Повторная активация B строит слой заново.
+      audio.selectExternalPath(B, 'gnaural')
+      expect(await until(() => registry.active.value !== layerA && registry.forTab(B) !== null)).toBe(true)
+      expect(registry.forTab(B)).not.toBe(layerBBefore)
+      audio.selectExternalPath(A, 'gnaural')
+      expect(await until(() => registry.active.value === layerA)).toBe(true)
+
+      // --- закрыть фоновую B: её слой остановлен ----------------------------------------------------
+      audio.closeTab(B)
+      expect(await until(() => registry.forTab(B) === null)).toBe(true)
+      expect(registry.mounted.value.map((aLayer) => aLayer.lanes)).toEqual([layerA])
+      expect(pageHideListeners()).toBe(2)
+
+      // --- режим «Выгружать» на лету: фоновых слоёв нет (ET-D4 «смена действует сразу») ---------------
+      audio.selectExternalPath(B, 'gnaural')
+      await audio.loadGnauralSchedule(B)
+      expect(await until(() => registry.forTab(A) === layerA && registry.active.value !== layerA)).toBe(true)
+      backgroundTabMode.value = 'unload'
+      expect(await until(() => registry.forTab(A) === null)).toBe(true)
+      expect(registry.mounted.value).toHaveLength(1)
+
+      audio.selectPath(null)
+      expect(await until(() => registry.mounted.value.length === 0)).toBe(true)
+    } finally {
+      scope.stop()
+      backgroundTabMode.value = 'model-and-frame'
+    }
+    expect(pageHideListeners()).toBe(0)
   }))
 })

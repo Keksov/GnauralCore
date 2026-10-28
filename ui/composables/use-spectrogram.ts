@@ -1,4 +1,4 @@
-import { onScopeDispose, ref, shallowRef, type Ref } from 'vue'
+import { onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
 import type {
   SpectrogramAnalysisInfo,
   SpectrogramAnalysisParams,
@@ -13,6 +13,7 @@ import type { AudioPeak } from './audio-model'
 import { nextDiagId, resynthDiag } from './resynth-diag'
 import { visibleStaleCount } from './spectrogram-stale'
 import { useWsService } from './use-ws'
+import { injectTabPanelActive } from './tab-panel-activity'
 import {
   DEFAULT_TILE_CACHE_SIZE,
   DEFAULT_TILE_FRAMES,
@@ -90,6 +91,12 @@ export interface UseSpectrogramOptions {
   readonly refetchDebounceMs?: number
   /** IR6.1: what this instance is called in the diagnostic trail (e.g. 'spectrum', 'wave', 'meta'). */
   readonly diagLabel?: string
+  /**
+   * editor-tabs ET4.1: активна ли панель вкладки, которой принадлежит экземпляр. Без поля — признак
+   * панели из поддерева (`injectTabPanelActive`), вне панели — «активна всегда». Панели, создающей
+   * экземпляр у себя же (мета-анализ `TracksPanel`), свой признак из поддерева не виден — она отдаёт его здесь.
+   */
+  readonly active?: Readonly<Ref<boolean>>
 }
 
 export interface SpectrogramView {
@@ -165,6 +172,16 @@ interface PendingTile {
 
 export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectrogram {
   const ws = useWsService()
+  // editor-tabs ET4.1 (ET-D4, «Модель и картинка»): экземпляр в панели ФОНОВОЙ вкладки с сервером не
+  // говорит — её анализы освобождены (панель шлёт `spectrogram:release-file`). Уход в фон закрывает анализ
+  // здесь, ОСТАВЛЯЯ кадр (тайлы — как при переоткрытии после «Сохранить», IR5.2); открытие и пики, пришедшие
+  // в фоне, ждут возврата; подкачка тайлов в фоне не идёт и повторяется по возврату. Сам возврат открывает
+  // анализы заново — это делает панель ключом перезагрузки (см. TracksPanel, `activationSeq`).
+  const panelActive = aOptions.active ?? injectTabPanelActive()
+  const activeWaiters: Array<() => void> = []
+  let refetchWhenActive = false
+  const untilActive = (): Promise<void> =>
+    panelActive.value ? Promise.resolve() : new Promise<void>((aResolve) => { activeWaiters.push(aResolve) })
   const instanceId = ++gInstanceSeq // SF24: identity in the shared interleaving scheduler
   const diagId = nextDiagId(aOptions.diagLabel ?? 'spec') // IR6.1: identity in the diagnostic trail
 
@@ -431,6 +448,7 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
   async function open(
     aParams: SpectrogramAnalysisParams & { readonly filePath?: string; readonly soloVoiceIds?: readonly number[] },
   ): Promise<SpectrogramAnalysisInfo> {
+    await untilActive() // ET4.1: фоновая панель не открывает анализы (см. panelActive)
     error.value = null
     opening = true
     // IR8.5: rapid consecutive Saves put two opens in flight. The FIRST one's response must then not
@@ -519,6 +537,8 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
   }
 
   async function reconfigure(aParams: SpectrogramAnalysisParams): Promise<SpectrogramAnalysisInfo> {
+    // ET4.1: в фоне анализа нет (закрыт уходом); возврат переоткроет его с текущими параметрами.
+    if (!panelActive.value) throw new Error('spectrogram: panel inactive')
     if (analysisId === null) throw new Error('spectrogram: no open analysis to reconfigure')
     error.value = null
     opening = true
@@ -554,6 +574,11 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
   }
 
   function refetch(): void {
+    // ET4.1: фоновая панель тайлов не просит — по возврату подкачка повторяется.
+    if (!panelActive.value) {
+      refetchWhenActive = true
+      return
+    }
     // The prepare (open/reconfigure) step is over once we start fetching tiles;
     // from here loading reflects pending tiles.
     opening = false
@@ -700,6 +725,7 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
     aTimeEndSec: number,
     aBuckets: number,
   ): Promise<AudioPeak[]> {
+    await untilActive() // ET4.1: пики фоновой панели — по возврату
     if (analysisId === null || aBuckets <= 0) return []
     const requestId = nextRequestId()
     const resp = await sendControl(
@@ -777,6 +803,20 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
     pendingTiles.clear()
     tileClearInstance(instanceId)
   }
+
+  // ET4.1: уход в фон — анализ закрыт с кадром; возврат — отпущены ждавшие и повторена отложенная подкачка.
+  watch(panelActive, (aActive) => {
+    if (!aActive) {
+      resynthDiag(diagId, 'panel -> background (close KEEPING frame)', { tiles: tiles.value.length })
+      void close({ keepFrame: true })
+      return
+    }
+    for (const resolve of activeWaiters.splice(0)) resolve()
+    if (refetchWhenActive) {
+      refetchWhenActive = false
+      scheduleRefetch()
+    }
+  })
 
   onScopeDispose(dispose)
 

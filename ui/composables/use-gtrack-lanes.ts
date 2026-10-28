@@ -10,6 +10,7 @@ import type { AudioFileKind, GnauralScheduleData, ProjectUndoLogBranch, ProjectU
 import { audioApi } from '../audio-api'
 import { useAudioStore, type EditorTab } from '../stores/audio'
 import { isSameProjectPath, projectPathKey } from './project-name-rules'
+import { backgroundKeepsPanel, backgroundTabMode } from './background-tab-mode'
 import { takeJournalWipeOnOpen } from './journal-wipe-on-open'
 import { GTrackModel, SCHEDULE_META_FIELDS, clampPointTime, createGTrackHistory, normalizeScheduleData, scheduleContentSignature, trimUndoJournal, type GTrackPoint, type GTrackRebaseReport, type GTrackSchedule, type GTrackScheduleMeta, type GTrackUndoJournal, type GTrackUndoStep, type GTrackVoice, type GTrackVoiceDuplicateOverrides, type GTrackVoiceLaneRef,type GTrackVoiceLaneSnapshot, type GTrackVoiceSpec } from './gtrack-model'
 import { useUndoJournalSettings } from './use-undo-journal-settings'
@@ -5034,8 +5035,29 @@ interface GtrackLanesTabEntry {
   readonly lanes: GtrackLanes
 }
 
+/**
+ * ET4.1 (ET-D4): слой вкладки, у которой есть смонтированная панель. В «Выгружать» — одна активная; в
+ * «Модель и картинка» — активная и фоновые, которые уже открывались (восстановленные, но не открытые
+ * вкладки слоя не имеют — ET-D6). Активная идёт ПЕРВОЙ: её панель стоит первой в разметке страницы, и
+ * запросы «первый такой элемент на странице» (старые сценарии, ET-D11) попадают в неё, а не в скрытую.
+ */
+export interface MountedTabLayer {
+  /** Ключ вкладки — `projectPathKey` пути (тот же, что ключ её панели). */
+  readonly key: string
+  readonly lanes: GtrackLanes
+  readonly active: boolean
+}
+
 export interface GtrackLanesRegistry {
   readonly active: Readonly<ShallowRef<GtrackLanes>>
+  /** ET4.1: слои вкладок со смонтированной панелью, активная первой (см. `MountedTabLayer`). */
+  readonly mounted: Readonly<ShallowRef<readonly MountedTabLayer[]>>
+  /**
+   * ET4.1: выбросить слой ФОНОВОЙ вкладки файла без дописывания — его содержимое в памяти устарело (файл и
+   * вид сброшены снаружи: NP-D44 «Сохранить как» из noname). Следующая активация построит слой заново из
+   * хранилищ. Слой активной вкладки не трогается. `true` — слой был и выброшен.
+   */
+  readonly dropBackground: (aPath: string) => boolean
   readonly facade: GtrackLanes
   readonly forTab: (aPath: string) => GtrackLanes | null
   /** ET2.4: слои всех вкладок, у которых слой есть (без «пустого» слоя без файла). */
@@ -5094,6 +5116,7 @@ export function buildGtrackLanesRegistry(): GtrackLanesRegistry {
   // с ней слои вкладок.
   const blank = useGtrackLanes(shallowRef(null), shallowRef(null), { publishNotices: true })
   const active = shallowRef<GtrackLanes>(blank)
+  const mounted = shallowRef<readonly MountedTabLayer[]>([])
 
   function openEntry(aTab: EditorTab): GtrackLanesTabEntry {
     const path = shallowRef(aTab.path)
@@ -5125,15 +5148,28 @@ export function buildGtrackLanesRegistry(): GtrackLanesRegistry {
       }
     }
     active.value = current?.lanes ?? blank
-    // «Выгружать» (единственный режим до ET4.1): слой уходящей вкладки уходит с ней. Новый уже стоит
-    // в фасаде — останов старого не оставляет фасад смотреть в пустоту ни на такт.
+    // ET4.1 (ET-D4): в «Выгружать» слой уходящей вкладки уходит с ней; в «Модель и картинка» (и «Держит
+    // всё») слой остаётся, пока вкладка открыта, — уходит с закрытием. Новый уже стоит в фасаде — останов
+    // старого не оставляет фасад смотреть в пустоту ни на такт.
+    const keepBackground = backgroundKeepsPanel(backgroundTabMode.value)
+    const openKeys = new Set(audio.editorTabs.map((aTab) => projectPathKey(aTab.path)))
     for (const [key, entry] of entries) {
-      if (entry === current) continue
+      if (entry === current || (keepBackground && openKeys.has(key))) continue
       entries.delete(key)
       entry.scope.stop()
     }
+    publishMounted(current)
   }
-  watch(() => audio.activeTab, reconcile, { immediate: true })
+  function publishMounted(aCurrent: GtrackLanesTabEntry | null): void {
+    const layers: MountedTabLayer[] = []
+    for (const [key, entry] of entries) {
+      const layer = { key, lanes: entry.lanes, active: entry === aCurrent }
+      if (layer.active) layers.unshift(layer)
+      else layers.push(layer)
+    }
+    mounted.value = layers
+  }
+  watch(() => [audio.activeTab, audio.editorTabs, backgroundTabMode.value] as const, reconcile, { immediate: true })
   if (getCurrentScope() !== undefined) {
     onScopeDispose(() => {
       for (const entry of entries.values()) entry.scope.stop()
@@ -5143,6 +5179,16 @@ export function buildGtrackLanesRegistry(): GtrackLanesRegistry {
 
   return {
     active,
+    mounted,
+    dropBackground: (aPath) => {
+      const key = projectPathKey(aPath)
+      const entry = entries.get(key)
+      if (entry === undefined || entry.lanes === active.value) return false
+      entries.delete(key)
+      entry.scope.stop()
+      publishMounted([...entries.values()].find((aEntry) => aEntry.lanes === active.value) ?? null)
+      return true
+    },
     facade: createGtrackLanesFacade(active),
     forTab: (aPath) => entries.get(projectPathKey(aPath))?.lanes ?? null,
     live: () => [...entries.values()].map((aEntry) => aEntry.lanes),
@@ -5183,6 +5229,16 @@ export function useSharedGtrackLanes(): GtrackLanes {
 /** ET2.2: сам слой активной вкладки как реактивное значение (меняется вместе с активной вкладкой). */
 export function activeGtrackLanes(): Readonly<ShallowRef<GtrackLanes>> {
   return gtrackLanesRegistryInstance().active
+}
+
+/** ET4.1: выбросить слой фоновой вкладки файла без дописывания (см. `GtrackLanesRegistry.dropBackground`). */
+export function dropBackgroundGtrackLanes(aPath: string): boolean {
+  return gtrackLanesRegistryInstance().dropBackground(aPath)
+}
+
+/** ET4.1: слои вкладок со смонтированной панелью (активная первой) — их рамки рисует страница. */
+export function mountedGtrackLanes(): Readonly<ShallowRef<readonly MountedTabLayer[]>> {
+  return gtrackLanesRegistryInstance().mounted
 }
 
 /** ET2.4: слои всех вкладок, у которых слой сейчас есть (в фазе 2 — слой единственной вкладки). */

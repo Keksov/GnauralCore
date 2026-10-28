@@ -180,9 +180,12 @@
                      `@remove-voice` — обратный ход того же правила: выпадашка дорожки называет
                      голос, а подтверждение и удаление ведёт ЭТА страница, одним жестом с меню. -->
                 <!-- editor-tabs ET2.5 (ET-D9): панель дорожек — ВКЛАДКИ. Рамка монтируется по вкладке
-                     (ключ — путь файла слоя активной вкладки; ключ и слой меняются в одном такте) и отдаёт
-                     панели слой её вкладки. В фазе 2 и в «Выгружать» рамка одна — активной вкладки. -->
-                <editor-tab-pane :key="tabPaneKey" :lanes="tabPaneLanes">
+                     (ключ — путь файла слоя вкладки) и отдаёт панели слой её вкладки. ET4.1 (ET-D4): в
+                     «Модель и картинка» рамки фоновых вкладок KeepAlive держит живыми, но ВНЕ документа
+                     (editor-tab-panes.ts); фоновая панель с сервером не говорит (onDeactivated). В
+                     «Выгружать» в `include` только активная — уходящая размонтируется. -->
+                <keep-alive :include="tabPaneNames">
+                <component :is="activeTabPane.component" :key="activeTabPane.key" :lanes="activeTabPane.lanes">
                 <tracks-panel
                   :position-sec="displayedPositionSec"
                   :commands="editorCommands"
@@ -216,7 +219,8 @@
                     />
                   </template>
                 </tracks-panel>
-                </editor-tab-pane>
+                </component>
+                </keep-alive>
               </div>
 
             </div>
@@ -326,9 +330,9 @@ import { QSpinnerHourglass, useQuasar, type QBtnDropdown } from 'quasar'
 import type { AudioFileKind, SpectrogramAnalysisParams } from '../protocol'
 import { useI18n } from 'vue-i18n'
 import { audioApi } from '../audio-api'
-import { activeGtrackLanes, flushAllGtrackLanesBeforeExit, useSharedGtrackLanes } from '../composables/use-gtrack-lanes'
+import { activeGtrackLanes, flushAllGtrackLanesBeforeExit, mountedGtrackLanes, useSharedGtrackLanes, type GtrackLanes } from '../composables/use-gtrack-lanes'
 import { projectPathKey } from '../composables/project-name-rules'
-import EditorTabPane from '../components/EditorTabPane.vue'
+import { editorTabPaneFor, forgetEditorTabPanes } from '../components/editor-tab-panes'
 import EditorTabStrip, { type EditorTabStripTab } from '../components/EditorTabStrip.vue'
 import GnauralSettingsTab from '../settings/GnauralSettingsTab.vue'
 import { useAudioTransport } from '../composables/use-audio-transport'
@@ -462,16 +466,30 @@ const audio = useAudioStore()
 useNewProjectDefaultsStore()
 // PW5.6 (PW-D10): the shared gtrack model (same instance the Треки tab + «Список треков» panel edit),
 // used by the voice-patch save-first guard below. editor-tabs ET2.2 (ET-D9): it is the FACADE of the
-// active tab's layer; the tracks panel gets its own tab's layer by inject (EditorTabPane, ET2.5).
+// active tab's layer; the tracks panel gets its own tab's layer by inject (рамка вкладки, ET2.5/ET4.1).
 const gtracks = useSharedGtrackLanes()
 // editor-tabs ET2.5 (ET-D9): the tab frame of the tracks panel. The layer is the ACTIVE tab's (a
 // shallowRef — the template unwraps it to the plain layer object, never into a reactive proxy), and
 // the key is derived from that same layer, so a tab change swaps both in one tick: the new frame is
 // born with its own tab's layer. No tab — the blank layer, key ''.
+// ET4.1 (ET-D4): рамки всех вкладок со слоем (реестр держит фоновые в «Модель и картинка»), активная
+// первой. Страница рендерит рамку активной; KeepAlive хранит рамки из `tabPaneNames`, остальные выбрасывает.
 const tabPaneLanes = activeGtrackLanes()
-const tabPaneKey = computed<string>(() => {
+const mountedLanes = mountedGtrackLanes()
+const tabPanes = computed<readonly { readonly key: string; readonly lanes: GtrackLanes; readonly active: boolean }[]>(() => {
+  if (mountedLanes.value.some((aPane) => aPane.active)) return mountedLanes.value
+  // Активной вкладки нет (пустой редактор) — «пустой» слой; фоновые рамки остаются в KeepAlive.
   const path = tabPaneLanes.value.filePath.value
-  return path === null ? '' : projectPathKey(path)
+  return [{ key: path === null ? '' : projectPathKey(path), lanes: tabPaneLanes.value, active: true }, ...mountedLanes.value]
+})
+const activeTabPane = computed(() => {
+  const pane = tabPanes.value.find((aPane) => aPane.active)!
+  return { key: pane.key, lanes: pane.lanes, component: editorTabPaneFor(pane.key).component }
+})
+const tabPaneNames = computed<string[]>(() => {
+  const keys = new Set(tabPanes.value.map((aPane) => aPane.key))
+  forgetEditorTabPanes(keys)
+  return [...keys].map((aKey) => editorTabPaneFor(aKey).name)
 })
 const trackStateBusy = ref(false)
 const exportingFormat = ref<ExportAudioFileKind | null>(null)
