@@ -250,7 +250,8 @@ describe('ET3.2 (ET-D22): «очищать журнал при закрытии�
       await api.closeTab(B, { projectDeleted: true })
       await settle()
       expect(stops.length).toBe(1)
-      expect(tabPaths()).toEqual([A])
+      // ET3.4: до подтверждения стопа B ещё играет — временной вкладкой в полосе, среди вкладок пользователя её нет.
+      expect(audio.userTabs.map((aTab) => aTab.path)).toEqual([A])
       expect(clears).toEqual([])
     } finally {
       setClearOnClose(false)

@@ -23,6 +23,11 @@ export type AudioRenderState = "idle" | "rendering" | "ready" | "failed"
 export interface AudioStartRequest {
   readonly type: "audio_start"
   readonly filePath: string
+  /**
+   * editor-tabs ET3.4 (ET-D3, п. 14 владельца): откуда стартовать — локальный плейхед вкладки, в которой
+   * нажали Пуск. Без поля — как раньше: с курсора сессии (последняя перемотка в простое), иначе с 0.
+   */
+  readonly startSec?: number
 }
 
 export interface AudioStopRequest {
@@ -169,7 +174,8 @@ export const isValidAudioBrowserMessage = (value: unknown): value is AudioBrowse
   }
 
   if (value.type === "audio_start") {
-    return typeof value.filePath === "string" && value.filePath.trim() !== ""
+    return typeof value.filePath === "string" && value.filePath.trim() !== "" &&
+      (value.startSec === undefined || isNonNegativeNumber(value.startSec))
   }
 
   if (value.type === "audio_stop") {

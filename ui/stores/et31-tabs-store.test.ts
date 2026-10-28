@@ -203,6 +203,21 @@ describe('ET3.1 (ET-D2, ET-D3): закрытие вкладки общей то�
     const { api, stops } = selection()
     await api.closeTab(B)
     expect(stops.length).toBe(1)
+    expect(userPaths()).toEqual([A])
+    expect(audio.activeTab?.path).toBe(A)
+    // ET3.4: пока сервер не подтвердил стоп, B играет — она в полосе временной вкладкой; после — уходит.
+    audio.handleStatus(status('idle', B, 'client'))
+    expect(tabPaths()).toEqual([A])
+  })
+
+  test('ET3.4: закрытие активной вкладки, когда играет ДРУГАЯ, — без стопа', async () => {
+    confirmIdle()
+    audio.selectExternalPath(A, 'gnaural')
+    audio.selectExternalPath(B, 'gnaural')
+    audio.handleStatus(status('playing', A, 'client'))
+    const { api, stops } = selection()
+    await api.closeTab(B)
+    expect(stops.length).toBe(0)
     expect(tabPaths()).toEqual([A])
     expect(audio.activeTab?.path).toBe(A)
   })

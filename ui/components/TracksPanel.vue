@@ -1419,7 +1419,9 @@ const displayedPositionSec = computed(() => props.positionSec)
 // curve (or arrow-key seek) places a visible position cursor even when the transport is STOPPED —
 // the shared optimistic seek reverts to 0 once the transport is idle, which made the cursor snap
 // back to 0. (gtrackPlayheadSec + the reactivity live after the audio store is created below.)
-const localPlayheadSec = ref<number | null>(null)
+// editor-tabs ET3.4 (ET-D3, п. 14): the cursor lives in the audio store per TAB (`tabPlayheadFor`) —
+// Play in a non-playing tab starts from it, and it survives the tab's panel being unloaded. Declared
+// below, after `audio`.
 // GT10.28 (owner req. 77): after "+ lane" adds an (empty) lane, scroll the editor to it and flash a
 // highlight so the user sees where the new lane landed.
 const newLaneId = ref<number | null>(null)
@@ -1536,6 +1538,10 @@ function persistSpectrogramTrackHeights(aHeights: readonly number[]): void {
 const { t } = useI18n()
 const $q = useQuasar()
 const audio = useAudioStore()
+const localPlayheadSec = computed<number | null>({
+  get: () => audio.tabPlayheadFor(gtracks.filePath.value),
+  set: (aSec) => audio.setTabPlayhead(gtracks.filePath.value, aSec),
+})
 // GT10.32 (owner 2026-07-12): the Tracks playhead shows the real position while playing, else the
 // persistent local cursor (handleSeek above). Declared here — the immediate watch getters need the
 // audio store, so this must come AFTER `audio` is created (else a TDZ ReferenceError at setup).

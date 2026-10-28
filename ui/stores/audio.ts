@@ -107,26 +107,6 @@ const getFileKindFromPath = (path: string): AudioFileKind | null => {
   return dot < 0 ? null : AUDIO_FILE_EXTENSIONS.get(path.slice(dot).toLowerCase()) ?? null
 }
 
-/**
- * FSC3.4 (план file-selection-command, решение FSC-D9 п.6) — СВЕЖАЯ КОМАНДА ВЫБОРА.
- *
- * ЧТО ИМЕННО ЗАЩИЩАЕТ ОТ «ФЛАГА». Урок QA-I48 дословно: «флаг переживает ровно одну гонку и
- * залипает на второй». Здесь хранится НЕ признак «команда была», а САМА ПОСЛЕДНЯЯ КОМАНДА целиком
- * (какой файл и какого вида выбрали). Каждый новый выбор заменяет её целиком, а исполненная
- * становится `null`, — поэтому залипнуть нечему: сверять всегда есть с ЧЕМ, а не только «да/нет».
- *
- * ПОЛЕ `generation` УДАЛЕНО НА ШАГЕ FSC3.6. Его не читала ни одна строка продукта (измерено
- * мутацией M-E на FSC3.5: замена константой не уронила ни одной проверки), а рецензент (FSC4.1,
- * вопрос 2) искал гонку, которую поймал бы счётчик, и не нашёл: сопоставлять ответ с номером
- * команды физически нечем — снимки сервера номеров не несут. Мёртвое поле хуже отсутствующего:
- * читатель ищет защиту, которой нет.
- */
-interface FreshSelectionCommand {
-  /** Что выбрал пользователь. `null` — выбор снят. */
-  readonly path: string | null
-  readonly fileKind: AudioFileKind | null
-}
-
 type LocalAudioFileKind = Exclude<AudioFileKind, 'gnaural'>
 
 const isLocalAudioFileKind = (
@@ -183,60 +163,19 @@ export const useAudioStore = defineStore('audio', () => {
   const lastError = ref<string | null>(null)
   const lastExitCode = ref<number | null>(null)
 
-  // ── FSC3.3 + FSC3.4 — ЕДИНСТВЕННАЯ ТОЧКА СВЕРКИ «СВЕЖИЙ ВЫБОР ПРОТИВ СНИМКА СЕРВЕРА» ─────────
+  // ── editor-tabs ET3.4 (ET-D3, ET-D14) — «СВЕЖИЙ ВЫБОР» СНЯТ ───────────────────────────────────────
   //
-  // ЗАЧЕМ ОНА ЗДЕСЬ, А НЕ В СЛОЕ, У КОТОРОГО ЕСТЬ ВЕБСОКЕТ. Сверять надо ДВА факта: что пользователь
-  // только что выбрал и что сервер сообщает о движке. Оба видны отсюда: `selectPath` кладёт первый,
-  // `handleStatus` приносит второй (его ПУШИТ снаружи обработчик ws — `ws-routes.ts`, до GCY1.4
-  // хостовый register-ws-handlers.ts). Вебсокет для
-  // РЕШЕНИЯ не нужен — он нужен для ДЕЙСТВИЯ, и действие остаётся снаружи: стор только объявляет
-  // долг остановки, а отправляет его use-audio-transport, у которого сервис есть. Так правило
-  // QA-I47 («остановка живой сессии — это сообщение по вебсокету, стору он недоступен») остаётся
-  // в силе, а сверка не размазывается по маршрутам (FSC-D3).
-  //
-  // ЧТО ЭТО ЗАКРЫВАЕТ ОДНИМ КОДОМ:
-  //   * F-0045 — первый снимок после подключения приходит с `playing` и СТАРЫМ файлом, хотя
-  //     пользователь уже выбрал другой;
-  //   * позднюю половину F-0043 — после того как признак живости (FSC3.2a) переподключит сокет,
-  //     придёт РОВНО ТАКОЙ ЖЕ снимок. Это одно и то же место, и оно одно.
-  //
-  // ГЛАВНАЯ ЛОВУШКА, ОТ КОТОРОЙ ЗДЕСЬ ЗАЩИЩАЕМСЯ (FSC-D6). Соблазн «игнорировать первый снимок»
-  // чинит F-0045 и ЛОМАЕТ честное восстановление: вторая вкладка, возврат после сна, просто запуск
-  // приложения при живой сессии — там первый снимок законный и единственный механизм синхронизации.
-  // Поэтому перекрывается ТОЛЬКО снимок, противоречащий СВЕЖЕЙ команде пользователя: пока
-  // `freshSelection` пуст, `handleStatus` работает буква в букву как раньше. На свежей странице он
-  // пуст всегда — выбор при загрузке не восстанавливается (SF20, см. `selectedPath` выше).
-  //
-  // ET2.1 (ET-D25): показ больше не приколот к движку, и свежий выбор не перебивает прикол, а только
-  // запрещает вкладке играющего файла (`engineTab`) заменить выбранную, пока сервер не подчинился; долг
-  // остановки он объявляет по-прежнему. Пересматривается вместе с замками F-0041/F-0045 в ET3.4.
-  const freshSelection = ref<FreshSelectionCommand | null>(null)
-
-  /**
-   * FSC3.6 — ПОДТВЕРЖДЁННЫЙ ПРОСТОЙ ПРОТИВ ПРЕДПОЛАГАЕМОГО. Ключевое различие всей этой правки.
-   *
-   * `remoteTransportState` при загрузке равен `idle` просто потому, что это значение по умолчанию:
-   * клиент ещё НИЧЕГО не знает о сервере. Отличить «сервер сказал, что молчит» от «мы пока не
-   * спрашивали» по нему нельзя — а разница решающая:
-   *   * ПРЕДПОЛАГАЕМЫЙ простой (снимка ещё не было) — это состояние F-0045: сервер на самом деле
-   *     играет, и свежую команду надо взвести, иначе первый снимок перекроет выбор;
-   *   * ПОДТВЕРЖДЁННЫЙ простой (снимок был и сказал `idle`) — останавливать нечего и арбитраж не
-   *     нужен; взводить команду здесь — и есть регрессия, найденная рецензентом (FSC4.1 §6.4):
-   *     снять её потом нечем (серверу не о чем отчитываться), и любой позднейший ЧУЖОЙ запуск
-   *     выглядит непослушанием, из-за чего окно само шлёт `audio_stop` и убивает чужой звук.
-   *
-   * Поэтому однострочное предложение «при `idle` не взводить» в чистом виде НЕВЕРНО — оно заново
-   * открыло бы F-0045. Взводим, пока сервер не подтвердил простой ХОТЬ ОДНИМ снимком.
-   */
-  let remoteStateConfirmed = false
-
+  // До ET3.4 здесь жила сверка «свежий выбор против снимка сервера» (FSC3.3/FSC3.4, F-0041/F-0045):
+  // показ был приколот к играющему файлу, и выбор пользователя должен был его перебить, а движок —
+  // остановиться. Со вкладками «показан» и «играет» — два значения (ET-D3): выбор файла открывает или
+  // активирует вкладку и звук не трогает, снимок сервера активную вкладку не перебивает (`activeTab`
+  // ниже), — арбитру нечего решать. Остался долг остановки (ниже): гарантия доставки ЯВНОГО «Стоп».
   /**
    * SLS-D2 (startup-live-session, F-0091) — ИЗВЕСТНО ЛИ СОСТОЯНИЕ ДВИЖКА В ТЕКУЩЕМ ПОДКЛЮЧЕНИИ.
    *
-   * Родственник `remoteStateConfirmed`, но НЕ его копия, и различие несущее. Тот отвечает на вопрос
-   * «был ли хоть один снимок за жизнь окна» и не сбрасывается никогда (FSC3.6 судит по нему о
-   * простое). Этот — «пришёл ли снимок ПОСЛЕ последнего подключения»: связь оборвалась — знание
-   * устарело, пока сервер не скажет о себе заново. Сервер шлёт `audio_status` на КАЖДОЕ открытие
+   * «Пришёл ли снимок ПОСЛЕ последнего подключения»: связь оборвалась — знание устарело, пока сервер
+   * не скажет о себе заново. (До ET3.4 рядом жил `remoteStateConfirmed` — «был ли снимок за жизнь окна»
+   * для арбитра свежего выбора; снят вместе с ним.) Сервер шлёт `audio_status` на КАЖДОЕ открытие
    * `/ws/ui` — это `open` ws-части серверного модуля GnauralCore (`GnauralCore/server/server-ws.ts`,
    * с GCY3.7; до него — `handleUiOpen` в MindWaveCore/server/ui-ws-handler.ts), у любого хоста, который
    * модуль смонтировал, — поэтому ожидание этого признака кончается вместе с подключением, а не по
@@ -262,6 +201,10 @@ export const useAudioStore = defineStore('audio', () => {
    * Двоичность тут правильна по существу: невыплаченная остановка — это «да/нет», а опасность из
    * QA-I48 («флаг залипает») к ней не относится, потому что гасит долг определённое событие
    * СЕРВЕРА (статус `idle` или выход движка), а не наша собственная догадка.
+   *
+   * ET3.4 (ET-D25 → ET-D3): долг объявляет ЯВНАЯ остановка движка — «Стоп» (кнопка, X), закрытие
+   * вкладки играющего файла и локальный запуск поверх сессии; выбор файла его больше не объявляет (он
+   * звук не трогает).
    *
    * Зачем долг вообще нужен: на полуоткрытом сокете `send()` возвращает `true`, а команда не
    * доезжает (измерено 19 из 19). Источник правды здесь — не возврат отправки, а ОТСУТСТВИЕ
@@ -310,24 +253,21 @@ export const useAudioStore = defineStore('audio', () => {
   // `remoteFilePath`, а «свежий выбор» (FSC3.3/FSC3.4) перебивал прикол, пока сервер не подчинился
   // выбору. Теперь показ — это активная вкладка, а играющий файл — `playingFilePath`, два значения.
   //
-  // Вкладка ИГРАЮЩЕГО ПОЛЬЗОВАТЕЛЬСКОГО файла (`engineTab`). Пока движок играет файл, запущенный клиентом
-  // (`startedBy: 'client'`), а выбор пользователя не ждёт подчинения сервера (`freshSelection` пуст), показ
-  // идёт за ним: так после F5 или во второй вкладке браузера видно то, что играет (ET-D20, замок T-73), и
-  // окно идёт за файлом, который запустило другое окно (T-73 случай 3, T-75). В фазе 2 вкладка одна, и
-  // `engineTab` ЗАМЕНЯЕТ её на время, пока движок занят: после остановки показ возвращается к выбранному,
-  // а надпись «Текущий файл» (`selectedPath`) всё это время ведёт выбор — ровно как до ET2.1 (ET-D10).
-  // Неподтверждённый выбор сильнее снимка (ET-D25, F-0045): тогда показ на выбранном, а движку объявлен
-  // долг остановки. В фазе 3 следование пересматривается (ET3.4, ET-D3).
+  // Вкладка ИГРАЮЩЕГО ПОЛЬЗОВАТЕЛЬСКОГО файла (`engineTab`) — пока движок играет файл, запущенный клиентом
+  // (`startedBy: 'client'`). ET3.4 (ET-D3, п. 15 владельца): снимок сервера АКТИВНУЮ ВКЛАДКУ НЕ ПЕРЕБИВАЕТ —
+  // показ идёт за играющим, только когда у пользователя не выбрано ничего (свежее окно, вторая вкладка
+  // браузера до старта); иначе вкладка играющего, которой нет среди открытых, стоит в полосе временной
+  // (с пометкой играющей, `editorTabs`) и уходит по остановке. Прежнее следование фазы 2 («окно идёт за
+  // файлом, который запустило другое окно», ET-D25) снято вместе со «свежим выбором».
   //
   // Файл ХОСТА (ЭЭГ-режимы и replay MindWave играют сгенерированный файл) вкладки не получает: редактор
   // остаётся на своей (ET-D21) — единственное сознательное отличие фазы 2 от прежнего поведения. Он виден
   // в мониторинге (`monitorFilePath`) и в архиве.
   //
   // Врать о ТРАНСПОРТЕ при этом нельзя: `activePlaybackMode`, `canStop`, `remoteTransportState`
-  // остаются правдой о движке; расхождение «выбрано одно — играет другое» показывает
-  // `unconfirmedRemoteFilePath` ниже.
+  // остаются правдой о движке; что играет — `playingFilePath`.
   const engineTab = computed<EditorTab | null>(() => {
-    if (activePlaybackMode.value !== 'gnaural' || freshSelection.value !== null) {
+    if (activePlaybackMode.value !== 'gnaural') {
       return null
     }
 
@@ -337,8 +277,8 @@ export const useAudioStore = defineStore('audio', () => {
 
     return { path: remoteFilePath.value, fileKind: remoteFileKind.value }
   })
-  /** ET2.1: активная вкладка — та, что показывает редактор. */
-  const activeTab = computed<EditorTab | null>(() => engineTab.value ?? userTab.value)
+  /** ET2.1/ET3.4: активная вкладка — та, что показывает редактор: выбор пользователя, без него — играющая. */
+  const activeTab = computed<EditorTab | null>(() => userTab.value ?? engineTab.value)
   /** ET3.1: открытые вкладки пользователя по порядку — список плюс неявная вкладка выбора (см. выше). */
   const userTabs = computed<readonly EditorTab[]>(() => {
     const tabs = openTabs.value
@@ -348,8 +288,8 @@ export const useAudioStore = defineStore('audio', () => {
   })
   /**
    * ET2.1/ET3.1: вкладки, как их видит редактор (полоса вкладок): открытые пользователем и, пока движок
-   * играет пользовательский файл, которого среди них нет, — его вкладка (`engineTab`, временная: по
-   * остановке показ возвращается к выбранному, как в фазе 2; следование пересматривает ET3.4).
+   * играет пользовательский файл, которого среди них нет, — его вкладка (`engineTab`, временная: уходит
+   * по остановке; выбор её — обычное открытие файла, и она становится вкладкой пользователя).
    */
   const editorTabs = computed<readonly EditorTab[]>(() => {
     const tabs = userTabs.value
@@ -390,6 +330,7 @@ export const useAudioStore = defineStore('audio', () => {
     const selected = userTab.value
     const closingActive = selected !== null && sameTabPath(selected.path, aPath)
     openTabs.value = remaining
+    setTabPlayhead(aPath, null)
     if (!closingActive) return
     const neighbour = remaining[index] ?? remaining[index - 1] ?? null
     if (neighbour === null) {
@@ -430,9 +371,10 @@ export const useAudioStore = defineStore('audio', () => {
 
   /**
    * ET3.2 (ET-D20): старт при живой сессии, запущенной пользователем, — вкладка ИГРАЮЩЕГО файла
-   * открывается (если её нет среди восстановленных) и становится активной. ТИХО: без «свежего выбора»
-   * (`noteUserSelection`) — выбор играющего файла по FS-D7 объявил бы долг остановки, а старт не трогает
-   * живую сессию (QA-I71). Файл хоста (ЭЭГ, replay) вкладки не получает (ET-D21). Ничего не делает, если
+   * открывается (если её нет среди восстановленных) и становится активной; живую сессию старт не трогает
+   * (QA-I71). (До ET3.4 «тихо» значило «без свежего выбора», который по FS-D7 объявил бы долг остановки;
+   * выбор файла звук больше не трогает, но запись недавних и прочие побочные действия выбора здесь не
+   * нужны.) Файл хоста (ЭЭГ, replay) вкладки не получает (ET-D21). Ничего не делает, если
    * движок не играет пользовательский файл.
    */
   function adoptPlayingTab(): boolean {
@@ -458,6 +400,24 @@ export const useAudioStore = defineStore('audio', () => {
     if (selected !== null && !unique.some((aTab) => sameTabPath(aTab.path, selected.path))) unique.push(selected)
     openTabs.value = unique
   }
+  /**
+   * ET3.4 (ET-D3, п. 14 владельца): ЛОКАЛЬНЫЙ ПЛЕЙХЕД ВКЛАДКИ — куда пользователь поставил курсор кликом
+   * по графику (или стрелками), пока транспорт не идёт по этому файлу. Пуск в этой вкладке стартует с
+   * него. Живёт в сторе, а не в панели: при «Выгружать» панель фоновой вкладки размонтирована, а курсор
+   * её файла переживает переключение. `null` — курсор не ставили (Пуск — с курсора сессии, как было).
+   */
+  const tabPlayheads = ref<readonly { readonly path: string; readonly sec: number }[]>([])
+  function tabPlayheadFor(aPath: string | null): number | null {
+    if (aPath === null) return null
+    return tabPlayheads.value.find((aEntry) => sameTabPath(aEntry.path, aPath))?.sec ?? null
+  }
+  function setTabPlayhead(aPath: string | null, aSec: number | null): void {
+    if (aPath === null) return
+    const rest = tabPlayheads.value.filter((aEntry) => !sameTabPath(aEntry.path, aPath))
+    if (aSec === null && rest.length === tabPlayheads.value.length) return
+    tabPlayheads.value = aSec === null ? rest : [...rest, { path: aPath, sec: aSec }]
+  }
+
   // Локальный wav/flac играет только файл активной вкладки: выбор другого файла синхронно зовёт
   // `stopLocalPlayback()`. Прикол показа к `wavSourcePath` оставлен ради запасного wav у flac (тот же
   // файл в другом виде) — как было.
@@ -495,6 +455,20 @@ export const useAudioStore = defineStore('audio', () => {
     return null
   })
   /**
+   * ET3.4 (ET-D3, пп. 2 и 13 владельца): движок ИГРАЕТ (или стоит на паузе) пользовательский файл ДРУГОЙ
+   * вкладки — не активной. Тогда в активной вкладке Пуск/Пробел переключают звук на её файл (стоп и старт
+   * одним жестом — перезапуск сервера), а пауза принадлежит играющей вкладке. Переходные состояния
+   * (`loading`, `stopping`) сюда не входят нарочно: пока перезапуск летит, кнопка обязана оставаться
+   * «Стопом» — иначе начатый запуск нечем отменить (F-0042, слово владельца 2026-08-25). Файл хоста
+   * (ЭЭГ, replay — ET-D21) и файл неизвестного запускающего тоже не входят: там транспорт как раньше.
+   */
+  const otherTabPlaying = computed<boolean>(() => {
+    if (remoteTransportState.value !== 'playing' && remoteTransportState.value !== 'paused') return false
+    if (remoteStartedBy.value !== 'client' || remoteFilePath.value === null) return false
+    const active = activeTab.value
+    return active !== null && !sameTabPath(active.path, remoteFilePath.value)
+  })
+  /**
    * ET2.1 (ET-D3, ET-D21): файл страницы мониторинга MindWave (BodyMonitorCore `MonitoringPage`) — ИГРАЮЩИЙ
    * файл движка (в ЭЭГ-режиме это сгенерированный файл, у которого нет вкладки), а без воспроизведения —
    * активная вкладка.
@@ -506,31 +480,19 @@ export const useAudioStore = defineStore('audio', () => {
    * FSC3.3 (решение FSC-D9 п.4) — ЧТО НА САМОМ ДЕЛЕ ИГРАЕТ НА СЕРВЕРЕ, пока остановка не
    * подтверждена. `null` — расхождения нет, показывать нечего.
    *
-   * ЭТО ВЫЧИСЛЯЕМОЕ, А НЕ СОХРАНЁННОЕ СООБЩЕНИЕ — и это осознанный выбор, а не мелочь:
-   *   * оно НЕ МОЖЕТ ЗАЛИПНУТЬ: исчезает в тот же такт, когда сервер подтвердил `idle`;
-   *   * его НЕ МОЖЕТ ЗАТЕРЕТЬ чужая ошибка: `lastError` — одно поле на все ошибки, и класть сюда
-   *     ещё и это уведомление значило бы, что свежий отказ и чужая ошибка стирают друг друга;
-   *   * его не надо «не забыть погасить» при смене выбора: сменился `freshSelection` — сменилось и
-   *     оно, потому что выведено из него.
-   * План предупреждал об обратном дефекте — «вечная ошибка на экране» — прямо; носитель, который
-   * невозможно забыть погасить, эту ловушку закрывает по устройству, а не дисциплиной.
+   * ЭТО ВЫЧИСЛЯЕМОЕ, А НЕ СОХРАНЁННОЕ СООБЩЕНИЕ: оно не может залипнуть (исчезает в тот же такт, когда
+   * сервер подтвердил `idle`) и его не может затереть чужая ошибка (`lastError` — одно поле на все).
+   *
+   * ET3.4: выведено из ДОЛГА остановки, а не из снятого «свежего выбора»: «на сервере ещё играет X»
+   * значит теперь «Стоп нажат, а сервер его ещё не исполнил» (оборванная связь, F-0043). Что играет
+   * файл не активной вкладки — обычное состояние со вкладками, его показывает пометка вкладки.
    */
   const unconfirmedRemoteFilePath = computed<string | null>(() => {
-    const fresh = freshSelection.value
-    if (fresh === null) {
+    if (remoteStopDebt.value === null || remoteTransportState.value === 'idle') {
       return null
     }
 
-    if (remoteTransportState.value === 'idle') {
-      return null
-    }
-
-    const playing = remoteFilePath.value
-    if (playing === null || playing === fresh.path) {
-      return null
-    }
-
-    return playing
+    return remoteFilePath.value
   })
   const gnauralSchedule = computed(() => {
     if (displayMode.value !== 'gnaural' || displayFilePath.value === null) {
@@ -1251,78 +1213,6 @@ export const useAudioStore = defineStore('audio', () => {
     remoteStopDebt.value = null
   }
 
-  /**
-   * FSC3.3/FSC3.4: записать СВЕЖУЮ команду выбора и, если на сервере играет НЕ она, объявить долг
-   * остановки. Зовётся обоими маршрутами выбора — и списком «Текущий файл», и диалогом открытия, —
-   * поэтому правило не может разъехаться по маршрутам (FSC-D3).
-   */
-  function noteUserSelection(aPath: string | null, aFileKind: AudioFileKind | null): void {
-    // FSC3.6: при ПОДТВЕРЖДЁННОМ простое арбитраж не нужен — останавливать нечего, перекрывать
-    // нечего. Взводить здесь свежую команду значит завести вето чужого запуска (см. комментарий у
-    // remoteStateConfirmed). Показ при этом не страдает: в простое `displayFilePath` и так равен
-    // `selectedPath`, потому что `activePlaybackMode` пуст.
-    if (remoteStateConfirmed && remoteTransportState.value === 'idle') {
-      freshSelection.value = null
-      return
-    }
-
-    freshSelection.value = { path: aPath, fileKind: aFileKind }
-
-    // FS-D7 (решение владельца 2026-08-25): правило БЕЗУСЛОВНО — выбор УЖЕ ИГРАЮЩЕГО файла тоже
-    // останавливает сессию. Поэтому долг объявляется по одному условию «на сервере что-то играет»,
-    // БЕЗ сверки путей.
-    //
-    // Почему сверка путей здесь была бы дырой (найдено мутацией M-B на шаге FSC3.5): при выборе
-    // того же файла на МЁРТВОМ канале немедленная попытка уходит в пустоту, долг не объявляется, а
-    // снимок после переподключения приходит с ТЕМ ЖЕ файлом — то есть свежей команде не
-    // противоречит, и долг не объявится и там. Безусловная остановка была бы потеряна молча.
-    if (remoteTransportState.value !== 'idle') {
-      oweRemoteStop()
-    }
-  }
-
-  /**
-   * FSC3.4 — ТА САМАЯ ЕДИНСТВЕННАЯ СВЕРКА. Зовётся из `handleStatus` ПОСЛЕ того, как снимок уже
-   * разложен по полям: сверяем не сырое событие, а состояние, которое из него получилось.
-   *
-   * Три исхода, и первый — самый важный:
-   *   1. свежей команды нет → НЕ ДЕЛАЕМ НИЧЕГО. Это и есть защита FSC-D6: штатное восстановление по
-   *      снимку (вторая вкладка, возврат после сна, запуск приложения при живой сессии) идёт мимо;
-   *   2. сервер молчит про игру (`idle`) или играет ИМЕННО ВЫБРАННОЕ → команда исполнена, свежесть
-   *      снимается, показ снова живёт по общим правилам;
-   *   3. сервер играет ДРУГОЕ → снимок противоречит свежей команде: показ остаётся на выбранном
-   *      (см. displayFilePath), а серверу объявляется долг остановки. «Только перекрыть показ»
-   *      измеренно неверно — движок продолжал бы играть, и инвариант сломался бы в другую сторону
-   *      (FSC-D9 п.5).
-   */
-  function settleFreshSelection(aEventFilePath: string | undefined): void {
-    const fresh = freshSelection.value
-    if (fresh === null) {
-      return
-    }
-
-    if (remoteTransportState.value === 'idle') {
-      freshSelection.value = null
-      return
-    }
-
-    // СУДИМ ТОЛЬКО ПО СНИМКУ, КОТОРЫЙ САМ НАЗВАЛ ФАЙЛ. `remoteFilePath` — «последний известный», он
-    // переживает смену состояний; сверять с ним снимок, в котором файла нет, значит объявить
-    // противоречие там, где сервер о файле вообще ничего не сказал. Дешевле промолчать: следующий
-    // снимок файл назовёт. (Иначе запуск нового файла после старой сессии мог бы сам себя
-    // остановить — статус без filePath сравнился бы со старым путём.)
-    if (aEventFilePath === undefined) {
-      return
-    }
-
-    if (aEventFilePath === fresh.path) {
-      freshSelection.value = null
-      return
-    }
-
-    oweRemoteStop()
-  }
-
   function queueLocalStartAfterRemoteStop(filePath: string): void {
     pendingLocalStartPath.value = filePath
     // FSC3.3, требование 5 (дыра, названная на FSC3.2). Локальный запуск ждёт статуса `idle`, а тот
@@ -1348,14 +1238,15 @@ export const useAudioStore = defineStore('audio', () => {
     }
 
     // ET3.1 (ET-D1): открыть вкладку файла или активировать уже открытую; `null` закрывает все вкладки.
-    // Остановку звука при выборе (FS-D5, до ET3.4) делает общая точка выбора (`use-audio-file-selection`):
-    // вебсокет стору недоступен.
-    if (nextNode === null) openTabs.value = []
+    // ET3.4 (ET-D3): движок выбор не трогает. Исключение — локальный wav/flac: локальный проигрыватель
+    // играет только файл активной вкладки (`stopLocalPlayback` ниже, см. `displayMode`).
+    if (nextNode === null) {
+      openTabs.value = []
+      tabPlayheads.value = []
+    }
     else rememberOpenTab({ path: nextNode.path, fileKind: nextNode.fileKind })
     selectedNode.value = nextNode
     selectedPath.value = nextSelectedPath
-    // FSC3.4: свежая команда — ДО загрузки расписания, чтобы показ переключился в этом же такте.
-    noteUserSelection(nextSelectedPath, nextNode?.fileKind ?? null)
 
     // SF20: remember picked files for the toolbar quick-pick.
     if (nextSelectedPath !== null) recordRecentFile(nextSelectedPath)
@@ -1401,8 +1292,6 @@ export const useAudioStore = defineStore('audio', () => {
     rememberOpenTab({ path, fileKind })
     selectedNode.value = node
     selectedPath.value = path
-    // FSC3.4: та же запись, что и в selectPath — одна на оба маршрута выбора.
-    noteUserSelection(path, fileKind)
     recordRecentFile(path)
 
     // project-store PR1.5: files picked outside the presets tree get their project too.
@@ -1429,8 +1318,6 @@ export const useAudioStore = defineStore('audio', () => {
   }
 
   function handleStatus(event: AudioStatusEvent): void {
-    // FSC3.6: сервер сказал о себе — с этого мгновения его простой ПОДТВЕРЖДЁН, а не предполагается.
-    remoteStateConfirmed = true
     remoteTransportState.value = event.transportState
     renderState.value = event.renderState
     activeFilePath.value = event.filePath ?? null
@@ -1466,9 +1353,6 @@ export const useAudioStore = defineStore('audio', () => {
       void maybeStartQueuedLocalPlayback()
     }
 
-    // FSC3.4: ЕДИНСТВЕННАЯ СВЕРКА свежего выбора со снимком — последней строкой, когда поля уже
-    // разложены. Пока свежего выбора нет, не делает НИЧЕГО (FSC-D6).
-    settleFreshSelection(event.filePath)
     // SLS-D2: состояние движка известно — ПОСЛЕ того, как снимок разложен, чтобы ждущий (стор старта)
     // читал уже согласованные `canStop` и выбор.
     engineStateKnown.value = true
@@ -1513,15 +1397,11 @@ export const useAudioStore = defineStore('audio', () => {
   function handleExit(event: AudioExitEvent): void {
     lastExitCode.value = event.exitCode
     if (event.role === 'playback') {
-      // FSC3.6: выход движка — тоже сообщение сервера о состоянии, простой после него подтверждён.
-      remoteStateConfirmed = true
       remoteTransportState.value = 'idle'
       remotePositionSec.value = 0
       remoteCurrentLoop.value = null
-      // FSC3.3/FSC3.4: движок вышел — это то же подтверждение остановки, что и статус `idle`
-      // (в settleFreshSelection сработает ветка `idle`, файл для этого не нужен).
+      // FSC3.3: движок вышел — это то же подтверждение остановки, что и статус `idle`.
       settleRemoteStopDebt()
-      settleFreshSelection(undefined)
       void maybeStartQueuedLocalPlayback()
       // SLS-D2: выход движка — тоже знание о нём: он в простое.
       engineStateKnown.value = true
@@ -1565,7 +1445,12 @@ export const useAudioStore = defineStore('audio', () => {
     // ET3.2: путь вкладки за переименованием/копией; вкладка играющего файла на старте.
     renameTab,
     adoptPlayingTab,
+    // ET3.4: локальный плейхед вкладки; объявление долга остановки явным «Стоп».
+    tabPlayheadFor,
+    setTabPlayhead,
+    oweRemoteStop,
     playingFilePath,
+    otherTabPlaying,
     monitorFilePath,
     monitorGnauralSchedule,
     remoteStartedBy,
@@ -1590,8 +1475,7 @@ export const useAudioStore = defineStore('audio', () => {
     spectrogramError,
     lastError,
     lastExitCode,
-    // FSC3.3/FSC3.4: расхождение «выбрано одно — на сервере играет другое» и долг остановки.
-    // `remoteFilePath` отдаётся наружу впервые: без него нельзя показать, ЧТО именно ещё играет.
+    // FSC3.3: «Стоп не исполнен — на сервере ещё играет X» и долг остановки (ET3.4 — из долга).
     unconfirmedRemoteFilePath,
     remoteStopDebt,
     remoteFilePath,

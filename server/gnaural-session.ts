@@ -268,12 +268,17 @@ export interface GnauralSession {
    * перезапуске поверх играющего берётся из ЭТОГО запроса, а не из прежнего запуска. Умолчание
    * `"host"`: сгенерированный файл, ошибочно названный пользовательским, получил бы вкладку
    * редактора — это худшая из двух ошибок. Оба боевых вызывающих всё равно передают значение явно.
+   *
+   * `aStartSec` (editor-tabs ET3.4, ET-D3) — откуда стартовать: локальный плейхед вкладки клиента. Без
+   * него — курсор сессии (`positionSec`, его ставит перемотка в простое), как было. При перезапуске поверх
+   * играющего (Пуск в другой вкладке) позиция едет в отложенном запросе — курсор сессии там чужой.
    */
   start(
     aFilePath: string,
     aAllowedRoots?: readonly string[],
     aStartToken?: number,
     aStartedBy?: AudioStartedBy,
+    aStartSec?: number,
   ): Promise<void>
   stop(): void
   pause(): void
@@ -383,6 +388,7 @@ class GnauralPlaybackSession implements GnauralSession {
     aAllowedRoots: readonly string[] = [],
     aStartToken?: number,
     aStartedBy: AudioStartedBy = "host",
+    aStartSec?: number,
   ): Promise<void> {
     // Снимок поколения берётся СИНХРОННО здесь, а не внутри runStart: стоп, пришедший между
     // постановкой в очередь и её исполнением, обязан отменить именно этот запуск. Снимок внутри
@@ -439,6 +445,8 @@ class GnauralPlaybackSession implements GnauralSession {
           filePath: resolvedFile.filePath,
           fileKind: resolvedFile.fileKind,
           startedBy: aStartedBy,
+          // ET3.4: Пуск в другой вкладке — с её плейхеда; без позиции — с начала, как было.
+          ...(aStartSec !== undefined ? { atPositionSec: aStartSec } : {}),
         }
         this.publishStatus()
         this.sendCommand({ cmd: "stop" })
@@ -455,7 +463,8 @@ class GnauralPlaybackSession implements GnauralSession {
       // live session acks immediately and the ack consumes it, so by the time Play arrives it is
       // null and the old `pendingSeek ?? 0` rewound to the top. positionSec is the surviving truth
       // (the seek ack commits it; seek() sets it directly when there is no process yet).
-      const desiredStartSec = this.positionSec ?? 0
+      // ET3.4: позиция из запроса (плейхед вкладки клиента) сильнее курсора сессии.
+      const desiredStartSec = aStartSec ?? this.positionSec ?? 0
       this.pendingLoadMtimeMs = currentMtimeMs
 
 
@@ -475,6 +484,10 @@ class GnauralPlaybackSession implements GnauralSession {
         this.publishStatus()
         // Nothing is re-loaded here, so Gnaural still sits exactly where the last seek left it —
         // just start. (A seek that never reached it, i.e. no process, is replayed post-start.)
+        // ET3.4: позиция из запроса (плейхед вкладки) — та же перемотка перед стартом.
+        if (aStartSec !== undefined) {
+          this.pendingSeekPositionSec = aStartSec
+        }
         if (this.pendingSeekPositionSec !== null) {
           this.sendSeekCommand(this.pendingSeekPositionSec)
         }

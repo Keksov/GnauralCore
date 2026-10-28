@@ -51,6 +51,8 @@ export const waitFor = async (aPredicate: () => boolean, aWhat: string): Promise
 export interface FakeEngine {
   /** Имена команд в том порядке, в каком они ФАКТИЧЕСКИ записаны в процесс. */
   readonly commands: () => string[]
+  /** editor-tabs ET3.4: те же команды целиком (с аргументами — `pos` перемотки и т. п.), в том же порядке. */
+  readonly records: () => Record<string, unknown>[]
   readonly spawnCount: () => number
   /** Подтвердить накопленное и подтверждать всё дальнейшее по мере поступления. */
   readonly openAckGate: () => void
@@ -98,6 +100,7 @@ export interface FakeEngine {
 export const installFakeEngine = (): FakeEngine => {
   const originalSpawn = Bun.spawn
   const commands: string[] = []
+  const records: Record<string, unknown>[] = []
   const encoder = new TextEncoder()
   const decoder = new TextDecoder()
   let spawns = 0
@@ -149,7 +152,9 @@ export const installFakeEngine = (): FakeEngine => {
           for (const line of decoder.decode(aChunk).split("\n")) {
             const trimmed = line.trim()
             if (trimmed === "") continue
-            commands.push(String((JSON.parse(trimmed) as { cmd?: unknown }).cmd))
+            const record = JSON.parse(trimmed) as Record<string, unknown>
+            records.push(record)
+            commands.push(String(record.cmd))
           }
           flushAcks()
           return aChunk.byteLength
@@ -170,6 +175,7 @@ export const installFakeEngine = (): FakeEngine => {
 
   return {
     commands: () => [...commands],
+    records: () => records.map((aRecord) => ({ ...aRecord })),
     spawnCount: () => spawns,
     openAckGate: () => {
       ackGateOpen = true

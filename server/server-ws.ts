@@ -293,6 +293,8 @@ export const createGnauralWsHandler = (aContext: GnauralWsContext): GnauralWsHan
           startToken,
           // ET-D20: старт по `audio_start` клиента — пользовательский (получит вкладку редактора).
           "client",
+          // ET3.4 (ET-D3): Пуск во вкладке — с её локального плейхеда.
+          parsed.startSec,
         )
         return
       }

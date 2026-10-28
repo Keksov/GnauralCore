@@ -6,8 +6,9 @@
 //   * файл ХОСТА (ЭЭГ-режим, replay) вкладки не получает — редактор остаётся на своей (ET-D21);
 //   * снимок с файлом ПОЛЬЗОВАТЕЛЯ даёт ему вкладку (после F5 видно то, что играет, ET-D20), а надпись
 //     «Текущий файл» (`selectedPath`) ведёт выбор (T-73); после остановки показ — снова выбранное;
-//   * неподтверждённый выбор сильнее снимка: показ на выбранном, движку объявлен долг (F-0045, ET-D25);
-//   * замена вкладки играющего файла останавливает звук — общей точкой выбора (`use-audio-file-selection`).
+//   * ET3.4 (ET-D3, ET-D14): снимок сервера активную вкладку не перебивает — играющий файл без вкладки
+//     встаёт в полосу временной; выбор файла звук не трогает и долга не объявляет (прежние F-0045, FS-D7 и
+//     «замена вкладки играющего останавливает звук» фазы 2 переписаны здесь же).
 //
 // Стор НАСТОЯЩИЙ; подменены швы `audioApi.fetchSchedule` и сеть (`fetch`). Pinia — своя на каждый тест,
 // прежняя активная возвращается в afterAll; проект (модульный синглтон `use-project`) закрывается после
@@ -151,36 +152,58 @@ describe('ET2.1 (ET-D20, ET-D21): старт при играющем звуке'
   })
 })
 
-describe('ET2.1 (ET-D25): выбор пользователя против снимка', () => {
-  test('F-0045: выбор до первого снимка сильнее снимка «играет A» — показ на выбранном, долг остановки объявлен', () => {
+describe('ET3.4 (ET-D3, ET-D14): снимок сервера не перебивает выбранную вкладку', () => {
+  test('бывший F-0045: выбор до первого снимка, снимок «играет A» — показ на выбранном, A временной вкладкой, звук не трогается', () => {
     audio.selectExternalPath(B, 'gnaural')
     audio.handleStatus(status('playing', A, 'client'))
     expect(audio.displayFilePath).toBe(B)
-    expect(tabPaths()).toEqual([B])
-    expect(audio.remoteStopDebt).not.toBeNull()
-    expect(audio.unconfirmedRemoteFilePath).toBe(A)
-
-    // Сервер подчинился — долг погашен, показ на месте.
-    audio.handleStatus(status('idle', A, 'client'))
+    expect(audio.activeTab?.path).toBe(B)
+    expect(tabPaths()).toEqual([B, A])
+    expect(audio.playingFilePath).toBe(A)
+    expect(audio.otherTabPlaying).toBe(true)
     expect(audio.remoteStopDebt).toBeNull()
+    expect(audio.unconfirmedRemoteFilePath).toBeNull()
+
+    // A остановили (другим окном) — временная вкладка ушла, показ на месте.
+    audio.handleStatus(status('idle', A, 'client'))
+    expect(tabPaths()).toEqual([B])
     expect(audio.displayFilePath).toBe(B)
+    expect(audio.otherTabPlaying).toBe(false)
   })
 
-  test('T-73 случай 3: после исполненного выбора окно идёт за файлом, запущенным другим окном, и возвращается после стопа', () => {
+  test('бывший T-73 случай 3: после исполненного выбора чужой запуск не уводит окно, не ветируется и виден в полосе', () => {
     confirmIdle()
     audio.selectExternalPath(B, 'gnaural')
     audio.handleStatus(status('playing', A, 'client'))
-    expect(audio.displayFilePath).toBe(A)
+    expect(audio.displayFilePath).toBe(B)
     expect(audio.selectedPath).toBe(B)
+    expect(tabPaths()).toEqual([B, A])
     expect(audio.remoteStopDebt).toBeNull() // чужой запуск не ветируется (T-75)
 
     audio.handleStatus(status('idle', A, 'client'))
     expect(audio.displayFilePath).toBe(B)
     expect(tabPaths()).toEqual([B])
   })
+
+  test('пауза играющего файла другой вкладки — тоже «играет другая»; переходные состояния и файл хоста — нет', () => {
+    confirmIdle()
+    audio.selectExternalPath(B, 'gnaural')
+    audio.handleStatus(status('paused', A, 'client'))
+    expect(audio.otherTabPlaying).toBe(true)
+    // F-0042: пока перезапуск летит, кнопка вкладки обязана оставаться «Стопом».
+    audio.handleStatus(status('stopping', A, 'client'))
+    expect(audio.otherTabPlaying).toBe(false)
+    audio.handleStatus(status('loading', A, 'client'))
+    expect(audio.otherTabPlaying).toBe(false)
+    audio.handleStatus(status('playing', EEG, 'host'))
+    expect(audio.otherTabPlaying).toBe(false)
+    // Играет файл активной вкладки — не «другая».
+    audio.handleStatus(status('playing', B, 'client'))
+    expect(audio.otherTabPlaying).toBe(false)
+  })
 })
 
-describe('ET2.1 (ET-D10): замена вкладки играющего файла останавливает звук', () => {
+describe('ET3.4 (ET-D3): открытие файла — активация вкладки, звук не трогается', () => {
   const selection = () => {
     const stops: number[] = []
     const probes: number[] = []
@@ -194,29 +217,35 @@ describe('ET2.1 (ET-D10): замена вкладки играющего фай�
     return { api, stops, probes }
   }
 
-  test('A в вкладке играет — открытие B шлёт стоп, показывает B и объявляет долг до подтверждения', () => {
+  test('A в вкладке играет — открытие B стопа не шлёт, показывает B, A помечена играющей, долга нет; канал проверяется', () => {
     confirmIdle()
     audio.selectExternalPath(A, 'gnaural')
     audio.handleStatus(status('playing', A, 'client'))
-    const { api, stops } = selection()
+    const { api, stops, probes } = selection()
 
     api.selectExternalPath(B, 'gnaural')
-    expect(stops.length).toBe(1)
+    expect(stops.length).toBe(0)
+    expect(probes.length).toBe(1)
     expect(audio.displayFilePath).toBe(B)
-    // ET3.1: вкладка A остаётся открытой; выбор файла до ET3.4 по-прежнему останавливает звук (FS-D5).
     expect(tabPaths()).toEqual([A, B])
-    expect(audio.remoteStopDebt).not.toBeNull()
+    expect(audio.playingFilePath).toBe(A)
+    expect(audio.otherTabPlaying).toBe(true)
+    expect(audio.remoteStopDebt).toBeNull()
   })
 
-  test('FS-D7 в фазе 2 (ET-D25): повторное открытие ИГРАЮЩЕГО файла тоже останавливает звук', () => {
+  test('бывший FS-D7: повторное открытие ИГРАЮЩЕГО файла — активация его вкладки без остановки', () => {
     confirmIdle()
     audio.selectExternalPath(A, 'gnaural')
+    audio.selectExternalPath(B, 'gnaural')
     audio.handleStatus(status('playing', A, 'client'))
     const { api, stops } = selection()
 
     api.selectPath(A)
-    expect(stops.length).toBe(1)
-    expect(tabPaths()).toEqual([A])
+    expect(stops.length).toBe(0)
+    expect(audio.activeTab?.path).toBe(A)
+    expect(tabPaths()).toEqual([A, B])
+    expect(audio.otherTabPlaying).toBe(false)
+    expect(audio.remoteStopDebt).toBeNull()
   })
 
   test('контроль: в подтверждённом простое открытие файла стопа не шлёт (только зонд живости)', () => {

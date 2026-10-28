@@ -779,3 +779,110 @@ describe("QA-I48 / F-0042: стоп в окне старта отменяет с
     expect(harness.lastFilePath()).toBe(FIXTURE_B)
   })
 })
+
+// ── editor-tabs ET3.4 (ET-D3, пп. 13 и 14 владельца): Пуск во вкладке другого файла ─────────────────────
+//
+// Пуск/Пробел во вкладке B, пока играет A, — ОДНА команда `audio_start(B, startSec)`: сессия сама
+// останавливает A и запускает B (штатный перезапуск, SSW-D3), с локального плейхеда вкладки B. Замок
+// F-0042 расширен на этот жест: Стоп в окне перезапуска снимает его (путь 3) и с позицией вкладки.
+describe("ET3.4 / F-0042: Пуск в другой вкладке — стоп и старт одним жестом, с плейхеда вкладки", () => {
+  const seeks = (aHarness: Harness): unknown[] =>
+    aHarness.engine.records().filter((aRecord) => aRecord.cmd === "seek").map((aRecord) => aRecord.pos)
+
+  test("перезапуск поверх играющего с позицией: второй файл загружается, стартует и встаёт на плейхед вкладки", async () => {
+    const harness = makeHarness()
+    harness.engine.openAckGate()
+
+    await harness.session.start(FIXTURE_A, [EXAMPLES_ROOT])
+    await waitFor(() => harness.published().includes("playing"), "первый файл заиграл")
+
+    const publishedBeforeRestart = harness.published().length
+    await harness.session.start(FIXTURE_B, [EXAMPLES_ROOT], undefined, "client", 42)
+    await waitFor(() => seeks(harness).length > 0, "перемотка на плейхед вкладки ушла в движок")
+
+    expect(harness.engine.commands()).toEqual(["load", "start", "stop", "load", "start", "seek"])
+    expect(seeks(harness)).toEqual([42])
+    expect(harness.published().slice(publishedBeforeRestart)).toContain("playing")
+    expect(harness.lastFilePath()).toBe(FIXTURE_B)
+  })
+
+  test("перезапуск без позиции — с начала: курсор прежнего файла второму не достаётся", async () => {
+    const harness = makeHarness()
+    harness.engine.openAckGate()
+
+    await harness.session.start(FIXTURE_A, [EXAMPLES_ROOT])
+    await waitFor(() => harness.published().includes("playing"), "первый файл заиграл")
+    harness.session.seek(30)
+    await waitFor(() => seeks(harness).length === 1, "перемотка первого файла ушла")
+
+    const publishedBeforeRestart = harness.published().length
+    await harness.session.start(FIXTURE_B, [EXAMPLES_ROOT], undefined, "client")
+    await waitFor(
+      () => harness.published().slice(publishedBeforeRestart).includes("playing"),
+      "второй файл заиграл после перезапуска",
+    )
+    await awaitStdinBarrier(harness)
+
+    // `set_volume` — команда самого барьера (`awaitStdinBarrier`), не сессии.
+    expect(harness.engine.commands().filter((aCmd) => aCmd !== "set_volume")).toEqual(["load", "start", "seek", "stop", "load", "start"])
+    expect(seeks(harness)).toEqual([30])
+  })
+
+  test("ЖЕСТ + СТОП (путь 3 на жесте): стоп в окне перезапуска с позицией вкладки — второй файл не грузится и не стартует", async () => {
+    const harness = makeHarness()
+    harness.engine.openAckGate()
+
+    await harness.session.start(FIXTURE_A, [EXAMPLES_ROOT])
+    await waitFor(() => harness.published().includes("playing"), "первый файл заиграл")
+
+    harness.engine.closeAckGate()
+    await harness.session.start(FIXTURE_B, [EXAMPLES_ROOT], undefined, "client", 42)
+    // ДО ДЕЙСТВИЯ ожидаемое состояние ЛОЖНО: перезапуск в полёте.
+    expect(harness.engine.commands()).toEqual(["load", "start", "stop"])
+    expect(harness.published().at(-1)).toBe("stopping")
+
+    const publishedBeforeStop = harness.published().length
+    harness.session.stop()
+    harness.engine.openAckGate()
+    await waitFor(
+      () => harness.published().slice(publishedBeforeStop).includes("idle"),
+      "ack на stop обработан (транспорт опубликован как idle)",
+    )
+    await awaitStdinBarrier(harness)
+
+    const commandsAfterStop = harness.engine.commands().slice(3)
+    expect(commandsAfterStop).not.toContain("load")
+    expect(commandsAfterStop).not.toContain("start")
+    expect(commandsAfterStop).not.toContain("seek")
+    expect(harness.published().slice(publishedBeforeStop)).not.toContain("playing")
+    expect(harness.published().at(-1)).toBe("idle")
+  })
+
+  test("старт из простоя с позицией: быстрый старт загруженного файла встаёт на позицию перед start", async () => {
+    const harness = makeHarness()
+    harness.engine.openAckGate()
+    await harness.session.start(FIXTURE_A, [EXAMPLES_ROOT])
+    await waitFor(() => harness.published().includes("playing"), "первый запуск дошёл до playing")
+    harness.session.stop()
+    await waitFor(() => harness.published().at(-1) === "idle", "первый запуск остановлен")
+
+    const before = harness.engine.records().length
+    await harness.session.start(FIXTURE_A, [EXAMPLES_ROOT], undefined, "client", 12)
+    await waitFor(() => harness.published().at(-1) === "playing", "второй запуск дошёл до playing")
+    await awaitStdinBarrier(harness)
+
+    const after = harness.engine.records().slice(before).filter((aRecord) => aRecord.cmd !== "set_volume") // барьер
+    expect(after.map((aRecord) => aRecord.cmd)).toEqual(["seek", "start"])
+    expect(after[0]!.pos).toBe(12)
+  })
+
+  test("старт без процесса с позицией: позиция переигрывается после start (как припаркованная перемотка)", async () => {
+    const harness = makeHarness()
+    harness.engine.openAckGate()
+    await harness.session.start(FIXTURE_A, [EXAMPLES_ROOT], undefined, "client", 7)
+    await waitFor(() => seeks(harness).length > 0, "перемотка ушла после start")
+
+    expect(harness.engine.commands()).toEqual(["load", "start", "seek"])
+    expect(seeks(harness)).toEqual([7])
+  })
+})

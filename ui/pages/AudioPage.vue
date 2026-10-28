@@ -203,14 +203,14 @@
                   <template #toolbar="{ hotkeys }">
                     <gnaural-transport-controls
                       toolbar
-                      :start-stop-icon="startStopButtonIcon"
-                      :start-stop-label="withHotkey(startStopButtonLabel, hotkeys.togglePlay)"
-                      :start-stop-color="startStopButtonColor"
-                      :start-stop-flat="startStopButtonFlat"
-                      :start-stop-disabled="startStopDisabled"
+                      :start-stop-icon="tabStartStopStops ? 'stop' : 'play_arrow'"
+                      :start-stop-label="withHotkey(tabStartStopStops ? t('audio.stop') : t('audio.start'), hotkeys.togglePlay)"
+                      :start-stop-color="tabStartStopStops ? 'negative' : 'primary'"
+                      :start-stop-flat="tabStartStopStops"
+                      :start-stop-disabled="!tabStartStopStops && !canStart"
                       :pause-resume-icon="pauseResumeButtonIcon"
                       :pause-resume-label="withHotkey(pauseResumeButtonLabel, hotkeys.togglePlay)"
-                      :pause-resume-disabled="pauseResumeDisabled"
+                      :pause-resume-disabled="audio.otherTabPlaying || pauseResumeDisabled"
                       @start-stop="handleStartStop"
                       @pause-resume="handlePauseResume"
                     />
@@ -483,11 +483,6 @@ const exportDialog = reactive({
 })
 const {
   canStart,
-  startStopButtonLabel,
-  startStopButtonIcon,
-  startStopButtonColor,
-  startStopButtonFlat,
-  startStopDisabled,
   pauseResumeButtonLabel,
   pauseResumeButtonIcon,
   pauseResumeDisabled,
@@ -500,13 +495,20 @@ const {
   handleSeek,
 } = useAudioTransport()
 
+// editor-tabs ET3.4 (ET-D3, пп. 2 и 13 владельца): Пуск/Стоп ВКЛАДКИ. Играет пользовательский файл другой
+// вкладки (`otherTabPlaying`) — здесь «Пуск»: он переключает звук на файл этой вкладки (стоп и старт одним
+// жестом — перезапуск сервера), а пауза принадлежит играющей вкладке. Стоп из любой вкладки — клавиша X
+// (`handleTracksStop`). Общие кнопки транспорта (`useAudioTransport`) остаются правдой о движке: их берёт
+// и страница мониторинга MindWave, где показан именно играющий файл.
+const tabStartStopStops = computed(() => audio.canStop && !audio.otherTabPlaying)
+
 // LC3.3: объявлен ВЫШЕ точки выбора файла — она берёт отсюда зонд живости канала. Порядок важен
 // только для читателя (инициализация `const` до использования), но менять его местами не надо.
 const wsService = useWsService()
 
-// FS2.2 (F-0041): ЕДИНСТВЕННАЯ точка выбора файла — и список «Текущий файл», и диалог открытия
-// ходят через неё, чтобы правило «выбор файла останавливает сессию и переключает» (FS-D5) было
-// записано один раз, а не по копии на каждый путь выбора (FS-D4).
+// FS2.2 (F-0041): ЕДИНСТВЕННАЯ точка выбора файла — все маршруты выбора ходят через неё, чтобы правила
+// выбора были записаны один раз, а не по копии на каждый путь (FS-D4). С ET3.4 выбор звук не трогает
+// (ET-D3); остановку при закрытии вкладки играющего файла делает та же точка.
 //
 // LC3.3 (F-0050): туда же подаётся `watchChannelLiveness` — «проверь, жив ли канал». Берётся ПРЯМО
 // из сервиса вебсокета, а не из транспорта: транспорт — это команды движку, а зонд живости движку
@@ -555,6 +557,12 @@ void editorTabsRestore
       // ET3.2 (ET-D26): редактор заняли восстановленные вкладки — noname не открыт, но его путь нужен
       // «Проект → Новый» и «Сохранить как» noname: узнаём его, ничего не открывая.
       if (restored.kind === 'restored' && aStarted.kind === 'skipped') void startupProject.learnDefaultProjectPath()
+      // ET3.4 (ET-D20): сохранённых вкладок нет, а движок играет пользовательский файл — его вкладка
+      // открывается и становится активной (с вкладками это делает восстановление). До ET3.4 её держала
+      // временная вкладка играющего, показ которой уходил по остановке.
+      if (restored.kind !== 'restored' && aStarted.kind === 'skipped' && aStarted.reason === 'playback-busy') {
+        audio.adoptPlayingTab()
+      }
       return aStarted
     })
   })
@@ -1515,6 +1523,8 @@ function handleTracksStop(): void {
   if (audio.canStop) void stopPlayback()
 }
 function handleTracksPause(): void {
+  // ET3.4: пауза принадлежит вкладке играющего файла (кнопка в другой вкладке недоступна).
+  if (audio.otherTabPlaying) return
   // То же самое: прямой жест, сообщение об отказе уже выставлено, откатывать нечего.
   if (audio.canPause || audio.canResume) void handlePauseResume()
 }
@@ -1532,8 +1542,11 @@ function handleTracksPlayRegion(region: { startSec: number; endSec: number; loop
 }
 
 // GT2.4: Space from the Треки tab (TracksPanel owns its hotkeys; transport lives here).
+// ET3.4 (ET-D3): в вкладке, чей файл не играет, пока играет другая, Пробел — это Пуск (переключение звука).
 function handleTracksTogglePlay(): void {
-  if (audio.canPause || audio.canResume) {
+  if (audio.otherTabPlaying) {
+    if (canStart.value) startPlayback()
+  } else if (audio.canPause || audio.canResume) {
     // FSC3.6 (пропущено при разборе FSC-D4, найдено рецензентом): возврат выброшен видимо. Тот же
     // довод, что и у handleTracksPause — прямой жест пользователя (пробел), отказ отправки уже
     // показан sendAudioMessage, откатывать нечего.
@@ -1682,7 +1695,7 @@ async function handleScheduleVoiceStateBatch(aPatches: readonly ScheduleVoiceSta
 }
 
 function handleStartStop() {
-  if (audio.canStop) {
+  if (tabStartStopStops.value) {
     // FSC3.2: выброшено видимо — прямой жест по кнопке «Стоп», отказ уже показан пользователю.
     void stopPlayback()
     return
@@ -1715,10 +1728,18 @@ function startPlayback() {
 
   audio.cancelPendingLocalStart()
   audio.stopLocalPlayback()
+  // ET3.4 (ET-D3, пп. 13 и 14 владельца): старт — с локального плейхеда вкладки, если его ставили (клик по
+  // графику, пока транспорт шёл по другому файлу или стоял). Играет другой файл — сервер сам остановит его и
+  // запустит этот одним жестом (перезапуск `GnauralSession.start`); Стоп в это окно отменяет перезапуск
+  // (F-0042, путь 3).
+  const startSec = audio.tabPlayheadFor(audio.selectedPath)
   // FSC3.2: выброшено видимо. Откатывать нечего — оптимистичного состояния этот путь не заводит
   // (в отличие от перемотки, где возврат обрабатывается), а отказ отправки sendAudioMessage уже
   // показал пользователю.
-  void sendAudioMessage({ type: 'audio_start', filePath: audio.selectedPath }, t('audio.wsSendFailed'))
+  void sendAudioMessage(
+    { type: 'audio_start', filePath: audio.selectedPath, ...(startSec !== null ? { startSec } : {}) },
+    t('audio.wsSendFailed'),
+  )
 }
 
 // GT10.17 (owner req. 66): audio settings open right here (a dialog on the Audio tab) instead of

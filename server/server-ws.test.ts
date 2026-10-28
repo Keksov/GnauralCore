@@ -62,8 +62,11 @@ const spyStand = (aOptions: { readonly onCommand?: (aCommand: GnauralTransportCo
       trace.push("beginStart")
       return 7
     },
-    start: async (aFilePath: string, aRoots?: readonly string[], aToken?: number, aStartedBy?: string) => {
-      trace.push(`start ${aFilePath} roots=${JSON.stringify(aRoots)} token=${String(aToken)} by=${String(aStartedBy)}`)
+    start: async (aFilePath: string, aRoots?: readonly string[], aToken?: number, aStartedBy?: string, aStartSec?: number) => {
+      trace.push(
+        `start ${aFilePath} roots=${JSON.stringify(aRoots)} token=${String(aToken)} by=${String(aStartedBy)}` +
+          (aStartSec === undefined ? "" : ` at=${aStartSec}`),
+      )
     },
     stop: () => trace.push("stop"),
     pause: () => trace.push("pause"),
@@ -109,6 +112,8 @@ describe("L-W3: заявка модуля", () => {
   test("годные аудио-команды компонента и годная спектрограмма — заявлены", () => {
     for (const value of [
       { type: "audio_start", filePath: "x.gnaural" },
+      { type: "audio_start", filePath: "x.gnaural", startSec: 0 },
+      { type: "audio_start", filePath: "x.gnaural", startSec: 12.5 },
       { type: "audio_stop" },
       { type: "audio_pause" },
       { type: "audio_resume" },
@@ -129,6 +134,9 @@ describe("L-W3: заявка модуля", () => {
       { type: "audio_sleep_drowse_start", durationMin: 1 },
       { type: "audio_sleep_drowse_stop" },
       { type: "audio_start", filePath: "" },
+      { type: "audio_start", filePath: "x.gnaural", startSec: -1 },
+      { type: "audio_start", filePath: "x.gnaural", startSec: "3" },
+      { type: "audio_start", filePath: "x.gnaural", startSec: null },
       { type: "audio_seek", positionSec: -1 },
       { type: "audio_set_volume", left: 2, right: 0 },
       { type: "audio_subscribe_schedule", filePath: "" },
@@ -162,6 +170,13 @@ describe("L-W3: ветки аудио-команд — порядок побоч
       "start C:\\a.gnaural roots=[\"R:\\\\roots\"] token=7 by=client",
     ])
     expect(sent).toEqual([])
+  })
+
+  test("ET3.4 (ET-D3): audio_start с позицией вкладки — startSec доходит до start пятым доводом", async () => {
+    const { trace, handler } = spyStand()
+    const { socket } = fakeSocket()
+    await withLog(trace, () => handler.message(socket, JSON.stringify({ type: "audio_start", filePath: "C:\\b.gnaural", startSec: 42 })))
+    expect(trace.at(-1)).toBe("start C:\\b.gnaural roots=[\"R:\\\\roots\"] token=7 by=client at=42")
   })
 
   test("audio_start: команда транспорта и beginStart — синхронно, до первого await обработчика", () => {
