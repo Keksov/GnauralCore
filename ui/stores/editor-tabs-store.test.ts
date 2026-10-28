@@ -86,7 +86,8 @@ afterAll(() => {
 const tabPaths = (): string[] => audio.editorTabs.map((aTab) => aTab.path)
 
 describe('ET2.1: вкладки стора — список длиной один', () => {
-  test('открытие файла открывает вкладку; другой файл заменяет её; selectPath(null) закрывает', () => {
+  // ET3.1: вкладок несколько — другой файл открывается РЯДОМ (прежде, в фазе 2, заменял единственную).
+  test('открытие файла открывает вкладку; другой файл — вторую рядом; selectPath(null) закрывает все', () => {
     confirmIdle()
     expect(tabPaths()).toEqual([])
 
@@ -96,12 +97,12 @@ describe('ET2.1: вкладки стора — список длиной оди�
     expect(audio.displayFilePath).toBe(A)
 
     audio.selectExternalPath(B, 'gnaural')
-    expect(tabPaths()).toEqual([B])
+    expect(tabPaths()).toEqual([A, B])
     expect(audio.displayFilePath).toBe(B)
 
-    // Повторное открытие того же файла — активация: вкладка по-прежнему одна.
+    // Повторное открытие того же файла — активация: второй вкладки того же файла нет.
     audio.selectPath(B)
-    expect(tabPaths()).toEqual([B])
+    expect(tabPaths()).toEqual([A, B])
 
     audio.selectPath(null)
     expect(tabPaths()).toEqual([])
@@ -202,7 +203,8 @@ describe('ET2.1 (ET-D10): замена вкладки играющего фай�
     api.selectExternalPath(B, 'gnaural')
     expect(stops.length).toBe(1)
     expect(audio.displayFilePath).toBe(B)
-    expect(tabPaths()).toEqual([B])
+    // ET3.1: вкладка A остаётся открытой; выбор файла до ET3.4 по-прежнему останавливает звук (FS-D5).
+    expect(tabPaths()).toEqual([A, B])
     expect(audio.remoteStopDebt).not.toBeNull()
   })
 

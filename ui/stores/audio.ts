@@ -22,6 +22,7 @@ import { playRegionAction, regionSurvivesSeek, type PlayRegion } from '../compos
 // answering that same write) is the difference between one redraw and two, so the trail says so.
 import { resynthDiag, RESYNTH_DIAG_ENABLED } from '../composables/resynth-diag'
 import { viewKey } from '../view-keys'
+import { isSameProjectPath } from '../composables/project-name-rules'
 
 // SF20: recent files (most-recent first, cap 5) for the toolbar quick-pick dropdown.
 // Replaces the old single "restore last selected path" (which auto-loaded on tab open).
@@ -133,6 +134,9 @@ const isLocalAudioFileKind = (
 ): aFileKind is LocalAudioFileKind => {
   return aFileKind === 'wav' || aFileKind === 'flac'
 }
+
+/** ET3.1: один файл — одна вкладка (ET-D1): пути сравниваются правилом `isSameProjectPath`. */
+const sameTabPath = (aLeft: string, aRight: string): boolean => isSameProjectPath(aLeft, aRight)
 
 export const useAudioStore = defineStore('audio', () => {
   const audioElement = createAudioElement()
@@ -267,16 +271,18 @@ export const useAudioStore = defineStore('audio', () => {
   const remoteStopDebt = ref<number | null>(null)
   let stopDebtCounter = 0
 
-  // ── editor-tabs ET2.1 (ET-D1, ET-D10, ET-D25) — ВКЛАДКИ. ФАЗА 2: СПИСОК ДЛИНОЙ НЕ БОЛЬШЕ ОДНОГО ───
+  // ── editor-tabs ET2.1/ET3.1 (ET-D1, ET-D2, ET-D10, ET-D25) — ВКЛАДКИ ─────────────────────────────────
   //
   // Вкладку открывает выбор файла: `selectPath`/`selectExternalPath` сохраняют имя и смысл «открыть этот
-  // файл в редакторе» = открыть или активировать (ET-D1). В фазе 2 открытие ДРУГОГО файла заменяет
-  // единственную вкладку, `selectPath(null)` её закрывает (ET-D10). Вторая вкладка появляется в фазе 3.
+  // файл в редакторе» = открыть или активировать (ET-D1). С ET3.1 вкладок несколько: открытый файл
+  // остаётся во вкладке, пока её не закрыли (`closeTab`); `selectPath(null)` закрывает все.
   //
-  // Поэтому в фазе 2 вкладка пользователя — это и есть выбор (`selectedNode`), ВЫВЕДЕННАЯ из него, а не
-  // вторая копия: копия расходилась бы с выбором у всякого, кто ставит его мимо `selectPath` (так делают
-  // юниты на настоящих синглтонах — измерено: 43 красных при отдельном списке). Своим состоянием список
-  // станет в ET3.1, когда вкладок несколько.
+  // АКТИВНАЯ вкладка пользователя — по-прежнему выбор (`selectedNode`), ВЫВЕДЕННАЯ из него: копия
+  // расходилась бы с выбором у всякого, кто ставит его мимо `selectPath` (так делают юниты на настоящих
+  // синглтонах — измерено в ET2.1: 43 красных при отдельном списке). Список открытых (`openTabs`) хранит
+  // порядок; вкладка выбора, которой в нём нет (поставлена мимо `selectPath`), считается открытой неявно —
+  // в конце списка.
+  const openTabs = ref<EditorTab[]>([])
   const userTab = computed<EditorTab | null>(() => {
     const node = selectedNode.value
     return node === null || node.isDir ? null : { path: node.path, fileKind: node.fileKind }
@@ -333,8 +339,91 @@ export const useAudioStore = defineStore('audio', () => {
   })
   /** ET2.1: активная вкладка — та, что показывает редактор. */
   const activeTab = computed<EditorTab | null>(() => engineTab.value ?? userTab.value)
-  /** ET2.1: вкладки, как их видит редактор (фаза 2 — не больше одной; `engineTab` заменяет выбранную). */
-  const editorTabs = computed<readonly EditorTab[]>(() => (activeTab.value === null ? [] : [activeTab.value]))
+  /** ET3.1: открытые вкладки пользователя по порядку — список плюс неявная вкладка выбора (см. выше). */
+  const userTabs = computed<readonly EditorTab[]>(() => {
+    const tabs = openTabs.value
+    const selected = userTab.value
+    if (selected === null || tabs.some((aTab) => sameTabPath(aTab.path, selected.path))) return tabs
+    return [...tabs, selected]
+  })
+  /**
+   * ET2.1/ET3.1: вкладки, как их видит редактор (полоса вкладок): открытые пользователем и, пока движок
+   * играет пользовательский файл, которого среди них нет, — его вкладка (`engineTab`, временная: по
+   * остановке показ возвращается к выбранному, как в фазе 2; следование пересматривает ET3.4).
+   */
+  const editorTabs = computed<readonly EditorTab[]>(() => {
+    const tabs = userTabs.value
+    const engine = engineTab.value
+    if (engine === null || tabs.some((aTab) => sameTabPath(aTab.path, engine.path))) return tabs
+    return [...tabs, engine]
+  })
+
+  /** ET3.1: открытая вкладка того же файла (сравнение — `isSameProjectPath`, ET-D1). */
+  function findOpenTab(aPath: string): EditorTab | null {
+    return userTabs.value.find((aTab) => sameTabPath(aTab.path, aPath)) ?? null
+  }
+  /** ET3.1: внести вкладку в список открытых, если её там нет (в конец); путь — под написанием выбора. */
+  function rememberOpenTab(aTab: EditorTab): void {
+    const tabs = userTabs.value
+    const index = tabs.findIndex((aOpen) => sameTabPath(aOpen.path, aTab.path))
+    if (index >= 0) {
+      if (tabs[index]!.path === aTab.path && tabs[index]!.fileKind === aTab.fileKind && tabs === openTabs.value) return
+      const next = [...tabs]
+      next[index] = aTab
+      openTabs.value = next
+      return
+    }
+    openTabs.value = [...tabs, aTab]
+  }
+
+  /**
+   * ET3.1 (ET-D2): закрыть вкладку. Закрыли активную — активируется соседняя (правая, иначе левая) тем же
+   * путём, что выбор файла; последняя закрытая оставляет пустой редактор, как сегодня без файла.
+   * Остановку звука (закрытие вкладки играющего, ET-D3) и дописывание записей вкладки делает общая точка
+   * выбора (`use-audio-file-selection` → `closeTab`): вебсокет и слой дорожек стору недоступны.
+   */
+  function closeTab(aPath: string): void {
+    const tabs = userTabs.value
+    const index = tabs.findIndex((aTab) => sameTabPath(aTab.path, aPath))
+    if (index < 0) return
+    const remaining = tabs.filter((_aTab, aIndex) => aIndex !== index)
+    const selected = userTab.value
+    const closingActive = selected !== null && sameTabPath(selected.path, aPath)
+    openTabs.value = remaining
+    if (!closingActive) return
+    const neighbour = remaining[index] ?? remaining[index - 1] ?? null
+    if (neighbour === null) {
+      selectPath(null)
+      return
+    }
+    // Закрытая больше не выбор — иначе на время активации соседней она вернулась бы в список неявной
+    // вкладкой выбора (см. `userTabs`). Наблюдатели видят один переход: закрытая → соседняя.
+    selectedNode.value = null
+    selectedPath.value = null
+    selectExternalPath(neighbour.path, neighbour.fileKind)
+  }
+
+  /** ET3.1 (ET-D2): перетащить вкладку с позиции `aFrom` на `aTo` (индексы списка открытых пользователем). */
+  function moveTab(aFrom: number, aTo: number): void {
+    const tabs = [...userTabs.value]
+    if (aFrom < 0 || aFrom >= tabs.length || aTo < 0 || aTo >= tabs.length || aFrom === aTo) return
+    const [moved] = tabs.splice(aFrom, 1)
+    tabs.splice(aTo, 0, moved!)
+    openTabs.value = tabs
+  }
+
+  /**
+   * ET3.1 (ET-D6): посеять список вкладок при восстановлении после перезапуска — БЕЗ загрузки: фоновые
+   * вкладки только в полосе и загружаются при первой активации; активную открывает вызывающий выбором
+   * файла. Дубликаты одного файла сводятся к первой.
+   */
+  function seedTabs(aTabs: readonly EditorTab[]): void {
+    const unique: EditorTab[] = []
+    for (const tab of aTabs) if (!unique.some((aOpen) => sameTabPath(aOpen.path, tab.path))) unique.push(tab)
+    const selected = userTab.value
+    if (selected !== null && !unique.some((aTab) => sameTabPath(aTab.path, selected.path))) unique.push(selected)
+    openTabs.value = unique
+  }
   // Локальный wav/flac играет только файл активной вкладки: выбор другого файла синхронно зовёт
   // `stopLocalPlayback()`. Прикол показа к `wavSourcePath` оставлен ради запасного wav у flac (тот же
   // файл в другом виде) — как было.
@@ -1224,9 +1313,11 @@ export const useAudioStore = defineStore('audio', () => {
       cancelPendingLocalStart()
     }
 
-    // ET2.1 (ET-D10): выбор и есть единственная вкладка — другой файл её заменяет, `null` закрывает.
-    // Остановку звука при замене вкладки играющего файла делает общая точка выбора
-    // (`use-audio-file-selection`): вебсокет стору недоступен.
+    // ET3.1 (ET-D1): открыть вкладку файла или активировать уже открытую; `null` закрывает все вкладки.
+    // Остановку звука при выборе (FS-D5, до ET3.4) делает общая точка выбора (`use-audio-file-selection`):
+    // вебсокет стору недоступен.
+    if (nextNode === null) openTabs.value = []
+    else rememberOpenTab({ path: nextNode.path, fileKind: nextNode.fileKind })
     selectedNode.value = nextNode
     selectedPath.value = nextSelectedPath
     // FSC3.4: свежая команда — ДО загрузки расписания, чтобы показ переключился в этом же такте.
@@ -1272,7 +1363,8 @@ export const useAudioStore = defineStore('audio', () => {
       cancelPendingLocalStart()
     }
 
-    // ET2.1: открыть или активировать вкладку — то же, что в selectPath.
+    // ET3.1: открыть или активировать вкладку — то же, что в selectPath.
+    rememberOpenTab({ path, fileKind })
     selectedNode.value = node
     selectedPath.value = path
     // FSC3.4: та же запись, что и в selectPath — одна на оба маршрута выбора.
@@ -1430,6 +1522,12 @@ export const useAudioStore = defineStore('audio', () => {
     // ET2.1 (ET-D10): вкладки редактора и активная; показан ≠ играет; значения мониторинга (ET-D3, ET-D21).
     editorTabs,
     activeTab,
+    // ET3.1: вкладки пользователя (без временной вкладки играющего), закрытие, перестановка, посев.
+    userTabs,
+    findOpenTab,
+    closeTab,
+    moveTab,
+    seedTabs,
     playingFilePath,
     monitorFilePath,
     monitorGnauralSchedule,

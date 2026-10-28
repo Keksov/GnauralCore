@@ -40,6 +40,9 @@ export type HostKeyFunction = (rest: string) => string
 export const VIEW_KEY_NAMES = [
   // stores/audio.ts — recent files
   'audio-recent-files',
+  // composables/editor-tabs-persist.ts (written by stores/editor-tabs-restore.ts) — the editor's open tabs:
+  // paths, order and the active one (editor-tabs ET3.1, ET-D6). Added after 4bb93a2 — see view-keys.test.ts
+  'editor-tabs',
   // stores/spectrogram.ts — spectrum settings and the user's presets
   'spectrogram-settings',
   'spectrogram-user-presets',

@@ -28,6 +28,8 @@
 import type { AudioFileKind } from '../protocol'
 
 import { useAudioStore } from '../stores/audio'
+import { gtrackLanesForTab } from './use-gtrack-lanes'
+import { isSameProjectPath } from './project-name-rules'
 
 export interface AudioFileSelectionOptions {
   /**
@@ -68,6 +70,12 @@ export interface AudioFileSelection {
   selectPath(aPath: string | null): void
   /** Диалог открытия: путь и вид файла уже известны. */
   selectExternalPath(aPath: string, aFileKind: AudioFileKind): void
+  /**
+   * editor-tabs ET3.1 (ET-D2, ET-D3): закрыть вкладку файла. Сперва дописываются отложенные записи слоя
+   * этой вкладки (если слой есть); закрытие вкладки играющего файла останавливает звук; закрытие
+   * АКТИВНОЙ идёт тем же порядком, что выбор файла (`selectWith`): соседняя вкладка активируется.
+   */
+  closeTab(aPath: string): Promise<void>
 }
 
 export function useAudioFileSelection(aOptions: AudioFileSelectionOptions): AudioFileSelection {
@@ -177,6 +185,30 @@ export function useAudioFileSelection(aOptions: AudioFileSelectionOptions): Audi
       selectWith(() => {
         audio.selectExternalPath(aPath, aFileKind)
       })
+    },
+    async closeTab(aPath: string): Promise<void> {
+      // ET-D2: «дописать её отложенные записи» — дописывает слой этой вкладки (в режиме «Выгружать»
+      // слой есть только у активной). Отказ записи вкладку не держит: незаписанное лечит журнал при
+      // следующем открытии (JF7.10), как при уходе со страницы; слой сам говорит об отказе плашкой.
+      try {
+        await gtrackLanesForTab(aPath)?.flushPendingWritesBeforeExit()
+      } catch (error) {
+        console.warn('[tabs] закрытие вкладки: запись не дописана —', error instanceof Error ? error.message : error)
+      }
+      const active = audio.activeTab
+      const playing = audio.playingFilePath
+      if (active !== null && isSameProjectPath(active.path, aPath)) {
+        // Активная: тот же порядок, что выбор файла — остановка живой сессии (до ET3.4 играет только
+        // файл активной вкладки), проверка канала, затем закрытие с активацией соседней.
+        selectWith(() => {
+          audio.closeTab(aPath)
+        })
+        return
+      }
+      // ET-D3: вкладка играющего файла (например, временная вкладка файла, запущенного другим окном)
+      // закрывается с остановкой — иначе играл бы файл, которого не видно ни в одной вкладке.
+      if (playing !== null && isSameProjectPath(playing, aPath)) void stopLiveSession()
+      audio.closeTab(aPath)
     },
   }
 }

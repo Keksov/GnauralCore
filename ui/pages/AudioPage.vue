@@ -14,36 +14,22 @@
         </template>
       </q-btn-dropdown>
 
-      <!-- MR5.1 (owner req. 9): the «Выбранный файл» control, moved here from the tabs-bar meta-strip
-           to the right of «Меню». Behavior identical (label + recent-files quick-pick). -->
-      <div class="audio-page__menubar-file row items-center no-wrap q-ml-sm">
-        <span class="text-caption text-grey-7 q-mr-sm">{{ t('audio.currentFile') }}</span>
-        <q-btn-dropdown
-          dense flat no-caps
-          class="audio-page__file-dropdown"
-          :label="selectedFileLabel"
-          :title="audio.selectedPath ?? ''"
-        >
-          <q-list dense class="audio-page__recent-list">
-            <q-item v-if="audio.recentFiles.length === 0" disable>
-              <q-item-section class="text-grey-6">{{ t('audio.recentFilesEmpty') }}</q-item-section>
-            </q-item>
-            <q-item
-              v-for="path in audio.recentFiles"
-              :key="path"
-              clickable
-              v-close-popup
-              :active="path === audio.selectedPath"
-              @click="fileSelection.selectPath(path)"
-            >
-              <q-item-section>
-                <q-item-label lines="1">{{ fileBasename(path) }}</q-item-label>
-                <q-item-label caption lines="1">{{ path }}</q-item-label>
-              </q-item-section>
-            </q-item>
-          </q-list>
-        </q-btn-dropdown>
-      </div>
+      <!-- editor-tabs ET3.1 (ET-D2; owner req. 6): the tab strip takes the place of the former «Текущий файл»
+           button (MR5.1). Recent files live under its «+» (and in the menu); a click on a tab, a close
+           and a drop go through the page's single file-selection point (FS-D4) — see onTabStrip*. -->
+      <EditorTabStrip
+        class="q-ml-sm"
+        :tabs="audio.editorTabs"
+        :user-tabs="audio.userTabs"
+        :active-path="audio.activeTab?.path ?? null"
+        :playing-path="audio.playingFilePath"
+        :recent-files="audio.recentFiles"
+        @select="onTabStripSelect"
+        @close="onTabStripClose"
+        @move="onTabStripMove"
+        @open-dialog="openFileDialog"
+        @select-recent="fileSelection.selectPath"
+      />
     </div>
 
     <!-- GT10.29 (owner 2026-07-13): settings dialog at PAGE level so Меню→Настройки can open it
@@ -343,6 +329,7 @@ import { audioApi } from '../audio-api'
 import { activeGtrackLanes, flushAllGtrackLanesBeforeExit, useSharedGtrackLanes } from '../composables/use-gtrack-lanes'
 import { projectPathKey } from '../composables/project-name-rules'
 import EditorTabPane from '../components/EditorTabPane.vue'
+import EditorTabStrip, { type EditorTabStripTab } from '../components/EditorTabStrip.vue'
 import GnauralSettingsTab from '../settings/GnauralSettingsTab.vue'
 import { useAudioTransport } from '../composables/use-audio-transport'
 import { useAudioFileSelection } from '../composables/use-audio-file-selection'
@@ -365,6 +352,8 @@ import {
 import { useAudioStore } from '../stores/audio'
 import { useNewProjectDefaultsStore } from '../stores/new-project-defaults'
 import { useStartupProjectStore } from '../stores/startup-project'
+import { useEditorTabsRestoreStore } from '../stores/editor-tabs-restore'
+import { describeMissingTabs } from '../composables/editor-tabs-persist'
 import { startupFailureMessage } from '../composables/startup-failure-notice'
 import PanelDock from '@panel/PanelDock.vue'
 import PanelWindow from '@panel/PanelWindow.vue'
@@ -542,9 +531,27 @@ const fileSelection = useAudioFileSelection({
 // SF20 при этом цел: последний файл по-прежнему не восстанавливается, открывается ВСЕГДА один и тот
 // же noname, и только пока редактор свободен. Отказ ручки (старый сервер, сеть) не бросается —
 // действие возвращает исход, а мы говорим о нём человеку и продолжаем работать.
+//
+// ET3.1 (ET-D6, владелец п. 8): ПЕРЕД noname — восстановление вкладок прошлого запуска. Сохранённый список
+// есть — открывается активная вкладка (общей точкой выбора), фоновые встают в полосу без загрузки, об
+// исчезнувших файлах говорит ОДНА плашка; редактор после этого занят, и noname сам видит это
+// (`decideEditorVacancy`). Списка нет — старт как сегодня. Как и noname, восстановление идёт ОДИН РАЗ
+// за запуск программы (стор `editor-tabs-restore`): повторное монтирование — не старт.
 const startupProject = useStartupProjectStore()
-void startupProject
-  .openDefaultProjectAtStartup({ openPath: fileSelection.selectExternalPath })
+const editorTabsRestore = useEditorTabsRestoreStore()
+void editorTabsRestore
+  .restoreTabsAtStartup({ openPath: fileSelection.selectExternalPath })
+  .then((restored) => {
+    if (restored.kind === 'restored' && restored.missing.length > 0) {
+      $q.notify({
+        type: 'warning',
+        timeout: 10_000,
+        message: t('audio.tabsMissing', { files: describeMissingTabs(restored.missing) }),
+      })
+    }
+
+    return startupProject.openDefaultProjectAtStartup({ openPath: fileSelection.selectExternalPath })
+  })
   .then((outcome) => {
     if (outcome.kind !== 'failed') return
 
@@ -1413,13 +1420,24 @@ function ensureSpectrogramPrepared(): void {
   void audio.ensureLocalAudioReady(path, kind)
 }
 
-// SF20: toolbar quick-pick — basename for the dropdown label/items, full path in the caption.
 function fileBasename(aPath: string): string {
   return aPath.split(/[\\/]/u).pop() ?? aPath
 }
-const selectedFileLabel = computed(() =>
-  audio.selectedPath !== null ? fileBasename(audio.selectedPath) : t('audio.noFileSelected'),
-)
+
+// editor-tabs ET3.1 (ET-D2): the tab strip's events. Opening goes ONLY through the single file-selection
+// point (FS-D4: selecting a file stops the live session and switches); the store's `selectExternalPath`
+// is never called from here.
+function onTabStripSelect(aTab: EditorTabStripTab): void {
+  fileSelection.selectExternalPath(aTab.path, aTab.fileKind)
+}
+
+function onTabStripClose(aTab: EditorTabStripTab): void {
+  void fileSelection.closeTab(aTab.path)
+}
+
+function onTabStripMove(aFrom: number, aTo: number): void {
+  audio.moveTab(aFrom, aTo)
+}
 
 function buildExportFileName(filePath: string, format: ExportAudioFileKind): string {
   const sourceName = filePath.split(/[\\/]/).pop() ?? filePath
@@ -1822,20 +1840,6 @@ watch(() => audio.selectedPath, () => {
   flex: 0 0 auto;
   padding: 2px 6px;
   border-bottom: 1px solid rgba(128, 128, 128, 0.25);
-}
-
-/* MR5.1: the «Выбранный файл» control relocated into the menubar — clamp its width so a long file
-   name never stretches the bar (mirrors the old meta-strip clamp). */
-.audio-page__menubar-file {
-  min-width: 0;
-  max-width: min(48vw, 560px);
-  overflow: hidden;
-}
-
-/* MR5.1: neutralize the old stacked-cell nudge (-8px) so the label and the file name keep the
-   q-mr-sm gap between them instead of touching. */
-.audio-page__menubar-file .audio-page__file-dropdown {
-  margin-left: 0;
 }
 
 /* PL2.3 (panel-layout-tree): the PanelDock root — row/column direction now lives inside the
