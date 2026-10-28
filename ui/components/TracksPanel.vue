@@ -1298,6 +1298,7 @@ import { bindProjectViewState } from '../composables/use-project-view-state'
 import { readProjectSectionFor, writeProjectSectionFor } from '../composables/use-project'
 import { isSameProjectPath } from '../composables/project-name-rules'
 import { provideTabPanelActive } from '../composables/tab-panel-activity'
+import { backgroundTabMode } from '../composables/background-tab-mode'
 import { useWsService } from '../composables/use-ws'
 import { injectGtrackLanes, isLaneSpectrumAutoRangeOn, laneFocusStop, type GTrackAddPoint, type GTrackBalanceDragMove, type GTrackBeatDragMove, type GTrackDragMove, type GTrackFreeHandPoint, type GTrackPointDragMode, type GTrackPointRef, type GTrackSoloMode, type ResolvedGTrackLane } from '../composables/use-gtrack-lanes'
 import { watchFileConflictPrompt } from '../composables/editor-tab-conflict'
@@ -1982,6 +1983,11 @@ watch(panelActive, (aActive) => {
   const path = panelFilePath.value
   if (!aActive) {
     if (path === null || path === '') return
+    // ET4.4 (ET-D4, «Держит всё»): анализы фоновой вкладки остаются открытыми — сервер сам поймёт, что файл
+    // в фоне, по открытию другого файла (жертва бюджета — давняя фоновая, ET-D24). Возврат всё равно
+    // переоткрывает (ниже): тёплое попадание, а если анализ вытеснили — честное повторное открытие, как в
+    // «Модель и картинка».
+    if (backgroundTabMode.value === 'keep-all') return
     releaseSeq += 1
     resynthDiag('panel', 'tab -> background: release-file', { file: path.split(/[\\/]/).pop() ?? path })
     ws.sendSpectrogram({ type: 'spectrogram:release-file', requestId: `tab-release-${releaseSeq}-${Date.now()}`, filePath: path, reason: 'background' })

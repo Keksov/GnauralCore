@@ -262,6 +262,9 @@ const GET_TILE_TIMEOUT_MS = 60_000
 // Bounded by count AND kept-sample bytes (whichever hits first) to avoid OOM.
 // SF24.1: raised to comfortably hold stereo spectrogram + waveform (which reuse one analysis
 // per channel via findByKey, but leave headroom for the minimap + a transient open race).
+// editor-tabs ET4.4 (ET-D24, ET-D13): предел ЧИСЛА — на ФАЙЛ, а не на сессию. «6 на сокет» был рассчитан на
+// один файл (мета, волна и спектр по каналам, минимап, дорожки соло) и в «Держит всё» держал бы примерно один
+// файл. Общим сторожем памяти остаётся предел байт по различным копиям звука (SWR-D14).
 const ANALYSIS_CACHE_MAX = 6
 const ANALYSIS_CACHE_BUDGET_BYTES = 3_000_000_000
 
@@ -409,6 +412,15 @@ export class SpectrogramSession {
   private readonly chunkDirs = new Set<string>()
   // IR8.8: when the session last handled a message — the background render waits for quiet.
   private lastActivity = Date.now()
+  // editor-tabs ET4.4 (ET-D24): часы простоя ПО ФАЙЛУ (ключ — projectIdentityKey): фоновый рендер и достройка
+  // тайлов файла ждут тишины ЕГО файла — работа над другой вкладкой их не держит.
+  private readonly fileActivity = new Map<string, number>()
+  // editor-tabs ET4.4 (ET-D4, ET-D24): файлы, которые вкладки этого сокета ПОКАЗЫВАЮТ сейчас (ключ —
+  // projectIdentityKey, значение — путь). Показ выводится из открытий: открытие файла делает его показанным,
+  // а прочие показанные — фоновыми (вкладка одна активная; так и для клиента без вкладок, например
+  // мониторинга). Освобождение файла (`release-file`) снимает его отсюда. Анализы показанного файла бюджетом не
+  // вытесняются никогда (F-0107); жертва сверх бюджета — давний анализ фонового файла.
+  private readonly shownFiles = new Map<string, string>()
   private useSeq = 0
   private queue: Promise<unknown> = Promise.resolve()
   // SWR1.2: per revision key, the end of the last open of that key still in flight — the next open of
@@ -435,9 +447,11 @@ export class SpectrogramSession {
    * шлёт в сокет, который мог уже закрыться.
    */
   private publishSoundPrep(): void {
+    // ET4.4 (ET-D24): набор — это файл И соло: «mix» двух вкладок — две работы, а не одна.
     const bySolo = new Map<string, boolean>()
     for (const entry of this.soundPrep.values()) {
-      bySolo.set(entry.solo, (bySolo.get(entry.solo) ?? true) && entry.done)
+      const group = `${projectIdentityKey(entry.filePath)}|${entry.solo}`
+      bySolo.set(group, (bySolo.get(group) ?? true) && entry.done)
     }
     const total = bySolo.size
     const ready = [...bySolo.values()].filter((aDone) => aDone).length
@@ -463,7 +477,16 @@ export class SpectrogramSession {
   private beginSoundPrep(aRevKey: string, aSoloLabel: string, aFilePath: string): void {
     // Прошлая волна закончилась целиком — новая правка начинает новую, и счёт «N из M» стартует
     // заново. Пока хоть один набор не ГОТОВ, волна общая: поздний участник увеличивает M.
-    if ([...this.soundPrep.values()].every((aEntry) => aEntry.done)) this.soundPrep.clear()
+    // ET4.4 (ET-D24): волна — по файлу: новая работа сбрасывает ЗАКОНЧИВШИЕСЯ волны (любого файла — им в счёте
+    // делать нечего), а идущую волну другого файла не трогает.
+    const byFile = new Map<string, [string, { readonly done: boolean }][]>()
+    for (const item of this.soundPrep) {
+      const key = projectIdentityKey(item[1].filePath)
+      byFile.set(key, [...(byFile.get(key) ?? []), item])
+    }
+    for (const items of byFile.values()) {
+      if (items.every(([, aEntry]) => aEntry.done)) for (const [key] of items) this.soundPrep.delete(key)
+    }
     const existing = this.soundPrep.get(aRevKey)
     if (existing !== undefined && !existing.done) return // уже объявлен — не мигать
     this.soundPrep.set(aRevKey, { solo: aSoloLabel, filePath: aFilePath, done: false })
@@ -524,6 +547,11 @@ export class SpectrogramSession {
   private async dispatch(aMessage: SpectrogramClientMessage): Promise<SpectrogramServerMessage> {
     try {
       this.enterQueuedStep()
+      // ET4.4: часы простоя файла, к которому обращено сообщение (по анализу или пути).
+      const addressedId = (aMessage as { analysisId?: string }).analysisId
+      this.noteFileActivity(
+        addressedId !== undefined ? this.analyses.get(addressedId)?.filePath : (aMessage as { filePath?: string }).filePath,
+      )
       switch (aMessage.type) {
         case "spectrogram:open":
           throw new Error("spectrogram:open is not dispatched through the queue (SWR1.2)")
@@ -673,24 +701,40 @@ export class SpectrogramSession {
       for (const bytes of copies.values()) total += bytes
       return total
     }
+    // ET4.4 (ET-D24): предел числа — по файлу: лишний анализ ФАЙЛА уступает давнейший анализ ТОГО ЖЕ файла.
+    const overCountFile = (): string | null => {
+      const counts = new Map<string, number>()
+      for (const entry of this.analyses.values()) {
+        const key = projectIdentityKey(entry.filePath)
+        counts.set(key, (counts.get(key) ?? 0) + 1)
+      }
+      for (const [key, count] of counts) if (count > ANALYSIS_CACHE_MAX) return key
+      return null
+    }
     for (;;) {
-      const reason =
-        this.analyses.size > ANALYSIS_CACHE_MAX
-          ? "count"
-          : decodedBytes() > ANALYSIS_CACHE_BUDGET_BYTES
-            ? "budget"
-            : null
+      const countFile = overCountFile()
+      const reason = countFile !== null ? "count" : decodedBytes() > ANALYSIS_CACHE_BUDGET_BYTES ? "budget" : null
       if (reason === null || this.analyses.size <= 1) break
       let victim: CachedAnalysis | undefined
       for (const entry of this.analyses.values()) {
         if (entry.analysisId === aKeepId) {
           continue
         }
+        const key = projectIdentityKey(entry.filePath)
+        // count: только анализы перебравшего файла; budget: только фоновые — показанный не вытесняется никогда
+        // (F-0107), жертва — давнейший анализ фонового файла (возраст — приход открытия, SWR-D14).
+        if (countFile !== null ? key !== countFile : this.shownFiles.has(key)) continue
         if (victim === undefined || entry.lastUse < victim.lastUse) {
           victim = entry
         }
       }
       if (victim === undefined) {
+        if (reason === "budget") {
+          this.diag(
+            `analysis budget exceeded, only shown files left — nothing evicted ` +
+              `analyses=${this.analyses.size} decodedMB=${Math.round(decodedBytes() / 1e6)}`,
+          )
+        }
         break
       }
       // Silent, an eviction showed up only as a graph's «no active analysis» much later.
@@ -1098,9 +1142,13 @@ export class SpectrogramSession {
    * Every open/tile bumps `lastActivity`, so a burst of Saves keeps pushing this back and the heavy
    * background render only starts when the user has stopped editing.
    */
-  private async waitQuiet(aQuietMs: number): Promise<void> {
+  private async waitQuiet(aQuietMs: number, aFilePath?: string): Promise<void> {
+    // ET4.4 (ET-D24): с файлом — тишина ЕГО файла (работа над другой вкладкой фон этого файла не держит);
+    // без файла — тишина всей сессии, как было.
+    const fileKey = aFilePath === undefined ? null : projectIdentityKey(aFilePath)
     for (;;) {
-      const idleFor = Date.now() - this.lastActivity
+      const last = fileKey === null ? this.lastActivity : (this.fileActivity.get(fileKey) ?? 0)
+      const idleFor = Date.now() - last
       if (idleFor >= aQuietMs || this.disposed) return
       await new Promise((resolve) => setTimeout(resolve, aQuietMs - idleFor))
     }
@@ -1133,7 +1181,7 @@ export class SpectrogramSession {
     const run = async (): Promise<void> => {
       for (;;) {
         if (this.disposed) return
-        await this.waitQuiet(TILE_WARM_QUIET_MS)
+        await this.waitQuiet(TILE_WARM_QUIET_MS, this.analyses.get(aAnalysisId)?.filePath)
         if (this.disposed) return
         const live = this.analyses.get(aAnalysisId)
         if (live === undefined) break // анализ вытеснен или закрыт — достраивать нечего
@@ -1215,7 +1263,7 @@ export class SpectrogramSession {
         // still going — one `acquire` waited 5.6 s behind them. Nothing needs this WAV until the user
         // plays or exports, and both of those render on demand anyway, so waiting costs nothing and
         // keeps the machine for the work the user is watching.
-        await this.waitQuiet(BACKGROUND_RENDER_QUIET_MS)
+        await this.waitQuiet(BACKGROUND_RENDER_QUIET_MS, aSource.filePath)
         if (this.disposed) return
         const started = Date.now()
         try {
@@ -1339,6 +1387,9 @@ export class SpectrogramSession {
         // ET1.2: the release count of this file as the open found it — in arrival order, since a
         // release is queued like this step. Checked again before anything is registered.
         const epoch = this.releaseEpochOf(target.source.filePath)
+        // ET4.4 (ET-D24): открытие — это показ файла и работа над ним (часы простоя файла).
+        this.noteFileActivity(target.source.filePath)
+        this.markFileShown(target.source.filePath)
         // Joined synchronously after the last await: the chain order IS the queue order.
         const previous = this.openTails.get(target.revKey)
         let finish = (): void => undefined
@@ -1405,6 +1456,28 @@ export class SpectrogramSession {
   }
 
   /** ET1.2: how many times this file has been released on this session (0 — never). */
+  /** ET4.4: файл получил сообщение — его часы простоя сброшены. */
+  private noteFileActivity(aFilePath: string | undefined): void {
+    if (aFilePath === undefined || aFilePath === "") return
+    this.fileActivity.set(projectIdentityKey(aFilePath), Date.now())
+  }
+
+  /**
+   * ET4.4 (ET-D4, ET-D24): открытие файла — его показывает вкладка этого сокета. Прочие показанные до сих пор
+   * файлы уходят в фон: их анализы теперь первые кандидаты в жертвы бюджета, а их рендер — фоновый спрос
+   * (idle, ET4.3; запись спроса меняется только у файлов, которые были показаны: закрытый файл не воскресает).
+   */
+  private markFileShown(aFilePath: string): void {
+    const key = projectIdentityKey(aFilePath)
+    for (const [otherKey, otherPath] of [...this.shownFiles]) {
+      if (otherKey === key) continue
+      this.shownFiles.delete(otherKey)
+      this.audioSource.setFileDemand?.(otherPath, "background")
+      this.diag(`file background (shown: ${aFilePath.split(/[\\/]/).pop()}) file=${otherPath.split(/[\\/]/).pop()}`)
+    }
+    this.shownFiles.set(key, aFilePath)
+  }
+
   private releaseEpochOf(aFilePath: string): number {
     return this.releaseEpochs.get(projectIdentityKey(aFilePath)) ?? 0
   }
@@ -1895,6 +1968,7 @@ export class SpectrogramSession {
   private async onReleaseFile(aMessage: SpectrogramReleaseFileRequest): Promise<SpectrogramServerMessage> {
     const key = projectIdentityKey(aMessage.filePath)
     this.releaseEpochs.set(key, (this.releaseEpochs.get(key) ?? 0) + 1)
+    this.shownFiles.delete(key) // ET4.4: освобождённый файл не показан (вкладка в фоне или закрыта)
     // ET4.3 (ET-D8, SWR-D4): рендер этого файла, если он ещё идёт, теряет «живой» спрос этой вкладки: вкладка
     // в фоне — рендер доходит до кэша с приоритетом idle; вкладка закрыта — рендер брошен (потолок в два,
     // SWR-D5). Нет причины — «фон» (старый клиент). `?.` — подставные источники тестов этих методов не знают.
@@ -1933,6 +2007,7 @@ export class SpectrogramSession {
       return
     }
     this.disposed = true
+    this.shownFiles.clear()
     // ET4.3: сокет закрылся — его спросы на рендеры сняты (брошенное обрывается по потолку, SWR-D5).
     this.audioSource.dropDemands?.()
     for (const analysisId of [...this.analyses.keys()]) {

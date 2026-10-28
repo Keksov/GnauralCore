@@ -95,6 +95,8 @@ describe("ET4.3: сессия спектрограммы -> спрос вкла�
     await release(session, A, "background")
     await release(session, A, "closed")
     expect(demands).toEqual([
+      // ET4.4 (ET-D24): открытие B само переводит показанный до того A в фон — первая запись от него.
+      { filePath: A, state: "background" },
       { filePath: A, state: "background" },
       { filePath: A, state: "background" },
       { filePath: A, state: "closed" },

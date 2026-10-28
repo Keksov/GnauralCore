@@ -22,7 +22,7 @@ function analysisInfo(aId: string): SpectrogramAnalysisInfo {
   }
 }
 
-function makeHarness() {
+function makeHarness(aSameId = false) {
   let handler: ((aMessage: SpectrogramServerMessage) => void) | null = null
   const sent: SpectrogramClientMessage[] = []
   let opens = 0
@@ -36,7 +36,7 @@ function makeHarness() {
       }
       if (aMessage.type === 'spectrogram:open') {
         opens += 1
-        answer({ type: 'spectrogram:opened', analysis: analysisInfo(`A-${opens}`) })
+        answer({ type: 'spectrogram:opened', analysis: analysisInfo(aSameId ? 'A-1' : `A-${opens}`) })
       } else if (aMessage.type === 'spectrogram:get-tile') {
         const secPerFrame = 92.9 / 8000
         const frameStart = Math.round(aMessage.timeStartSec / secPerFrame)
@@ -129,5 +129,24 @@ describe('ET4.1: useSpectrogram в панели фоновой вкладки', 
     await settle()
     expect(h.spec.tiles.value.length).toBeGreaterThan(0)
     expect(h.spec.tiles.value.every((aTile) => aTile.analysisId === 'A-2')).toBe(true) // свежие тайлы заменили кадр
+  })
+
+  test('ET4.4: тёплое переоткрытие с ТЕМ ЖЕ id без окон («Держит всё») держит тайлы и не просит их заново', async () => {
+    const h = makeHarness(true)
+    await h.spec.open(PARAMS)
+    h.spec.setView(VIEW)
+    await settle()
+    const framed = h.spec.tiles.value.length
+    expect(framed).toBeGreaterThan(0)
+
+    await h.spec.close({ keepFrame: true })
+    const before = h.sent.length
+    await h.spec.open(PARAMS)
+    h.spec.setView(VIEW)
+    await settle()
+    expect(h.spec.tiles.value.length).toBe(framed)
+    expect(h.spec.preparing.value).toBe(false)
+    // Кэш тайлов верен целиком: ни одного нового запроса тайла (раньше кэш чистился, и кадр пустел до ответа).
+    expect(h.sent.slice(before).filter((aMessage) => aMessage.type === 'spectrogram:get-tile')).toHaveLength(0)
   })
 })

@@ -491,8 +491,13 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
       // confined to `patchedWindows` — then only the tiles overlapping those windows are stale and
       // the rest of the graph keeps its content. Any other outcome (a different id, no windows) is
       // a fresh analysis and everything goes.
+      // editor-tabs ET4.4: тот же analysisId БЕЗ окон — тёплое попадание в живой анализ неизменного
+      // содержимого (сервер переиспользовал его, findByKey): изменённых окон нет, и кэш тайлов верен целиком.
+      // Полный пересчёт сервер отдаёт под НОВЫМ id (randomUUID), заплатку — с окнами; так что «тот же id» без
+      // окон значит «ничего не изменилось». Раньше такой ответ чистил кэш, и до первых тайлов кадр пустел —
+      // возврат на вкладку «Держит всё» показывал песочные часы (проба ET4.4).
       const patched = resp.patchedWindows
-      const localized = patched !== undefined && analysisId === closedAnalysisId
+      const localized = analysisId === closedAnalysisId
       resynthDiag(diagId, localized ? 'opened LOCALIZED (tiles kept)' : 'opened FULL (cache cleared)', {
         ms: Date.now() - openStartMs,
         sameId: analysisId === closedAnalysisId,
@@ -504,8 +509,8 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
         cached: cache.size,
       })
       if (localized) {
-        staleWindows.value = patched!
-        dropTilesOverlapping(patched!, resp.analysis)
+        staleWindows.value = patched ?? []
+        dropTilesOverlapping(patched ?? [], resp.analysis)
         // IR5.2: keep the frame that close({keepFrame}) left up. The surviving tiles belong to this
         // same analysisId, so the next assemble re-uses them and only the dropped window refetches
         // — that hole is the ONLY part of the graph that visibly redraws.
