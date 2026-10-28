@@ -1984,7 +1984,7 @@ watch(panelActive, (aActive) => {
     if (path === null || path === '') return
     releaseSeq += 1
     resynthDiag('panel', 'tab -> background: release-file', { file: path.split(/[\\/]/).pop() ?? path })
-    ws.sendSpectrogram({ type: 'spectrogram:release-file', requestId: `tab-release-${releaseSeq}-${Date.now()}`, filePath: path })
+    ws.sendSpectrogram({ type: 'spectrogram:release-file', requestId: `tab-release-${releaseSeq}-${Date.now()}`, filePath: path, reason: 'background' })
     return
   }
   resynthDiag('panel', 'tab -> active: reopen keeping frame')
@@ -4546,6 +4546,15 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  // ET4.3 (ET-D8, SWR-D4): вкладку ЗАКРЫЛИ — её рендер на сервере брошен. Панель, снятая при ещё открытой
+  // вкладке (режим «Выгружать», переход со страницы), ничего нового не шлёт: спрос вкладки жив, а файл
+  // освобождён при уходе в фон, если он был.
+  const ownPath = gtracks.filePath.value
+  if (ownPath !== null && ownPath !== '' && !audio.editorTabs.some((aTab) => isSameProjectPath(aTab.path, ownPath))) {
+    releaseSeq += 1
+    resynthDiag('panel', 'tab closed: release-file', { file: ownPath.split(/[\\/]/).pop() ?? ownPath })
+    ws.sendSpectrogram({ type: 'spectrogram:release-file', requestId: `tab-close-${releaseSeq}-${Date.now()}`, filePath: ownPath, reason: 'closed' })
+  }
   panelMounted = false
   setWindowHotkeys(false)
   if (newLaneTimer !== null) clearTimeout(newLaneTimer)

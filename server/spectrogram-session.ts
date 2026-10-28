@@ -1376,7 +1376,13 @@ export class SpectrogramSession {
       // + params) then MISSES the warm cache and re-renders instead of returning the stale analysis.
       // SWR1.2: outside the queue — another file's open, a tile, a close do not wait for this render.
       const acquireStart = Date.now()
-      const wavHandle = await this.audioSource.acquire(target.source.filePath, target.source.fileKind, target.solo)
+      //
+      // ET4.3 (ET-D8): это открытие файла, который вкладка показывает — его спрос на рендер «живой» (обычный
+      // приоритет), если файл не освободили после того, как открытие пришло: иначе устаревшее открытие
+      // оживило бы спрос закрытой вкладки (регистрацию оно всё равно не пройдёт — assertNotReleased ниже).
+      const wavHandle = await this.audioSource.acquire(target.source.filePath, target.source.fileKind, target.solo, {
+        activate: this.releaseEpochOf(target.source.filePath) === epoch,
+      })
       const acquireMs = Date.now() - acquireStart
       return await this.enqueue(async () => {
         try {
@@ -1889,13 +1895,18 @@ export class SpectrogramSession {
   private async onReleaseFile(aMessage: SpectrogramReleaseFileRequest): Promise<SpectrogramServerMessage> {
     const key = projectIdentityKey(aMessage.filePath)
     this.releaseEpochs.set(key, (this.releaseEpochs.get(key) ?? 0) + 1)
+    // ET4.3 (ET-D8, SWR-D4): рендер этого файла, если он ещё идёт, теряет «живой» спрос этой вкладки: вкладка
+    // в фоне — рендер доходит до кэша с приоритетом idle; вкладка закрыта — рендер брошен (потолок в два,
+    // SWR-D5). Нет причины — «фон» (старый клиент). `?.` — подставные источники тестов этих методов не знают.
+    const reason = aMessage.reason === "closed" ? "closed" : "background"
+    this.audioSource.setFileDemand?.(aMessage.filePath, reason)
     const victims = [...this.analyses.values()].filter((aEntry) => projectIdentityKey(aEntry.filePath) === key)
     for (const victim of victims) {
       await this.closeAnalysis(victim.analysisId)
     }
     this.diag(
       `file released file=${aMessage.filePath.split(/[\\/]/).pop()} analyses=${victims.length} ` +
-        `left=${this.analyses.size}`,
+        `left=${this.analyses.size} reason=${reason}`,
     )
     return {
       type: "spectrogram:file-released",
@@ -1922,6 +1933,8 @@ export class SpectrogramSession {
       return
     }
     this.disposed = true
+    // ET4.3: сокет закрылся — его спросы на рендеры сняты (брошенное обрывается по потолку, SWR-D5).
+    this.audioSource.dropDemands?.()
     for (const analysisId of [...this.analyses.keys()]) {
       await this.closeAnalysis(analysisId)
     }

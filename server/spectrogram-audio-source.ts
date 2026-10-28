@@ -10,6 +10,8 @@ import { writeScheduleWorkCopy, type ScheduleTempDirFn } from "./gnaural-schedul
 import { resolveGnauralExecutablePath } from "./gnaural-path"
 import { applyVoiceMuteMap, muteNonSoloVoices } from "./gnaural-solo-render"
 import { spliceWavFromRecipe, type WavSpliceRecipe } from "./wav-splice"
+import { projectIdentityKey } from "./project-store"
+import type { FileDemandState, RenderDemand, RenderDemandControl } from "./render-pass"
 import type { AudioFileKind } from "./protocol"
 
 /**
@@ -37,7 +39,16 @@ export type GnauralRenderFn = (
   aInputPath: string,
   aOutputWavPath: string,
   aExtraArgs: readonly string[],
+  aHooks?: RenderSpawnHooks,
 ) => Promise<void>
+
+/**
+ * ET4.3 (ET-D8): рендер сообщает единому пропуску PID порождённого процесса — приоритет (idle у фоновой и
+ * брошенной вкладки) и обрыв брошенного целятся именно в него. Подставные рендеры тестов крючок не зовут.
+ */
+export interface RenderSpawnHooks {
+  readonly onSpawn?: (aPid: number) => void
+}
 /** IR8.2: null = this schedule does not support ranged rendering; otherwise the ACTUAL window used. */
 export type GnauralRangeRenderFn = (
   aInputPath: string,
@@ -60,7 +71,9 @@ export type SpectrogramWavCacheFn = (aRequest: {
   readonly sourcePath: string
   readonly fingerprint: string
   readonly discriminator: string
-  readonly render: (aOutWavPath: string) => Promise<void>
+  readonly render: (aOutWavPath: string, aHooks?: RenderSpawnHooks) => Promise<void>
+  /** ET4.3 (ET-D8): чей это спрос на рендер (вкладка сокета); нет — проигрыватель, живой спрос. */
+  readonly demand?: RenderDemand
 }) => Promise<string>
 
 export interface SpectrogramAudioSourceOptions {
@@ -110,6 +123,24 @@ export interface SpectrogramAudioSourceOptions {
    * длительности откажет с явной ошибкой (NP-D19), а не запишет пустой wav.
    */
   readonly fallbackDurationSec?: () => number | null
+  /**
+   * editor-tabs ET4.3 (ET-D8, SWR-D4): учёт спроса вкладок в едином пропуске. `owner` — ЭТОТ источник
+   * (источник один на сокет): спросы и их состояния принадлежат ему, а не файлу вообще — рендер, который
+   * ждут два окна, не должен падать от ухода одного. Нет — спрос не учитывается, каждый рендер как у
+   * проигрывателя (обычный приоритет), то есть прежнее поведение.
+   */
+  readonly renderDemand?: { readonly control: RenderDemandControl; readonly owner: string }
+}
+
+/** ET4.3: что `acquire` делает со спросом вкладки на файл. */
+export interface SpectrogramAcquireOptions {
+  /**
+   * Открытие файла, который вкладка показывает СЕЙЧАС: перед рендером спрос вкладки на файл становится
+   * «живым» (обычный приоритет; брошенный и фоновый рендер этого файла возвращаются к нему). Нет —
+   * состояние спроса не трогается: фоновая достройка и пересбор ничего не «оживляют», иначе освобождённая
+   * вкладка вернула бы себе приоритет сама.
+   */
+  readonly activate?: boolean
 }
 
 export interface SpectrogramWavHandle {
@@ -190,7 +221,7 @@ export const gnauralTileContentHash = (
 
 const defaultRenderGnaural =
   (aExePath: string, aCwd: string, aTempDirFor: ScheduleTempDirFn): GnauralRenderFn =>
-  async (aInputPath, aOutputWavPath, aExtraArgs) => {
+  async (aInputPath, aOutputWavPath, aExtraArgs, aHooks) => {
     const original = await readFile(aInputPath, "utf8")
     const singleLoop = original.replace(GNAURAL_LOOPS_TAG, "<loops>1</loops>")
     let renderInputPath = aInputPath
@@ -209,6 +240,7 @@ const defaultRenderGnaural =
         stdout: "ignore",
         stderr: "pipe",
       })
+      aHooks?.onSpawn?.(child.pid) // ET4.3: PID — в единый пропуск (приоритет, обрыв брошенного)
       const [stderrText, exitCode] = await Promise.all([
         new Response(child.stderr).text(),
         child.exited,
@@ -304,6 +336,8 @@ export class SpectrogramAudioSource {
   private readonly projectMuteMap: (aFilePath: string) => Promise<ReadonlyMap<number, boolean>>
   private readonly projectTempDir: ScheduleTempDirFn
   private readonly diag: (aLine: string) => void
+  /** ET4.3: учёт спроса вкладок этого сокета в едином пропуске (нет — не учитывается). */
+  private readonly renderDemand: { readonly control: RenderDemandControl; readonly owner: string } | undefined
   /** NP2.5 (NP-D20): источник длительности для расписания без собственного конца; null — умолчания
    *  клиентом не присланы (NP-D16), флаг не подставляется. */
   private readonly fallbackDurationSec: () => number | null
@@ -328,6 +362,7 @@ export class SpectrogramAudioSource {
     this.wavCache = aOptions.wavCache
     this.projectMuteMap = aOptions.projectMuteMap ?? (async () => new Map())
     this.diag = aOptions.diag ?? ((): void => undefined)
+    this.renderDemand = aOptions.renderDemand
     this.fallbackDurationSec = aOptions.fallbackDurationSec ?? ((): number | null => null)
   }
 
@@ -378,6 +413,20 @@ export class SpectrogramAudioSource {
   }
 
   /**
+   * ET4.3 (ET-D8): состояние спроса вкладки этого сокета на файл — «background» (вкладка ушла в фон),
+   * «closed» (вкладка закрыта) или «active». Идёт в единый пропуск, где от него зависит приоритет
+   * процесса рендера файла и обрыв брошенного. Ничего не делает без `renderDemand`.
+   */
+  setFileDemand(aFilePath: string, aState: FileDemandState): void {
+    this.renderDemand?.control.setFileState(this.renderDemand.owner, projectIdentityKey(resolve(aFilePath)), aState)
+  }
+
+  /** ET4.3: сокет закрылся — все его спросы сняты (рендеры, которые ждали только его, становятся брошенными). */
+  dropDemands(): void {
+    this.renderDemand?.control.dropOwner(this.renderDemand.owner)
+  }
+
+  /**
    * Resolve a (validated) source file to a WAV handle the worker can open.
    *
    * GT4.3 (GT-D17): `aSoloVoiceIds` (gnaural only) renders a "solo" copy with just those voices
@@ -389,8 +438,12 @@ export class SpectrogramAudioSource {
     aFilePath: string,
     aFileKind: AudioFileKind,
     aSoloVoiceIds: readonly number[] = [],
+    aOptions: SpectrogramAcquireOptions = {},
   ): Promise<SpectrogramWavHandle> {
     const resolvedPath = resolve(aFilePath)
+    // ET4.3: спрос вкладки живой ДО любого await — рендер, который запустит этот acquire, получит обычный
+    // приоритет с первой секунды (а уже идущий брошенный/фоновый этого файла вернётся к нему).
+    if (aOptions.activate === true) this.setFileDemand(resolvedPath, "active")
     const { mtimeMs } = await this.statFile(resolvedPath)
     const solo = [...new Set(aSoloVoiceIds)].sort((a, b) => a - b)
 
@@ -552,6 +605,11 @@ export class SpectrogramAudioSource {
     // тексту рендера, — второй раз читать файл ради него незачем.
     aFallbackDiscriminator = "",
   ): Promise<CacheEntry> {
+    // ET4.3 (ET-D8): чей это спрос на рендер, если он случится; без учёта спроса — проигрыватель.
+    const demand: RenderDemand | undefined =
+      this.renderDemand === undefined
+        ? undefined
+        : { kind: "tab", owner: this.renderDemand.owner, fileKey: projectIdentityKey(aResolvedPath) }
     // wav + flac (and any other worker-decodable audio) pass straight to the worker.
     if (aFileKind === "wav" || aFileKind === "flac") {
       return { wavPath: aResolvedPath, tempDir: null, refs: 0 }
@@ -590,7 +648,8 @@ export class SpectrogramAudioSource {
           sourcePath: aResolvedPath,
           fingerprint,
           discriminator,
-          render: async (aOutWavPath) => {
+          ...(demand === undefined ? {} : { demand }),
+          render: async (aOutWavPath, aHooks) => {
             // SA2.2 (SA-D1/SA-D8): промах кэша, и у сессии есть рецепт этой ревизии — СОБРАТЬ файл
             // из прошлого WAV + кусков вместо второго синтеза той же правки. Сборка идёт внутри
             // этого же замыкания, то есть под единым пропуском renderOnceInto: второй желающий ждёт
@@ -623,7 +682,7 @@ export class SpectrogramAudioSource {
               }
             }
             rendered = true // колбэк зовут ТОЛЬКО при промахе кэша — это и есть признак
-            return this.renderToWav(aResolvedPath, aSoloVoiceIds, aOutWavPath)
+            return this.renderToWav(aResolvedPath, aSoloVoiceIds, aOutWavPath, aHooks)
           },
         })
         // Четыре состояния, а не два: после единого пропуска (F-0033) второй желающий ЖДЁТ чужой
@@ -669,10 +728,11 @@ export class SpectrogramAudioSource {
     aResolvedPath: string,
     aSoloVoiceIds: readonly number[],
     aOutWavPath: string,
+    aHooks?: RenderSpawnHooks,
   ): Promise<void> {
     const extraArgs = this.renderExtraArgs() // NP2.5 (NP-D20): см. renderExtraArgs
     await this.withRenderInputFile(aResolvedPath, aSoloVoiceIds, "solo", (aInputPath) =>
-      this.renderGnaural(aInputPath, aOutWavPath, extraArgs),
+      this.renderGnaural(aInputPath, aOutWavPath, extraArgs, aHooks),
     )
   }
 

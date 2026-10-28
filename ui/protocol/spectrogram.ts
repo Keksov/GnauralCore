@@ -110,11 +110,19 @@ export interface SpectrogramCloseRequest {
  * вытеснения, этот закрывает их в воркере сразу, и воркер отпускает общую копию звука файла с последним
  * из них (F-0107). Открытие этого файла, пришедшее РАНЬШЕ и ещё ждущее рендер вне очереди (SWR1.2),
  * анализ уже не регистрирует — отвечает ошибкой. Пути сравниваются правилом идентичности проекта.
+ *
+ * ET4.3 (ET-D8, SWR-D4): `reason` говорит серверу, чей это спрос на рендер файла, который ещё идёт:
+ * «background» — вкладка ушла в фон (рендер её файла доходит до кэша с приоритетом idle), «closed» —
+ * вкладка закрыта (рендер брошен: idle и под потолком в два, SWR-D5). Нет поля — «background»
+ * (обратная совместимость: старый клиент освобождал только уходящую в фон вкладку).
  */
+export type SpectrogramReleaseReason = "background" | "closed"
+
 export interface SpectrogramReleaseFileRequest {
   readonly type: "spectrogram:release-file"
   readonly requestId: string
   readonly filePath: string
+  readonly reason?: SpectrogramReleaseReason
 }
 
 // SF24.1: waveform peaks (min/max envelope + RMS per bucket) over a time range at a
@@ -366,7 +374,7 @@ export const isSpectrogramClientMessage = (aValue: unknown): aValue is Spectrogr
   if (typeof aValue !== "object" || aValue === null) {
     return false
   }
-  const candidate = aValue as { type?: unknown; requestId?: unknown; filePath?: unknown }
+  const candidate = aValue as { type?: unknown; requestId?: unknown; filePath?: unknown; reason?: unknown }
   if (
     typeof candidate.type !== "string" ||
     !SPECTROGRAM_CLIENT_TYPES.has(candidate.type) ||
@@ -376,6 +384,10 @@ export const isSpectrogramClientMessage = (aValue: unknown): aValue is Spectrogr
   }
   // ET1.2: освобождение без пути не значит ничего — «все файлы» так не говорят (для этого закрытие сокета).
   if (candidate.type === "spectrogram:release-file") {
+    // ET4.3: причина — одно из двух слов; чужое слово не «фон по умолчанию», а негодное сообщение.
+    if (candidate.reason !== undefined && candidate.reason !== "background" && candidate.reason !== "closed") {
+      return false
+    }
     return typeof candidate.filePath === "string" && candidate.filePath.trim() !== ""
   }
   return true

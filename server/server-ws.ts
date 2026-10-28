@@ -18,11 +18,13 @@
 // и не печатается для спектрограммы — по ней сценарии T-71…T-79, T-83 считают, что дошло до сервера.
 
 import type { HostServerModuleWs, HostSocket } from "../../HostKitCore/server/start"
+import { randomUUID } from "node:crypto"
 import { isLoopbackAddress } from "../../HostKitCore/server/loopback"
 import { resolveAllowedAudioFilePath } from "./audio-file-utils"
 import type { GnauralSession } from "./gnaural-session"
 import { isSpectrogramClientMessage, isValidAudioBrowserMessage } from "./protocol"
 import { projectIdentityKey } from "./project-store"
+import type { RenderDemandControl } from "./render-pass"
 import { SpectrogramAudioSource, type SpectrogramWavCacheFn } from "./spectrogram-audio-source"
 import { SpectrogramSession, type SpectrogramSourceResolver } from "./spectrogram-session"
 import { uiDiagAppend } from "./ui-diag-log"
@@ -77,6 +79,10 @@ export interface GnauralWsContext {
   // each socket's SpectrogramAudioSource so the WS spectrogram/waveform path reuses cached WAVs across
   // reloads/restarts instead of re-rendering to OS temp on every open.
   readonly spectrogramWavCache: SpectrogramWavCacheFn
+  // editor-tabs ET4.3 (ET-D8): учёт спроса вкладок в едином пропуске рендера (приоритет фоновой вкладки, обрыв
+  // брошенного). Нет — спрос не учитывается и каждый рендер идёт как у проигрывателя (контексты, собранные
+  // вручную в тестах хоста).
+  readonly renderDemand?: RenderDemandControl
   // wave-spectrum-cache WC2.3 (WC-D5/WC-D6): directory for the worker's persistent coarse-tile disk
   // cache; passed to each SpectrogramSession so re-opens serve the coarse overview from disk.
   readonly spectrogramTileCacheDir: string
@@ -169,6 +175,8 @@ export const createGnauralWsHandler = (aContext: GnauralWsContext): GnauralWsHan
       }
       const audioSource = new SpectrogramAudioSource({
         wavCache: aContext.spectrogramWavCache,
+        // ET4.3 (ET-D8): источник один на сокет — он и есть владелец спросов вкладки этого сокета в едином пропуске.
+        ...(aContext.renderDemand === undefined ? {} : { renderDemand: { control: aContext.renderDemand, owner: randomUUID() } }),
         // voice-mute-graph-sync VM1.1: the graphs must read the SAME mute state playback reads. Voice
         // mute is project data since PR2.4, so the file's own <voice_mute> tags are stale — and the
         // spectrogram path was the one place still trusting them.

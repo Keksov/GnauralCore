@@ -29,8 +29,10 @@ import { applyVoiceMuteMap } from "./gnaural-solo-render"
 // одинаково, иначе их общая запись кэша расколется надвое.
 import { endRuleDiscriminator, fallbackDurationArgs, fallbackDurationDiscriminator } from "./gnaural-fallback-duration"
 import { writeScheduleWorkCopy, type ScheduleTempDirFn } from "./gnaural-schedule-refs"
+import { RenderAbortedError, createRenderPass, type RenderDemandControl, type RenderPass } from "./render-pass"
 import type { SpectrogramWavCacheFn } from "./spectrogram-audio-source"
 import type { AudioFileKind } from "./protocol"
+import { uiDiagAppend } from "./ui-diag-log"
 
 export const ensureFile = async (aPath: string): Promise<boolean> => {
   try {
@@ -107,6 +109,9 @@ export interface AudioRendererDeps {
   readonly projectTempDir: ScheduleTempDirFn
   /** Длительность из Настроек «Новый проект» для расписания без собственного конца (NP-D20). */
   readonly fallbackDurationSec: () => number | null
+  /** ET4.3: единый пропуск с учётом спроса (тесты подставляют свой с заглушками `setPriority` и обрыва);
+   *  нет — свой, с настоящими `os.setPriority`/`taskkill` и следом в ui-diag.log. */
+  readonly renderPass?: RenderPass
 }
 
 export interface AudioRenderer {
@@ -119,6 +124,8 @@ export interface AudioRenderer {
     aRequestedFormat: LocalAudioFileKind | null,
     aSingleLoop?: boolean,
   ) => Promise<Response>
+  /** ET4.3 (ET-D8): учёт спроса вкладок в едином пропуске — состояние файла у сокета и снятие сокета. */
+  readonly renderDemand: RenderDemandControl
 }
 
 export const createAudioRenderer = (aDeps: AudioRendererDeps): AudioRenderer => {
@@ -132,6 +139,17 @@ export const createAudioRenderer = (aDeps: AudioRendererDeps): AudioRenderer => 
     projectTempDir,
     fallbackDurationSec,
   } = aDeps
+  // ET4.3 (ET-D8): единый пропуск вынесен в render-pass.ts — там же приоритет процесса рендера и обрыв
+  // брошенного. След (SWR-D6) — в тот же ui-diag.log, что и строки «wav ОТРЕНДЕРЕН ЗАНОВО».
+  const renderPass = aDeps.renderPass ?? createRenderPass({
+    diag: (aLine) => {
+      try {
+        uiDiagAppend([`${new Date().toISOString()} server | ${aLine}`])
+      } catch {
+        // хост без каталога диагностики (тест): след пропадает, рендер идёт
+      }
+    },
+  })
 
   /** NP-D19: хвост argv для ЛЮБОГО вызова `-o`. Пуст, когда умолчания не присланы. Подставляется во
    *  все вызовы без разбора: расписание С длительностью движок игнорирует флаг байт в байт — именно
@@ -150,25 +168,7 @@ export const createAudioRenderer = (aDeps: AudioRendererDeps): AudioRenderer => 
   //
   // Обещание кладётся в карту ДО первого await (RS-D3) — ровно на этом дефект и держался: пришедший
   // вторым видел пусто, потому что первый ещё не дошёл до записи.
-  const rendersInFlight = new Map<string, Promise<string>>()
-  const renderOnceInto = async (aCachePath: string, aProduce: () => Promise<void>): Promise<string> => {
-    const running = rendersInFlight.get(aCachePath)
-    if (running !== undefined) {
-      // Второй желающий ЖДЁТ первого, а не запускает свой Gnaural. Отказ первого станет и его отказом:
-      // причина у них общая (нет exe, битое расписание), и повторять её вторым процессом незачем.
-      return await running
-    }
-    const pending = (async (): Promise<string> => {
-      await aProduce()
-      return aCachePath
-    })()
-    rendersInFlight.set(aCachePath, pending)
-    try {
-      return await pending
-    } finally {
-      rendersInFlight.delete(aCachePath)
-    }
-  }
+  // ET4.3: карта и ожидание — в renderPass.renderOnce (render-pass.ts); ключ и «обещание до await» те же.
 
   const renderGnauralSpectrogramWav = async (aSourceFilePath: string): Promise<string> => {
     const muteMap = await projectVoiceMuteMap(aSourceFilePath)
@@ -201,7 +201,9 @@ export const createAudioRenderer = (aDeps: AudioRendererDeps): AudioRenderer => 
     // F-0033: тот же единый пропуск, что и у пути спектра. Эти два места СПЕЦИАЛЬНО делят
     // пространство ключей (см. WC1.3 ниже), поэтому дублировать могут не только два спектра, но и
     // спектр с проигрывателем — защита в одном месте оставила бы дыру.
-    return await renderOnceInto(cachePath, async () => {
+    // ET4.3 (ET-D8): HTTP-рендер — проигрыватель, он ВСЕГДА живой спрос: держит обычный приоритет, даже
+    // когда все вкладки рендера освобождены.
+    return await renderPass.renderOnce(cachePath, { demand: { kind: "player" }, label: basename(aSourceFilePath) }, async (aJob) => {
       const singleLoopContent = applyVoiceMuteMap(original.replace(GNAURAL_LOOPS_TAG, "<loops>1</loops>"), muteMap)
       // PTF2.1 (владелец 2026-08-10): копия уезжает в папку проекта, а ссылки в ней переписываются в
       // абсолютные. Ограничение GT10.11 (требование № 59) при этом не нарушено: Gnaural резолвит
@@ -209,6 +211,7 @@ export const createAudioRenderer = (aDeps: AudioRendererDeps): AudioRenderer => 
       // как есть — измерено по GnauralSchedule.pas и подтверждено сравнением звука.
       const tempGnauralPath = await writeScheduleWorkCopy(aSourceFilePath, singleLoopContent, "sl", projectTempDir)
       const tempWavPath = join(audioRenderCacheDir, `.sl-${process.pid}-${randomUUID()}.wav`)
+      aJob.setTempWav(tempWavPath) // ET4.3: обрыв брошенного удалит и его
 
       let exitCode: number
       let stderrText: string
@@ -222,11 +225,17 @@ export const createAudioRenderer = (aDeps: AudioRendererDeps): AudioRenderer => 
           stdout: "ignore",
           stderr: "pipe",
         })
+        aJob.onSpawn(child.pid) // ET4.3: PID — в единый пропуск, приоритет и обрыв целятся в этот процесс
         ;[stderrText, exitCode] = await Promise.all([new Response(child.stderr).text(), child.exited])
       } finally {
         await unlink(tempGnauralPath).catch(() => undefined)
       }
 
+      if (aJob.isAborted()) {
+        // ET4.3 (SWR-D5): процесс погашен обрывом брошенного — кэш не трогаем, временный WAV убираем.
+        await unlink(tempWavPath).catch(() => undefined)
+        throw new RenderAbortedError(basename(aSourceFilePath))
+      }
       if (exitCode !== 0 || !(await ensureFile(tempWavPath))) {
         await unlink(tempWavPath).catch(() => undefined)
         throw new Error(stderrText.trim() || `Gnaural single-loop render failed with exit code ${exitCode}`)
@@ -251,7 +260,7 @@ export const createAudioRenderer = (aDeps: AudioRendererDeps): AudioRenderer => 
   // owns the transform (single-loop + solo), supplied as the `render` closure and only run on a miss.
   // The key layout matches renderGnauralSpectrogramWav, so an unchanged full-mix schedule shares one
   // WAV with the HTTP audio player/export.
-  const spectrogramWavCache: SpectrogramWavCacheFn = async ({ sourcePath, fingerprint, discriminator, render }) => {
+  const spectrogramWavCache: SpectrogramWavCacheFn = async ({ sourcePath, fingerprint, discriminator, render, demand }) => {
     const cachePath = await getAudioOutputCachePath(sourcePath, "wav", audioRenderCacheDir, discriminator, fingerprint)
     if (await ensureFile(cachePath)) {
       return cachePath
@@ -260,13 +269,20 @@ export const createAudioRenderer = (aDeps: AudioRendererDeps): AudioRenderer => 
     await mkdir(audioRenderCacheDir, { recursive: true })
     // F-0033: под единым пропуском — пришедший вторым за ЭТИМ ЖЕ звуком дождётся первого вместо того,
     // чтобы запустить второй Gnaural на те же 264 МБ.
-    return await renderOnceInto(cachePath, async () => {
+    // ET4.3 (ET-D8): без `demand` вызывающий считается проигрывателем (живой спрос) — прежнее поведение.
+    return await renderPass.renderOnce(cachePath, { demand: demand ?? { kind: "player" }, label: basename(sourcePath) }, async (aJob) => {
       const tempWavPath = join(audioRenderCacheDir, `.sp-${process.pid}-${randomUUID()}.wav`)
+      aJob.setTempWav(tempWavPath)
       try {
-        await render(tempWavPath)
+        await render(tempWavPath, { onSpawn: aJob.onSpawn })
       } catch (error) {
         await unlink(tempWavPath).catch(() => undefined)
         throw error
+      }
+      if (aJob.isAborted()) {
+        // ET4.3 (SWR-D5): оборванный рендер (например, сборка без процесса) в кэш не попадает.
+        await unlink(tempWavPath).catch(() => undefined)
+        throw new RenderAbortedError(basename(sourcePath))
       }
       if (!(await ensureFile(tempWavPath))) {
         throw new Error("spectrogram render produced no output WAV")
@@ -490,5 +506,5 @@ export const createAudioRenderer = (aDeps: AudioRendererDeps): AudioRenderer => 
     })
   }
 
-  return { spectrogramWavCache, createAudioFileResponse }
+  return { spectrogramWavCache, createAudioFileResponse, renderDemand: renderPass.control }
 }
