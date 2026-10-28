@@ -175,7 +175,11 @@ export const realWriteRetryClock: WriteRetryClock = {
 export type WriteRetrySeriesKey = 'document' | 'sections'
 
 export type WriteRetryEvent =
-  | { readonly type: 'notice'; readonly notice: WriteRetryNotice | null; readonly series?: WriteRetrySeriesKey }
+  // ET2.4 (ET-D2): у документов открыто несколько вкладок, и серия у каждой своя — плашка серии 'document'
+  // ведётся ПО ФАЙЛУ. `path` — файл серии, чью плашку событие ставит или снимает; снятие (`notice: null`)
+  // собственного пути не несёт, поэтому слой передаёт его здесь. Без поля (прежние издатели, серия
+  // 'sections') плашка одна на серию, как была.
+  | { readonly type: 'notice'; readonly notice: WriteRetryNotice | null; readonly series?: WriteRetrySeriesKey; readonly path?: string }
   /** Серия кончилась БЕЗ записи, а правки в файл так и не легли (файл сменили, слой ушёл). */
   | { readonly type: 'abandoned'; readonly path: string; readonly cause: WriteFailureCause; readonly series?: WriteRetrySeriesKey }
 

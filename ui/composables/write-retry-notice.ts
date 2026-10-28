@@ -13,11 +13,17 @@
 // Серия кончилась БЕЗ записи (сменили файл, слой ушёл) — плашка не исчезает молча, будто записалось:
 // на её месте разовое сообщение, что правки в файл не легли (замечание критика 5).
 //
+// ET2.4 (ET-D2): вкладок несколько, у каждой своя серия записи своего файла — плашка серии 'document'
+// ведётся ПО ФАЙЛУ (событие несёт путь, и для снятия тоже): плашка второго файла не переписывает плашку
+// первого, а успех одной вкладки гасит только свою. Событие без пути (прежние издатели) ставит и снимает
+// «общую» плашку серии, как было. Серия 'sections' — одна на проект и остаётся одной плашкой.
+//
 // QF8 (F-0073): серий две — запись документа и запись секций проекта (`series` события), и плашка у
 // каждой своя. Одна общая плашка снималась бы успехом ЛЮБОЙ серии, хотя другая ещё не записана.
 import { Notify, type QNotifyCreateOptions } from 'quasar'
 
 import type { UiTranslate } from '../i18n'
+import { projectPathKey } from './project-name-rules'
 import { onWriteRetryEvent, writeFailureCauseKey, type WriteFailureCause, type WriteRetryNotice, type WriteRetrySeriesKey } from './write-retry'
 
 type NotifyUpdater = (aProps?: QNotifyCreateOptions) => void
@@ -62,14 +68,28 @@ export function writeRetryAbandonedText(aPath: string, aCause: WriteFailureCause
 export function installWriteRetryNotice(aT: UiTranslate): () => void {
   if (installed) return () => undefined
   installed = true
-  const updates = new Map<WriteRetrySeriesKey, NotifyUpdater>()
+  // Ключ плашки: серия документа — по файлу, серия секций — одна. Событие без пути — ключ серии.
+  const updates = new Map<string, NotifyUpdater>()
+  const keyOf = (aSeries: WriteRetrySeriesKey, aPath: string | undefined): string =>
+    aSeries === 'document' && aPath !== undefined ? `document|${projectPathKey(aPath)}` : aSeries
   const off = onWriteRetryEvent((aEvent) => {
     const series = aEvent.series ?? 'document'
-    const update = updates.get(series) ?? null
+    const path = aEvent.type === 'notice' ? aEvent.notice?.path ?? aEvent.path : aEvent.path
+    const key = keyOf(series, path)
+    const update = updates.get(key) ?? null
     if (aEvent.type === 'notice') {
       if (aEvent.notice === null) {
+        if (path === undefined && series === 'document') {
+          // Снятие без файла (прежний издатель): плашка была одна — гасим все плашки документов.
+          for (const [documentKey, documentUpdate] of [...updates]) {
+            if (!documentKey.startsWith('document')) continue
+            documentUpdate()
+            updates.delete(documentKey)
+          }
+          return
+        }
         update?.()
-        updates.delete(series)
+        updates.delete(key)
         return
       }
       const { message, caption } = writeRetryNoticeText(aEvent.notice, aT, series)
@@ -85,12 +105,12 @@ export function installWriteRetryNotice(aT: UiTranslate): () => void {
         // секций класс свой — проба записи документа считает свою плашку, а не чужую.
         classes: series === 'sections' ? 'write-retry-notice-sections' : 'write-retry-notice',
       }
-      if (update === null) updates.set(series, Notify.create(props) as unknown as NotifyUpdater)
+      if (update === null) updates.set(key, Notify.create(props) as unknown as NotifyUpdater)
       else update(props)
       return
     }
     update?.()
-    updates.delete(series)
+    updates.delete(key)
     Notify.create({
       type: 'negative',
       message: writeRetryAbandonedText(aEvent.path, aEvent.cause, series, aT),

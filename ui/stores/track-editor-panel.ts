@@ -7,8 +7,10 @@
 // panelId, which is how the track bar (TracksPanel) and the host (AudioPage's dock-wrap) reach the
 // same object without prop plumbing. The target lane id rides along as a module-level ref for the
 // same reason.
-import { ref, type Ref } from 'vue'
+import type { Ref } from 'vue'
 import { usePanelWindowState, type PanelWindowState } from '@panel/use-panel-window'
+import { useSharedGtrackLanes } from '../composables/use-gtrack-lanes'
+import { createTabBoundTarget } from './tab-bound-target'
 
 export const TRACK_EDITOR_PANEL_ID = 'track-editor'
 
@@ -21,8 +23,12 @@ export function useTrackEditorPanelState(): PanelWindowState {
   })
 }
 
-/** The lane the editor currently edits (null until a track icon is clicked). */
-const trackEditorTarget: Ref<number | null> = ref(null)
+/**
+ * The lane the editor currently edits (null until a track icon is clicked). ET2.4 (ET-D2): the target
+ * belongs to the TAB whose model owns that lane id (ids are per-layer): on another tab it reads null,
+ * back on its own tab it is seen again; a write targets the active tab (stores/tab-bound-target.ts).
+ */
+const trackEditorTarget: Ref<number | null> = createTabBoundTarget<number>(() => useSharedGtrackLanes().filePath.value)
 
 export function useTrackEditorTarget(): Ref<number | null> {
   return trackEditorTarget

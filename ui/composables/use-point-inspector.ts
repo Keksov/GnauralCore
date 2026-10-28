@@ -13,7 +13,8 @@
 // component instance). The $q confirm for a locked (preparse) voice and the i18n labels stay in the
 // hosting component; this composable only exposes state + model operations over the shared gtracks.
 
-import { computed, effectScope, ref, watch } from 'vue'
+import { computed, effectScope, watch } from 'vue'
+import { createTabBoundTarget } from '../stores/tab-bound-target'
 import { useSharedGtrackLanes, type GTrackPointRef } from './use-gtrack-lanes'
 import type { PointClipboardEntry, PointFormValues, PointRowValues, PointTailMode } from './point-inspector-model'
 import { tableValuesToPointPatch } from './point-inspector-model'
@@ -41,7 +42,10 @@ function buildPointInspector() {
   // GT3.3/GT3.12: the point inspector. Opened by double-clicking a vertex in point mode; edits every
   // entry field in one undo unit (time uses crossover semantics — see applyPointEdit). GT3.12 (GT-D18)
   // makes it a non-modal LIVE inspector: follows the selection, delete-node + add-node-to-the-right.
-  const pointDialogTarget = ref<PointInspectorTarget | null>(null)
+  // ET2.4 (ET-D2): цель принадлежит ВКЛАДКЕ — id дорожки и точка из модели одной вкладки не имеют смысла в
+  // модели другой. На чужой вкладке инспектор цели не видит (и ничего не правит в чужой модели), при
+  // возврате цель видна снова и сверяется сверкой личности (`resolveTargetIdentity`, наблюдатель ниже).
+  const pointDialogTarget = createTabBoundTarget<PointInspectorTarget>(() => gtracks.filePath.value)
 
   const pointDialogVoiceName = computed(() => {
     const tgt = pointDialogTarget.value

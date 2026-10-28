@@ -1840,8 +1840,10 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   /** QF1: только общий синглтон говорит с глобальной плашкой; экземпляры замков молчат. */
   const publishNotices = aOptions.publishNotices === true
   function setWriteRetryNotice(aNotice: WriteRetryNotice | null): void {
+    // ET2.4: плашка ведётся по файлу — и снятие называет файл, чью плашку снимает (прежняя плашка слоя).
+    const path = aNotice?.path ?? writeRetryNotice.value?.path
     writeRetryNotice.value = aNotice
-    if (publishNotices) emitWriteRetryEvent({ type: 'notice', notice: aNotice })
+    if (publishNotices) emitWriteRetryEvent(path === undefined ? { type: 'notice', notice: aNotice } : { type: 'notice', notice: aNotice, path })
   }
 
   /** Запись не удалась: завести повтор с растущей паузой и, если пора, показать плашку. */
@@ -1883,22 +1885,25 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   }
 
   /**
-   * QF1: повтор пишет только файл, который этот слой ещё ведёт И который приложение ещё показывает.
+   * QF1: повтор пишет только файл, который этот слой ещё ведёт И который приложение ещё держит открытым.
    * Первая отказавшая попытка — ответ на правку; повтор же идёт сам, через секунды, и обязан убедиться,
    * что его хозяин жив: область слоя не остановлена, путь тот же, а стор аудио АКТИВНОЙ пинии
-   * показывает тот же файл. В приложении пиния одна, и последнее условие равно второму. Во всём
-   * прогоне `bun test` модули общие: экземпляр, брошенный прошлым файлом (общий синглтон держит свою
-   * давно не активную пинию), без этой проверки повторял бы запись в стаб `fetch` СЛЕДУЮЩЕГО файла —
-   * поймано на `new-project-defaults.test.ts` первым же полным прогоном.
+   * держит этот файл в какой-нибудь вкладке. ET2.4 (ET-D2): прежде условием было «файл ПОКАЗАН»
+   * (`displayFilePath`) — пока вкладка одна, это одно и то же; когда вкладок несколько, повтор файла
+   * открытой, но не активной вкладки обязан жить, пока вкладка открыта (закрыта — серия кончается как
+   * «owner gone», с событием «правки не записаны»). В приложении пиния одна. Во всём прогоне `bun test`
+   * модули общие: экземпляр, брошенный прошлым файлом (общий синглтон держит свою давно не активную
+   * пинию), без этой проверки повторял бы запись в стаб `fetch` СЛЕДУЮЩЕГО файла — поймано на
+   * `new-project-defaults.test.ts` первым же полным прогоном.
    */
   function writeRetryStillOwned(): boolean {
     const series = writeRetrySeries
     if (series === null) return true
     if (layerDisposed || filePath.value !== series.path) return false
     try {
-      return useAudioStore().displayFilePath === series.path
+      return useAudioStore().editorTabs.some((aTab) => isSameProjectPath(aTab.path, series.path))
     } catch {
-      return false // активной пинии нет — показывать файл некому
+      return false // активной пинии нет — держать файл открытым некому
     }
   }
   /** Область слоя остановлена: таймеры дебаунса и повтора уходят вместе с ней. */
@@ -4794,6 +4799,9 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   }
 
   return {
+    // ET2.4 (ET-D2): путь файла этого слоя (его вкладки) — по нему цели панелей (stores/tab-bound-target.ts)
+    // знают, чьей модели принадлежат; у фасада активной вкладки это путь АКТИВНОГО слоя.
+    filePath: filePath as Readonly<Ref<string | null>>,
     saving,
     saveEdits,
     fileConflict,
@@ -5027,6 +5035,10 @@ export interface GtrackLanesRegistry {
   readonly active: Readonly<ShallowRef<GtrackLanes>>
   readonly facade: GtrackLanes
   readonly forTab: (aPath: string) => GtrackLanes | null
+  /** ET2.4: слои всех вкладок, у которых слой есть (без «пустого» слоя без файла). */
+  readonly live: () => readonly GtrackLanes[]
+  /** ET2.4: дописать незаписанное ВСЕХ вкладок перед выходом — параллельно, в общем сроке выхода. */
+  readonly flushAllBeforeExit: () => Promise<void>
 }
 
 let gtrackLanesRegistry: GtrackLanesRegistry | null = null
@@ -5130,7 +5142,26 @@ export function buildGtrackLanesRegistry(): GtrackLanesRegistry {
     active,
     facade: createGtrackLanesFacade(active),
     forTab: (aPath) => entries.get(projectPathKey(aPath))?.lanes ?? null,
+    live: () => [...entries.values()].map((aEntry) => aEntry.lanes),
+    flushAllBeforeExit: () => {
+      // Вкладок нет — дописывать нечего, кроме общих очередей проекта (секции, журнал): их несёт «пустой» слой.
+      const layers = entries.size > 0 ? [...entries.values()].map((aEntry) => aEntry.lanes) : [blank]
+      return flushLayersBeforeExit(layers)
+    },
   }
+}
+
+/**
+ * ET2.4: выход дописывает все вкладки. Слои дописывают параллельно (у выхода AppCore общий бюджет
+ * ~7 с, последовательное ожидание сложило бы паузы «занят»); каждый — свой файл и свои очереди
+ * журнала. Отказ сохраняет прежнюю семантику одного слоя: ждём всех, и если хоть один не дописал
+ * (бросил), бросаем первую причину — вызывающий («Выход») пишет предупреждение и всё равно выходит.
+ * Экспорт — шов для замков (слои строит реестр; в фазе 2 живой слой один).
+ */
+export async function flushLayersBeforeExit(aLayers: readonly GtrackLanes[]): Promise<void> {
+  const results = await Promise.allSettled(aLayers.map((aLayer) => aLayer.flushPendingWritesBeforeExit()))
+  const failed = results.find((aResult): aResult is PromiseRejectedResult => aResult.status === 'rejected')
+  if (failed !== undefined) throw failed.reason
 }
 
 function gtrackLanesRegistryInstance(): GtrackLanesRegistry {
@@ -5149,6 +5180,16 @@ export function useSharedGtrackLanes(): GtrackLanes {
 /** ET2.2: сам слой активной вкладки как реактивное значение (меняется вместе с активной вкладкой). */
 export function activeGtrackLanes(): Readonly<ShallowRef<GtrackLanes>> {
   return gtrackLanesRegistryInstance().active
+}
+
+/** ET2.4: слои всех вкладок, у которых слой сейчас есть (в фазе 2 — слой единственной вкладки). */
+export function liveGtrackLanes(): readonly GtrackLanes[] {
+  return gtrackLanesRegistryInstance().live()
+}
+
+/** ET2.4: выход дописывает файлы и очереди ВСЕХ вкладок (см. `flushLayersBeforeExit`). */
+export function flushAllGtrackLanesBeforeExit(): Promise<void> {
+  return gtrackLanesRegistryInstance().flushAllBeforeExit()
 }
 
 /** ET2.2: слой открытой вкладки по пути файла; `null` — у вкладки слоя нет (её нет или она выгружена). */

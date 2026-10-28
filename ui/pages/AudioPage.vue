@@ -337,7 +337,7 @@ import { QSpinnerHourglass, useQuasar, type QBtnDropdown } from 'quasar'
 import type { AudioFileKind, SpectrogramAnalysisParams } from '../protocol'
 import { useI18n } from 'vue-i18n'
 import { audioApi } from '../audio-api'
-import { provideGtrackLanes, useSharedGtrackLanes } from '../composables/use-gtrack-lanes'
+import { flushAllGtrackLanesBeforeExit, provideGtrackLanes, useSharedGtrackLanes } from '../composables/use-gtrack-lanes'
 import GnauralSettingsTab from '../settings/GnauralSettingsTab.vue'
 import { useAudioTransport } from '../composables/use-audio-transport'
 import { useAudioFileSelection } from '../composables/use-audio-file-selection'
@@ -727,7 +727,8 @@ const projectNewPorts = {
   },
   // F-0013-оснастка: дописка журнала, поставленная в очередь ДО сноса папки, доехала бы после него
   // и воссоздала бы папку, которую сервер только что удалил.
-  flushBeforeWrite: () => gtracks.flushPendingWritesBeforeExit(),
+  // ET2.4: дописываются все вкладки (в фазе 2 она одна), как и при выходе.
+  flushBeforeWrite: () => flushAllGtrackLanesBeforeExit(),
   // JF7.2/F-0013: серверный лог снесён вместе с папкой — клиент обязан забыть его зеркало.
   forgetJournal: (): void => { gtracks.forgetJournalAfterProjectDelete() },
 }
@@ -988,7 +989,8 @@ function exitApp(): void {
   exiting.value = true
   void (async () => {
     try {
-      await gtracks.flushPendingWritesBeforeExit()
+      // ET2.4: выход дописывает ВСЕ вкладки — параллельно, в общем бюджете выхода.
+      await flushAllGtrackLanesBeforeExit()
     } catch {
       // Выход не имеет права застрять из-за ошибки записи — но и молчать не будем.
       console.warn('[exit] запись перед выходом не завершилась штатно')
