@@ -2979,7 +2979,9 @@ watch(() => audio.displayFilePath, (path) => {
     // Section absent -> the editor defaults (PR-D13: absence means "no project override").
     applyWaveformPrefsObject(stored !== null && typeof stored === 'object' ? stored : loadWaveformPrefs())
   })
-})
+  // editor-tabs ET2.5 (F-0111): the panel is mounted per tab — with its file ALREADY open — so the
+  // restore must run on mount too; reacting only to a change would never read the file's prefs.
+}, { immediate: true })
 watch([viewMode, waveformScales, waveformColors, waveformOpacities, minimapMode, waveformLinkChannels,
   waveformBothScale, waveformBothColor, waveformBothOpacity], () => {
   if (applyingWaveformPrefs) return

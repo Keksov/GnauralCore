@@ -106,6 +106,10 @@ export function bindProjectViewState(options: {
         if (owned) writeProjectSectionFor(path, options.sectionName, { time: options.view.value, freq: options.freqView.value })
       })
     },
+    // editor-tabs ET2.5 (F-0111): поверхность монтируется по вкладке — УЖЕ с открытым файлом. Без
+    // немедленного срабатывания восстановления не было бы вовсе (путь после монтирования не меняется),
+    // а «весь вид», поставленный поверхностью поверх null, ушёл бы записью поверх окна файла.
+    { immediate: true },
   )
 
   watch([options.view, options.freqView], ([aTime, aFreq], [aPrevTime, aPrevFreq]) => {
