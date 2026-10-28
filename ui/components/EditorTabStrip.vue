@@ -240,10 +240,28 @@ function onDragEnd(): void {
   background: rgba(128, 128, 128, 0.12);
 }
 
+/* editor-tabs ET3.6 (ET-D27, владелец п. 25): активная и играющая выделяются ФОНОМ разного цвета, а не
+   только линией. Активная — подложка основного (синего), играющая — зелёного (positive); вкладка и
+   активная, и играющая — зелёная подложка плюс признаки активной (линия, жирное имя). Приложение только
+   тёмное — подложки полупрозрачные; наведение их усиливает, а не заменяет серым. */
 .editor-tab-strip__tab--active {
   opacity: 1;
   border-bottom-color: var(--q-primary);
   font-weight: 600;
+  background: color-mix(in srgb, var(--q-primary) 28%, transparent);
+}
+
+.editor-tab-strip__tab--active:hover {
+  background: color-mix(in srgb, var(--q-primary) 36%, transparent);
+}
+
+.editor-tab-strip__tab--playing {
+  opacity: 1;
+  background: color-mix(in srgb, var(--q-positive) 28%, transparent);
+}
+
+.editor-tab-strip__tab--playing:hover {
+  background: color-mix(in srgb, var(--q-positive) 36%, transparent);
 }
 
 .editor-tab-strip__tab--dragging {
@@ -260,7 +278,7 @@ function onDragEnd(): void {
 }
 
 .editor-tab-strip__playing {
-  color: var(--q-primary);
+  color: var(--q-positive);
   flex: 0 0 auto;
 }
 
