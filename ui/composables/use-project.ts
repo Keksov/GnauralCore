@@ -2,9 +2,10 @@
 //
 // The audio store calls openProjectForFile() whenever a file is selected; subsystems then read
 // their section once (readProjectSection) and write through writeProjectSection, which debounces
-// ~500ms per section and flushes every pending write when the file switches or the page unloads
-// (keepalive fetch). Concurrency model is last-write-wins per section (PR-D7): sections are small
-// and each is owned by exactly one subsystem.
+// ~500ms per section and flushes every pending write when the current file is closed or the page
+// unloads (keepalive fetch); opening another file (ET2.3) leaves the pending writes to their own
+// timers. Concurrency model is last-write-wins per section (PR-D7): sections are small and each is
+// owned by exactly one subsystem.
 import { computed, ref } from 'vue'
 import type {
   ProjectInfo,
@@ -105,6 +106,82 @@ export function setProjectOpenRetryClockForTests(aClock: WriteRetryClock): () =>
  */
 let reopenAfterGone: { readonly path: string; readonly seq: number } | null = null
 
+// --- editor-tabs ET2.3 (ET-D15): проекты по ПУТИ ---------------------------------------------------
+//
+// «Текущий» — не отдельный проект, а путь, открытый в редакторе последним (openProjectForFile): его
+// ведут `currentProject`/`currentOpen` с правилами свежести QF8/QF9/QF13 без изменений. Все ПРОЧИЕ пути
+// (прежний файл, файл другой вкладки, документ, чьи записи ещё в пути) — в карте по ключу пути:
+// разрешённый проект и летящее открытие. Прежде getProjectForPath для такого пути звал
+// projectApi.openProject на КАЖДЫЙ вызов, без кэша.
+//
+// Запись карты не переживает серверный проект, который называет: «проект исчез» (404), удаление и
+// переименование снимают записи с этим id. Отказ открытия не кэшируется: следующий вызов пробует снова.
+const knownProjects = new Map<string, ProjectInfo>()
+/** Одно летящее открытие на путь; `edit` — открытие шло с путём записи (отказ скажет «правка не записана»). */
+const openingProjects = new Map<string, { readonly promise: Promise<ProjectInfo | null>; readonly edit: boolean }>()
+/**
+ * Счётчик «проект мог умереть»: растёт на каждое забывание, удаление и переименование. Открытие, начатое
+ * до него, ложится в карту только если счёт не сменился, — иначе в карту попал бы id, уже снятый событием.
+ */
+let projectDeathEpoch = 0
+
+/** Только для тестов: забыть карту проектов по пути. Подставной сервер меняет ответы между тестами без
+ *  событий жизни проекта (удаление, переименование), которые в приложении снимают её записи. */
+export function forgetKnownProjectsForTests(): void {
+  knownProjects.clear()
+  openingProjects.clear()
+  projectDeathEpoch += 1
+}
+
+/** Ключ карты для проекта — по пути его документа; `null` — ответ без пути (так отвечают подставные серверы
+ *  тестов). Такой проект в карту не ложится, а смена текущего на нём не падает: исключение здесь, в
+ *  `closeCurrentProject`, оставило бы модуль с прежним текущим — на весь прогон `bun test`. */
+function projectKeyOf(aProject: ProjectInfo): string | null {
+  const path = aProject.source?.path
+  return typeof path === 'string' ? pathKey(path) : null
+}
+
+/** Ключ пути текущего файла: открытие в работе или разрешившийся текущий проект. */
+function isCurrentPathKey(aKey: string): boolean {
+  if (currentOpen !== null && pathKey(currentOpen.path) === aKey) return true
+  const current = currentProject.value
+  return current !== null && projectKeyOf(current) === aKey
+}
+
+/** Проект файла на экране умер на сервере (удалён, переименован) — в карту при смене файла он не пойдёт. */
+function noteCurrentDied(aProjectId: string): void {
+  if (isCurrentProjectId(aProjectId)) deadCurrentIds.add(aProjectId)
+}
+
+function dropKnownProjectsWithId(aProjectId: string): void {
+  projectDeathEpoch += 1
+  for (const [key, project] of [...knownProjects]) if (project.id === aProjectId) knownProjects.delete(key)
+}
+
+/** Сменить текущий проект: прежний, если это другой файл, остаётся в карте под своим путём. `aForPath` —
+ *  путь открытия, которому принадлежит присвоение (прежний проект ТОГО ЖЕ файла в карту не уходит: это
+ *  его же переоткрытие, и отказавший не должен оставить в карте старого). */
+function setCurrentProject(aNext: ProjectInfo | null, aForPath: string | null): void {
+  const previous = currentProject.value
+  if (previous !== null) {
+    const previousKey = projectKeyOf(previous)
+    const sameFile = (aNext !== null && projectKeyOf(aNext) === previousKey)
+      || (aForPath !== null && pathKey(aForPath) === previousKey)
+    // Текущего, которого удалили или переименовали под нами (его слой ждёт 404), в карту не прячем.
+    if (previousKey !== null && !sameFile && !deadCurrentIds.has(previous.id)) knownProjects.set(previousKey, previous)
+  }
+  currentProject.value = aNext
+  if (aNext !== null) {
+    const nextKey = projectKeyOf(aNext)
+    if (nextKey !== null) knownProjects.delete(nextKey)
+    deadCurrentIds.delete(aNext.id)
+  }
+}
+
+/** Id, удалённые или переименованные, пока были проектом файла на экране (T-22: текущий не снимается —
+ *  его подхватит 404). Такой проект не уходит в карту при смене файла. */
+const deadCurrentIds = new Set<string>()
+
 /**
  * F-0013: забыть кэш проекта, если он исчез на сервере — следующий resolve создаст его заново
  * (openProject идемпотентен). Держим отдельной функцией: чистить надо ровно тот проект, чей
@@ -122,6 +199,8 @@ function isCurrentProjectId(aProjectId: string): boolean {
 }
 
 function forgetProjectCache(aProjectId: string): void {
+  // ET2.3: записи карты с этим id (прочие пути) уходят все; для текущего пути — всё как раньше.
+  dropKnownProjectsWithId(aProjectId)
   const open = currentOpen
   if (currentProject.value?.id === aProjectId) currentProject.value = null
   if (open === null || open.resolvedId !== aProjectId) return
@@ -735,6 +814,15 @@ onProjectLifecycle((aEvent) => {
     case 'reset-end': {
       sectionWritesSuspended = Math.max(0, sectionWritesSuspended - 1)
       if (aEvent.project !== null) discardSectionWritesFor(aEvent.project.id, 'проект сброшен («Очистить»)')
+      // ET2.3: сброс оставляет id и путь прежними (тот же проект без истории) — мёртвого id нет; запись карты
+      // noname, если она есть, получает свежие сведения сброса. Исход неизвестен — запись по пути уходит.
+      if (aEvent.project !== null) {
+        const resetKey = projectKeyOf(aEvent.project)
+        if (resetKey !== null && knownProjects.has(resetKey)) knownProjects.set(resetKey, aEvent.project)
+      } else if (aEvent.outcomeUnknown === true && typeof aEvent.path === 'string') {
+        knownProjects.delete(pathKey(aEvent.path))
+        projectDeathEpoch += 1
+      }
       // QF12 (замечание 2 критика): сервер не ответил на сброс — исход неизвестен, noname мог быть стёрт (сброс
       // доделывается и после обрыва). Пустить отложенное noname дальше значило бы, может быть, положить вид
       // стёртого проекта в чистый — ровно то, что QF8 запретил. Выбрасываем, как при удачном сбросе: владелец
@@ -759,9 +847,18 @@ onProjectLifecycle((aEvent) => {
     }
     case 'deleted':
       discardSectionWritesFor(aEvent.projectId, 'проект удалён')
+      // ET2.3: записи карты не-текущих путей с этим id уходят. Проект файла на экране не снимается (T-22: его
+      // подхватит 404 → «проект исчез»), но в карту при смене файла он уже не попадёт (deadCurrentIds).
+      noteCurrentDied(aEvent.projectId)
+      dropKnownProjectsWithId(aEvent.projectId)
       return
     case 'renamed':
       retargetSectionWrites(aEvent.fromId, aEvent.project, aEvent.path)
+      // ET2.3: запись старого пути уходит, новый путь получает проект из события (без запроса) — если он
+      // не путь файла на экране: тот открывает openProjectForFile.
+      noteCurrentDied(aEvent.fromId)
+      dropKnownProjectsWithId(aEvent.fromId)
+      if (!isCurrentPathKey(pathKey(aEvent.path))) knownProjects.set(pathKey(aEvent.path), aEvent.project)
   }
 })
 
@@ -1297,12 +1394,25 @@ export function flushPendingProjectWrites(): void {
   }
 }
 
-/** Called from the audio store on file selection: flushes writes belonging to the previous file,
- *  then find-or-creates the project server-side. Never throws — a project failure must not break
- *  file opening; the error is kept in openError for the UI. */
+/** Called from the audio store on file selection: find-or-creates the project server-side. Never
+ *  throws — a project failure must not break file opening; the error is kept in openError for the UI.
+ *
+ *  editor-tabs ET2.3: смена файла НЕ сбрасывает отложенные записи разом (прежде здесь первой строкой
+ *  стоял flushPendingProjectWrites). Запись секции адресована проекту (SectionTarget.projectId), очередь
+ *  журнала — по projectId, поэтому записи прежнего файла идут своими таймерами дебаунса, а не по смене
+ *  вкладки: вкладок станет несколько, и открытие одной не вправе слать записи остальных. Закрытие вкладки
+ *  (closeCurrentProject) и уход страницы по-прежнему сбрасывают всё. */
 export function openProjectForFile(path: string): Promise<ProjectInfo | null> {
-  flushPendingProjectWrites()
   return startCurrentOpen(path)
+}
+
+/** ET2.3: устаревшее открытие (файл сменили, пока оно летело) разрешилось проектом СВОЕГО пути — он
+ *  законно ложится в карту, если путь не стал текущим, а проект не умер за время открытия. */
+function rememberStaleOpen(aProject: ProjectInfo, aEpoch: number): void {
+  if (aEpoch !== projectDeathEpoch) return
+  const key = projectKeyOf(aProject)
+  if (key === null || isCurrentPathKey(key)) return
+  knownProjects.set(key, aProject)
 }
 
 /** Открыть проект ТЕКУЩЕГО файла: выбор файла (openProjectForFile) и переоткрытие после «проект
@@ -1316,6 +1426,8 @@ function startCurrentOpen(path: string): Promise<ProjectInfo | null> {
   const seq = ++openSeq
   const isLatest = (): boolean => seq === openSeq
   reopenAfterGone = null
+  // ET2.3: путь стал текущим — им ведают currentProject/currentOpen, а не карта.
+  knownProjects.delete(pathKey(path))
   // QF13 (F-0085): прежнее открытие, ждущее паузы повтора, устарело — пусть кончится сейчас, а не через
   // паузу: его ждут записи прежнего файла, и ждать им больше нечего.
   wakeOpenRetry?.()
@@ -1367,18 +1479,23 @@ function startCurrentOpen(path: string): Promise<ProjectInfo | null> {
       for (;;) {
         try {
           // QF9 (замечание 2 критика): об отказе говорит не тост обёртки, а своё сообщение ниже.
+          const epoch = projectDeathEpoch
           const info = await projectApi.openProject(path, undefined, CALLER_TELLS)
           // QF8 (F-0081): каким id разрешилось — по нему «проект исчез» узнаёт, чьё это открытие.
           entry.resolvedId = info.id
           if (isLatest()) {
-            currentProject.value = info
+            setCurrentProject(info, path)
             openError.value = null
             // QF13 (F-0085): проект файла открыт — сообщение «не открыт» про этот файл больше не правда.
             reportProjectOpenNoticeWithdrawn({ path })
-          } else if (toldRetrying) {
-            // QF13 (замечание 3 критика): файл сменили, пока последняя попытка летела, — а она удалась.
-            // Повторять больше некому: плашка «повторяю…» не имеет права остаться висеть.
-            reportProjectOpenNoticeWithdrawn({ path })
+          } else {
+            // ET2.3 (QF9): устаревший ответ текущим не становится, но проект ЭТОГО пути законен — в карту.
+            rememberStaleOpen(info, epoch)
+            if (toldRetrying) {
+              // QF13 (замечание 3 критика): файл сменили, пока последняя попытка летела, — а она удалась.
+              // Повторять больше некому: плашка «повторяю…» не имеет права остаться висеть.
+              reportProjectOpenNoticeWithdrawn({ path })
+            }
           }
           // QF13 (замечание 2 критика): ждавшие изменения — в серии секций проекта, ДО того как
           // разрешение открытия пустит тех, кто ждёт его (они увидят эти изменения недописанными).
@@ -1392,7 +1509,7 @@ function startCurrentOpen(path: string): Promise<ProjectInfo | null> {
           const failure = describeWriteFailure(error)
           lastFailure = failure
           if (!isLatest()) return giveUpStale()
-          currentProject.value = null
+          setCurrentProject(null, path)
           openError.value = message
           if (failure.kind !== 'busy') {
             // QF9: до переоткрытия файла все записи истории и вида выбрасываются без запроса (getProjectForPath
@@ -1461,12 +1578,37 @@ export async function getProjectForPath(path: string, aResilience: ResilientRequ
     return startCurrentOpen(reopenAfterGone.path)
   }
 
-  try {
-    return await projectApi.openProject(path, undefined, aResilience)
-  } catch (error) {
-    console.warn('[use-project] openProject failed:', error instanceof Error ? error.message : error)
-    return null
-  }
+  // ET2.3 (ET-D15): путь не текущий — проект берётся из карты; первый вызов открывает его, параллельные
+  // делят одно летящее обещание. Отказ в карту не попадает: следующий вызов пробует снова.
+  const known = knownProjects.get(key)
+  if (known !== undefined) return known
+  const wantsEdit = aResilience.carries === 'edit'
+  const flying = openingProjects.get(key)
+  // Присоединиться можно только к открытию того же рода. Правка к чтению — нет: она получила бы молчаливый
+  // null (тост «правка не записана» говорит обёртка ТОГО запроса, что открывает). Чтение к правке — тоже
+  // нет: тогда чтения восстановления и запись рождения noname разрешались бы одним обещанием строго в
+  // порядке вызова, и замок NP5.6 («устаревшая секция после заготовки») не мог бы задать худший порядок —
+  // мутант ветки заготовки оставался зелёным (замерено). Цена — до двух запросов на первом открытии пути.
+  if (flying !== undefined && flying.edit === wantsEdit) return flying.promise
+
+  const epoch = projectDeathEpoch
+  const promise = (async (): Promise<ProjectInfo | null> => {
+    try {
+      const info = await projectApi.openProject(path, undefined, aResilience)
+      // Проект умер за время открытия (404, удаление, переименование) или путь стал текущим — в карту не кладём.
+      if (epoch === projectDeathEpoch && !isCurrentPathKey(key)) knownProjects.set(key, info)
+      return info
+    } catch (error) {
+      console.warn('[use-project] openProject failed:', error instanceof Error ? error.message : error)
+      return null
+    }
+  })()
+  openingProjects.set(key, { promise, edit: wantsEdit })
+  // Обещание не отклоняется (отказ → null); летящее открытие снимается, как только оно разрешилось.
+  void promise.then(() => {
+    if (openingProjects.get(key)?.promise === promise) openingProjects.delete(key)
+  })
+  return promise
 }
 
 export function closeCurrentProject(): void {
@@ -1477,7 +1619,7 @@ export function closeCurrentProject(): void {
   reopenAfterGone = null
   // QF13 (F-0085): открытие, ждущее паузы повтора «занят», кончается сейчас (null, сообщение снято).
   wakeOpenRetry?.()
-  currentProject.value = null
+  setCurrentProject(null, null)
   openError.value = null
 }
 

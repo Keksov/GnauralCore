@@ -197,7 +197,8 @@ import {
   settingsFailureDetail,
 } from './project-settings-failure'
 import { useUndoJournalSettings, type UndoJournalSettings } from '../composables/use-undo-journal-settings'
-import { useSharedGtrackLanes } from '../composables/use-gtrack-lanes'
+import { gtrackLanesForTab } from '../composables/use-gtrack-lanes'
+import { isSameProjectPath } from '../composables/project-name-rules'
 import { useAudioStore } from '../stores/audio'
 import type { ProjectInfo, ProjectSettingsResponse } from '../protocol'
 
@@ -429,12 +430,10 @@ function relinkProject(project: ProjectInfo): void {
  * that no longer exist. The file itself did not change, so nothing else would ever notice. Tell the
  * lane model to forget the server side of the journal when the deleted project is the open file's.
  */
-/** Тот же файл, что открыт сейчас? Сравнение по написанию пути (регистр, направление слэшей). */
+/** editor-tabs ET2.3 (ET-D15): открыт ли файл проекта В ЛЮБОЙ вкладке? Сравнение по написанию пути
+ *  (регистр, направление слэшей) — правилом `isSameProjectPath`. */
 function isOpenProject(project: ProjectInfo): boolean {
-  const openPath = useAudioStore().displayFilePath
-  if (openPath === null || openPath === '') return false
-  const key = (a: string): string => a.replace(/\\/g, '/').toLowerCase()
-  return key(project.source.path) === key(openPath)
+  return useAudioStore().editorTabs.some((tab) => tab.path !== '' && isSameProjectPath(tab.path, project.source.path))
 }
 
 /**
@@ -443,7 +442,8 @@ function isOpenProject(project: ProjectInfo): boolean {
  * только с диска. Раньше здесь молча оставались строки, за которыми уже ничего не стояло.
  */
 function forgetJournalIfOpen(project: ProjectInfo): void {
-  if (isOpenProject(project)) useSharedGtrackLanes().forgetJournalAfterProjectDelete()
+  // ET2.3: слой ЭТОЙ вкладки, а не активной; у выгруженной вкладки в памяти забывать нечего (null).
+  if (isOpenProject(project)) gtrackLanesForTab(project.source.path)?.forgetJournalAfterProjectDelete()
 }
 
 function deleteProject(project: ProjectInfo): void {

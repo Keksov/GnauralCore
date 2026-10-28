@@ -40,7 +40,7 @@ import { useStartupProjectStore } from '../stores/startup-project'
 import { useAudioStore } from '../stores/audio'
 import { useGtrackLanes } from './use-gtrack-lanes'
 import { readLanesSection } from './lifecycle-section-stamp'
-import { closeCurrentProject, flushPendingProjectWritesAwaited } from './use-project'
+import { closeCurrentProject, flushPendingProjectWritesAwaited, forgetKnownProjectsForTests } from './use-project'
 
 /** `<userDataRoot>/documents/noname.gnaural` — то, что отдаёт `create-default` (NP-D1). */
 const NONAME = 'C:/probe/np56/documents/noname.gnaural'
@@ -284,6 +284,9 @@ beforeEach(() => {
   createDefaultGate = null
   // Метка — переменная модуля на весь прогон: упавший на середине замок оставил бы её следующему.
   takeGtrackLanesTemplate(null)
+  // ET2.3: проекты не-текущих путей запоминаются (карта use-project), а `sections` и id стаба здесь новые на
+  // каждый тест — без событий удаления. Забыть карту: тест видит свой сервер, а не проект прошлого теста.
+  forgetKnownProjectsForTests()
 })
 
 // --- оснастка -------------------------------------------------------------------------------------

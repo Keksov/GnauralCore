@@ -153,7 +153,7 @@ const {
 // заведомо порченый проект, чтобы заставить чтение секции ОТКЛОНИТЬСЯ, — и роняла соседние файлы,
 // чьи незавершённые цепочки спрашивали тот же кэш (`discardPendingUndoLogFor`). Замок, который
 // портит общее состояние, стерёг своё правило ценой чужих.
-const { flushPendingProjectWritesAwaited } = await import('./use-project')
+const { flushPendingProjectWritesAwaited, forgetKnownProjectsForTests } = await import('./use-project')
 
 /** Путь открытого документа — тот самый геттер, которым его отдаёт страница. */
 const openPath = ref<string | null>(null)
@@ -208,6 +208,10 @@ beforeEach(async () => {
   // включённым, и следующий повис бы на своём первом же открытии проекта.
   holdOpens = false
   for (const release of heldOpens.splice(0)) release()
+  // ET2.3: проекты не-текущих путей запоминаются (карта use-project), а `sections` и id стаба здесь новые на
+  // каждый тест — без событий удаления. Забыть карту: замок придерживает СВОИ открытия, а не видит проект
+  // прошлого теста без запроса.
+  forgetKnownProjectsForTests()
   // Ни один замок не начинается с состояния предыдущего: путь уводится в «файла нет», и лишь
   // потом ставится нужное. Память «Assertions that pass by themselves».
   await open(null)

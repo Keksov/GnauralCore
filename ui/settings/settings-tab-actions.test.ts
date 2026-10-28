@@ -72,6 +72,9 @@ interface Harness {
   dialogs: Dialog[]
   forgot: (string | null)[]
   openPath: string | null
+  /** ET2.3: пути ещё открытых вкладок (кроме openPath) и вкладок с выгруженным слоем дорожек. */
+  extraTabs: string[]
+  unloaded: string[]
   t: Translate
 }
 
@@ -93,7 +96,7 @@ let compiledProjectApiPath = ''
 async function loadTab(): Promise<void> {
   const vuePath = Bun.resolveSync('vue', SETTINGS_DIR)
   const statePath = join(workDir, 'state.mjs')
-  writeFileSync(statePath, 'export const S = { mounted: [], notes: [], dialogs: [], forgot: [], openPath: null, t: null }\n')
+  writeFileSync(statePath, 'export const S = { mounted: [], notes: [], dialogs: [], forgot: [], openPath: null, extraTabs: [], unloaded: [], t: null }\n')
   const stub = (aName: string, aText: string): string => {
     const path = join(workDir, aName)
     writeFileSync(path, aText)
@@ -128,9 +131,23 @@ async function loadTab(): Promise<void> {
     ),
     '../composables/use-gtrack-lanes': stub(
       'lanes.mjs',
-      `${S}export const useSharedGtrackLanes = () => ({ forgetJournalAfterProjectDelete: () => { S.forgot.push(S.openPath) } })\n`,
+      // ET2.3: слой ЭТОЙ вкладки по пути (null — вкладки нет или её слой выгружен), не фасад активной.
+      `${S}const key = (a) => a.replace(/\\//g, '\\\\').toLowerCase()\n`
+        + 'const tabs = () => [...(S.openPath === null ? [] : [S.openPath]), ...S.extraTabs]\n'
+        + 'export const gtrackLanesForTab = (aPath) => {\n'
+        + '  const tab = tabs().find((a) => key(a) === key(aPath))\n'
+        + '  if (tab === undefined || S.unloaded.some((a) => key(a) === key(tab))) return null\n'
+        + '  return { forgetJournalAfterProjectDelete: () => { S.forgot.push(tab) } }\n'
+        + '}\n',
     ),
-    '../stores/audio': stub('audio-store.mjs', `${S}export const useAudioStore = () => ({ get displayFilePath() { return S.openPath } })\n`),
+    '../stores/audio': stub(
+      'audio-store.mjs',
+      `${S}export const useAudioStore = () => ({\n`
+        + '  get displayFilePath() { return S.openPath },\n'
+        + "  get editorTabs() { return [...(S.openPath === null ? [] : [S.openPath]), ...S.extraTabs].map((a) => ({ path: a, fileKind: 'gnaural' })) },\n"
+        + '})\n',
+    ),
+    '../composables/project-name-rules': Bun.resolveSync('../composables/project-name-rules', SETTINGS_DIR),
   }
 
   const { descriptor, errors } = parse(readFileSync(SFC_PATH, 'utf8'), { filename: SFC_PATH })
@@ -273,6 +290,8 @@ function freshTab(aLocale: Locale): Record<string, any> {
   harness.dialogs.length = 0
   harness.forgot.length = 0
   harness.openPath = OPEN
+  harness.extraTabs.length = 0
+  harness.unloaded.length = 0
   harness.t = T[aLocale]
   requests.length = 0
   heard.length = 0
@@ -514,6 +533,42 @@ describe('QF11 (F-0078): удаление не глотает отказ, жур
     await until(() => requests.includes('GET /api/projects'), 'перечитывание списка после удаления (404)')
     await settle()
     expect({ forgot: harness.forgot, notes: messages(), witness: witness() }).toEqual({ forgot: [OPEN], notes: [], witness: [] })
+  })
+
+  test('ET2.3: «открыт» — в ЛЮБОЙ вкладке; забывается журнал слоя ЭТОЙ вкладки, у выгруженной — ничего', async () => {
+    const front = 'C:\\qf11\\front.gnaural'
+    const deleteOpenAndConfirm = async (aUnloaded: boolean): Promise<void> => {
+      const tab = freshTab('ru')
+      // Активна другая вкладка; удаляемый проект открыт в соседней, не показанной.
+      harness.openPath = front
+      harness.extraTabs.push(OPEN)
+      if (aUnloaded) harness.unloaded.push(OPEN)
+      route = (_aUrl, aMethod) => (aMethod === 'DELETE' ? noContent() : json({ projects: [] }))
+      act(() => tab.deleteProject(OPEN_PROJECT))
+      // Вопрос — как про ОТКРЫТЫЙ файл («уносит и текущую историю»), а не про безымянный проект на диске.
+      expect(harness.dialogs.at(-1)?.options.message).toBe(T.ru('settings.projectsDeleteOpenConfirm', { name: 'open.gnaural' }))
+      confirmDialog()
+      await until(() => requests.includes('GET /api/projects'), 'перечитывание списка после удаления')
+      await settle()
+    }
+
+    await deleteOpenAndConfirm(false)
+    expect({ forgot: harness.forgot, notes: messages() }).toEqual({ forgot: [OPEN], notes: [] })
+
+    // Слой этой вкладки выгружен: в памяти забывать нечего, падения нет.
+    await deleteOpenAndConfirm(true)
+    expect({ forgot: harness.forgot.length, notes: messages() }).toEqual({ forgot: 0, notes: [] })
+
+    // Проект файла, которого нет ни в одной вкладке, — не «открыт»: вопрос обычный, журнал не трогается.
+    const tab = freshTab('ru')
+    harness.openPath = front
+    route = (_aUrl, aMethod) => (aMethod === 'DELETE' ? noContent() : json({ projects: [] }))
+    act(() => tab.deleteProject(OTHER_PROJECT))
+    expect(harness.dialogs.at(-1)?.options.message).toBe(T.ru('settings.projectsDeleteConfirm', { name: 'other.gnaural' }))
+    confirmDialog()
+    await until(() => requests.includes('GET /api/projects'), 'перечитывание списка после удаления чужого')
+    await settle()
+    expect({ forgot: harness.forgot.length, notes: messages() }).toEqual({ forgot: 0, notes: [] })
   })
 
   test('сборка сирот: журнал открытого файла забыт ТОЛЬКО за его подтверждённым удалением', async () => {
