@@ -4,6 +4,7 @@
 // РЕШАЕТ, а не рисует, живёт здесь и запирается юнитом (`editor-tab-strip-rules.test.ts`):
 //   * какая вкладка помечена играющей и какая активна — по `isSameProjectPath` (ET-D1: один файл —
 //     одна вкладка, регистр и слэши не различают файл);
+//   * несёт ли вкладка значок конфликта файла (ET4.2);
 //   * какую вкладку можно перетаскивать: только открытые пользователем (`userTabs`); временная вкладка
 //     файла, который играет по запуску другого окна, в списке открытых не стоит и порядка не имеет;
 //   * чему равен ход `moveTab(from, to)` при броске одной вкладки на другую — индексы считаются по
@@ -26,6 +27,15 @@ export function isPlayingTab(aTabPath: string, aPlayingPath: string | null): boo
 /** Активна ли вкладка (`audio.activeTab?.path`; `null` — вкладок нет). */
 export function isActiveTab(aTabPath: string, aActivePath: string | null): boolean {
   return aActivePath !== null && isSameProjectPath(aTabPath, aActivePath)
+}
+
+/**
+ * ET4.2 (ET-D16, ET-D17): несёт ли вкладка значок конфликта — файл изменён снаружи, а в её слое есть
+ * незаписанные правки (`aConflictPaths` — `tabPathsWithConflict` над слоями реестра). Путь сверяется
+ * правилом проекта (один файл — одна вкладка, ET-D1).
+ */
+export function hasConflictTab(aTabPath: string, aConflictPaths: readonly string[]): boolean {
+  return aConflictPaths.some((aPath) => isSameProjectPath(aPath, aTabPath))
 }
 
 /** Индекс вкладки среди открытых пользователем; -1 — её там нет (временная вкладка играющего файла). */

@@ -10,7 +10,7 @@ import type { AudioFileKind, GnauralScheduleData, ProjectUndoLogBranch, ProjectU
 import { audioApi } from '../audio-api'
 import { useAudioStore, type EditorTab } from '../stores/audio'
 import { isSameProjectPath, projectPathKey } from './project-name-rules'
-import { backgroundKeepsPanel, backgroundTabMode } from './background-tab-mode'
+import { backgroundKeepsPanel, backgroundTabMode, useBackgroundTabMode } from './background-tab-mode'
 import { takeJournalWipeOnOpen } from './journal-wipe-on-open'
 import { GTrackModel, SCHEDULE_META_FIELDS, clampPointTime, createGTrackHistory, normalizeScheduleData, scheduleContentSignature, trimUndoJournal, type GTrackPoint, type GTrackRebaseReport, type GTrackSchedule, type GTrackScheduleMeta, type GTrackUndoJournal, type GTrackUndoStep, type GTrackVoice, type GTrackVoiceDuplicateOverrides, type GTrackVoiceLaneRef,type GTrackVoiceLaneSnapshot, type GTrackVoiceSpec } from './gtrack-model'
 import { useUndoJournalSettings } from './use-undo-journal-settings'
@@ -5111,6 +5111,9 @@ function createGtrackLanesFacade(aActive: Readonly<ShallowRef<GtrackLanes>>): Gt
  */
 export function buildGtrackLanesRegistry(): GtrackLanesRegistry {
   const audio = useAudioStore()
+  // ET4.2 (ET-D4): сохранённый режим фона подгружается ДО первой сверки — иначе слой первой вкладки
+  // строился бы по умолчанию, а потом сверка с настоящим режимом выбрасывала бы фоновые слои.
+  useBackgroundTabMode()
   const entries = new Map<string, GtrackLanesTabEntry>()
   // QF1 (F-0070): плашка «правки не записаны — повторяю…» — глобальная (write-retry-notice.ts); говорят
   // с ней слои вкладок.

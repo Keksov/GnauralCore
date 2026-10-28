@@ -129,6 +129,13 @@ async function loadTab(): Promise<void> {
         + 'const settings = ref({ maxSteps: 0, maxAgeDays: 0, maxSizeKb: 0, clearOnClose: false })\n'
         + 'export const useUndoJournalSettings = () => ({ settings })\n',
     ),
+    // ET4.2: режим фона — одиночка с подгрузкой из localStorage; вкладке здесь нужен только ref.
+    '../composables/background-tab-mode': stub(
+      'background-tab-mode.mjs',
+      `import { ref } from ${literal(vuePath)}\n`
+        + "const mode = ref('model-and-frame')\n"
+        + 'export const useBackgroundTabMode = () => mode\n',
+    ),
     '../composables/use-gtrack-lanes': stub(
       'lanes.mjs',
       // ET2.3: слой ЭТОЙ вкладки по пути (null — вкладки нет или её слой выгружен), не фасад активной.
@@ -192,7 +199,7 @@ let tabComponent: TabComponent
 /** Теги Quasar шаблона — пустышки, выводящие своё имя и содержимое слота по умолчанию. */
 const QUASAR_TAGS = [
   'q-input', 'q-btn', 'q-space', 'q-list', 'q-item', 'q-item-section', 'q-item-label', 'q-badge',
-  'q-separator', 'q-checkbox', 'q-expansion-item', 'q-banner',
+  'q-separator', 'q-checkbox', 'q-expansion-item', 'q-banner', 'q-radio',
 ] as const
 
 /**

@@ -1300,6 +1300,7 @@ import { isSameProjectPath } from '../composables/project-name-rules'
 import { provideTabPanelActive } from '../composables/tab-panel-activity'
 import { useWsService } from '../composables/use-ws'
 import { injectGtrackLanes, isLaneSpectrumAutoRangeOn, laneFocusStop, type GTrackAddPoint, type GTrackBalanceDragMove, type GTrackBeatDragMove, type GTrackDragMove, type GTrackFreeHandPoint, type GTrackPointDragMode, type GTrackPointRef, type GTrackSoloMode, type ResolvedGTrackLane } from '../composables/use-gtrack-lanes'
+import { watchFileConflictPrompt } from '../composables/editor-tab-conflict'
 // new-project NP7.11 (NP-D39): Free Hand's time axis and what the view does when it changes length.
 // NP7.7 (NP-D32): whether a click's value is lost to the cyclic tail — the status bar says so.
 import { clickValueWrapsToFirst, freeHandAxisSec, freeHandToggleView } from '../composables/free-hand-point'
@@ -2634,8 +2635,10 @@ const trackHistoryPanel = useTrackHistoryPanelState()
 // JF1.2 (JF-D9): the write-through save met an externally-changed file — the one situation that
 // must not resolve silently: either choice is destructive for somebody. Persistent, so an explicit
 // decision is required; transitions only (a pendingData refresh replaces the value, no new dialog).
-watch(() => gtracks.fileConflict.value, (conflict, prevConflict) => {
-  if (conflict === null || prevConflict !== null) return
+// editor-tabs ET4.2 (ET-D16): the panel of a BACKGROUND tab is alive in KeepAlive and sees its own layer's
+// conflict, but a dialog over the ACTIVE tab would interrupt it — the dialog opens only while this panel is
+// active; a conflict that arose in the background waits for activation (the tab strip shows a badge meanwhile).
+watchFileConflictPrompt(() => gtracks.fileConflict.value, panelActive, (conflict) => {
   const file = conflict.path.split(/[\\/]/).pop() ?? conflict.path
   Dialog.create({
     title: t('audio.fileConflictTitle'),

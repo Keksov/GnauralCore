@@ -91,6 +91,24 @@
         </q-item>
       </q-list>
       <div v-else-if="projectsListError === null" class="text-caption text-grey-7">{{ $t('settings.projectsEmpty') }}</div>
+
+      <!-- editor-tabs ET4.2 (ET-D4, owner req. 4): what a background editor tab keeps. Three modes, the default
+           «Модель и картинка»; a change applies at once to every background tab (the layer registry watches
+           the ref). Same radio form as the neighbouring settings, a one-line hint per option. -->
+      <div class="gnaural-settings-tab__background-mode" data-background-mode>
+        <div class="text-subtitle2">{{ $t('settings.backgroundModeTitle') }}</div>
+        <div class="text-caption text-grey-7">{{ $t('settings.backgroundModeSubtitle') }}</div>
+        <div v-for="option in backgroundModeOptions" :key="option.mode" class="gnaural-settings-tab__background-mode-option">
+          <q-radio
+            v-model="backgroundMode"
+            :val="option.mode"
+            dense
+            :label="$t(option.labelKey)"
+            :data-background-mode-option="option.mode"
+          />
+          <div class="text-caption text-grey-7 gnaural-settings-tab__background-mode-hint">{{ $t(option.hintKey) }}</div>
+        </div>
+      </div>
     </template>
 
     <template v-else-if="section === 'undo'">
@@ -198,6 +216,7 @@ import {
 } from './project-settings-failure'
 import { useUndoJournalSettings, type UndoJournalSettings } from '../composables/use-undo-journal-settings'
 import { gtrackLanesForTab } from '../composables/use-gtrack-lanes'
+import { useBackgroundTabMode, type BackgroundTabMode } from '../composables/background-tab-mode'
 import { isSameProjectPath } from '../composables/project-name-rules'
 import { useAudioStore } from '../stores/audio'
 import type { ProjectInfo, ProjectSettingsResponse } from '../protocol'
@@ -221,6 +240,14 @@ const ui = (aKey: string, aParams?: Record<string, string>): string => t(aKey, a
 // UG4.1 (req 5): undo-journal auto-clean settings — shared singleton with the lanes persist hook.
 const { settings: undoSettingsRef } = useUndoJournalSettings()
 const undoSettings = computed(() => undoSettingsRef.value)
+// editor-tabs ET4.2 (ET-D4): the background-tab mode — the module singleton the layer registry watches, so a
+// change here acts at once on every background tab; persisted by the composable (viewKey, read lazily).
+const backgroundMode = useBackgroundTabMode()
+const backgroundModeOptions: readonly { readonly mode: BackgroundTabMode; readonly labelKey: string; readonly hintKey: string }[] = [
+  { mode: 'unload', labelKey: 'settings.backgroundModeUnload', hintKey: 'settings.backgroundModeUnloadHint' },
+  { mode: 'model-and-frame', labelKey: 'settings.backgroundModeModelAndFrame', hintKey: 'settings.backgroundModeModelAndFrameHint' },
+  { mode: 'keep-all', labelKey: 'settings.backgroundModeKeepAll', hintKey: 'settings.backgroundModeKeepAllHint' },
+]
 function toLimit(v: string | number | null): number {
   const n = Number(v)
   return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0
@@ -663,5 +690,14 @@ onMounted(() => {
   display: grid;
   gap: 12px;
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+}
+
+/* ET4.2: режим фоновой вкладки — столбик «переключатель + строка пояснения под ним». */
+.gnaural-settings-tab__background-mode-option {
+  margin-top: 6px;
+}
+
+.gnaural-settings-tab__background-mode-hint {
+  margin-left: 28px;
 }
 </style>

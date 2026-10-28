@@ -100,9 +100,10 @@ const KEYS_AT_4BB93A2 = [
  * Ключи, которых в 4bb93a2 не было, — добавлены ПОСЛЕ него, каждый с шагом-автором. Замок №1 держит
  * побайтно: список MindWave = 4bb93a2 + этот список, ни больше ни меньше. Новый ключ вписывается СЮДА
  * (с шагом) и в VIEW_KEY_NAMES; лишний или потерянный ключ красит замок. Порядок — по алфавиту.
+ *   * editor-tabs ET4.2 (ET-D4, владелец п. 4): режим фоновой вкладки (composables/background-tab-mode.ts).
  *   * editor-tabs ET3.1 (ET-D6, владелец п. 8): открытые вкладки редактора (stores/editor-tabs-restore.ts).
  */
-const KEYS_ADDED_AFTER_4BB93A2 = ['mindwave-editor-tabs']
+const KEYS_ADDED_AFTER_4BB93A2 = ['mindwave-editor-background-mode', 'mindwave-editor-tabs']
 
 // Семейства с частью времени исполнения — шаблоны 4bb93a2 ДОСЛОВНО:
 //   components/GnauralScheduleView.vue: buildStorageKey → `mindwave-audio-${scope}-${key}`, key — одна из

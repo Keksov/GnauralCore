@@ -3,7 +3,8 @@
        «Текущий файл». Вкладка — имя файла (полный путь в подсказке), пометка играющего, крестик; в конце
        полосы «+» (недавние и «Открыть…»). Порядок вкладок перетаскивается. Правила (что играет, что
        активно, что можно тащить, куда встанет) — чистые функции composables/editor-tab-strip-rules.ts.
-       Стабильные data-атрибуты — для сценариев uitest (ET3.3). -->
+       Стабильные data-атрибуты — для сценариев uitest (ET3.3). ET4.2 (ET-D16): вкладка с конфликтом файла
+       (внешняя правка при незаписанных правках) несёт значок `data-editor-tab-conflict`. -->
   <div class="editor-tab-strip row items-center no-wrap" data-editor-tab-strip>
     <div class="editor-tab-strip__scroller row items-center no-wrap" role="tablist" :aria-label="t('audio.tabsLabel')">
       <div
@@ -19,6 +20,7 @@
         :data-tab-path="tab.path"
         :data-tab-active="isActive(tab.path) ? 'true' : 'false'"
         :data-tab-playing="isPlaying(tab.path) ? 'true' : 'false'"
+        :data-tab-conflict="hasConflict(tab.path) ? 'true' : 'false'"
         :data-tab-temporary="isDraggableTab(tab.path, userTabs) ? 'false' : 'true'"
         @click="onTabClick(tab)"
         @keydown.enter.self.prevent="onTabClick(tab)"
@@ -37,6 +39,16 @@
           data-editor-tab-playing
           :aria-label="t('audio.tabPlaying')"
         />
+        <q-icon
+          v-if="hasConflict(tab.path)"
+          name="warning"
+          size="14px"
+          class="editor-tab-strip__conflict q-mr-xs"
+          data-editor-tab-conflict="true"
+          :aria-label="t('audio.tabConflict')"
+        >
+          <app-tooltip>{{ t('audio.tabConflict') }}</app-tooltip>
+        </q-icon>
         <span class="editor-tab-strip__name">{{ tabLabel(tab.path) }}</span>
         <q-btn
           flat
@@ -103,6 +115,7 @@ import AppTooltip from '@tooltip/AppTooltip.vue'
 import type { AudioFileKind } from '../protocol'
 import {
   dropIndicatorSide,
+  hasConflictTab,
   isActiveTab,
   isDraggableTab,
   isPlayingTab,
@@ -115,7 +128,7 @@ export interface EditorTabStripTab {
   readonly fileKind: AudioFileKind
 }
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   /** Вкладки полосы по порядку: открытые пользователем и, в конце, временная вкладка играющего файла. */
   tabs: readonly EditorTabStripTab[]
   /** Только открытые пользователем — по ним считаются индексы перетаскивания. */
@@ -126,7 +139,11 @@ const props = defineProps<{
   playingPath: string | null
   /** Недавние файлы для «+». */
   recentFiles: readonly string[]
-}>()
+  /** ET4.2 (ET-D16): пути вкладок с конфликтом файла (внешняя правка при незаписанных правках) — им значок. */
+  conflictPaths?: readonly string[]
+}>(), {
+  conflictPaths: () => [],
+})
 
 const emit = defineEmits<{
   /** Клик по НЕактивной вкладке — страница открывает её общей точкой выбора файла. */
@@ -144,6 +161,7 @@ const { t } = useI18n()
 
 const isActive = (aPath: string): boolean => isActiveTab(aPath, props.activePath)
 const isPlaying = (aPath: string): boolean => isPlayingTab(aPath, props.playingPath)
+const hasConflict = (aPath: string): boolean => hasConflictTab(aPath, props.conflictPaths)
 
 // ── перетаскивание (HTML5 drag-and-drop) ──────────────────────────────────────────────────────────
 /** Путь вкладки, которую тащат; `null` — перетаскивания нет. Своё состояние, а не `dataTransfer`: оно недоступно на dragover. */
@@ -279,6 +297,11 @@ function onDragEnd(): void {
 
 .editor-tab-strip__playing {
   color: var(--q-positive);
+  flex: 0 0 auto;
+}
+
+.editor-tab-strip__conflict {
+  color: var(--q-warning);
   flex: 0 0 auto;
 }
 

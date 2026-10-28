@@ -24,6 +24,7 @@
         :active-path="audio.activeTab?.path ?? null"
         :playing-path="audio.playingFilePath"
         :recent-files="audio.recentFiles"
+        :conflict-paths="conflictTabPaths"
         @select="onTabStripSelect"
         @close="onTabStripClose"
         @move="onTabStripMove"
@@ -331,7 +332,9 @@ import type { AudioFileKind, SpectrogramAnalysisParams } from '../protocol'
 import { useI18n } from 'vue-i18n'
 import { audioApi } from '../audio-api'
 import { activeGtrackLanes, flushAllGtrackLanesBeforeExit, mountedGtrackLanes, useSharedGtrackLanes, type GtrackLanes } from '../composables/use-gtrack-lanes'
-import { projectPathKey } from '../composables/project-name-rules'
+import { isSameProjectPath, projectPathKey } from '../composables/project-name-rules'
+import { backgroundTabMode, scheduleSubscriptionPaths } from '../composables/background-tab-mode'
+import { tabPathsWithConflict } from '../composables/editor-tab-conflict'
 import { editorTabPaneFor, forgetEditorTabPanes } from '../components/editor-tab-panes'
 import EditorTabStrip, { type EditorTabStripTab } from '../components/EditorTabStrip.vue'
 import GnauralSettingsTab from '../settings/GnauralSettingsTab.vue'
@@ -486,6 +489,9 @@ const activeTabPane = computed(() => {
   const pane = tabPanes.value.find((aPane) => aPane.active)!
   return { key: pane.key, lanes: pane.lanes, component: editorTabPaneFor(pane.key).component }
 })
+// editor-tabs ET4.2 (ET-D16): вкладки с конфликтом файла — слои реестра, у которых внешняя правка встретила
+// незаписанные правки. Активной диалог открывает её панель; у фоновой это значок на вкладке до активации.
+const conflictTabPaths = computed(() => tabPathsWithConflict(mountedLanes.value))
 const tabPaneNames = computed<string[]>(() => {
   const keys = new Set(tabPanes.value.map((aPane) => aPane.key))
   forgetEditorTabPanes(keys)
@@ -1804,7 +1810,11 @@ onMounted(async () => {
 //
 // ET1.1 (ET-D23): подписки сокета на сервере НАКАПЛИВАЮТСЯ — путь добавляется `audio_subscribe_schedule`,
 // снимается `audio_unsubscribe_schedule`, а `audio_subscribe_schedule` с `filePath: null` снимает ВСЕ.
-// Страница по-прежнему показывает один файл, поэтому у неё в каждый момент не больше одной подписки.
+// editor-tabs ET4.2 (ET-D16): подписок у страницы — столько, за сколькими файлами надо следить:
+// за показанным (как раньше) и, пока вкладки держат слой (режимы, кроме «Выгружать»), за файлами ФОНОВЫХ
+// вкладок — иначе внешняя правка фонового файла не дошла бы до его слоя: ни молчаливой перезагрузки без
+// правок, ни значка конфликта с правками (`scheduleSubscriptionPaths`). Смена режима на «Выгружать» снимает
+// подписки фоновых, возврат режима — ставит.
 //
 // Подписка говорит серверу, за каким .gnaural следить, чтобы прислать `audio_schedule_changed`,
 // когда файл поменяли снаружи (JF8.1). Потеря подписки не портит ни расписание, ни звук: теряются
@@ -1824,30 +1834,42 @@ onBeforeUnmount(() => {
   delete (window as unknown as { __appcoreRequestExit?: () => void }).__appcoreRequestExit
 })
 
-watch(() => audio.selectedFileKind === 'gnaural' ? audio.selectedPath : null, (gnauralPath, previousGnauralPath) => {
-  if (gnauralPath === previousGnauralPath) return
-  // (2) Смена подписки при смене файла: снять прежний путь, добавить новый (ET1.1 — подписка больше не
-  // заменяет прежнюю сама). Выброшено видимо: при неудаче сервер продолжит следить за прежним файлом
-  // (лишнее уведомление о нём клиенту безвредно), а наблюдатель (3) подпишется заново на следующем
-  // подключении. Своего сообщения пользователю здесь нет намеренно — «не доехало уведомление о внешней
-  // правке» не тот повод, ради которого стоит закрывать экран красной плашкой поверх работы.
-  if (previousGnauralPath !== null && previousGnauralPath !== undefined) {
-    void wsService.send({ type: 'audio_unsubscribe_schedule', filePath: previousGnauralPath })
+// Фоновые — только вкладки СО СЛОЕМ (их уже открывали): восстановленная, но не открытая вкладка слоя не
+// держит (ET-D6), следить за её файлом незачем — откроется, тогда и подпишется.
+const layeredTabs = computed(() => audio.editorTabs.filter((aTab) => mountedLanes.value.some((aLayer) => {
+  const path = aLayer.lanes.filePath.value
+  return path !== null && isSameProjectPath(path, aTab.path)
+})))
+const wantedSchedulePaths = computed(() => scheduleSubscriptionPaths(
+  audio.selectedFileKind === 'gnaural' ? audio.selectedPath : null,
+  layeredTabs.value,
+  backgroundTabMode.value,
+  isSameProjectPath,
+))
+watch(wantedSchedulePaths, (wantedNow, wantedBefore) => {
+  // (2) Смена подписок при смене файла, вкладок или режима: снять ушедшие пути, добавить новые (ET1.1 —
+  // подписка больше не заменяет прежнюю сама). Выброшено видимо: при неудаче сервер продолжит следить за
+  // прежним файлом (лишнее уведомление о нём клиенту безвредно), а наблюдатель (3) подпишется заново на
+  // следующем подключении. Своего сообщения пользователю здесь нет намеренно — «не доехало уведомление о
+  // внешней правке» не тот повод, ради которого стоит закрывать экран красной плашкой поверх работы.
+  for (const path of wantedBefore) {
+    if (!wantedNow.includes(path)) void wsService.send({ type: 'audio_unsubscribe_schedule', filePath: path })
   }
-  if (gnauralPath !== null) {
-    void wsService.send({ type: 'audio_subscribe_schedule', filePath: gnauralPath })
+  for (const path of wantedNow) {
+    if (!wantedBefore.includes(path)) void wsService.send({ type: 'audio_subscribe_schedule', filePath: path })
   }
 })
 
 watch(() => wsService.connectionState.value, (state) => {
   if (state !== 'connected') return
-  // (3) Восстановление подписки после каждого подключения — это и есть тот самый самолечащий путь.
+  // (3) Восстановление подписок после каждого подключения — это и есть тот самый самолечащий путь.
   // Выброшено видимо: сокет только что перешёл в `connected`, отказ здесь возможен лишь в гонке, а
   // следующий переход в `connected` повторит попытку. ET1.1: у свежего сокета подписок нет, поэтому
-  // без файла слать нечего (раньше `null` здесь означал «ничего не наблюдать»).
-  const gnauralPath = audio.selectedFileKind === 'gnaural' ? audio.selectedPath : null
-  if (gnauralPath === null) return
-  void wsService.send({ type: 'audio_subscribe_schedule', filePath: gnauralPath })
+  // без файла слать нечего (раньше `null` здесь означал «ничего не наблюдать»). ET4.2: подписываемся на
+  // все нужные пути — показанный и файлы фоновых вкладок.
+  for (const path of wantedSchedulePaths.value) {
+    void wsService.send({ type: 'audio_subscribe_schedule', filePath: path })
+  }
 }, { immediate: true })
 
 // SF8.3: build the spectrum only on an explicit user action -- selecting a file -- NOT on mount
