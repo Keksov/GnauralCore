@@ -3,9 +3,25 @@
 // it is unit-testable.
 
 import { pointBalance, pointBeatFreq, pointVolume, type GTrackPoint, type GTrackVoice } from './gtrack-model'
+import { PCM_TYPE_INDEX } from './voice-types'
 
 export type GTrackMode = 'base' | 'beat' | 'volume' | 'balance'
 export const GTRACK_MODES: readonly GTrackMode[] = ['base', 'beat', 'volume', 'balance']
+
+/**
+ * pcm-viz PCV-D17 (owner п. 12, 14): a PCM (audiofile) voice has no carrier, so the FREQUENCY graphs
+ * ('base', 'beat') do not plot it at all — no line, no vertices, no hit-testing, no share of the axis.
+ * Before this its 0 Hz line was pinned to the bottom edge with its launch points on it, which read as
+ * a meaningless curve. Its points stay reachable where they mean something: volume and balance.
+ */
+export function voicePlottedInMode(aVoice: Pick<GTrackVoice, 'typeIndex'>, aMode: GTrackMode): boolean {
+  return !(aVoice.typeIndex === PCM_TYPE_INDEX && (aMode === 'base' || aMode === 'beat'))
+}
+
+/** PCV-D17: the graph has voices but plots none of them (a frequency graph of PCM voices only). */
+export function modeHasNothingToPlot(aVoices: readonly Pick<GTrackVoice, 'typeIndex'>[], aMode: GTrackMode): boolean {
+  return aVoices.length > 0 && aVoices.every((v) => !voicePlottedInMode(v, aMode))
+}
 
 /**
  * TS-D2/TS-D3: the display scale for the BASE-frequency axis, a global editor setting (owner
@@ -329,6 +345,7 @@ export function gtrackAxis(
   let hi = Number.NEGATIVE_INFINITY
   let hasNonPositiveBase = false
   for (const voice of voices) {
+    if (!voicePlottedInMode(voice, mode)) continue
     // A voice whose base is non-positive THROUGHOUT is a noise voice: it has no carrier to plot,
     // and folding its 0 into the range would drag the axis off the real frequencies. Skip it, as
     // before. A voice that MIXES real frequencies with 0 is a curve that genuinely visits 0 — its

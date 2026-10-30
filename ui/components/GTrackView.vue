@@ -35,6 +35,8 @@
     >{{ label }}</span>
     <!-- GT3.7 (owner req. 10): mark a lane that contains a generated (preparse) voice. -->
     <span v-if="hasPreparse" class="gtrack-view__badge">{{ t('audio.gtrackGenerated') }}</span>
+    <!-- pcm-viz PCV-D17: a frequency graph of PCM voices only — nothing is plotted, so say why. -->
+    <span v-if="nothingToPlot" class="gtrack-view__no-plot" data-gtrack-no-plot="1">{{ t('audio.gtrackClipNoFrequency') }}</span>
     <!-- ME1.1 (ME-D1, owner 2026-09-04: «иконка-глаз в каждом типе графика»): the hide-eye every
          schedule graph now carries, in the same top-right corner as the solo wave/spectrum ones
          (LS-D10, WaveformView.__actions). No gear beside it — a lane's gear lives in the track bar
@@ -97,9 +99,11 @@ import {
   axisWithRange,
   balanceEdgeToBalance,
   gtrackAxis,
+  modeHasNothingToPlot,
   pointValue,
   unitToValue,
   valueToUnit,
+  voicePlottedInMode,
   type GTrackBaseScale,
   type GTrackMode,
 } from '../composables/gtrack-render'
@@ -337,6 +341,7 @@ function yToValueUnit(plotY: number, plotH: number, offsetY: number): number {
 const hasData = computed(() => props.durationSec > 0 && props.voices.length > 0)
 // GT3.7: true when any voice in this lane is a locked generator (preparse) voice.
 const hasPreparse = computed(() => props.voices.some((v) => v.preparse))
+const nothingToPlot = computed(() => hasData.value && modeHasNothingToPlot(props.voices, props.mode))
 // pcm-viz PCV2.1 (PCV-D5, PCV-D14): the clip files this graph draws capsules for — none unless it is a
 // volume graph with «Клипы» on. A PCM voice whose file the engine did not resolve (empty path) has
 // nothing to summarise; it keeps the plain curve.
@@ -527,7 +532,8 @@ function draw(): void {
   ctx.clip()
   props.voices.forEach((voice, vi) => {
     const pts = voice.points
-    if (pts.length === 0) return
+    // PCV-D17: skipped, not filtered out of the list — `vi` is the voice's colour index.
+    if (pts.length === 0 || !voicePlottedInMode(voice, props.mode)) return
     const color = voiceDotColor(voice, vi)
     // owner 2026-07-14: shade the binaural beat band (base ± beat/2) under the base curve — the two
     // carrier frequencies the ears actually hear — mirroring the Schedule tab. 'base' mode only.
@@ -1065,6 +1071,7 @@ function pointAtPixel(offsetX: number, offsetY: number): GTrackPointRef | null {
   let best: GTrackPointRef | null = null
   let bestDist = HIT_RADIUS_PX
   for (const voice of props.voices) {
+    if (!voicePlottedInMode(voice, props.mode)) continue
     for (let i = 0; i < voice.points.length; i += 1) {
       const p = voice.points[i]!
       const x = plotX + timeToFraction(p.timeSec, win) * plotW
@@ -1092,7 +1099,7 @@ function beatEdgeAtPixel(offsetX: number, offsetY: number): BeatEdgeRef | null {
   let best: BeatEdgeRef | null = null
   let bestDist = HIT_RADIUS_PX
   for (const voice of props.voices) {
-    if (voice.preparse) continue
+    if (voice.preparse || !voicePlottedInMode(voice, props.mode)) continue
     for (let i = 0; i < voice.points.length; i += 1) {
       const p = voice.points[i]!
       if (p.beatFreqHalf <= 0) continue
@@ -1622,7 +1629,7 @@ function voiceCurveAtPixel(offsetX: number, offsetY: number): { voiceId: number;
   let bestDist = CURVE_HIT_PX
   for (const voice of props.voices) {
     const pts = voice.points
-    if (pts.length < 2) continue
+    if (pts.length < 2 || !voicePlottedInMode(voice, props.mode)) continue
     if (timeSec <= pts[0]!.timeSec || timeSec >= pts[pts.length - 1]!.timeSec) continue
     let seg = -1
     for (let i = 0; i < pts.length - 1; i += 1) {
@@ -1662,7 +1669,9 @@ function freeHandTargetVoice(offsetY: number, timeSec: number): number | null {
   if (rect === null) return null
   const { plotY, plotH } = rect
   const ax = axis.value
-  const candidates = props.voices.map((voice) => {
+  // PCV-D17: an unplotted voice is not a candidate — the picker's fallback (first candidate) would
+  // otherwise hand a click on an empty frequency graph to a PCM voice and give it a 0 Hz carrier point.
+  const candidates = props.voices.filter((voice) => voicePlottedInMode(voice, props.mode)).map((voice) => {
     const point = curvePointAt(voice.points, timeSec)
     return {
       voiceId: voice.id,
@@ -1876,6 +1885,16 @@ onBeforeUnmount(() => {
    now, at the same z-index 6 and in the same colour, with dots and a grip. */
 
 /* GT3.7: "generated" badge for a lane containing a preparse (locked) voice. */
+.gtrack-view__no-plot {
+  color: #94a3b8;
+  font-size: 12px;
+  left: 50%;
+  pointer-events: none;
+  position: absolute;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  white-space: nowrap;
+}
 .gtrack-view__badge {
   background: rgba(251, 191, 36, 0.18);
   border: 1px solid rgba(251, 191, 36, 0.5);

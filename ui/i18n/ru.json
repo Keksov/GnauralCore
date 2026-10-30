@@ -520,6 +520,7 @@
     "gtrackBeatBand": "Полоса бита (база ± бит/2)",
     "gtrackBalanceBand": "Полоса баланса (L/R громкость)",
     "gtrackClipBand": "Клипы",
+    "gtrackClipNoFrequency": "У клипов нет частоты — они видны в «Громкости» и «Балансе»",
     "gtrackClipFile": "Файл",
     "gtrackClipSounds": "Звучит",
     "gtrackClipSoundsOf": "{play} с из {entry} с",

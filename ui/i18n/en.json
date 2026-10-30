@@ -520,6 +520,7 @@
     "gtrackBeatBand": "Beat band (base ± beat/2)",
     "gtrackBalanceBand": "Balance corridor (L/R volume)",
     "gtrackClipBand": "Clips",
+    "gtrackClipNoFrequency": "Clips have no frequency — see them in Volume and Balance",
     "gtrackClipFile": "File",
     "gtrackClipSounds": "Sounds",
     "gtrackClipSoundsOf": "{play} s of {entry} s",
