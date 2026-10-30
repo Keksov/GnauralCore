@@ -66,6 +66,16 @@
                 @update:model-value="(v: boolean) => onBand(band.band, v)"
               />
             </div>
+            <!-- pcm-viz PCV-D15: «Полоса клипов» — NOT a mode row (it works in any mode), so it sits
+                 under the rows; only a lane with a PCM voice has it. -->
+            <q-toggle
+              v-if="clipStripAvailable"
+              dense size="xs"
+              class="lane-view__clip-strip"
+              :model-value="clipStrip"
+              :label="t('audio.gtrackClipStrip')"
+              @update:model-value="(v: boolean) => emit('update:clipStrip', v)"
+            />
           </div>
 
           <!-- БЛОК 2 — the solo audio graphs. LS5.3: a chip lit = «this graph is on screen»; a graph
@@ -168,6 +178,10 @@ const props = defineProps<{
   /** PCV-D5: the lane holds a PCM voice — only then does the «Клипы» toggle exist. Required, not `?`:
    *  an absent Boolean prop casts to false and would hide the row silently. */
   clipBandAvailable: boolean
+  /** pcm-viz PCV-D15: the RESOLVED «Полоса клипов» switch (absent field = the mixed-lane default, resolved by
+   *  the host) and whether the lane has a PCM voice at all. Required, not `?` — same reason as above. */
+  clipStrip: boolean
+  clipStripAvailable: boolean
   /**
    * new-project NP5.2 (NP-D13): имя голоса, который уберёт «Удалить голос» этой дорожки; `null` —
    * убирать нечего, и пункта нет.
@@ -191,6 +205,7 @@ const emit = defineEmits<{
   (event: 'update:beatBand', value: boolean): void
   (event: 'update:balanceBand', value: boolean): void
   (event: 'update:clipBand', value: boolean): void
+  (event: 'update:clipStrip', value: boolean): void
   /** NP5.2 (NP-D13): «Удалить голос» нажата. БЕЗ аргумента: кого удалять, знает хозяин — он же и
    *  назвал имя в `removableVoiceName`, и второй экземпляр того же адреса тут разошёлся бы с ним. */
   (event: 'remove-voice'): void
@@ -318,6 +333,14 @@ const placementOptions = computed(() => [
   font-size: 11px;
   margin-bottom: 2px;
   margin-left: 24px;
+  opacity: 0.9;
+}
+/* PCV-D15: outside the mode rows, so it takes the rows' own inset rather than the band's extra 24px. */
+.lane-view__clip-strip {
+  align-self: flex-start;
+  font-size: 11px;
+  margin-top: 6px;
+  margin-left: 14px;
   opacity: 0.9;
 }
 .lane-view__parts {

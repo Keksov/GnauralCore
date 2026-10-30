@@ -118,19 +118,19 @@ import { formatTimeSec, timeAxisTicksWithMinor } from '../composables/spectrogra
 import { getClipSummaryStore } from '../composables/clip-summary-store'
 import {
   clipShapeOf,
-  formatClipSec,
-  hatchSegments,
   pcmCapsuleHitAt,
-  pcmCapsules,
   pcmCurveRuns,
   pcmHatchHitAt,
-  pcmHatchSpans,
-  tornEdgePolyline,
 } from '../composables/pcm-clip-capsules'
 import { pcmClipLaunches, type PcmClipShape } from '../composables/pcm-clip-events'
+// pcm-viz PCV2.9 (PCV-D15): the strokes of a capsule/block and the tooltip text are shared with the clip strip
+// (ClipStripView.vue) — one drawing, one set of words; the plot's side margins too (the strip must align).
+import { clipFileName, drawClipCapsules, drawClipHatching } from '../composables/pcm-clip-draw'
+import { pcmClipTooltip } from '../composables/pcm-clip-tooltip'
+import { GTRACK_AXIS_MARGIN } from '../composables/gtrack-plot-margins'
 import { PCM_TYPE_INDEX } from '../composables/voice-types'
 // pcm-viz PCV2.3 (PCV-D8): the capsule's fill is the clip's timbre colour on the project-wide scale.
-import { formatCentroidHz, pcmTimbreColor, type PcmTimbreScale } from '../composables/pcm-timbre'
+import { pcmTimbreColor, type PcmTimbreScale } from '../composables/pcm-timbre'
 import {
   FULL_UNIT,
   fractionToTime,
@@ -314,7 +314,7 @@ const HIT_RADIUS_PX = 8
 // and only while there is something to show.
 const hoverAnchor = computed(() => (hoverTooltip.value !== null ? hoverPos.value : null))
 
-const AXIS_MARGIN = { left: 46, right: 8 }
+const AXIS_MARGIN = GTRACK_AXIS_MARGIN
 const AXIS_TIME_MARGIN = 18
 // GT10.34 (owner 2026-07-12): reserve enough vertical room for the largest vertex marker (point
 // mode, selected = baseR 3.5 + 2, plus its stroke) so a curve running along the top/bottom edge of
@@ -599,7 +599,7 @@ function draw(): void {
     if (clipShape !== null) {
       drawClipCapsules(ctx, pts, clipShape, color, clipFillColorFor(voice, color), plotX, plotW, win, valueToY, blocks ? clipFileName(voice) : null)
     } else if (clipRefused) {
-      drawClipHatching(ctx, pts, color, plotX, plotW, win, valueToY, blocks)
+      drawClipHatching(ctx, pts, color, plotX, plotW, win, valueToY, props.durationSec, blocks)
     } else if (props.mode === 'volume') {
       // GT2.8: Volume lanes draw classic-editor style FILLED envelopes under each voice's curve.
       ctx.beginPath()
@@ -771,156 +771,6 @@ function draw(): void {
 // reads as the generator-locked [4, 3] dash.
 const CLIP_SILENT_DASH = [2, 3]
 const CLIP_SILENT_ALPHA = 0.7
-// Capsule fills: the band the clip sounds in (envelope 0..V) and the clip's mirrored peaks inside it.
-const CLIP_BAND_ALPHA = 0.14
-const CLIP_PEAKS_ALPHA = 0.5
-const CLIP_OUTLINE_ALPHA = 0.9
-
-/**
- * PCV-D6: one capsule per launch visible in the window (geometry — pcmCapsules). Column values are in
- * axis units 0..1; x runs through column centres, clamped to the capsule's exact edges so the start of
- * a launch and the end of the clip land on their own pixels. The outline and the launch mark are the voice
- * colour — on a lane with several PCM voices each voice's capsules carry their own; the two fills (the
- * sounding band and the peaks) are `fillColor`, the clip's timbre colour (PCV2.3, PCV-D8).
- */
-function drawClipCapsules(
-  ctx: CanvasRenderingContext2D,
-  pts: readonly GTrackPoint[],
-  shape: PcmClipShape,
-  color: string,
-  fillColor: string,
-  plotX: number,
-  plotW: number,
-  win: TimeWindow,
-  valueToY: (value: number) => number,
-  blockLabel: string | null = null,
-): void {
-  const y0 = valueToY(0)
-  // PCV-D15: a non-null label = the clip lane — full-height blocks, the file name inside where it fits.
-  const block = blockLabel !== null
-  const labelW = block ? labelWidth(ctx, blockLabel) : 0
-  for (const c of pcmCapsules(pts, shape, { startSec: win.startSec, endSec: win.endSec, plotW, block })) {
-    const n = c.envelope.length
-    const xStart = plotX + c.startPx
-    const xEnd = plotX + c.endPx
-    const xAt = (i: number): number => plotX + Math.min(c.endPx, Math.max(c.startPx, c.col0 + i + 0.5))
-    // the band the clip sounds in: 0..envelope
-    ctx.beginPath()
-    ctx.moveTo(xStart, y0)
-    ctx.lineTo(xStart, valueToY(c.envelope[0]!))
-    for (let i = 0; i < n; i += 1) ctx.lineTo(xAt(i), valueToY(c.envelope[i]!))
-    // PCV2.2: a launch cut off by the next point (c.tornEdge) ends in a torn edge, not a straight one.
-    lineDownTo(ctx, xEnd, valueToY(c.envelope[n - 1]!), y0, c.tornEdge)
-    ctx.closePath()
-    ctx.fillStyle = fillColor
-    ctx.globalAlpha = CLIP_BAND_ALPHA
-    ctx.fill()
-    // the mirrored peaks: top left->right, bottom back
-    ctx.beginPath()
-    ctx.moveTo(xStart, valueToY(c.top[0]!))
-    for (let i = 0; i < n; i += 1) ctx.lineTo(xAt(i), valueToY(c.top[i]!))
-    lineDownTo(ctx, xEnd, valueToY(c.top[n - 1]!), valueToY(c.bottom[n - 1]!), c.tornEdge)
-    for (let i = n - 1; i >= 0; i -= 1) ctx.lineTo(xAt(i), valueToY(c.bottom[i]!))
-    ctx.lineTo(xStart, valueToY(c.bottom[0]!))
-    ctx.closePath()
-    ctx.globalAlpha = CLIP_PEAKS_ALPHA
-    ctx.fill()
-    ctx.strokeStyle = color
-    ctx.lineWidth = 1
-    ctx.globalAlpha = CLIP_OUTLINE_ALPHA
-    ctx.stroke()
-    // the launch mark: where the clip starts from its beginning
-    if (c.startVisible) {
-      ctx.beginPath()
-      ctx.moveTo(Math.round(xStart) + 0.5, y0)
-      ctx.lineTo(Math.round(xStart) + 0.5, valueToY(c.envelope[0]!))
-      ctx.stroke()
-    }
-    ctx.globalAlpha = 1
-    if (blockLabel !== null && xEnd - xStart >= labelW + 2 * CLIP_LABEL_PAD_PX) {
-      ctx.font = CLIP_LABEL_FONT
-      ctx.textAlign = 'left'
-      ctx.textBaseline = 'top'
-      ctx.fillStyle = CLIP_LABEL_COLOR
-      ctx.fillText(blockLabel, xStart + CLIP_LABEL_PAD_PX, valueToY(1) + CLIP_LABEL_PAD_PX)
-    }
-  }
-}
-
-// PCV-D15: the file name inside a clip block — drawn only where the whole name fits, never cut.
-const CLIP_LABEL_FONT = '10px sans-serif'
-const CLIP_LABEL_COLOR = '#e2e8f0'
-const CLIP_LABEL_PAD_PX = 4
-function labelWidth(ctx: CanvasRenderingContext2D, aText: string): number {
-  ctx.font = CLIP_LABEL_FONT
-  return ctx.measureText(aText).width
-}
-/** The clip's file name (no folders) — what the block is labelled with. */
-function clipFileName(voice: GTrackVoice): string {
-  const path = voice.audioFilePath !== '' ? voice.audioFilePath : voice.description
-  return path.split(/[\\/]/).pop() ?? path
-}
-
-/** Down the capsule's right edge from yFrom to yTo: straight, or torn (pcm-clip-capsules tornEdgePolyline). */
-function lineDownTo(ctx: CanvasRenderingContext2D, x: number, yFrom: number, yTo: number, torn: boolean): void {
-  if (!torn) {
-    ctx.lineTo(x, yFrom)
-    ctx.lineTo(x, yTo)
-    return
-  }
-  for (const p of tornEdgePolyline(x, yFrom, yTo)) ctx.lineTo(p.x, p.y)
-}
-
-// pcm-viz PCV2.2: the hatching of a clip the engine refused — diagonal strokes, the voice colour.
-const CLIP_HATCH_SPACING_PX = 6
-const CLIP_HATCH_ALPHA = 0.6
-const CLIP_HATCH_FILL_ALPHA = 0.06
-
-/**
- * PCV-D6: «клип, который движок не загрузит, — штриховка на всю длину отрезка». One hatched area per
- * segment (the polygon under the straight volume line from the point to the next one), clipped to it.
- * Geometry — pcmHatchSpans/hatchSegments; here only the strokes.
- */
-function drawClipHatching(
-  ctx: CanvasRenderingContext2D,
-  pts: readonly GTrackPoint[],
-  color: string,
-  plotX: number,
-  plotW: number,
-  win: TimeWindow,
-  valueToY: (value: number) => number,
-  block = false,
-): void {
-  const y0 = valueToY(0)
-  for (const s of pcmHatchSpans(pts, { startSec: win.startSec, endSec: win.endSec, plotW }, props.durationSec)) {
-    const xS = plotX + s.startPx
-    const xE = plotX + s.endPx
-    // PCV-D15: on the clip lane the refused segment is hatched full height, like the block it stands for.
-    const yS = valueToY(block ? 1 : s.vStart)
-    const yE = valueToY(block ? 1 : s.vEnd)
-    ctx.save()
-    ctx.beginPath()
-    ctx.moveTo(xS, y0)
-    ctx.lineTo(xS, yS)
-    ctx.lineTo(xE, yE)
-    ctx.lineTo(xE, y0)
-    ctx.closePath()
-    ctx.fillStyle = color
-    ctx.globalAlpha = CLIP_HATCH_FILL_ALPHA
-    ctx.fill()
-    ctx.clip()
-    ctx.strokeStyle = color
-    ctx.lineWidth = 1
-    ctx.globalAlpha = CLIP_HATCH_ALPHA
-    ctx.beginPath()
-    for (const h of hatchSegments(xS, xE, Math.min(yS, yE), y0, CLIP_HATCH_SPACING_PX)) {
-      ctx.moveTo(h.x0, h.y0)
-      ctx.lineTo(h.x1, h.y1)
-    }
-    ctx.stroke()
-    ctx.restore()
-  }
-}
 
 // The playhead, on its own transparent canvas above the body. Redrawn on playback / view / resize
 // only — the body is never touched by a moving cursor.
@@ -1537,41 +1387,8 @@ interface TooltipRow { readonly label: string; readonly value: string }
 function clipHoverTooltip(hc: ClipHoverRef): { name: string; rows: TooltipRow[] } | null {
   const voice = props.voices.find((v) => v.id === hc.voiceId)
   if (voice === undefined || voice.audioFilePath === '') return null
-  const entry = clipStore.entry(voice.audioFilePath)
-  const name = voice.description.trim() !== '' ? voice.description : `#${voice.id}`
-  const fileRow: TooltipRow = { label: t('audio.gtrackClipFile'), value: voice.audioFilePath.split(/[\\/]/).pop() ?? voice.audioFilePath }
-  const pointRow: TooltipRow = { label: t('audio.gtrackPointLabel'), value: `${hc.pointIndex + 1}/${voice.points.length}` }
-  if (entry?.state === 'refused') {
-    return { name, rows: [fileRow, pointRow, { label: t('audio.gtrackClipLabel'), value: t('audio.gtrackClipRefusedValue', { reason: entry.reason }) }] }
-  }
-  if (entry?.state !== 'ready') return null
-  const clipSec = clipShapeOf(entry.summary).durationSec
-  const launch = pcmClipLaunches(voice.points, clipSec).find((l) => l.pointIndex === hc.pointIndex)
-  if (launch === undefined) return null
-  const play = formatClipSec(launch.playSec)
-  const sounds = Number.isFinite(launch.entrySec)
-    ? t('audio.gtrackClipSoundsOf', { play, entry: formatClipSec(launch.entrySec) })
-    : t('audio.gtrackClipSoundsToEnd', { play })
-  return {
-    name,
-    rows: [
-      fileRow,
-      pointRow,
-      { label: t('audio.gtrackClipSounds'), value: sounds },
-      {
-        label: t('audio.gtrackClipTruncated'),
-        value: launch.truncated ? t('audio.gtrackClipTruncatedYes', { clip: formatClipSec(clipSec) }) : t('audio.gtrackClipTruncatedNo'),
-      },
-      { label: 'L/R', value: `${launch.volLStart.toFixed(3)} / ${launch.volRStart.toFixed(3)}` },
-      // PCV2.3 (PCV-D6, PCV-D8): the clip's centroid — the number behind the fill colour; null = silence.
-      {
-        label: t('audio.gtrackClipCentroid'),
-        value: entry.summary.centroidHz === null || entry.summary.centroidHz === undefined
-          ? t('audio.gtrackClipSilence')
-          : t('audio.gtrackClipCentroidValue', { hz: formatCentroidHz(entry.summary.centroidHz) }),
-      },
-    ],
-  }
+  // PCV2.9: the text itself is the shared helper (the clip strip shows the same tooltip).
+  return pcmClipTooltip(voice, hc.pointIndex, clipStore.entry(voice.audioFilePath), t)
 }
 
 const hoverTooltip = computed<{ name: string; rows: TooltipRow[] } | null>(() => {

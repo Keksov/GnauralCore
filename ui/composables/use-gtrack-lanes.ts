@@ -186,6 +186,11 @@ export interface GTrackLane {
    *  collapsed to `false` on restore — the balanceBand pattern would silently switch clips off on
    *  every stored layout. Only rendered in 'volume' mode. */
   clipBand?: boolean
+  /** pcm-viz PCV-D15 («Полоса клипов»): a strip of clip blocks above the lane's graph stack, one row per
+   *  PCM voice, in ANY mode. TRI-STATE like clipBand: `undefined` = the default of resolveLaneClipStrip
+   *  («on when the lane holds a PCM voice AND a non-PCM one»), `false`/`true` = the owner's explicit
+   *  choice. Never collapsed to `false` on restore. */
+  clipStrip?: boolean
   /** GT11.5 (owner 2026-07-14): collapse this track's graphs (curve + solo wave/spectrum sub-lanes)
    *  down to just its header bar. Persisted per file. */
   folded?: boolean
@@ -317,6 +322,10 @@ export interface ResolvedGTrackLane {
   readonly clipBandAvailable: boolean
   /** PCV-D5: the resolved «Клипы» switch (resolveLaneClipBand) — what the canvas gets. */
   readonly clipBand: boolean
+  /** PCV-D15: the lane holds a PCM voice — only then does the «Полоса клипов» row exist in its view menu. */
+  readonly clipStripAvailable: boolean
+  /** PCV-D15: the resolved «Полоса клипов» switch (resolveLaneClipStrip) — whether the strip is drawn. */
+  readonly clipStrip: boolean
   readonly folded: boolean
   readonly soloWaveHidden: boolean
   readonly soloSpectrumHidden: boolean
@@ -345,6 +354,8 @@ export interface StoredLane {
   balanceBand?: boolean
   /** PCV-D5: tri-state mirror of GTrackLane.clipBand — written ONLY when set (absent = «on for PCM»). */
   clipBand?: boolean
+  /** PCV-D15: tri-state mirror of GTrackLane.clipStrip — written ONLY when set (absent = the default). */
+  clipStrip?: boolean
   folded?: boolean
   soloWaveHidden?: boolean
   soloSpectrumHidden?: boolean
@@ -452,6 +463,19 @@ export function resolveLaneClipBand(
   return aClipBand !== false && laneHasPcmVoice(aVoices)
 }
 
+/** PCV-D15 (owner п. 14: «на дорожке с тональным голосом режимы не меняются, но появляется полоса клипов»):
+ *  the resolver of the «Полоса клипов» tri-state. An ABSENT field is ON only on a MIXED lane (a PCM voice AND
+ *  a non-PCM one) — a PCM-only lane already shows its clips in the «Клипы» mode; an explicit value wins,
+ *  but never `true` without a PCM voice (nothing to draw). Gate every consumer through this helper. */
+export function resolveLaneClipStrip(
+  aClipStrip: boolean | undefined,
+  aVoices: readonly Pick<GTrackVoice, 'typeIndex'>[],
+): boolean {
+  if (!laneHasPcmVoice(aVoices)) return false
+  if (aClipStrip !== undefined) return aClipStrip
+  return aVoices.some((v) => v.typeIndex !== PCM_TYPE_INDEX)
+}
+
 /**
  * pcm-viz PCV2.2 (PCV-D7): ВСЕ находки расписания = синхронный линт + находки стора сводок клипов.
  * Два computed, а не один: приход сводки меняет только второй, и `lintSchedule` (O(точек), перерисовка
@@ -555,6 +579,7 @@ export function storedLaneSnapshot(l: GTrackLane): StoredLane {
     beatBand: l.beatBand ?? false,
     balanceBand: l.balanceBand ?? false,
     clipBand: l.clipBand,
+    clipStrip: l.clipStrip,
     folded: l.folded ?? false,
     soloWaveHidden: l.soloWaveHidden ?? false,
     soloSpectrumHidden: l.soloSpectrumHidden ?? false,
@@ -586,6 +611,8 @@ export function mapStoredLane(s: StoredLane, validIds: ReadonlySet<number>): GTr
     balanceBand: s.balanceBand === true,
     // PCV-D5: NOT `=== true` — absence stays absence («on for PCM»), see GTrackLane.clipBand.
     clipBand: typeof s.clipBand === 'boolean' ? s.clipBand : undefined,
+    // PCV-D15: the same rule — absence is the mixed-lane default, not `false`.
+    clipStrip: typeof s.clipStrip === 'boolean' ? s.clipStrip : undefined,
     folded: s.folded === true,
     soloWaveHidden: s.soloWaveHidden === true,
     soloSpectrumHidden: s.soloSpectrumHidden === true,
@@ -932,6 +959,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       balanceBand: lane.balanceBand ?? false,
       clipBandAvailable: laneHasPcmVoice(resolvedVoices),
       clipBand: resolveLaneClipBand(lane.clipBand, resolvedVoices),
+      clipStripAvailable: laneHasPcmVoice(resolvedVoices),
+      clipStrip: resolveLaneClipStrip(lane.clipStrip, resolvedVoices),
       folded: lane.folded ?? false,
       soloWaveHidden: lane.soloWaveHidden ?? false,
       soloSpectrumHidden: lane.soloSpectrumHidden ?? false,
@@ -3171,6 +3200,11 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     lanes.value = lanes.value.map((l) => (l.id === id ? { ...l, clipBand } : l))
     persist()
   }
+  /** PCV-D15: the owner's explicit «Полоса клипов» choice — stored as given; persists ITSELF (no watcher on lanes). */
+  function setLaneClipStrip(id: number, clipStrip: boolean): void {
+    lanes.value = lanes.value.map((l) => (l.id === id ? { ...l, clipStrip } : l))
+    persist()
+  }
   // GT11.5 (owner 2026-07-14): fold/unfold a track (its curve + solo sub-lanes) from the header bar.
   function toggleLaneFolded(id: number): void {
     lanes.value = lanes.value.map((l) => (l.id === id ? { ...l, folded: !(l.folded ?? false) } : l))
@@ -5050,6 +5084,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     setLaneBeatBand,
     setLaneBalanceBand,
     setLaneClipBand,
+    setLaneClipStrip,
     toggleLaneFolded,
     setAllLanesFolded,
     setLaneSoloGraphHidden,

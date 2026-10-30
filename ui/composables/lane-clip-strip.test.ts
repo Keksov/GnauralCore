@@ -1,0 +1,274 @@
+// pcm-viz PCV2.9 (PCV-D15, «Полоса клипов») — МОДЕЛЬ переключателя: трёхзначное поле дорожки `clipStrip`,
+// умолчание «смешанная дорожка с PCM», строка меню только у дорожки с PCM-голосом.
+//
+// Слово владельца (п. 14): «на дорожке с тональным голосом режимы не меняются, но появляется полоса клипов».
+// Решение: отсутствие поля = включено, если на дорожке есть PCM-голос И не-PCM голос; PCM-только дорожка уже
+// показывает клипы режимом «Клипы», ей полоса по умолчанию не нужна; без PCM-голоса полосы нет вовсе (рисовать
+// нечего), что бы ни говорило поле. Санитайз хранит только явное true/false (как clipBand, PCV-D5): паттерн
+// `=== true` из соседних флагов приводит отсутствие к false и молча выключил бы полосу у всех смешанных дорожек.
+//
+// Сеттер ОБЯЗАН сам звать persist() (у раскладки нет watcher-а; PCV2.4: setLaneClipBand без persist() потерял
+// выключатель на каждом перезапуске) — замок читает записанное в хранилище.
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { createPinia, setActivePinia } from 'pinia'
+import { effectScope, nextTick, ref } from 'vue'
+
+import type { GnauralScheduleData } from '../protocol'
+import { configureViewKeys } from '../view-keys'
+import {
+  laneHasPcmVoice,
+  mapStoredLane,
+  resolveLaneClipStrip,
+  storedLaneSnapshot,
+  useGtrackLanes,
+  type GTrackLane,
+  type StoredLane,
+} from './use-gtrack-lanes'
+import { PCM_TYPE_INDEX, voiceTypeIndexByName } from './voice-types'
+
+const BINAURAL = { typeIndex: voiceTypeIndexByName('binaural') }
+const NOISE = { typeIndex: voiceTypeIndexByName('pink_noise') }
+const PCM = { typeIndex: PCM_TYPE_INDEX }
+const VALID = new Set([0])
+
+function storedLane(over: Partial<StoredLane> = {}): StoredLane {
+  return { id: 1, voiceIds: [0], mode: 'volume', hidden: false, ...over }
+}
+function lane(over: Partial<GTrackLane> = {}): GTrackLane {
+  return { id: 1, voiceIds: [0], modes: ['volume'], hidden: false, ...over }
+}
+
+describe('restore (mapStoredLane) keeps the ABSENCE of clipStrip', () => {
+  test('a stored lane without the field (every layout saved before PCV2.9) -> undefined, not false', () => {
+    const restored = mapStoredLane(storedLane(), VALID)
+    expect(restored.clipStrip).toBeUndefined()
+    expect(resolveLaneClipStrip(restored.clipStrip, [BINAURAL, PCM])).toBeTrue()
+  })
+
+  test('explicit false and true survive the restore as given', () => {
+    expect(mapStoredLane(storedLane({ clipStrip: false }), VALID).clipStrip).toBeFalse()
+    expect(mapStoredLane(storedLane({ clipStrip: true }), VALID).clipStrip).toBeTrue()
+  })
+
+  test('garbage in the field stays undefined (= the default), not false', () => {
+    expect(mapStoredLane(storedLane({ clipStrip: 'off' as unknown as boolean }), VALID).clipStrip).toBeUndefined()
+    expect(mapStoredLane(storedLane({ clipStrip: 0 as unknown as boolean }), VALID).clipStrip).toBeUndefined()
+    expect(mapStoredLane(storedLane({ clipStrip: null as unknown as boolean }), VALID).clipStrip).toBeUndefined()
+  })
+
+  test('the sibling clipBand is untouched (its own tri-state)', () => {
+    expect(mapStoredLane(storedLane({ clipBand: false }), VALID).clipBand).toBeFalse()
+    expect(mapStoredLane(storedLane(), VALID).clipBand).toBeUndefined()
+  })
+})
+
+describe('persist (storedLaneSnapshot) seeds nothing for an untouched lane', () => {
+  test('undefined clipStrip does not reach the serialized snapshot', () => {
+    expect(JSON.stringify(storedLaneSnapshot(lane()))).not.toContain('clipStrip')
+  })
+
+  test('the owner\'s explicit off (and on) round-trips snapshot -> JSON -> restore', () => {
+    for (const v of [false, true]) {
+      const json = JSON.stringify(storedLaneSnapshot(lane({ clipStrip: v })))
+      expect(json).toContain(`"clipStrip":${v}`)
+      expect(mapStoredLane(JSON.parse(json) as StoredLane, VALID).clipStrip).toBe(v)
+    }
+  })
+})
+
+describe('resolveLaneClipStrip — the default is «a mixed lane with PCM»', () => {
+  test('mixed lane (PCM + a non-PCM voice): absent -> on', () => {
+    expect(resolveLaneClipStrip(undefined, [BINAURAL, PCM])).toBeTrue()
+    expect(resolveLaneClipStrip(undefined, [PCM, NOISE])).toBeTrue()
+  })
+
+  test('PCM-only lane: absent -> off (its clips are the «Клипы» mode already)', () => {
+    expect(resolveLaneClipStrip(undefined, [PCM])).toBeFalse()
+    expect(resolveLaneClipStrip(undefined, [PCM, PCM])).toBeFalse()
+  })
+
+  test('lane without a PCM voice: off and the row is not available', () => {
+    expect(resolveLaneClipStrip(undefined, [BINAURAL])).toBeFalse()
+    expect(resolveLaneClipStrip(undefined, [])).toBeFalse()
+    expect(laneHasPcmVoice([BINAURAL, NOISE])).toBeFalse()
+  })
+
+  test('the explicit value wins: false turns a mixed lane off, true turns a PCM-only lane on', () => {
+    expect(resolveLaneClipStrip(false, [BINAURAL, PCM])).toBeFalse()
+    expect(resolveLaneClipStrip(true, [PCM])).toBeTrue()
+    expect(resolveLaneClipStrip(true, [BINAURAL, PCM])).toBeTrue()
+  })
+
+  test('but never on without a PCM voice, whatever the field says', () => {
+    expect(resolveLaneClipStrip(true, [BINAURAL])).toBeFalse()
+    expect(resolveLaneClipStrip(true, [])).toBeFalse()
+  })
+})
+
+// --- the real composable: the resolved lane and the setter's persistence (own instance, own scope) ---------------------
+const FILE = 'C:/probe/lane-clip-strip.gnaural'
+type Kind = 'binaural' | 'pcm'
+const voiceFixture = (aId: number, aKind: Kind): unknown => ({
+  id: aId,
+  type: aKind,
+  typeIndex: voiceTypeIndexByName(aKind),
+  description: aKind === 'pcm' ? `C:/probe/clip-${aId}.wav` : `voice ${aId}`,
+  hidden: false,
+  muted: false,
+  mono: false,
+  color: null,
+  audioFilePath: aKind === 'pcm' ? `C:/probe/clip-${aId}.wav` : '',
+  totalDurationSec: 30,
+  entryCount: 2,
+  entries: [0, 1].map((aIndex) => ({
+    startSec: aIndex * 15,
+    endSec: (aIndex + 1) * 15,
+    durationSec: 15,
+    baseFreqStart: aKind === 'binaural' ? 200 : 0,
+    baseFreqEnd: aKind === 'binaural' ? 200 : 0,
+    beatFreqHalfStart: aKind === 'binaural' ? 5 : 0,
+    beatFreqHalfEnd: aKind === 'binaural' ? 5 : 0,
+    volLStart: 1,
+    volLEnd: 1,
+    volRStart: 1,
+    volREnd: 1,
+  })),
+})
+const schedule = (aKinds: readonly Kind[]): GnauralScheduleData =>
+  ({
+    title: 'pcv29',
+    author: 'pcv29',
+    description: 'clip strip',
+    totalTimeSec: 30,
+    loopCount: 1,
+    overallVolL: 1,
+    overallVolR: 1,
+    stereoSwap: false,
+    voiceCount: aKinds.length,
+    voices: aKinds.map((aKind, aId) => voiceFixture(aId, aKind)),
+  }) as unknown as GnauralScheduleData
+
+const originalFetch = globalThis.fetch
+const originalInfo = console.info
+const originalWarn = console.warn
+const hadStorage = 'localStorage' in globalThis
+const originalStorage = (globalThis as { localStorage?: Storage }).localStorage
+/** Минимальное хранилище в памяти: bun не даёт localStorage, а замок читает ИМЕННО то, что сеттер туда записал. */
+const memory = new Map<string, string>()
+const storageStub = {
+  getItem: (k: string) => memory.get(k) ?? null,
+  setItem: (k: string, v: string) => void memory.set(k, v),
+  removeItem: (k: string) => void memory.delete(k),
+  clear: () => memory.clear(),
+  key: (i: number) => [...memory.keys()][i] ?? null,
+  get length() { return memory.size },
+} as unknown as Storage
+
+let previousViewKeys: ReturnType<typeof configureViewKeys> = null
+beforeAll(() => {
+  // viewKey() throws until the host has named its prefix; writeStoredLanes swallows that, so without it the lock reads nothing.
+  previousViewKeys = configureViewKeys((aRest) => `mindwave-${aRest}`)
+  console.info = () => { /* синглтоны говорливы */ }
+  console.warn = () => { /* запись секции проекта деградирует молча */ }
+  globalThis.fetch = (async () => new Response('{}', { headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch
+  Object.defineProperty(globalThis, 'localStorage', { value: storageStub, configurable: true, writable: true })
+})
+afterAll(() => {
+  configureViewKeys(previousViewKeys)
+  globalThis.fetch = originalFetch
+  console.info = originalInfo
+  console.warn = originalWarn
+  if (hadStorage) Object.defineProperty(globalThis, 'localStorage', { value: originalStorage, configurable: true, writable: true })
+  else delete (globalThis as { localStorage?: Storage }).localStorage
+})
+
+const until = async (aCond: () => boolean, aWhat: string, aMs = 6000): Promise<void> => {
+  const deadline = Date.now() + aMs
+  for (;;) {
+    if (aCond()) return
+    if (Date.now() >= deadline) throw new Error(`не дождались за ${aMs} мс: ${aWhat}`)
+    await new Promise((aResolve) => setTimeout(aResolve, 20))
+  }
+}
+
+const makeHarness = async (aKinds: readonly Kind[]) => {
+  setActivePinia(createPinia())
+  memory.clear()
+  const scheduleRef = ref<GnauralScheduleData | null>(null)
+  const pathRef = ref<string | null>(null)
+  const scope = effectScope(true)
+  const gtracks = scope.run(() => useGtrackLanes(scheduleRef, pathRef))!
+  pathRef.value = FILE
+  scheduleRef.value = schedule(aKinds)
+  await nextTick()
+  await until(() => gtracks.model.value !== null && gtracks.lanes.value.length > 0, 'модель и раскладка собраны')
+  return { gtracks, stop: () => scope.stop() }
+}
+
+describe('the resolved lane and the setter of the real composable', () => {
+  test('lanes: mixed -> strip on by default, PCM-only -> off, tonal-only -> off and unavailable', async () => {
+    const h = await makeHarness(['binaural', 'pcm'])
+    const g = h.gtracks
+    g.lanes.value = [
+      { id: 1, voiceIds: [0, 1], modes: ['base'], hidden: false },
+      { id: 2, voiceIds: [1], modes: ['clips'], hidden: false },
+      { id: 3, voiceIds: [0], modes: ['base'], hidden: false },
+    ]
+    await nextTick()
+    const byId = (aId: number) => g.visibleLanes.value.find((l) => l.id === aId)!
+    expect([byId(1).clipStripAvailable, byId(1).clipStrip]).toEqual([true, true])
+    expect([byId(2).clipStripAvailable, byId(2).clipStrip]).toEqual([true, false])
+    expect([byId(3).clipStripAvailable, byId(3).clipStrip]).toEqual([false, false])
+    h.stop()
+  })
+
+  test('setLaneClipStrip: stores the explicit value, RESOLVES it, and PERSISTS it (false survives a restart)', async () => {
+    const h = await makeHarness(['binaural', 'pcm'])
+    const g = h.gtracks
+    g.lanes.value = [{ id: 1, voiceIds: [0, 1], modes: ['base'], hidden: false }]
+    await nextTick()
+    memory.clear()
+    g.setLaneClipStrip(1, false)
+    await nextTick()
+    expect(g.visibleLanes.value[0]!.clipStrip).toBeFalse()
+    expect(g.visibleLanes.value[0]!.clipStripAvailable).toBeTrue()
+    const stored = [...memory.values()].join('\n')
+    expect(stored).toContain('"clipStrip":false')
+    g.setLaneClipStrip(1, true)
+    expect(g.visibleLanes.value[0]!.clipStrip).toBeTrue()
+    expect([...memory.values()].join('\n')).toContain('"clipStrip":true')
+    h.stop()
+  })
+})
+
+describe('the menu row exists only on a lane with a PCM voice', () => {
+  const UI_DIR = resolve(import.meta.dir, '..')
+  const dropdown = readFileSync(resolve(UI_DIR, 'components', 'LaneViewDropdown.vue'), 'utf8')
+  const panel = readFileSync(resolve(UI_DIR, 'components', 'TracksPanel.vue'), 'utf8')
+
+  test('LaneViewDropdown: the toggle is gated by clipStripAvailable and sits outside the mode rows', () => {
+    const open = /<q-toggle\s+v-if="clipStripAvailable"[^>]*?class="lane-view__clip-strip"/su
+    expect(open.test(dropdown)).toBeTrue()
+    // OUTSIDE the mode rows: after the v-for row block closes, not inside it.
+    expect(dropdown.indexOf('lane-view__clip-strip')).toBeGreaterThan(dropdown.indexOf('v-for="row in modeRows"'))
+    const rowsEnd = dropdown.indexOf('<!-- pcm-viz PCV-D15: «Полоса клипов»')
+    expect(rowsEnd).toBeGreaterThan(dropdown.indexOf('v-for="band in row.bands"'))
+  })
+
+  test('the props are REQUIRED (an absent Boolean prop casts to false and would hide the row silently)', () => {
+    expect(dropdown).toMatch(/\n\s+clipStrip: boolean\n/u)
+    expect(dropdown).toMatch(/\n\s+clipStripAvailable: boolean\n/u)
+    expect(dropdown).not.toMatch(/clipStrip\??:\s*boolean\s*\|\s*undefined|clipStripAvailable\?:/u)
+  })
+
+  test('TracksPanel wires the resolved flags, the update and the strip itself', () => {
+    expect(panel).toContain(':clip-strip="block.lane.clipStrip"')
+    expect(panel).toContain(':clip-strip-available="block.lane.clipStripAvailable"')
+    expect(panel).toMatch(/@update:clip-strip="\(v: boolean\) => gtracks\.setLaneClipStrip\(block\.lane\.id, v\)"/u)
+    expect(panel).toMatch(/<ClipStripView\s+v-if="block\.lane\.clipStrip && !block\.lane\.curvesHidden"\s+v-show="!block\.lane\.folded"/u)
+    // above the graph stack
+    expect(panel.indexOf('<ClipStripView')).toBeLessThan(panel.indexOf('<template v-for="g in block.graphs"'))
+  })
+})

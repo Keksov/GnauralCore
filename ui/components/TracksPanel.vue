@@ -407,6 +407,8 @@
                 :balance-band="block.lane.balanceBand"
                 :clip-band="block.lane.clipBand"
                 :clip-band-available="block.lane.clipBandAvailable"
+                :clip-strip="block.lane.clipStrip"
+                :clip-strip-available="block.lane.clipStripAvailable"
                 :removable-voice-name="laneRemovableVoiceName(block.lane)"
                 @hide="gtracks.setLaneHidden(block.lane.id, true)"
                 @remove-voice="onRemoveVoiceOfLane(block.lane)"
@@ -418,6 +420,7 @@
                 @update:beat-band="(v: boolean) => gtracks.setLaneBeatBand(block.lane.id, v)"
                 @update:balance-band="(v: boolean) => gtracks.setLaneBalanceBand(block.lane.id, v)"
                 @update:clip-band="(v: boolean) => gtracks.setLaneClipBand(block.lane.id, v)"
+                @update:clip-strip="(v: boolean) => gtracks.setLaneClipStrip(block.lane.id, v)"
               />
               <!-- SI3.1 (SI-D3, owner 2026-09-04 req 3.1: «иконка "отображать в общем спектре/волне"
                    должна переехать в трекбар и располагаться левее шестерёнки настроек трека»): moved
@@ -454,6 +457,22 @@
             <!-- LS-D14 (owner 2026-08-14): the «Gnaural расписание» checkbox hides the curves while
                  the track itself (its bar and its audio sub-lanes) stays on screen. `modes` is left
                  untouched, so the configuration comes back with the checkbox. -->
+            <!-- pcm-viz PCV2.9 (PCV-D15, «Полоса клипов»): the strip of clip blocks, one row per PCM voice,
+                 above the graph stack in any mode. It is part of the schedule curves' picture, so it goes
+                 with them — folded with the lane (v-show, like the curve graphs: unmounting would drop its
+                 canvas) and gone with `curvesHidden`. Read-only: a click on a block only selects the point,
+                 as a click on a vertex does. -->
+            <ClipStripView
+              v-if="block.lane.clipStrip && !block.lane.curvesHidden"
+              v-show="!block.lane.folded"
+              :voices="block.lane.voices"
+              :duration-sec="gtracks.durationSec.value"
+              :lane-id="block.lane.id"
+              :clip-timbre="clipTimbre"
+              :selection="gtracks.selectionForLane(block.lane.id)"
+              @pointerdown.capture="gtracks.setFocusedLane(block.lane.id)"
+              @select-point="(p: GTrackPointRef) => { gtracks.selectPoint(block.lane.id, p); gtracks.clearMultiSelection() }"
+            />
             <template v-for="g in block.graphs" :key="g.id">
             <div
               v-if="g.kind === 'curve'"
@@ -1272,6 +1291,7 @@ import { AUDIO_VIEW_MODES, type AudioViewMode } from '../composables/audio-view-
 import { syncChannelHeights } from '../composables/channel-heights'
 import { voiceDotColor } from '../composables/gtrack-voice-color'
 import GTrackView from './GTrackView.vue'
+import ClipStripView from './ClipStripView.vue'
 import GraphDragBar from './GraphDragBar.vue'
 import TrackStatusBar from './TrackStatusBar.vue'
 import { autoPickFormat, statusDurationSec, TIME_FORMATS, type TimeFormat } from '../composables/time-format'
@@ -1688,8 +1708,8 @@ const projectClipPaths = computed<readonly string[]>(() => [
       .map((v) => v.audioFilePath),
   ),
 ])
-// PCV-D15: the clip lane ('clips') shows clips whatever the «Капсулы» switch says.
-const anyLaneShowsClips = computed(() => gtracks.visibleLanes.value.some((l) => (l.clipBand && l.modes.includes('volume')) || (l.clipBandAvailable && l.modes.includes('clips'))))
+// PCV-D15: the clip lane ('clips') shows clips whatever the «Капсулы» switch says; the clip strip shows them in any mode.
+const anyLaneShowsClips = computed(() => gtracks.visibleLanes.value.some((l) => (l.clipBand && l.modes.includes('volume')) || (l.clipBandAvailable && l.modes.includes('clips')) || (l.clipStrip && !l.curvesHidden)))
 /** The project's timbre scale (null: no lane shows clips, or no centroid is known yet) — to every GTrackView. */
 const clipTimbre = computed(() => {
   if (!anyLaneShowsClips.value) return null

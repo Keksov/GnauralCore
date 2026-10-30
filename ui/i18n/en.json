@@ -521,6 +521,7 @@
     "gtrackBeatBand": "Beat band (base ± beat/2)",
     "gtrackBalanceBand": "Balance corridor (L/R volume)",
     "gtrackClipBand": "Capsules",
+    "gtrackClipStrip": "Clip strip",
     "gtrackClipNoFrequency": "Clips have no frequency — see them in Clips, Volume and Balance",
     "gtrackClipNoClips": "No clips on this lane — the mode is for PCM voices",
     "gtrackClipFile": "File",

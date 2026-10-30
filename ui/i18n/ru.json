@@ -521,6 +521,7 @@
     "gtrackBeatBand": "Полоса бита (база ± бит/2)",
     "gtrackBalanceBand": "Полоса баланса (L/R громкость)",
     "gtrackClipBand": "Капсулы",
+    "gtrackClipStrip": "Полоса клипов",
     "gtrackClipNoFrequency": "У клипов нет частоты — они видны в «Клипах», «Громкости» и «Балансе»",
     "gtrackClipNoClips": "На дорожке нет клипов — режим для PCM-голосов",
     "gtrackClipFile": "Файл",
