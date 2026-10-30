@@ -11,6 +11,8 @@
 //   missing-audiofile  a pcm (audiofile) voice with an empty audioFilePath.
 //   no-points        the voice has no points at all -> nothing to play (new-project NP-D7).
 //   single-point     the voice has exactly one point -> a flat tone for the whole schedule (NP-D21).
+//   clip-unloadable  the engine refuses to load a pcm voice's file (PCV-D7) — built by
+//                    clipUnloadableDiagnostics from the async clip-summary store, NOT by lintSchedule.
 // (XML-level checks — entrycount vs actual, on-disk file existence — need the raw XML / filesystem
 //  and are handled outside this pure module.)
 
@@ -31,6 +33,10 @@ export const GTRACK_LINT_RULES = [
   // звуке нет.
   'no-points',
   'single-point',
+  // pcm-viz PCV2.2 (PCV-D7): движок отказал в загрузке файла PCM-голоса (по сводке клипа, PCV-D3).
+  // Единственное правило, которого нет в `lintSchedule`: сводки приходят асинхронно, а линт синхронный,
+  // поэтому его находки строит `clipUnloadableDiagnostics` — отдельным источником, по мере прихода сводок.
+  'clip-unloadable',
 ] as const
 
 export type GTrackLintRule = (typeof GTRACK_LINT_RULES)[number]
@@ -407,4 +413,55 @@ export function lintSchedule(schedule: GTrackSchedule, options: GTrackLintOption
   for (const voice of schedule.voices) lintVoice(voice, schedule, opts, out)
   // errors before warnings before info; stable otherwise (voice order preserved).
   return out.sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity])
+}
+
+// ---------------------------------------------------------------------------
+// pcm-viz PCV2.2 (PCV-D7, owner п. 5) — «движок не загрузит файл» как диагностика.
+//
+// В панель «Проблемы» идёт ТОЛЬКО это: обрезки клипов (их десятки на настоящем проекте) остаются рваным
+// краем на графике. Правило не живёт в `lintSchedule`: ответ приходит из стора сводок асинхронно, а
+// синхронный линт от стора не зависит и не должен перезапускаться при каждом приходе сводки. Источник
+// строится отдельно, читает записи стора и НИКОГДА не просит их (сводки просят дорожки, которые рисуют
+// клипы, PCV-D14).
+// ---------------------------------------------------------------------------
+
+/** Что правилу нужно от записи стора сводок (ClipSummaryEntry совместима структурно, без импорта стора). */
+export interface ClipEntryLike {
+  readonly state: string
+  readonly reason?: string
+}
+
+/** Что правилу нужно от голоса. */
+export type ClipLintVoice = Pick<GTrackVoice, 'id' | 'description' | 'typeIndex' | 'audioFilePath'>
+
+/**
+ * `clip-unloadable` (error): по одной находке на PCM-голос, чей файл движок отказался загрузить
+ * (`refused`). `loading`/`failed`/`ready`/нет записи — тишина: «не знаем» не повод для ошибки. Пустой путь —
+ * дело `missing-audiofile`, не этого правила.
+ */
+export function clipUnloadableDiagnostics(
+  voices: readonly ClipLintVoice[],
+  entryOf: (path: string) => ClipEntryLike | undefined,
+): GTrackDiagnostic[] {
+  const out: GTrackDiagnostic[] = []
+  for (const voice of voices) {
+    if (voice.typeIndex !== PCM_TYPE_INDEX || voice.audioFilePath.trim() === '') continue
+    const entry = entryOf(voice.audioFilePath)
+    if (entry === undefined || entry.state !== 'refused') continue
+    const name = voice.description.trim() !== '' ? voice.description : `#${voice.id}`
+    const reason = entry.reason ?? ''
+    out.push({ rule: 'clip-unloadable', severity: 'error', voiceId: voice.id, pointIndex: null, timeSec: null,
+      message: `Voice "${name}": the engine will not load the audio file — ${reason}.`,
+      messageKey: 'audio.lint_clip_unloadable', messageParams: { name, reason } })
+  }
+  return out
+}
+
+/** Синхронные находки + находки стора сводок: ошибки раньше предупреждений, внутри уровня порядок источников. */
+export function mergeDiagnostics(
+  sync: readonly GTrackDiagnostic[],
+  extra: readonly GTrackDiagnostic[],
+): GTrackDiagnostic[] {
+  if (extra.length === 0) return [...sync]
+  return [...sync, ...extra].sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity])
 }

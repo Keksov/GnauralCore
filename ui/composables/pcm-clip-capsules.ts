@@ -20,7 +20,7 @@
 // нет отрезка), значение на стыке — линейная громкость отрезка в момент конца клипа.
 
 import { CLIP_SUMMARY_PEAK_STRIDE, type AudioClipSummary } from '../protocol'
-import { clipShapeFromSummary, pcmClipLaunches, pcmVolumeAt, type PcmClipLaunch, type PcmClipPoint, type PcmClipShape } from './pcm-clip-events'
+import { clipShapeFromSummary, pcmClipLaunches, pcmLaunchIndexAt, pcmVolumeAt, type PcmClipLaunch, type PcmClipPoint, type PcmClipShape } from './pcm-clip-events'
 
 /** Декодированная форма — на объект сводки: base64 декодируется один раз, а не на каждый кадр. */
 const shapeCache = new WeakMap<AudioClipSummary, PcmClipShape>()
@@ -49,6 +49,11 @@ export interface PcmCapsule {
   readonly endPx: number
   /** Запуск виден (его начало внутри окна) — по нему рисуется метка старта. */
   readonly startVisible: boolean
+  /**
+   * PCV2.2: правый край рваный — запуск обрезан следующей точкой (`launch.truncated`), и этот край (момент
+   * обрыва = следующая точка) виден в окне. Край, ушедший за правую границу окна, не нарисуешь — его нет.
+   */
+  readonly tornEdge: boolean
   readonly col0: number
   /** На столбец, в единицах оси 0..1: огибающая V, верх и низ миниатюры (0 ≤ низ ≤ верх ≤ V). */
   readonly envelope: Float32Array
@@ -109,9 +114,165 @@ export function pcmCapsules(
       top[i] = (v * (1 + mx)) / 2
       bottom[i] = (v * (1 + mn)) / 2
     }
-    out.push({ launch, startPx, endPx, startVisible: launch.startSec >= aView.startSec, col0, envelope, top, bottom })
+    out.push({
+      launch,
+      startPx,
+      endPx,
+      startVisible: launch.startSec >= aView.startSec,
+      tornEdge: launch.truncated && soundEnd <= aView.endSec,
+      col0,
+      envelope,
+      top,
+      bottom,
+    })
   }
   return out
+}
+
+// ---- РВАНЫЙ КРАЙ (PCV2.2, PCV-D6: «обрезанный клип — рваный правый край») -------------------------------------
+//
+// Форма края — функция ПИКСЕЛЯ ПО ВЕРТИКАЛИ, а не капсулы: зубец привязан к абсолютной координате y, поэтому
+// заливка огибающей (от нуля) и заливка пиков (внутри неё) рвутся по одной линии, и пики не вылезают за
+// край заливки. Треугольная волна: на кратных половине зуба — край на месте (смещение 0), между ними —
+// втянут внутрь капсулы на TORN_DEPTH_PX. Наружу край не выходит никогда: правее него — уже следующий запуск.
+
+/** Шаг зубца по вертикали, px. */
+export const TORN_TOOTH_PX = 8
+/** Насколько зубец втянут внутрь капсулы (влево от настоящего края), px. */
+export const TORN_DEPTH_PX = 4
+
+/** Смещение рваного края по x на высоте y: от −TORN_DEPTH_PX до 0 (влево от настоящего края). */
+export function tornEdgeOffsetPx(aY: number): number {
+  const half = TORN_TOOTH_PX / 2
+  const phase = (((aY / half) % 2) + 2) % 2 // 0..2, треугольная волна: 0→1→0
+  return -TORN_DEPTH_PX * (phase <= 1 ? phase : 2 - phase)
+}
+
+export interface PxPoint {
+  readonly x: number
+  readonly y: number
+}
+
+/** Ломаная рваного края на настоящем краю `aX`, от `aYFrom` до `aYTo` (в любую сторону): вершины — на изломах. */
+export function tornEdgePolyline(aX: number, aYFrom: number, aYTo: number): PxPoint[] {
+  const half = TORN_TOOTH_PX / 2
+  const at = (aY: number): PxPoint => ({ x: aX + tornEdgeOffsetPx(aY), y: aY })
+  const out: PxPoint[] = [at(aYFrom)]
+  if (aYFrom === aYTo) return out
+  const dir = aYTo > aYFrom ? 1 : -1
+  // Изломы — на кратных half, строго между концами.
+  let k = dir > 0 ? Math.floor(aYFrom / half) + 1 : Math.ceil(aYFrom / half) - 1
+  for (let guard = 0; guard < 10000; guard += 1, k += dir) {
+    const y = k * half
+    if (dir > 0 ? y >= aYTo : y <= aYTo) break
+    out.push(at(y))
+  }
+  out.push(at(aYTo))
+  return out
+}
+
+// ---- ШТРИХОВКА НЕЗАГРУЖАЕМОГО КЛИПА (PCV2.2, PCV-D6) ---------------------------------------------------------
+//
+// Движок отказал в файле (`refused`) — голос молчит ВЕСЬ отрезок каждого запуска. Длина отрезка известна без
+// сводки (запуски считаются при бесконечном клипе), поэтому штриховка не ждёт ничего, кроме отказа.
+
+/** Один отрезок под штриховку: от начала запуска на весь его отрезок, обрезан окном; громкость по краям. */
+export interface PcmHatchSpan {
+  readonly launch: PcmClipLaunch
+  readonly startPx: number
+  readonly endPx: number
+  /** Средняя громкость (L+R)/2 на краях, в единицах оси 0..1 — по ним рисуется область «под кривой». */
+  readonly vStart: number
+  readonly vEnd: number
+}
+
+/**
+ * Отрезки под штриховку голоса, видимые в окне. Статичный голос (`entrySec = Infinity`) — всё окно, но не
+ * дальше `aEndCapSec` (длина расписания: окно может уходить за конец, Free Hand).
+ */
+export function pcmHatchSpans(
+  aPoints: readonly PcmClipPoint[],
+  aView: PcmCapsuleView,
+  aEndCapSec: number = Infinity,
+): PcmHatchSpan[] {
+  const span = aView.endSec - aView.startSec
+  const plotW = Math.max(1, Math.floor(aView.plotW))
+  if (!(span > 0)) return []
+  const toPx = (aSec: number): number => ((aSec - aView.startSec) / span) * plotW
+  const out: PcmHatchSpan[] = []
+  for (const launch of pcmClipLaunches(aPoints, Infinity)) {
+    const t0 = Math.max(launch.startSec, aView.startSec)
+    const t1 = Math.min(launch.startSec + launch.entrySec, aView.endSec, aEndCapSec)
+    if (!(t1 > t0)) continue
+    out.push({
+      launch,
+      startPx: toPx(t0),
+      endPx: toPx(t1),
+      vStart: Math.max(0, meanVolumeAt(launch, t0)),
+      vEnd: Math.max(0, meanVolumeAt(launch, t1)),
+    })
+  }
+  return out
+}
+
+/** Прямоугольник штриховки в пикселях (область зажата вызывающим через clip). */
+export interface HatchSegment {
+  readonly x0: number
+  readonly y0: number
+  readonly x1: number
+  readonly y1: number
+}
+
+/** Диагональные штрихи (45°, снизу-слева вверх-вправо) поверх прямоугольника [x0,x1]×[yTop,yBottom]. */
+export function hatchSegments(
+  aX0: number,
+  aX1: number,
+  aYTop: number,
+  aYBottom: number,
+  aSpacingPx: number,
+): HatchSegment[] {
+  const h = aYBottom - aYTop
+  if (!(aX1 > aX0) || !(h > 0) || !(aSpacingPx > 0)) return []
+  const out: HatchSegment[] = []
+  // Штрих, начавшийся левее на h, ещё задевает прямоугольник: идём с (x0 − h) до x1.
+  for (let x = Math.ceil((aX0 - h) / aSpacingPx) * aSpacingPx; x < aX1; x += aSpacingPx) {
+    out.push({ x0: x, y0: aYBottom, x1: x + h, y1: aYTop })
+  }
+  return out
+}
+
+// ---- ПОДСКАЗКА НАД КАПСУЛОЙ (PCV2.2) ---------------------------------------------------------------------------
+
+/**
+ * Запуск, под чьей капсулой лежит точка графика (время `aSec`, значение оси `aValue`), или null: капсула —
+ * от нуля до огибающей V(t) = (L+R)/2 и только там, где клип звучит (`playSec`). Работает по запускам, без
+ * столбцов: вызывается на каждое движение мыши.
+ */
+export function pcmCapsuleHitAt(aLaunches: readonly PcmClipLaunch[], aSec: number, aValue: number): PcmClipLaunch | null {
+  const i = pcmLaunchIndexAt(aLaunches, aSec)
+  if (i < 0) return null
+  const launch = aLaunches[i]!
+  if (!(aSec < launch.startSec + launch.playSec)) return null
+  return aValue >= 0 && aValue <= Math.max(0, meanVolumeAt(launch, aSec)) ? launch : null
+}
+
+/** То же для штрихованного отрезка: весь отрезок запуска (`entrySec`), не дальше `aEndCapSec`. */
+export function pcmHatchHitAt(
+  aLaunches: readonly PcmClipLaunch[],
+  aSec: number,
+  aValue: number,
+  aEndCapSec: number = Infinity,
+): PcmClipLaunch | null {
+  if (!(aSec < aEndCapSec)) return null
+  const i = pcmLaunchIndexAt(aLaunches, aSec)
+  if (i < 0) return null
+  const launch = aLaunches[i]!
+  return aValue >= 0 && aValue <= Math.max(0, meanVolumeAt(launch, aSec)) ? launch : null
+}
+
+/** Секунды для подсказки: до сотых, без хвоста нулей («10», «2.35»). */
+export function formatClipSec(aSec: number): string {
+  return String(Math.round(aSec * 100) / 100)
 }
 
 /** Кусок кривой громкости: прямая (ось линейная) от (t0, v0) до (t1, v1); `sounding` — сплошной. */

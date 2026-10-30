@@ -3,7 +3,7 @@
 // mode). Config (which voices, which mode, order, hidden) persists per file. Kept in a composable
 // so AudioPage only renders + delegates.
 
-import { computed, customRef, effectScope, getCurrentScope, inject, isRef, nextTick, onScopeDispose, provide, ref, shallowRef, watch, type EffectScope, type InjectionKey, type Ref, type ShallowRef } from 'vue'
+import { computed, customRef, effectScope, getCurrentScope, inject, isRef, nextTick, onScopeDispose, provide, ref, shallowRef, watch, type ComputedRef, type EffectScope, type InjectionKey, type Ref, type ShallowRef } from 'vue'
 
 import type { AudioFileKind, GnauralScheduleData, ProjectUndoLogBranch, ProjectUndoLogChainResponse, ProjectUndoLogCommit, ProjectUndoLogCommitInput, ProjectUndoLogGcPolicy } from '../protocol'
 
@@ -16,7 +16,8 @@ import { GTrackModel, SCHEDULE_META_FIELDS, clampPointTime, createGTrackHistory,
 import { useUndoJournalSettings } from './use-undo-journal-settings'
 import { GTRACK_MODES, pointValue, valuePatchForMode, type GTrackBaseScale, type GTrackMode } from './gtrack-render'
 import { findPreparseVoiceIds, patchGnauralXml } from './gtrack-xml'
-import { applyEndClickFix, applyLoopClickFix, applyLoopClickFixReverse, applyZeroRunFix, filterIgnored, isGTrackLintRule, lintSchedule, type GTrackDiagnostic, type GTrackLintIgnore, type GTrackLintRule } from './gtrack-lint'
+import { applyEndClickFix, applyLoopClickFix, applyLoopClickFixReverse, applyZeroRunFix, clipUnloadableDiagnostics, filterIgnored, isGTrackLintRule, lintSchedule, mergeDiagnostics, type ClipEntryLike, type GTrackDiagnostic, type GTrackLintIgnore, type GTrackLintRule } from './gtrack-lint'
+import { getClipSummaryStore } from './clip-summary-store'
 import { mergeStoredSettings, type SpectrogramSettings } from './spectrogram-settings'
 import { PCM_TYPE_INDEX } from './voice-types'
 import {
@@ -451,6 +452,30 @@ export function resolveLaneClipBand(
   return aClipBand !== false && laneHasPcmVoice(aVoices)
 }
 
+/**
+ * pcm-viz PCV2.2 (PCV-D7): ВСЕ находки расписания = синхронный линт + находки стора сводок клипов.
+ * Два computed, а не один: приход сводки меняет только второй, и `lintSchedule` (O(точек), перерисовка
+ * бейджа) не пересчитывается. Второй источник только ЧИТАЕТ записи (`entryOf`) — просят сводки дорожки,
+ * которые рисуют клипы (PCV-D14). `lint` подставляется в замке, чтобы поймать лишний пересчёт.
+ */
+export function composeScheduleDiagnostics(
+  schedule: Ref<GTrackSchedule | null> | ShallowRef<GTrackSchedule | null>,
+  entryOf: (path: string) => ClipEntryLike | undefined,
+  lint: (schedule: GTrackSchedule) => GTrackDiagnostic[] = lintSchedule,
+): ComputedRef<GTrackDiagnostic[]> {
+  const syncDiagnostics = computed<GTrackDiagnostic[]>(() => {
+    if (schedule.value === null) return []
+    const perfStart = perfNow()
+    const result = lint(schedule.value)
+    perfLog('lintSchedule', perfStart, { ...scheduleSize(schedule.value), diagnostics: result.length })
+    return result
+  })
+  const clipDiagnostics = computed<GTrackDiagnostic[]>(() =>
+    schedule.value === null ? [] : clipUnloadableDiagnostics(schedule.value.voices, entryOf),
+  )
+  return computed<GTrackDiagnostic[]>(() => mergeDiagnostics(syncDiagnostics.value, clipDiagnostics.value))
+}
+
 function isTonal(voice: GTrackVoice): boolean {
   return voice.points.some((p) => p.baseFreq > 0)
 }
@@ -682,13 +707,9 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   // inline in TracksPanel's own template (badge count + v-for), so an unbounded diagnostics COUNT
   // (not lintSchedule's own cost, which is O(points) and should stay flat) is the leading suspect.
   // LP3.2 (LP-D11): ВСЕ находки правил — линт о скрытиях не знает и знать не должен.
-  const allDiagnostics = computed<GTrackDiagnostic[]>(() => {
-    if (scheduleRef.value === null) return []
-    const perfStart = perfNow()
-    const result = lintSchedule(scheduleRef.value)
-    perfLog('lintSchedule', perfStart, { ...scheduleSize(scheduleRef.value), diagnostics: result.length })
-    return result
-  })
+  // pcm-viz PCV2.2 (PCV-D7): плюс «движок не загрузит файл» из стора сводок — отдельным источником
+  // (composeScheduleDiagnostics), чтобы приход сводки не пересчитывал синхронный линт.
+  const allDiagnostics = composeScheduleDiagnostics(scheduleRef, (path) => getClipSummaryStore().entry(path))
   // LP3.2 (LP-D10, бывший BK5-в): «эту проблему больше не показывать» — решение пользователя про
   // конкретный файл, живущее в секции проекта. Правкой модели оно НЕ является и в журнал отмены не
   // пишется (как навигация, PN-D4): отменять здесь нечего, а «вернуть» стоит рядом в самой панели.

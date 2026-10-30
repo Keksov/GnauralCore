@@ -111,8 +111,18 @@ import { formatTimeSec, timeAxisTicksWithMinor } from '../composables/spectrogra
 // pcm-viz PCV2.1: the capsule geometry is pure (pcm-clip-capsules.ts); summaries come from the
 // session store (PCV-D14 — asked lazily, only for PCM voices of a volume graph with «Клипы» on).
 import { getClipSummaryStore } from '../composables/clip-summary-store'
-import { clipShapeOf, pcmCapsules, pcmCurveRuns } from '../composables/pcm-clip-capsules'
-import type { PcmClipShape } from '../composables/pcm-clip-events'
+import {
+  clipShapeOf,
+  formatClipSec,
+  hatchSegments,
+  pcmCapsuleHitAt,
+  pcmCapsules,
+  pcmCurveRuns,
+  pcmHatchHitAt,
+  pcmHatchSpans,
+  tornEdgePolyline,
+} from '../composables/pcm-clip-capsules'
+import { pcmClipLaunches, type PcmClipShape } from '../composables/pcm-clip-events'
 import { PCM_TYPE_INDEX } from '../composables/voice-types'
 import {
   FULL_UNIT,
@@ -279,6 +289,10 @@ const hoverPoint = ref<GTrackPointRef | null>(null)
 // GT11.4 / VB2.1: the value-axis edge under the cursor (beat band in Base mode, balance corridor in
 // Volume mode), or null. Vertex hover wins. The two shapes are identical; hoverEdge holds either.
 const hoverEdge = ref<BeatEdgeRef | BalanceEdgeRef | null>(null)
+// pcm-viz PCV2.2: the clip capsule (or hatched segment of a refused file) under the cursor — a launch of a
+// PCM voice, addressed by its point. Lowest priority: only set where no vertex and no edge is hit.
+interface ClipHoverRef { readonly voiceId: number; readonly pointIndex: number; readonly refused: boolean }
+const hoverClip = ref<ClipHoverRef | null>(null)
 // GT3.13/3.17: cursor VIEWPORT position (clientX/Y) for the hover tooltip; null while not hovering /
 // while dragging. Viewport coords because the tooltip is teleported to <body> + position:fixed.
 const hoverPos = ref<{ x: number; y: number } | null>(null)
@@ -331,6 +345,16 @@ function clipShapeFor(voice: GTrackVoice): PcmClipShape | null {
   if (voice.typeIndex !== PCM_TYPE_INDEX || voice.audioFilePath === '') return null
   const entry = clipStore.entry(voice.audioFilePath)
   return entry?.state === 'ready' ? clipShapeOf(entry.summary) : null
+}
+/**
+ * pcm-viz PCV2.2: the engine's words when it REFUSED this voice's file (store entry `refused`), else null.
+ * `loading` and `failed` are «we do not know» — the plain curve, no hatching.
+ */
+function clipRefusalFor(voice: GTrackVoice): string | null {
+  if (props.mode !== 'volume' || !props.showClipBand) return null
+  if (voice.typeIndex !== PCM_TYPE_INDEX || voice.audioFilePath === '') return null
+  const entry = clipStore.entry(voice.audioFilePath)
+  return entry?.state === 'refused' ? entry.reason : null
 }
 // GT10.34-followup: the freq axes gain headroom so a vertex can be dragged past the current data
 // range (otherwise the max/min point sits on the edge and clamps to itself). Active while a vertex is
@@ -534,8 +558,13 @@ function draw(): void {
     // filled envelope — the fill only where the clip sounds, the clip's mirrored peaks inside it. The
     // capsules are an underlay: vertices, the balance corridor and every drag work exactly as before.
     const clipShape = clipShapeFor(voice)
+    // PCV2.2 (PCV-D6): the engine refused this voice's file — hatching under the curve over every segment
+    // (the length of a segment needs no summary), and the curve itself dashed below.
+    const clipRefused = clipShape === null && clipRefusalFor(voice) !== null
     if (clipShape !== null) {
       drawClipCapsules(ctx, pts, clipShape, color, plotX, plotW, win, valueToY)
+    } else if (clipRefused) {
+      drawClipHatching(ctx, pts, color, plotX, plotW, win, valueToY)
     } else if (props.mode === 'volume') {
       // GT2.8: Volume lanes draw classic-editor style FILLED envelopes under each voice's curve.
       ctx.beginPath()
@@ -640,6 +669,9 @@ function draw(): void {
     } else {
       // GT3.7 (GT-D9): a generated (preparse) voice draws dashed — it's locked until "fixed".
       if (voice.preparse) ctx.setLineDash([4, 3])
+      // PCV2.2: a refused clip is silent everywhere — the whole curve is the dim short dash.
+      else if (clipRefused) ctx.setLineDash(CLIP_SILENT_DASH)
+      if (clipRefused) ctx.globalAlpha = CLIP_SILENT_ALPHA
       ctx.beginPath()
       for (let i = 0; i < pts.length; i += 1) {
         const v = pointValue(pts[i]!, props.mode)
@@ -647,6 +679,7 @@ function draw(): void {
         else lineToSampled(pts[i - 1]!.timeSec, pointValue(pts[i - 1]!, props.mode), pts[i]!.timeSec, v)
       }
       ctx.stroke()
+      ctx.globalAlpha = 1
     }
     ctx.setLineDash([])
     // Vertex dots (hover/selected/multi highlights below). PM2.1: the point-edit mode used to draw
@@ -734,8 +767,8 @@ function drawClipCapsules(
     ctx.moveTo(xStart, y0)
     ctx.lineTo(xStart, valueToY(c.envelope[0]!))
     for (let i = 0; i < n; i += 1) ctx.lineTo(xAt(i), valueToY(c.envelope[i]!))
-    ctx.lineTo(xEnd, valueToY(c.envelope[n - 1]!))
-    ctx.lineTo(xEnd, y0)
+    // PCV2.2: a launch cut off by the next point (c.tornEdge) ends in a torn edge, not a straight one.
+    lineDownTo(ctx, xEnd, valueToY(c.envelope[n - 1]!), y0, c.tornEdge)
     ctx.closePath()
     ctx.fillStyle = color
     ctx.globalAlpha = CLIP_BAND_ALPHA
@@ -744,8 +777,7 @@ function drawClipCapsules(
     ctx.beginPath()
     ctx.moveTo(xStart, valueToY(c.top[0]!))
     for (let i = 0; i < n; i += 1) ctx.lineTo(xAt(i), valueToY(c.top[i]!))
-    ctx.lineTo(xEnd, valueToY(c.top[n - 1]!))
-    ctx.lineTo(xEnd, valueToY(c.bottom[n - 1]!))
+    lineDownTo(ctx, xEnd, valueToY(c.top[n - 1]!), valueToY(c.bottom[n - 1]!), c.tornEdge)
     for (let i = n - 1; i >= 0; i -= 1) ctx.lineTo(xAt(i), valueToY(c.bottom[i]!))
     ctx.lineTo(xStart, valueToY(c.bottom[0]!))
     ctx.closePath()
@@ -763,6 +795,65 @@ function drawClipCapsules(
       ctx.stroke()
     }
     ctx.globalAlpha = 1
+  }
+}
+
+/** Down the capsule's right edge from yFrom to yTo: straight, or torn (pcm-clip-capsules tornEdgePolyline). */
+function lineDownTo(ctx: CanvasRenderingContext2D, x: number, yFrom: number, yTo: number, torn: boolean): void {
+  if (!torn) {
+    ctx.lineTo(x, yFrom)
+    ctx.lineTo(x, yTo)
+    return
+  }
+  for (const p of tornEdgePolyline(x, yFrom, yTo)) ctx.lineTo(p.x, p.y)
+}
+
+// pcm-viz PCV2.2: the hatching of a clip the engine refused — diagonal strokes, the voice colour.
+const CLIP_HATCH_SPACING_PX = 6
+const CLIP_HATCH_ALPHA = 0.6
+const CLIP_HATCH_FILL_ALPHA = 0.06
+
+/**
+ * PCV-D6: «клип, который движок не загрузит, — штриховка на всю длину отрезка». One hatched area per
+ * segment (the polygon under the straight volume line from the point to the next one), clipped to it.
+ * Geometry — pcmHatchSpans/hatchSegments; here only the strokes.
+ */
+function drawClipHatching(
+  ctx: CanvasRenderingContext2D,
+  pts: readonly GTrackPoint[],
+  color: string,
+  plotX: number,
+  plotW: number,
+  win: TimeWindow,
+  valueToY: (value: number) => number,
+): void {
+  const y0 = valueToY(0)
+  for (const s of pcmHatchSpans(pts, { startSec: win.startSec, endSec: win.endSec, plotW }, props.durationSec)) {
+    const xS = plotX + s.startPx
+    const xE = plotX + s.endPx
+    const yS = valueToY(s.vStart)
+    const yE = valueToY(s.vEnd)
+    ctx.save()
+    ctx.beginPath()
+    ctx.moveTo(xS, y0)
+    ctx.lineTo(xS, yS)
+    ctx.lineTo(xE, yE)
+    ctx.lineTo(xE, y0)
+    ctx.closePath()
+    ctx.fillStyle = color
+    ctx.globalAlpha = CLIP_HATCH_FILL_ALPHA
+    ctx.fill()
+    ctx.clip()
+    ctx.strokeStyle = color
+    ctx.lineWidth = 1
+    ctx.globalAlpha = CLIP_HATCH_ALPHA
+    ctx.beginPath()
+    for (const h of hatchSegments(xS, xE, Math.min(yS, yE), y0, CLIP_HATCH_SPACING_PX)) {
+      ctx.moveTo(h.x0, h.y0)
+      ctx.lineTo(h.x1, h.y1)
+    }
+    ctx.stroke()
+    ctx.restore()
   }
 }
 
@@ -1025,6 +1116,30 @@ function balanceEdgeAtPixel(offsetX: number, offsetY: number): BalanceEdgeRef | 
   return best
 }
 
+// pcm-viz PCV2.2: the PCM launch whose capsule (summary ready) or hatched segment (file refused) lies under
+// the cursor, or null. Volume graph with «Клипы» on only; the last voice wins (it is drawn on top). Pure
+// decision — pcmCapsuleHitAt/pcmHatchHitAt over the launch model; here only the pixel -> (time, value) step.
+function clipHitAtPixel(offsetX: number, offsetY: number): ClipHoverRef | null {
+  if (props.mode !== 'volume' || !props.showClipBand || !hasData.value) return null
+  if (xFraction({ offsetX }) === null) return null
+  const tv = cursorToTimeValue(offsetX, offsetY)
+  if (tv === null) return null
+  for (let vi = props.voices.length - 1; vi >= 0; vi -= 1) {
+    const voice = props.voices[vi]!
+    if (voice.typeIndex !== PCM_TYPE_INDEX || voice.audioFilePath === '' || voice.points.length === 0) continue
+    const entry = clipStore.entry(voice.audioFilePath)
+    if (entry?.state === 'ready') {
+      const launches = pcmClipLaunches(voice.points, clipShapeOf(entry.summary).durationSec)
+      const hit = pcmCapsuleHitAt(launches, tv.timeSec, tv.value)
+      if (hit !== null) return { voiceId: voice.id, pointIndex: hit.pointIndex, refused: false }
+    } else if (entry?.state === 'refused') {
+      const hit = pcmHatchHitAt(pcmClipLaunches(voice.points, Infinity), tv.timeSec, tv.value, props.durationSec)
+      if (hit !== null) return { voiceId: voice.id, pointIndex: hit.pointIndex, refused: true }
+    }
+  }
+  return null
+}
+
 // GT3.2: map a cursor pixel to (time, mode-value), clamped to the plot + axis range.
 function cursorToTimeValue(offsetX: number, offsetY: number): { timeSec: number; value: number } | null {
   const rect = plotRect()
@@ -1232,7 +1347,15 @@ function onPointerMove(aEvent: PointerEvent): void {
   // GT11.15 (owner 2026-07-15): the anchor must be set for a beat-band edge too, not just a vertex —
   // the edges are nodes of the same point and were the one hoverable thing with no tooltip. Hence
   // AFTER nextEdge is known: it used to be decided from `next` alone, a few lines up.
-  hoverPos.value = next !== null || nextEdge !== null ? { x: aEvent.clientX, y: aEvent.clientY } : null
+  // pcm-viz PCV2.2 (PCV-D5/PCV-D6): a clip capsule (or a hatched segment) under the cursor gets its own
+  // tooltip — but ONLY where no vertex and no edge is hit: those win, exactly as before, and a drag never
+  // reaches this line (it returned above), so the capsule is never in the way of an edit.
+  const nextClip = next === null && nextEdge === null ? clipHitAtPixel(aEvent.offsetX, aEvent.offsetY) : null
+  const prevClip = hoverClip.value
+  if (nextClip?.voiceId !== prevClip?.voiceId || nextClip?.pointIndex !== prevClip?.pointIndex || nextClip?.refused !== prevClip?.refused) {
+    hoverClip.value = nextClip
+  }
+  hoverPos.value = next !== null || nextEdge !== null || nextClip !== null ? { x: aEvent.clientX, y: aEvent.clientY } : null
 }
 
 function onPointerUp(aEvent: PointerEvent): void {
@@ -1329,6 +1452,7 @@ function finishInterruptedDrag(): void {
 function onPointerLeave(): void {
   if (hoverPoint.value !== null) { hoverPoint.value = null; scheduleDraw() }
   if (hoverEdge.value !== null) { hoverEdge.value = null; scheduleDraw() } // GT11.4
+  hoverClip.value = null // PCV2.2
   hoverPos.value = null
 }
 
@@ -1336,12 +1460,52 @@ function onPointerLeave(): void {
 // L/R volumes, and derived Volume/Balance (GT-D6). GT3.19 (owner req. 39): a name header + rows of
 // {label, value} rendered as a two-column grid (labels | values, both left-aligned).
 interface TooltipRow { readonly label: string; readonly value: string }
+
+/**
+ * pcm-viz PCV2.2 (PCV-D6): the tooltip over a clip capsule — file, launch, how long it sounds of how long
+ * the segment is, truncated or not, volume L/R at the launch (the centroid row belongs to PCV2.3). Over a
+ * hatched segment — the engine's refusal and its reason. Both read the store NOW, so a summary arriving
+ * under a motionless cursor changes the text.
+ */
+function clipHoverTooltip(hc: ClipHoverRef): { name: string; rows: TooltipRow[] } | null {
+  const voice = props.voices.find((v) => v.id === hc.voiceId)
+  if (voice === undefined || voice.audioFilePath === '') return null
+  const entry = clipStore.entry(voice.audioFilePath)
+  const name = voice.description.trim() !== '' ? voice.description : `#${voice.id}`
+  const fileRow: TooltipRow = { label: t('audio.gtrackClipFile'), value: voice.audioFilePath.split(/[\\/]/).pop() ?? voice.audioFilePath }
+  const pointRow: TooltipRow = { label: t('audio.gtrackPointLabel'), value: `${hc.pointIndex + 1}/${voice.points.length}` }
+  if (entry?.state === 'refused') {
+    return { name, rows: [fileRow, pointRow, { label: t('audio.gtrackClipLabel'), value: t('audio.gtrackClipRefusedValue', { reason: entry.reason }) }] }
+  }
+  if (entry?.state !== 'ready') return null
+  const clipSec = clipShapeOf(entry.summary).durationSec
+  const launch = pcmClipLaunches(voice.points, clipSec).find((l) => l.pointIndex === hc.pointIndex)
+  if (launch === undefined) return null
+  const play = formatClipSec(launch.playSec)
+  const sounds = Number.isFinite(launch.entrySec)
+    ? t('audio.gtrackClipSoundsOf', { play, entry: formatClipSec(launch.entrySec) })
+    : t('audio.gtrackClipSoundsToEnd', { play })
+  return {
+    name,
+    rows: [
+      fileRow,
+      pointRow,
+      { label: t('audio.gtrackClipSounds'), value: sounds },
+      {
+        label: t('audio.gtrackClipTruncated'),
+        value: launch.truncated ? t('audio.gtrackClipTruncatedYes', { clip: formatClipSec(clipSec) }) : t('audio.gtrackClipTruncatedNo'),
+      },
+      { label: 'L/R', value: `${launch.volLStart.toFixed(3)} / ${launch.volRStart.toFixed(3)}` },
+    ],
+  }
+}
+
 const hoverTooltip = computed<{ name: string; rows: TooltipRow[] } | null>(() => {
   // GT11.15 (owner 2026-07-15): a hovered beat-band edge describes the SAME point as a vertex does —
   // it is drawn at base ± beat/2 of it — so it gets the same readout. Vertex still wins when both are
   // under the cursor, matching the hit-test order in onPointerMove.
   const hp = hoverPoint.value ?? hoverEdge.value
-  if (hp === null) return null
+  if (hp === null) return hoverClip.value !== null ? clipHoverTooltip(hoverClip.value) : null
   const voice = props.voices.find((v) => v.id === hp.voiceId)
   const p = voice?.points[hp.pointIndex]
   if (voice === undefined || p === undefined) return null
