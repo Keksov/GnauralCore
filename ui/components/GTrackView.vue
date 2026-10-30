@@ -36,7 +36,7 @@
     <!-- GT3.7 (owner req. 10): mark a lane that contains a generated (preparse) voice. -->
     <span v-if="hasPreparse" class="gtrack-view__badge">{{ t('audio.gtrackGenerated') }}</span>
     <!-- pcm-viz PCV-D17: a frequency graph of PCM voices only — nothing is plotted, so say why. -->
-    <span v-if="nothingToPlot" class="gtrack-view__no-plot" data-gtrack-no-plot="1">{{ t('audio.gtrackClipNoFrequency') }}</span>
+    <span v-if="nothingToPlot" class="gtrack-view__no-plot" data-gtrack-no-plot="1">{{ t(mode === 'clips' ? 'audio.gtrackClipNoClips' : 'audio.gtrackClipNoFrequency') }}</span>
     <!-- ME1.1 (ME-D1, owner 2026-09-04: «иконка-глаз в каждом типе графика»): the hide-eye every
          schedule graph now carries, in the same top-right corner as the solo wave/spectrum ones
          (LS-D10, WaveformView.__actions). No gear beside it — a lane's gear lives in the track bar
@@ -99,6 +99,7 @@ import {
   axisWithRange,
   balanceEdgeToBalance,
   gtrackAxis,
+  isVolumeAxisMode,
   modeHasNothingToPlot,
   pointValue,
   unitToValue,
@@ -346,14 +347,21 @@ const nothingToPlot = computed(() => hasData.value && modeHasNothingToPlot(props
 // volume graph with «Клипы» on. A PCM voice whose file the engine did not resolve (empty path) has
 // nothing to summarise; it keeps the plain curve.
 const clipStore = getClipSummaryStore()
+/**
+ * PCV-D15: how this graph draws its PCM voices' clips — 'blocks' on the clip lane (always), 'capsules' on a
+ * volume graph with «Капсулы» on, null = the plain curve.
+ */
+const clipUnderlay = computed<'blocks' | 'capsules' | null>(() =>
+  props.mode === 'clips' ? 'blocks' : props.mode === 'volume' && props.showClipBand ? 'capsules' : null,
+)
 const clipPaths = computed<readonly string[]>(() =>
-  props.mode === 'volume' && props.showClipBand
+  clipUnderlay.value !== null
     ? [...new Set(props.voices.filter((v) => v.typeIndex === PCM_TYPE_INDEX && v.audioFilePath !== '').map((v) => v.audioFilePath))]
     : [],
 )
 /** The clip's shape when this voice draws capsules now (summary ready); null = the plain curve. */
 function clipShapeFor(voice: GTrackVoice): PcmClipShape | null {
-  if (props.mode !== 'volume' || !props.showClipBand) return null
+  if (clipUnderlay.value === null) return null
   if (voice.typeIndex !== PCM_TYPE_INDEX || voice.audioFilePath === '') return null
   const entry = clipStore.entry(voice.audioFilePath)
   return entry?.state === 'ready' ? clipShapeOf(entry.summary) : null
@@ -375,7 +383,7 @@ function clipFillColorFor(voice: GTrackVoice, voiceColor: string): string {
  * `loading` and `failed` are «we do not know» — the plain curve, no hatching.
  */
 function clipRefusalFor(voice: GTrackVoice): string | null {
-  if (props.mode !== 'volume' || !props.showClipBand) return null
+  if (clipUnderlay.value === null) return null
   if (voice.typeIndex !== PCM_TYPE_INDEX || voice.audioFilePath === '') return null
   const entry = clipStore.entry(voice.audioFilePath)
   return entry?.state === 'refused' ? entry.reason : null
@@ -586,10 +594,12 @@ function draw(): void {
     // PCV2.2 (PCV-D6): the engine refused this voice's file — hatching under the curve over every segment
     // (the length of a segment needs no summary), and the curve itself dashed below.
     const clipRefused = clipShape === null && clipRefusalFor(voice) !== null
+    // PCV-D15: on the clip lane the same capsules are full-height BLOCKS with the file name inside.
+    const blocks = clipUnderlay.value === 'blocks'
     if (clipShape !== null) {
-      drawClipCapsules(ctx, pts, clipShape, color, clipFillColorFor(voice, color), plotX, plotW, win, valueToY)
+      drawClipCapsules(ctx, pts, clipShape, color, clipFillColorFor(voice, color), plotX, plotW, win, valueToY, blocks ? clipFileName(voice) : null)
     } else if (clipRefused) {
-      drawClipHatching(ctx, pts, color, plotX, plotW, win, valueToY)
+      drawClipHatching(ctx, pts, color, plotX, plotW, win, valueToY, blocks)
     } else if (props.mode === 'volume') {
       // GT2.8: Volume lanes draw classic-editor style FILLED envelopes under each voice's curve.
       ctx.beginPath()
@@ -609,8 +619,9 @@ function draw(): void {
     // colours (cyan = L, orange = R), with a light fill between them. Its WIDTH (|volR−volL| =
     // 2·volume·|balance|) is identical for +balance and −balance, so max/min shading alone made a
     // left-heavy point look exactly like a right-heavy one — the two coloured lines swap instead. The
-    // per-channel handles are draggable (VB-D3 A: symmetric, volume fixed). 'volume' mode only.
-    if (props.mode === 'volume' && props.showBalanceBand) {
+    // per-channel handles are draggable (VB-D3 A: symmetric, volume fixed). The volume axis only —
+    // «Громкость» and the clip lane (PCV-D15).
+    if (isVolumeAxisMode(props.mode) && props.showBalanceBand) {
       const balCh = [
         { key: 'volR' as const, col: '#fb923c', label: 'R' },
         { key: 'volL' as const, col: '#38bdf8', label: 'L' },
@@ -782,9 +793,13 @@ function drawClipCapsules(
   plotW: number,
   win: TimeWindow,
   valueToY: (value: number) => number,
+  blockLabel: string | null = null,
 ): void {
   const y0 = valueToY(0)
-  for (const c of pcmCapsules(pts, shape, { startSec: win.startSec, endSec: win.endSec, plotW })) {
+  // PCV-D15: a non-null label = the clip lane — full-height blocks, the file name inside where it fits.
+  const block = blockLabel !== null
+  const labelW = block ? labelWidth(ctx, blockLabel) : 0
+  for (const c of pcmCapsules(pts, shape, { startSec: win.startSec, endSec: win.endSec, plotW, block })) {
     const n = c.envelope.length
     const xStart = plotX + c.startPx
     const xEnd = plotX + c.endPx
@@ -822,7 +837,28 @@ function drawClipCapsules(
       ctx.stroke()
     }
     ctx.globalAlpha = 1
+    if (blockLabel !== null && xEnd - xStart >= labelW + 2 * CLIP_LABEL_PAD_PX) {
+      ctx.font = CLIP_LABEL_FONT
+      ctx.textAlign = 'left'
+      ctx.textBaseline = 'top'
+      ctx.fillStyle = CLIP_LABEL_COLOR
+      ctx.fillText(blockLabel, xStart + CLIP_LABEL_PAD_PX, valueToY(1) + CLIP_LABEL_PAD_PX)
+    }
   }
+}
+
+// PCV-D15: the file name inside a clip block — drawn only where the whole name fits, never cut.
+const CLIP_LABEL_FONT = '10px sans-serif'
+const CLIP_LABEL_COLOR = '#e2e8f0'
+const CLIP_LABEL_PAD_PX = 4
+function labelWidth(ctx: CanvasRenderingContext2D, aText: string): number {
+  ctx.font = CLIP_LABEL_FONT
+  return ctx.measureText(aText).width
+}
+/** The clip's file name (no folders) — what the block is labelled with. */
+function clipFileName(voice: GTrackVoice): string {
+  const path = voice.audioFilePath !== '' ? voice.audioFilePath : voice.description
+  return path.split(/[\\/]/).pop() ?? path
 }
 
 /** Down the capsule's right edge from yFrom to yTo: straight, or torn (pcm-clip-capsules tornEdgePolyline). */
@@ -853,13 +889,15 @@ function drawClipHatching(
   plotW: number,
   win: TimeWindow,
   valueToY: (value: number) => number,
+  block = false,
 ): void {
   const y0 = valueToY(0)
   for (const s of pcmHatchSpans(pts, { startSec: win.startSec, endSec: win.endSec, plotW }, props.durationSec)) {
     const xS = plotX + s.startPx
     const xE = plotX + s.endPx
-    const yS = valueToY(s.vStart)
-    const yE = valueToY(s.vEnd)
+    // PCV-D15: on the clip lane the refused segment is hatched full height, like the block it stands for.
+    const yS = valueToY(block ? 1 : s.vStart)
+    const yE = valueToY(block ? 1 : s.vEnd)
     ctx.save()
     ctx.beginPath()
     ctx.moveTo(xS, y0)
@@ -1119,7 +1157,7 @@ function beatEdgeAtPixel(offsetX: number, offsetY: number): BeatEdgeRef | null {
 // within HIT_RADIUS_PX. Only in Volume mode with the corridor shown; skips locked (preparse) voices
 // and centred points (volL == volR, edges coincide with the volume line).
 function balanceEdgeAtPixel(offsetX: number, offsetY: number): BalanceEdgeRef | null {
-  if (props.mode !== 'volume' || !props.showBalanceBand) return null
+  if (!isVolumeAxisMode(props.mode) || !props.showBalanceBand) return null
   const rect = plotRect()
   if (rect === null || !hasData.value) return null
   const { plotX, plotY, plotW, plotH } = rect
@@ -1148,7 +1186,8 @@ function balanceEdgeAtPixel(offsetX: number, offsetY: number): BalanceEdgeRef | 
 // the cursor, or null. Volume graph with «Клипы» on only; the last voice wins (it is drawn on top). Pure
 // decision — pcmCapsuleHitAt/pcmHatchHitAt over the launch model; here only the pixel -> (time, value) step.
 function clipHitAtPixel(offsetX: number, offsetY: number): ClipHoverRef | null {
-  if (props.mode !== 'volume' || !props.showClipBand || !hasData.value) return null
+  if (clipUnderlay.value === null || !hasData.value) return null
+  const blocks = clipUnderlay.value === 'blocks'
   if (xFraction({ offsetX }) === null) return null
   const tv = cursorToTimeValue(offsetX, offsetY)
   if (tv === null) return null
@@ -1158,10 +1197,10 @@ function clipHitAtPixel(offsetX: number, offsetY: number): ClipHoverRef | null {
     const entry = clipStore.entry(voice.audioFilePath)
     if (entry?.state === 'ready') {
       const launches = pcmClipLaunches(voice.points, clipShapeOf(entry.summary).durationSec)
-      const hit = pcmCapsuleHitAt(launches, tv.timeSec, tv.value)
+      const hit = pcmCapsuleHitAt(launches, tv.timeSec, tv.value, blocks)
       if (hit !== null) return { voiceId: voice.id, pointIndex: hit.pointIndex, refused: false }
     } else if (entry?.state === 'refused') {
-      const hit = pcmHatchHitAt(pcmClipLaunches(voice.points, Infinity), tv.timeSec, tv.value, props.durationSec)
+      const hit = pcmHatchHitAt(pcmClipLaunches(voice.points, Infinity), tv.timeSec, tv.value, props.durationSec, blocks)
       if (hit !== null) return { voiceId: voice.id, pointIndex: hit.pointIndex, refused: true }
     }
   }

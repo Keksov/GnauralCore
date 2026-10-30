@@ -101,7 +101,7 @@
               class="track-list-panel__voice-mode"
               dense options-dense borderless emit-value map-options
               :model-value="v.mode"
-              :options="modeOptions"
+              :options="voiceModeOptions(v)"
               :aria-label="t('audio.gtrackModeLabel')"
               @update:model-value="(m: GTrackMode) => emit('action', { kind: 'set-voice-mode', voiceId: v.id, mode: m })"
             />
@@ -186,16 +186,24 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { GTRACK_MODES, type GTrackBaseScale, type GTrackMode } from '../composables/gtrack-render'
+import { offeredModes, type GTrackBaseScale, type GTrackMode } from '../composables/gtrack-render'
 import type { GTrackPointDragMode } from '../composables/use-gtrack-lanes'
-import type { TrackListSnapshot, TrackListAction } from '../composables/track-list-model'
+import type { TrackListSnapshot, TrackListAction, TrackListVoiceSnapshot } from '../composables/track-list-model'
+import { PCM_TYPE_INDEX, VOICE_TYPES } from '../composables/voice-types'
 import AppTooltip from '@tooltip/AppTooltip.vue'
 
 defineProps<{ snapshot: TrackListSnapshot }>()
 const emit = defineEmits<{ action: [action: TrackListAction] }>()
 
 const { t } = useI18n()
-const modeOptions = computed(() => GTRACK_MODES.map((m) => ({ label: t(`audio.gtrackMode_${m}`), value: m })))
+// PCV-D15: «Клипы» is a mode of a PCM voice's lane only — offered on a PCM voice's row, never in «Все в режиме»
+// (it would turn every tonal lane into an empty graph).
+const modeOption = (m: GTrackMode) => ({ label: t(`audio.gtrackMode_${m}`), value: m })
+const modeOptions = computed(() => offeredModes(false).map(modeOption))
+const pcmModeOptions = computed(() => offeredModes(true).map(modeOption))
+const PCM_TYPE_NAME = VOICE_TYPES[PCM_TYPE_INDEX]!.name
+const voiceModeOptions = (v: TrackListVoiceSnapshot) =>
+  v.type === PCM_TYPE_NAME || v.mode === 'clips' ? pcmModeOptions.value : modeOptions.value
 </script>
 
 <style scoped>

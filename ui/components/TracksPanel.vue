@@ -1688,7 +1688,8 @@ const projectClipPaths = computed<readonly string[]>(() => [
       .map((v) => v.audioFilePath),
   ),
 ])
-const anyLaneShowsClips = computed(() => gtracks.visibleLanes.value.some((l) => l.clipBand && l.modes.includes('volume')))
+// PCV-D15: the clip lane ('clips') shows clips whatever the «Капсулы» switch says.
+const anyLaneShowsClips = computed(() => gtracks.visibleLanes.value.some((l) => (l.clipBand && l.modes.includes('volume')) || (l.clipBandAvailable && l.modes.includes('clips'))))
 /** The project's timbre scale (null: no lane shows clips, or no centroid is known yet) — to every GTrackView. */
 const clipTimbre = computed(() => {
   if (!anyLaneShowsClips.value) return null

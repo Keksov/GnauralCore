@@ -5,17 +5,38 @@
 import { pointBalance, pointBeatFreq, pointVolume, type GTrackPoint, type GTrackVoice } from './gtrack-model'
 import { PCM_TYPE_INDEX } from './voice-types'
 
-export type GTrackMode = 'base' | 'beat' | 'volume' | 'balance'
-export const GTRACK_MODES: readonly GTrackMode[] = ['base', 'beat', 'volume', 'balance']
+/**
+ * pcm-viz PCV-D15: 'clips' — the clip lane. Its axis, its point value and every drag are the VOLUME's
+ * (`isVolumeAxisMode`); only the underlay differs (full-height clip blocks) and only PCM voices are drawn.
+ * Placed before 'volume' in the canonical order, so a lane showing both stacks the clips above the curve.
+ */
+export type GTrackMode = 'base' | 'beat' | 'clips' | 'volume' | 'balance'
+export const GTRACK_MODES: readonly GTrackMode[] = ['base', 'beat', 'clips', 'volume', 'balance']
+
+/** PCV-D15: the modes drawn on the 0..1 volume axis with the volume's value, drag and balance corridor. */
+export function isVolumeAxisMode(aMode: GTrackMode): boolean {
+  return aMode === 'volume' || aMode === 'clips'
+}
+
+/**
+ * PCV-D15: the modes a menu OFFERS — «Клипы» only where there is a PCM voice to show (`aHasPcm`), or where it is
+ * already on (`aShown`, so it can be switched off). Every other mode is always offered.
+ */
+export function offeredModes(aHasPcm: boolean, aShown: readonly GTrackMode[] = []): GTrackMode[] {
+  return GTRACK_MODES.filter((m) => m !== 'clips' || aHasPcm || aShown.includes(m))
+}
 
 /**
  * pcm-viz PCV-D17 (owner п. 12, 14): a PCM (audiofile) voice has no carrier, so the FREQUENCY graphs
  * ('base', 'beat') do not plot it at all — no line, no vertices, no hit-testing, no share of the axis.
  * Before this its 0 Hz line was pinned to the bottom edge with its launch points on it, which read as
  * a meaningless curve. Its points stay reachable where they mean something: volume and balance.
+ * PCV-D15: the clip lane ('clips') is the other way round — it draws PCM voices only.
  */
 export function voicePlottedInMode(aVoice: Pick<GTrackVoice, 'typeIndex'>, aMode: GTrackMode): boolean {
-  return !(aVoice.typeIndex === PCM_TYPE_INDEX && (aMode === 'base' || aMode === 'beat'))
+  const pcm = aVoice.typeIndex === PCM_TYPE_INDEX
+  if (aMode === 'clips') return pcm
+  return !(pcm && (aMode === 'base' || aMode === 'beat'))
 }
 
 /** PCV-D17: the graph has voices but plots none of them (a frequency graph of PCM voices only). */
@@ -38,6 +59,7 @@ export function pointValue(p: GTrackPoint, mode: GTrackMode): number {
       return p.baseFreq
     case 'beat':
       return pointBeatFreq(p)
+    case 'clips':
     case 'volume':
       return pointVolume(p)
     case 'balance':
@@ -68,6 +90,7 @@ export function valuePatchForMode(
       return { baseFreq: Math.max(0, value) }
     case 'beat':
       return { beatFreqHalf: Math.max(0, value / 2) }
+    case 'clips':
     case 'volume': {
       const target = clampVol(value)
       if (mono) return { volL: target, volR: target }
@@ -330,7 +353,7 @@ export function gtrackAxis(
   beatBand = false,
   baseScale: GTrackBaseScale = 'log',
 ): GTrackAxis {
-  if (mode === 'volume') {
+  if (isVolumeAxisMode(mode)) {
     return { min: 0, max: 1, scale: 'linear', topLabel: '1.0', midLabel: '0.5', botLabel: '0' }
   }
   if (mode === 'balance') {

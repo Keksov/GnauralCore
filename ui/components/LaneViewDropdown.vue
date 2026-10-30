@@ -143,7 +143,7 @@ import { useI18n } from 'vue-i18n'
 import AppTooltip from '@tooltip/AppTooltip.vue'
 
 import { SOLO_PARTS, soloActive, soloParts, type SoloPart } from '../composables/lane-solo-audio'
-import { GTRACK_MODES, type GTrackMode } from '../composables/gtrack-render'
+import { offeredModes, type GTrackMode } from '../composables/gtrack-render'
 import { laneModeBands, type LaneBand } from '../composables/lane-view-bands'
 import type { GTrackSoloMode } from '../composables/use-gtrack-lanes'
 
@@ -201,9 +201,10 @@ const { t } = useI18n()
 const audioActive = computed(() => soloActive(props.soloMode))
 
 // LS-D15: one row per curve mode; the modes that carry a band show it on the same row (which bands a
-// row has is the pure laneModeBands — PCV-D5 locks it by unit).
+// row has is the pure laneModeBands — PCV-D5 locks it by unit). PCV-D15: «Клипы» is a row only on a lane
+// with a PCM voice (or where it is on — so it can be switched off) — offeredModes.
 const modeRows = computed(() =>
-  GTRACK_MODES.map((mode) => ({
+  offeredModes(props.clipBandAvailable, props.modes).map((mode) => ({
     mode,
     on: props.modes.includes(mode),
     label: t(`audio.gtrackMode_${mode}`),

@@ -34,11 +34,34 @@ export function clipShapeOf(aSummary: AudioClipSummary): PcmClipShape {
   return shape
 }
 
+/**
+ * PCV-D15, режим «Клипы»: модуль самого громкого пика клипа (по обоим каналам, min и max) — миниатюра блока
+ * нормируется к нему. Тишина целиком — 0 (миниатюра остаётся линией посередине).
+ */
+const peakAbsCache = new WeakMap<PcmClipShape, number>()
+export function clipPeakAbs(aShape: PcmClipShape): number {
+  let peak = peakAbsCache.get(aShape)
+  if (peak === undefined) {
+    peak = 0
+    const n = Math.floor(aShape.peaks.length / CLIP_SUMMARY_PEAK_STRIDE) * CLIP_SUMMARY_PEAK_STRIDE
+    for (let o = 0; o < n; o += CLIP_SUMMARY_PEAK_STRIDE) {
+      peak = Math.max(peak, Math.abs(aShape.peaks[o]!), Math.abs(aShape.peaks[o + 1]!), Math.abs(aShape.peaks[o + 3]!), Math.abs(aShape.peaks[o + 4]!))
+    }
+    peakAbsCache.set(aShape, peak)
+  }
+  return peak
+}
+
 /** Окно времени графика и ширина области построения в пикселях. */
 export interface PcmCapsuleView {
   readonly startSec: number
   readonly endSec: number
   readonly plotW: number
+  /**
+   * PCV-D15, режим «Клипы»: БЛОК во всю высоту оси вместо капсулы под огибающей — огибающая 1, миниатюра
+   * нормирована к пику клипа (`clipPeakAbs`): громкость там показывает линия поверх, а не высота капсулы.
+   */
+  readonly block?: boolean
 }
 
 /** Одна капсула в окне: столбцы от `col0` (целый столбец области построения) подряд. */
@@ -78,6 +101,9 @@ export function pcmCapsules(
   if (!(span > 0) || bucketCount === 0 || !(aShape.bucketSec > 0)) return []
   const secPerPx = span / plotW
   const toPx = (aSec: number): number => ((aSec - aView.startSec) / span) * plotW
+  const block = aView.block === true
+  const peak = block ? clipPeakAbs(aShape) : 1
+  const gain = peak > 0 ? 1 / peak : 0
   const out: PcmCapsule[] = []
   for (const launch of pcmClipLaunches(aPoints, aShape.durationSec)) {
     const soundEnd = launch.startSec + launch.playSec
@@ -107,9 +133,9 @@ export function pcmCapsules(
         lo = Math.min(lo, aShape.peaks[o]!, aShape.peaks[o + 3]!)
         hi = Math.max(hi, aShape.peaks[o + 1]!, aShape.peaks[o + 4]!)
       }
-      const v = Math.max(0, meanVolumeAt(launch, (ca + cb) / 2))
-      const mx = Math.max(-1, Math.min(1, hi))
-      const mn = Math.max(-1, Math.min(mx, lo))
+      const v = block ? 1 : Math.max(0, meanVolumeAt(launch, (ca + cb) / 2))
+      const mx = Math.max(-1, Math.min(1, hi * gain))
+      const mn = Math.max(-1, Math.min(mx, lo * gain))
       envelope[i] = v
       top[i] = (v * (1 + mx)) / 2
       bottom[i] = (v * (1 + mn)) / 2
@@ -248,12 +274,12 @@ export function hatchSegments(
  * от нуля до огибающей V(t) = (L+R)/2 и только там, где клип звучит (`playSec`). Работает по запускам, без
  * столбцов: вызывается на каждое движение мыши.
  */
-export function pcmCapsuleHitAt(aLaunches: readonly PcmClipLaunch[], aSec: number, aValue: number): PcmClipLaunch | null {
+export function pcmCapsuleHitAt(aLaunches: readonly PcmClipLaunch[], aSec: number, aValue: number, aBlock = false): PcmClipLaunch | null {
   const i = pcmLaunchIndexAt(aLaunches, aSec)
   if (i < 0) return null
   const launch = aLaunches[i]!
   if (!(aSec < launch.startSec + launch.playSec)) return null
-  return aValue >= 0 && aValue <= Math.max(0, meanVolumeAt(launch, aSec)) ? launch : null
+  return aValue >= 0 && aValue <= (aBlock ? 1 : Math.max(0, meanVolumeAt(launch, aSec))) ? launch : null
 }
 
 /** То же для штрихованного отрезка: весь отрезок запуска (`entrySec`), не дальше `aEndCapSec`. */
@@ -262,12 +288,13 @@ export function pcmHatchHitAt(
   aSec: number,
   aValue: number,
   aEndCapSec: number = Infinity,
+  aBlock = false,
 ): PcmClipLaunch | null {
   if (!(aSec < aEndCapSec)) return null
   const i = pcmLaunchIndexAt(aLaunches, aSec)
   if (i < 0) return null
   const launch = aLaunches[i]!
-  return aValue >= 0 && aValue <= Math.max(0, meanVolumeAt(launch, aSec)) ? launch : null
+  return aValue >= 0 && aValue <= (aBlock ? 1 : Math.max(0, meanVolumeAt(launch, aSec))) ? launch : null
 }
 
 /** Секунды для подсказки: до сотых, без хвоста нулей («10», «2.35»). */

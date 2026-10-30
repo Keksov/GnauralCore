@@ -27,12 +27,12 @@ const meditative = tone(1, [
 ])
 
 describe('voicePlottedInMode (PCV-D17)', () => {
-  test('a PCM voice is plotted on volume and balance only', () => {
+  test('a PCM voice is plotted on the clip lane, volume and balance only', () => {
     const v = pcm(2)
-    expect(GTRACK_MODES.filter((m) => voicePlottedInMode(v, m))).toEqual(['volume', 'balance'])
+    expect(GTRACK_MODES.filter((m) => voicePlottedInMode(v, m))).toEqual(['clips', 'volume', 'balance'])
   })
-  test('every other voice is plotted in every mode', () => {
-    expect(GTRACK_MODES.filter((m) => voicePlottedInMode(meditative, m))).toEqual([...GTRACK_MODES])
+  test('every other voice is plotted in every mode but the clip lane (PCV-D15)', () => {
+    expect(GTRACK_MODES.filter((m) => voicePlottedInMode(meditative, m))).toEqual(['base', 'beat', 'volume', 'balance'])
   })
 })
 
