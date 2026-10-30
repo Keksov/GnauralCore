@@ -34,6 +34,7 @@ import { isLoopbackAddress } from "../../HostKitCore/server/loopback"
 import type { HostServerModule } from "../../HostKitCore/server/start"
 import { AudioCacheManifest, pruneDirectoryToBudget } from "./audio-cache-manifest"
 import { createAudioRenderer } from "./audio-render"
+import { createClipSummaryService } from "./clip-summary"
 import { configureDiagnosticsDir } from "./diagnostics-dir"
 import { createFsProviderRegistry } from "./fs-browser-provider"
 import { createLocalFsProvider } from "./fs-browser-local"
@@ -207,6 +208,9 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
   // incremental-resynth IR9.4: synthesized edit chunks, reusable across sessions (an undo, a redo, or
   // re-entering a value that was tried before). Identity is content, so a hit is exact.
   const spectrogramChunkCacheDir = join(cacheRoot, "spectrogram-chunks")
+  // pcm-viz PCV1.1 (PCV-D3): сводки аудиофрагментов PCM-голосов (clip-summary.ts) — JSON по выходу движка.
+  // В манифесте, как прочие: видны и чистятся в «Аудио-кэше».
+  const clipSummaryCacheDir = join(cacheRoot, "clip-summary")
   // loopback-guard-patch-temp LGT-D5 (F-0104, QA-I81): chunks being synthesized live HERE, not in %TEMP%
   // — beside the chunk cache (same volume: publishing is a rename) and inside a directory of THIS process
   // (pid + creation time), so leftovers of a killed process are told apart from a live neighbour's on a
@@ -229,7 +233,7 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
   // per-source provenance, since the FPC worker writes them directly).
   const audioCacheManifest = new AudioCacheManifest(
     join(cacheRoot, "audio-cache-manifest.json"),
-    [audioRenderCacheDir, audioConversionCacheDir, spectrogramTileCacheDir, spectrogramChunkCacheDir],
+    [audioRenderCacheDir, audioConversionCacheDir, spectrogramTileCacheDir, spectrogramChunkCacheDir, clipSummaryCacheDir],
   )
   // wave-spectrum-cache WC3.1: automatic size cap on the tile cache (separate from the audio-render
   // cache so pruning never evicts a WAV the player still needs). Oldest .tileblob files are dropped
@@ -299,7 +303,7 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
   // расписания с проверкой кандидата переехали в компонент ДОСЛОВНО — GnauralCore/server/audio-render.ts
   // и schedule-dump.ts. Здесь только экземпляры: зависимости — те же переменные этого файла, что эти
   // функции видели раньше. Один экземпляр на процесс, как была одна карта rendersInFlight.
-  const { spectrogramWavCache, createAudioFileResponse, renderDemand } = createAudioRenderer({
+  const { spectrogramWavCache, createAudioFileResponse, renderDemand, convertAudioFile } = createAudioRenderer({
     gnauralExePath,
     gnauralCwd,
     audioRenderCacheDir,
@@ -308,6 +312,12 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
     projectVoiceMuteMap,
     projectTempDir,
     fallbackDurationSec,
+  })
+  // pcm-viz PCV1.1 (PCV-D3): источник сводки клипа — декодер самого движка, тот же кэш конвертаций.
+  const clipSummary = createClipSummaryService({
+    cacheDir: clipSummaryCacheDir,
+    manifest: audioCacheManifest,
+    convert: (aSourcePath) => convertAudioFile(aSourcePath, "wav"),
   })
   const { dumpGnauralSchedule, validateGnauralCandidate } = createScheduleDumper({
     gnauralExePath,
@@ -555,6 +565,7 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
     getAudioAccessRoots,
     journalSrvDiag,
     createAudioFileResponse,
+    clipSummary,
     dumpGnauralSchedule,
     validateGnauralCandidate,
     beforeProjectRename,
@@ -627,7 +638,8 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
       // AC3.2 (audio-panel-cleanup, Q2=b): the audio byte/schedule-serving endpoints now read from the
       // fs-browser roots (the whole machine), so — like the fs-browser itself (FB-D2) — restrict them to
       // loopback callers. A LAN client keeps the UI/WS but cannot pull arbitrary machine files as bytes.
-      if (isRoute("audio", "file") || isRoute("audio", "schedule")) {
+      // pcm-viz PCV1.1 (PCV-D3): сводка клипа — тоже данные файла (его форма волны), она здесь же.
+      if (isRoute("audio", "file") || isRoute("audio", "schedule") || isRoute("audio", "clip-summary")) {
         if (!isLoopbackAddress(aServer.requestIP(aRequest)?.address ?? null)) {
           return errorResponse(403, "Audio file access is restricted to same-machine (loopback) callers")
         }

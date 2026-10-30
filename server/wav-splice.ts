@@ -32,7 +32,7 @@ export interface WavSpliceRecipe {
 const BYTES_PER_FRAME = 4 // s16le stereo
 const COPY_BLOCK_BYTES = 8 * 1024 * 1024
 
-interface WavDataRegion {
+export interface WavDataRegion {
   /** Смещение первого байта чанка `data` от начала файла. */
   readonly dataOffset: number
   readonly dataBytes: number
@@ -42,8 +42,11 @@ interface WavDataRegion {
  * Разобрать заголовок WAV и найти чанк `data`, проверив формат по делу: PCM, 2 канала, 44100 Гц,
  * 16 бит. Кэш пишет 44-байтовые заголовки, но резать по константе 44 значило бы молча склеить
  * мусор из файла с нестандартным заголовком — разбор дешевле последствий.
+ *
+ * pcm-viz PCV1.1: тот же разбор читает выход `--convert-audio` для сводки клипа (clip-summary.ts) —
+ * формат выхода движка один, второго читателя заголовка нет.
  */
-const readWavDataRegion = async (aPath: string): Promise<WavDataRegion> => {
+export const readWavDataRegion = async (aPath: string): Promise<WavDataRegion> => {
   const fileBytes = (await stat(aPath)).size
   const handle = await open(aPath, "r")
   try {

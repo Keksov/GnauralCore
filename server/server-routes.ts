@@ -20,6 +20,7 @@ import { errorResponse, jsonResponse, parseBooleanQuery, parseJsonBody } from ".
 import { resolveAllowedAudioFilePath } from "./audio-file-utils"
 import { ensureFile, parseRequestedAudioFormat, type AudioRenderer, type LocalAudioFileKind } from "./audio-render"
 import type { AudioCacheManifest } from "./audio-cache-manifest"
+import type { ClipSummaryService } from "./clip-summary"
 import { isGnauralEditorStoreError, type GnauralEditorStore } from "./gnaural-editor-store"
 import type { GnauralSession } from "./gnaural-session"
 import { isGnauralSettingsError, type GnauralSettingsStore } from "./gnaural-settings"
@@ -151,6 +152,8 @@ export interface GnauralApiHandlerDeps {
   readonly getAudioAccessRoots: () => Promise<readonly string[]>
   readonly journalSrvDiag: (aWhat: string, aFields: Record<string, string | number | boolean>) => void
   readonly createAudioFileResponse: AudioRenderer["createAudioFileResponse"]
+  /** pcm-viz PCV1.1 (PCV-D3): сводка аудиофрагмента по выходу движка (`GET /api/audio/clip-summary`). */
+  readonly clipSummary: ClipSummaryService
   readonly dumpGnauralSchedule: ScheduleDumper["dumpGnauralSchedule"]
   readonly validateGnauralCandidate: ScheduleDumper["validateGnauralCandidate"]
   /** Хук ручки rename: отпустить держателей старого пути в этом процессе (до первого `fs.rename`). */
@@ -181,6 +184,7 @@ export const createGnauralApiHandler = (aDeps: GnauralApiHandlerDeps): ((aReques
     getAudioAccessRoots,
     journalSrvDiag,
     createAudioFileResponse,
+    clipSummary,
     dumpGnauralSchedule,
     validateGnauralCandidate,
     beforeProjectRename,
@@ -960,6 +964,43 @@ export const createGnauralApiHandler = (aDeps: GnauralApiHandlerDeps): ((aReques
         return await createAudioFileResponse(resolvedFile.filePath, resolvedFile.fileKind, requestedFormat, singleLoop)
       } catch (error) {
         const message = error instanceof Error ? error.message : "Failed to load audio file"
+        return errorResponse(500, message)
+      }
+    }
+
+    // pcm-viz PCV1.1 (PCV-D3): сводка аудиофрагмента PCM-голоса по выходу движка. Доступ — как у
+    // `audio/file`: корни доступа (403), существование (404), loopback-охранник модуля. Расписание
+    // клипом не бывает — 400. Отказ движка загрузить файл — 200 `{ok:false, reason}`: это данные
+    // (линт «движок не загрузит файл», PCV-D7), а не сбой ручки; 500 — только сбой самого сервера.
+    if (segments.length === 3 && segments[1] === "audio" && segments[2] === "clip-summary") {
+      if (aRequest.method !== "GET") {
+        return errorResponse(405, "Method not allowed")
+      }
+
+      const requestedPath = url.searchParams.get("path")
+      if (requestedPath === null || requestedPath.trim() === "") {
+        return errorResponse(400, "path query parameter is required")
+      }
+
+      const resolvedFile = resolveAllowedAudioFilePath(
+        requestedPath,
+        await getAudioAccessRoots(),
+      )
+      if (resolvedFile === null) {
+        return errorResponse(403, "Requested audio file is outside the allowed roots or has an unsupported type")
+      }
+      if (resolvedFile.fileKind === "gnaural") {
+        return errorResponse(400, "clip summary is for audio clips (.wav, .flac), not schedules")
+      }
+
+      if (!(await ensureFile(resolvedFile.filePath))) {
+        return errorResponse(404, "Audio file not found")
+      }
+
+      try {
+        return jsonResponse(await clipSummary.get(resolvedFile.filePath))
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Failed to summarize the audio clip"
         return errorResponse(500, message)
       }
     }

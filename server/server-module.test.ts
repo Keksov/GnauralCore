@@ -120,6 +120,10 @@ describe("L2: пути D25 обслуживает модуль, чужие — n
       ["GET", "/api/audio/file"],
       ["GET", "/api/audio/file?format=mp3&path=x"],
       ["GET", "/api/audio/schedule"],
+      ["GET", "/api/audio/clip-summary"],
+      ["GET", "/api/audio/clip-summary?path=x.txt"],
+      ["GET", `/api/audio/clip-summary?path=${encodeURIComponent(FIXTURE)}`],
+      ["POST", "/api/audio/clip-summary"],
       ["POST", "/api/audio/voice-mute", { path: "x", items: [] }],
       ["POST", "/api/audio/voice-mute", { path: "x", items: [{ voiceIndex: -1, muted: true }] }],
       ["POST", "/api/audio/schedule/voice-state", {}],
@@ -146,6 +150,10 @@ describe("L2: пути D25 обслуживает модуль, чужие — n
       "GET /api/audio/file → 400 {\"error\":\"path query parameter is required\"}",
       "GET /api/audio/file?format=mp3&path=x → 400 {\"error\":\"format must be wav or flac\"}",
       "GET /api/audio/schedule → 400 {\"error\":\"path query parameter is required\"}",
+      "GET /api/audio/clip-summary → 400 {\"error\":\"path query parameter is required\"}",
+      "GET /api/audio/clip-summary?path=x.txt → 403 {\"error\":\"Requested audio file is outside the allowed roots or has an unsupported type\"}",
+      `GET /api/audio/clip-summary?path=${encodeURIComponent(FIXTURE)} → 400 {\"error\":\"clip summary is for audio clips (.wav, .flac), not schedules\"}`,
+      "POST /api/audio/clip-summary → 405 {\"error\":\"Method not allowed\"}",
       "POST /api/audio/voice-mute → 200 {\"applied\":0}",
       "POST /api/audio/voice-mute → 400 {\"error\":\"items must be {voiceIndex: int >= 0, muted: boolean}\"}",
       "POST /api/audio/schedule/voice-state → 400 {\"error\":\"path and integer voiceId are required\"}",
@@ -211,7 +219,7 @@ describe("L2: пути D25 обслуживает модуль, чужие — n
     const lan = serverFrom("192.168.1.20")
     const info = await call("GET", "/api/fs/info", undefined, lan)
     expect(await info?.text()).toBe("{\"available\":false,\"url\":null,\"providers\":[]}")
-    for (const path of ["/api/audio/file?path=x", "/api/audio/schedule?path=x"]) {
+    for (const path of ["/api/audio/file?path=x", "/api/audio/schedule?path=x", "/api/audio/clip-summary?path=x"]) {
       const response = await call("GET", path, undefined, lan)
       expect(`${path} → ${response?.status} ${await response?.text()}`)
         .toBe(`${path} → 403 {"error":"Audio file access is restricted to same-machine (loopback) callers"}`)
@@ -248,6 +256,8 @@ describe("L2: пути D25 обслуживает модуль, чужие — n
     const cases = [
       { route: "audio/file", query: `?path=${encodeURIComponent(wavPath)}`, lan: guarded, loopback: "200 <52 bytes audio/wav>" },
       { route: "audio/schedule", query: `?path=${encodeURIComponent(join(filesDir, "f0099.gnaural"))}`, lan: guarded, loopback: "404 {\"error\":\"Audio file not found\"}" },
+      // pcm-viz PCV1.1 (PCV-D3): сводка клипа отдаёт данные файла — она за тем же охранником.
+      { route: "audio/clip-summary", query: `?path=${encodeURIComponent(join(filesDir, "pcv11-absent.wav"))}`, lan: guarded, loopback: "404 {\"error\":\"Audio file not found\"}" },
       {
         route: "fs/info",
         query: "",

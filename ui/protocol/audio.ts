@@ -148,6 +148,59 @@ export interface AudioScheduleChangedEvent {
   readonly filePath: string
 }
 
+/**
+ * pcm-viz PCV1.1 (PCV-D3): ответ `GET /api/audio/clip-summary?path=` — сводка аудиофрагмента PCM-голоса,
+ * посчитанная по ВЫХОДУ ДВИЖКА (`--convert-audio`: 44100 Гц, стерео, 16 бит — ровно то, что он играет).
+ * Длительность, моно→стерео, ресемплинг и отказы совпадают с воспроизведением по построению.
+ *
+ * `revision` — отпечаток содержимого исходного файла (sha1): та же строка — та же сводка; клиент
+ * держит сводки на сессию по паре «путь + ревизия» (PCV-D14).
+ */
+export interface AudioClipSummary {
+  readonly ok: true
+  /** Разрешённый путь исходника — как его видит сервер. */
+  readonly filePath: string
+  readonly revision: string
+  readonly sampleRate: number
+  readonly frameCount: number
+  readonly durationSec: number
+  /** Кадров в ведре; последнее ведро может быть короче (его значения — по тем кадрам, что в нём есть). */
+  readonly bucketFrames: number
+  readonly bucketCount: number
+  /** base64 little-endian float32: на ведро `[minL, maxL, rmsL, minR, maxR, rmsR]` (6 · bucketCount
+   *  чисел), отсчёты в долях полной шкалы −1…1 — как у `spectrogram:peaks`, по каналу. min/max — сырые
+   *  (сдвиг нуля виден), rms — СЛЫШИМЫЙ: без среднего ведра (ведро — период 20 Гц). */
+  readonly peaksB64: string
+  /** Слышимый RMS всего клипа (мощности вёдер без их средних): по каналам и общий `sqrt((rmsL² + rmsR²) / 2)`. */
+  readonly rmsL: number
+  readonly rmsR: number
+  readonly rms: number
+  /** Спектральный центроид, взвешенный энергией, по моно-сумме (L+R)/2 без её среднего, по спектру от
+   *  20 Гц; `null` — слышимого звука нет. */
+  readonly centroidHz: number | null
+}
+
+/** Движок не загрузит файл (PCV-D3): текст отказа — его собственный. Не HTTP-ошибка. */
+export interface AudioClipSummaryRefusal {
+  readonly ok: false
+  readonly filePath: string
+  readonly revision: string
+  readonly reason: string
+}
+
+export type AudioClipSummaryResponse = AudioClipSummary | AudioClipSummaryRefusal
+
+/** Чисел на ведро в `AudioClipSummary.peaksB64`: `[minL, maxL, rmsL, minR, maxR, rmsR]`. */
+export const CLIP_SUMMARY_PEAK_STRIDE = 6
+
+/** `peaksB64` → float32 (6 · bucketCount чисел). Один декодер на браузер и сервер. */
+export const decodeClipSummaryPeaks = (aPeaksB64: string): Float32Array => {
+  const binary = atob(aPeaksB64)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+  return new Float32Array(bytes.buffer, 0, Math.floor(binary.length / 4))
+}
+
 export type AudioServerEvent =
   | AudioStatusEvent
   | AudioProgressEvent

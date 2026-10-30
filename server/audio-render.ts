@@ -126,6 +126,9 @@ export interface AudioRenderer {
   ) => Promise<Response>
   /** ET4.3 (ET-D8): учёт спроса вкладок в едином пропуске — состояние файла у сокета и снятие сокета. */
   readonly renderDemand: RenderDemandControl
+  /** pcm-viz PCV1.1 (PCV-D3): декодер движка (`--convert-audio`) с кэшем конвертаций — источник сводки
+   *  клипа (clip-summary.ts): wav 44100/16/стерео, ровно то, что движок играет; отказ — throw его текстом. */
+  readonly convertAudioFile: (aSourceFilePath: string, aTargetFileKind: LocalAudioFileKind) => Promise<string>
 }
 
 export const createAudioRenderer = (aDeps: AudioRendererDeps): AudioRenderer => {
@@ -506,5 +509,5 @@ export const createAudioRenderer = (aDeps: AudioRendererDeps): AudioRenderer => 
     })
   }
 
-  return { spectrogramWavCache, createAudioFileResponse, renderDemand: renderPass.control }
+  return { spectrogramWavCache, createAudioFileResponse, renderDemand: renderPass.control, convertAudioFile }
 }
