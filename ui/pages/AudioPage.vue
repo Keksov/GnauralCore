@@ -408,7 +408,7 @@ import { useProjectNewStore } from '../stores/project-new'
 // приехала на NP5.1 и ждала потребителя; правила жеста — чистый модуль с юнитом.
 import VoiceCreateDialog from '../components/VoiceCreateDialog.vue'
 import { useVoiceCreatePanelState } from '../stores/voice-create-panel'
-import { NEW_VOICE_LANE, planVoiceRemoval } from '../composables/voice-actions'
+import { newVoiceLaneFor, planVoiceRemoval } from '../composables/voice-actions'
 import type { GTrackVoiceSpec } from '../composables/gtrack-model'
 import { createVoiceDuplicateState, type VoiceCreateState, type VoiceDuplicateSpec } from '../composables/voice-create-model'
 import AppMenuList from '../components/app-menu/AppMenuList.vue'
@@ -1180,7 +1180,8 @@ function closeVoiceCreate(): void {
  */
 function handleVoiceCreate(aSpec: GTrackVoiceSpec): void {
   closeVoiceCreate()
-  const voiceId = gtracks.addVoice(aSpec, NEW_VOICE_LANE)
+  // pcm-viz PCV-D16: a PCM voice's lane opens in «Клипы» — its NP-D9 base+beat would be empty (PCV-D17).
+  const voiceId = gtracks.addVoice(aSpec, newVoiceLaneFor(aSpec))
   if (voiceId === null) return
   revealVoiceLane(voiceId)
 }

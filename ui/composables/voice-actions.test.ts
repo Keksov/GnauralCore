@@ -30,9 +30,11 @@ import {
   NEW_VOICE_LANE,
   duplicateVoiceDescription,
   laneRemovalVoiceId,
+  newVoiceLaneFor,
   planVoiceRemoval,
   type RemovableVoice,
 } from './voice-actions'
+import { PCM_TYPE_INDEX, VOICE_TYPES } from './voice-types'
 
 /** Голос в терминах правила удаления: id, имя и СКОЛЬКО у него точек. Значения точек не важны —
  *  граница проведена по их наличию, и подсовывать сюда настоящие GTrackPoint значило бы утверждать
@@ -63,6 +65,17 @@ describe('NP-D9: раскладка дорожки нового голоса', (
     // planNewLane пропускает конфигурацию через GTRACK_MODES.filter, поэтому порядок здесь ни на
     // что не влияет; утверждение стоит затем, чтобы значение читалось так же, как выглядит.
     expect([...NEW_VOICE_LANE.modes]).toEqual(['base', 'beat'])
+  })
+})
+
+describe('PCV-D16: дорожка PCM-голоса из «Добавить голос…» — «Клипы»', () => {
+  test('PCM-голос получает «Клипы» (у клипа нет частоты — base+beat были бы пусты), соло выключено', () => {
+    expect(newVoiceLaneFor({ typeIndex: PCM_TYPE_INDEX })).toEqual({ modes: ['clips'], soloMode: 'off' })
+  })
+  test('любой другой тип — прежняя раскладка NP-D9, тот же объект', () => {
+    for (const t of VOICE_TYPES.filter((aT) => aT.index !== PCM_TYPE_INDEX)) {
+      expect(newVoiceLaneFor({ typeIndex: t.index })).toBe(NEW_VOICE_LANE)
+    }
   })
 })
 

@@ -14,7 +14,7 @@ import { backgroundKeepsPanel, backgroundTabMode, useBackgroundTabMode } from '.
 import { takeJournalWipeOnOpen } from './journal-wipe-on-open'
 import { GTrackModel, SCHEDULE_META_FIELDS, clampPointTime, createGTrackHistory, normalizeScheduleData, scheduleContentSignature, trimUndoJournal, type GTrackPoint, type GTrackRebaseReport, type GTrackSchedule, type GTrackScheduleMeta, type GTrackUndoJournal, type GTrackUndoStep, type GTrackVoice, type GTrackVoiceDuplicateOverrides, type GTrackVoiceLaneRef,type GTrackVoiceLaneSnapshot, type GTrackVoiceSpec } from './gtrack-model'
 import { useUndoJournalSettings } from './use-undo-journal-settings'
-import { GTRACK_MODES, pointValue, valuePatchForMode, type GTrackBaseScale, type GTrackMode } from './gtrack-render'
+import { GTRACK_MODES, pointValue, valuePatchForMode, voicePlottedInMode, type GTrackBaseScale, type GTrackMode } from './gtrack-render'
 import { findPreparseVoiceIds, patchGnauralXml } from './gtrack-xml'
 import { applyEndClickFix, applyLoopClickFix, applyLoopClickFixReverse, applyZeroRunFix, clipUnloadableDiagnostics, filterIgnored, isGTrackLintRule, lintSchedule, mergeDiagnostics, type ClipEntryLike, type GTrackDiagnostic, type GTrackLintIgnore, type GTrackLintRule } from './gtrack-lint'
 import { getClipSummaryStore } from './clip-summary-store'
@@ -478,6 +478,30 @@ export function composeScheduleDiagnostics(
 
 function isTonal(voice: GTrackVoice): boolean {
   return voice.points.some((p) => p.baseFreq > 0)
+}
+
+/**
+ * pcm-viz PCV2.8 (PCV-D16, owner п. 14): the mode of a lane the EDITOR creates on its own for these voices.
+ * A lane of PCM voices ONLY opens in «Клипы»; otherwise the old rule stands — the first voice tonal →
+ * «База», anything else (noise, a mix with a non-PCM voice) → «Громкость». `undefined` = a voice the model
+ * no longer has (a stale id): it is not PCM, so the lane falls back to the old rule. One helper for every
+ * creation path (`laneForVoice`, `defaultModeForVoice`, `defaultLaneConfig`, the re-seed on un-hide). It
+ * is NOT used when stored layouts are read (`mapStoredLane`): a saved PCM lane in «Громкость» stays so.
+ */
+export function defaultModeForVoices(aVoices: readonly (GTrackVoice | undefined)[]): GTrackMode {
+  const first = aVoices[0]
+  if (first === undefined) return 'volume'
+  if (aVoices.every((v) => v !== undefined && v.typeIndex === PCM_TYPE_INDEX)) return 'clips'
+  return isTonal(first) ? 'base' : 'volume'
+}
+
+/**
+ * PCV-D16: the modes of the «all modes» layouts (`showAllModesPerVoice`, `allModesOneLanePerVoice`) for ONE
+ * voice, in canonical order — the ones that plot it (`voicePlottedInMode`): a PCM voice gets «Клипы»,
+ * «Громкость», «Баланс» (no frequency graphs, PCV-D17); every other voice the four non-clips modes.
+ */
+export function allModesForVoice(aVoice: Pick<GTrackVoice, 'typeIndex'>): GTrackMode[] {
+  return GTRACK_MODES.filter((m) => voicePlottedInMode(aVoice, m))
 }
 
 function loadAllStored(): Record<string, StoredLane[]> {
@@ -1160,11 +1184,12 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     const all = voices.value
     const tonalIds = all.filter(isTonal).map((v) => v.id)
     if (tonalIds.length > 0) return { voiceIds: tonalIds, mode: 'base' }
-    return { voiceIds: all.map((v) => v.id), mode: 'volume' }
+    // PCV-D16: a schedule of PCM voices ONLY opens in «Клипы»; any other non-tonal mix stays «Громкость».
+    return { voiceIds: all.map((v) => v.id), mode: defaultModeForVoices(all) }
   }
 
   function laneForVoice(v: GTrackVoice): GTrackLane {
-    return { id: nextLaneId++, voiceIds: [v.id], modes: [isTonal(v) ? 'base' : 'volume'], hidden: false }
+    return { id: nextLaneId++, voiceIds: [v.id], modes: [defaultModeForVoices([v])], hidden: false }
   }
 
   // GT-D13 refined (2026-07-11): the DEFAULT layout gives each TONAL voice its own Base-freq lane.
@@ -3243,7 +3268,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       // VS4.1 (VS-D5): un-hiding a lane whose modes were all unchecked re-seeds its default mode —
       // otherwise "show" would produce a lane that still renders nothing.
       const modes = !hidden && l.modes.length === 0
-        ? [l.voiceIds.length > 0 ? defaultModeForVoice(l.voiceIds[0]!) : defaultLaneConfig().mode]
+        ? [l.voiceIds.length > 0 ? defaultModeForVoices(l.voiceIds.map(voiceById)) : defaultLaneConfig().mode]
         : l.modes
       return { ...l, hidden, modes }
     })
@@ -3920,8 +3945,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     return l.modes.length === 1 ? l.modes[0]! : null
   }
   function defaultModeForVoice(voiceId: number): GTrackMode {
-    const v = voiceById(voiceId)
-    return v !== undefined && isTonal(v) ? 'base' : 'volume'
+    // PCV-D16: the lane the voice panel (`setVoiceVisible`) creates for a PCM voice opens in «Клипы».
+    return defaultModeForVoices([voiceById(voiceId)])
   }
   function setVoiceVisible(voiceId: number, visible: boolean): void {
     const owned = lanesForVoice(voiceId)
@@ -3963,7 +3988,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   function showAllModesPerVoice(): void {
     const next: GTrackLane[] = []
     for (const v of voices.value) {
-      for (const mode of GTRACK_MODES) {
+      // PCV-D16: a PCM voice gets «Клипы»/«Громкость»/«Баланс» (no frequency graphs), the others — no «Клипы».
+      for (const mode of allModesForVoice(v)) {
         next.push({ id: nextLaneId++, voiceIds: [v.id], modes: [mode], hidden: false })
       }
     }
@@ -3975,7 +4001,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
    * checked (a per-mode graph stack inside the lane), unlike showAllModesPerVoice's lane-per-mode.
    */
   function allModesOneLanePerVoice(): void {
-    lanes.value = voices.value.map((v) => ({ id: nextLaneId++, voiceIds: [v.id], modes: [...GTRACK_MODES], hidden: false }))
+    lanes.value = voices.value.map((v) => ({ id: nextLaneId++, voiceIds: [v.id], modes: allModesForVoice(v), hidden: false }))
     persist()
   }
   /** Show every voice in the given graph type (applies to all lanes). */

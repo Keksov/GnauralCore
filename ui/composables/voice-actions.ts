@@ -21,12 +21,13 @@
 //     голос» обязано называть ОДИН. Своего правила здесь не заводится: берётся NP-D12
 //     (`resolveCurrentVoiceId`), применённое к ЭТОЙ дорожке.
 //
-// Модуль чистый: ни Vue, ни Quasar, ни сети. Из соседей берутся две чистые функции, типы —
+// Модуль чистый: ни Vue, ни Quasar, ни сети. Из соседей берутся две чистые функции и номер типа PCM, типы —
 // `import type` (в собранном модуле их нет вовсе).
 import { resolveCurrentVoiceId } from './current-voice'
 import { voiceDisplayName } from './track-editor-model'
 import type { GTrackVoice } from './gtrack-model'
 import type { GTrackNewLaneConfig } from './use-gtrack-lanes'
+import { PCM_TYPE_INDEX } from './voice-types'
 
 /**
  * NP-D9, первая половина («дорожка modes ['base','beat'], соло off»): раскладка дорожки, которую
@@ -49,6 +50,18 @@ import type { GTrackNewLaneConfig } from './use-gtrack-lanes'
  * сюда не относится — это NP5.4; собраны обе половины в `noname-view-template.ts` (NP5.6).
  */
 export const NEW_VOICE_LANE: GTrackNewLaneConfig = { modes: ['base', 'beat'], soloMode: 'off' }
+
+/**
+ * pcm-viz PCV2.8 (PCV-D16, владелец п. 14: «Новая дорожка с PCM-голосом открывается сразу блоками-клипами»):
+ * дорожка нового PCM-голоса — «Клипы». «База»/«Биения» NP-D9 у клипа пусты (PCV-D17: частоты у него нет),
+ * и голос, только что добавленный диалогом, выглядел бы как отказ. Соло выключено — та же половина NP-D9.
+ */
+export const NEW_PCM_VOICE_LANE: GTrackNewLaneConfig = { modes: ['clips'], soloMode: 'off' }
+
+/** Раскладка дорожки голоса, созданного диалогом «Добавить голос…»: NP-D9, а для PCM-голоса — «Клипы». */
+export function newVoiceLaneFor(aSpec: { readonly typeIndex: number }): GTrackNewLaneConfig {
+  return aSpec.typeIndex === PCM_TYPE_INDEX ? NEW_PCM_VOICE_LANE : NEW_VOICE_LANE
+}
 
 /** Что жест удаления знает о голосе ДО того, как что-либо произошло. */
 export interface VoiceRemovalPlan {

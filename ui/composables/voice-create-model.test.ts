@@ -762,12 +762,16 @@ describe('NP5.1: режим draft НЕ ПИШЕТ В МОДЕЛЬ — струк
       './voice-actions',
       './voice-types',
     ])
+    // pcm-viz PCV2.8 (PCV-D16): `./voice-types` — номер типа PCM для раскладки дорожки нового голоса
+    // (`newVoiceLaneFor`); это таблица типов движка без единого импорта — проверено ниже.
     expect(runtimeImports('composables/voice-actions.ts').sort()).toEqual([
       './current-voice',
       './track-editor-model',
+      './voice-types',
     ])
     expect(runtimeImports('composables/current-voice.ts')).toEqual([])
     expect(runtimeImports('composables/track-editor-model.ts')).toEqual([])
+    expect(runtimeImports('composables/voice-types.ts')).toEqual([])
   })
 
   test('ни модель черновика, ни диалог не тянут значением ничего, что дотягивается до модели', () => {
