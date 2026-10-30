@@ -124,6 +124,8 @@ import {
 } from '../composables/pcm-clip-capsules'
 import { pcmClipLaunches, type PcmClipShape } from '../composables/pcm-clip-events'
 import { PCM_TYPE_INDEX } from '../composables/voice-types'
+// pcm-viz PCV2.3 (PCV-D8): the capsule's fill is the clip's timbre colour on the project-wide scale.
+import { formatCentroidHz, pcmTimbreColor, type PcmTimbreScale } from '../composables/pcm-timbre'
 import {
   FULL_UNIT,
   fractionToTime,
@@ -204,6 +206,10 @@ interface Props {
    *  where a clip sounds, dashed where it is silent). The host passes the RESOLVED switch
    *  (resolveLaneClipBand — absent = on for PCM). Only has an effect in 'volume' mode. */
   showClipBand?: boolean
+  /** pcm-viz PCV2.3 (PCV-D8): the timbre scale of the WHOLE project (centroid range of all its PCM clips,
+   *  pcm-timbre.ts) — the host computes it, the capsule fill takes its colour off it. null = no scale (yet):
+   *  the capsules keep the voice colour. Imperative canvas: watched below, it only feeds draw(). */
+  clipTimbre?: PcmTimbreScale | null
   /* SI4.1 (SI-D5): `showSideActions` is gone with the column it gated — see the template. */
   /** TS-D4 (owner 2026-07-18): the display scale for the base-frequency axis (global editor setting).
    *  Only affects mode==='base'. Defaults to 'log' (the classic auto axis). */
@@ -225,6 +231,7 @@ const props = withDefaults(defineProps<Props>(), {
   showBeatBand: false,
   showBalanceBand: false,
   showClipBand: false,
+  clipTimbre: null,
   baseScaleMode: 'log',
   freeHand: false,
 })
@@ -345,6 +352,18 @@ function clipShapeFor(voice: GTrackVoice): PcmClipShape | null {
   if (voice.typeIndex !== PCM_TYPE_INDEX || voice.audioFilePath === '') return null
   const entry = clipStore.entry(voice.audioFilePath)
   return entry?.state === 'ready' ? clipShapeOf(entry.summary) : null
+}
+/**
+ * pcm-viz PCV2.3 (PCV-D8): the colour of a PCM voice's capsule FILL — its clip's timbre on the project's
+ * scale. No scale (no centroid known in the project) — the voice colour, as before PCV2.3. The outline and
+ * the launch mark stay the voice colour (drawClipCapsules).
+ */
+function clipFillColorFor(voice: GTrackVoice, voiceColor: string): string {
+  const scale = props.clipTimbre
+  if (scale === null) return voiceColor
+  const entry = clipStore.entry(voice.audioFilePath)
+  if (entry?.state !== 'ready') return voiceColor
+  return pcmTimbreColor(scale, entry.summary.centroidHz ?? null)
 }
 /**
  * pcm-viz PCV2.2: the engine's words when it REFUSED this voice's file (store entry `refused`), else null.
@@ -562,7 +581,7 @@ function draw(): void {
     // (the length of a segment needs no summary), and the curve itself dashed below.
     const clipRefused = clipShape === null && clipRefusalFor(voice) !== null
     if (clipShape !== null) {
-      drawClipCapsules(ctx, pts, clipShape, color, plotX, plotW, win, valueToY)
+      drawClipCapsules(ctx, pts, clipShape, color, clipFillColorFor(voice, color), plotX, plotW, win, valueToY)
     } else if (clipRefused) {
       drawClipHatching(ctx, pts, color, plotX, plotW, win, valueToY)
     } else if (props.mode === 'volume') {
@@ -743,14 +762,16 @@ const CLIP_OUTLINE_ALPHA = 0.9
 /**
  * PCV-D6: one capsule per launch visible in the window (geometry — pcmCapsules). Column values are in
  * axis units 0..1; x runs through column centres, clamped to the capsule's exact edges so the start of
- * a launch and the end of the clip land on their own pixels. The outline is the voice colour — on a
- * lane with several PCM voices each voice's capsules carry their own.
+ * a launch and the end of the clip land on their own pixels. The outline and the launch mark are the voice
+ * colour — on a lane with several PCM voices each voice's capsules carry their own; the two fills (the
+ * sounding band and the peaks) are `fillColor`, the clip's timbre colour (PCV2.3, PCV-D8).
  */
 function drawClipCapsules(
   ctx: CanvasRenderingContext2D,
   pts: readonly GTrackPoint[],
   shape: PcmClipShape,
   color: string,
+  fillColor: string,
   plotX: number,
   plotW: number,
   win: TimeWindow,
@@ -770,7 +791,7 @@ function drawClipCapsules(
     // PCV2.2: a launch cut off by the next point (c.tornEdge) ends in a torn edge, not a straight one.
     lineDownTo(ctx, xEnd, valueToY(c.envelope[n - 1]!), y0, c.tornEdge)
     ctx.closePath()
-    ctx.fillStyle = color
+    ctx.fillStyle = fillColor
     ctx.globalAlpha = CLIP_BAND_ALPHA
     ctx.fill()
     // the mirrored peaks: top left->right, bottom back
@@ -1463,7 +1484,7 @@ interface TooltipRow { readonly label: string; readonly value: string }
 
 /**
  * pcm-viz PCV2.2 (PCV-D6): the tooltip over a clip capsule — file, launch, how long it sounds of how long
- * the segment is, truncated or not, volume L/R at the launch (the centroid row belongs to PCV2.3). Over a
+ * the segment is, truncated or not, volume L/R at the launch, the clip's centroid (PCV2.3). Over a
  * hatched segment — the engine's refusal and its reason. Both read the store NOW, so a summary arriving
  * under a motionless cursor changes the text.
  */
@@ -1496,6 +1517,13 @@ function clipHoverTooltip(hc: ClipHoverRef): { name: string; rows: TooltipRow[] 
         value: launch.truncated ? t('audio.gtrackClipTruncatedYes', { clip: formatClipSec(clipSec) }) : t('audio.gtrackClipTruncatedNo'),
       },
       { label: 'L/R', value: `${launch.volLStart.toFixed(3)} / ${launch.volRStart.toFixed(3)}` },
+      // PCV2.3 (PCV-D6, PCV-D8): the clip's centroid — the number behind the fill colour; null = silence.
+      {
+        label: t('audio.gtrackClipCentroid'),
+        value: entry.summary.centroidHz === null || entry.summary.centroidHz === undefined
+          ? t('audio.gtrackClipSilence')
+          : t('audio.gtrackClipCentroidValue', { hz: formatCentroidHz(entry.summary.centroidHz) }),
+      },
     ],
   }
 }
@@ -1708,6 +1736,10 @@ watch(() => props.baseScaleMode, () => scheduleDraw())
 watch(() => props.showBeatBand, () => scheduleDraw())
 watch(() => props.showBalanceBand, () => scheduleDraw())
 watch(() => props.showClipBand, () => scheduleDraw())
+// pcm-viz PCV2.3 (PCV-D8): the project's timbre scale — a new clip's summary arriving elsewhere in the
+// project can move the range and recolour every capsule here. Watched by value, not identity: the host's
+// computed hands a fresh object on every recompute.
+watch(() => (props.clipTimbre === null ? '' : `${props.clipTimbre.loHz}|${props.clipTimbre.hiHz}`), () => scheduleDraw())
 // pcm-viz PCV2.1 (PCV-D14): ask for the summaries this graph needs — lazily, here and not in draw()
 // (the store writes its reactive map; draw only reads it). A path already asked for costs nothing.
 watch(() => clipPaths.value.join('\n'), () => {

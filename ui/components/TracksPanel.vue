@@ -521,6 +521,7 @@
                 :show-beat-band="block.lane.beatBand"
                 :show-balance-band="block.lane.balanceBand"
                 :show-clip-band="block.lane.clipBand"
+                :clip-timbre="clipTimbre"
                 :base-scale-mode="gtracks.baseScaleMode.value"
                 :free-hand="freeHand"
                 :class="{ 'audio-page__track--dragging': blockDragging === block.id }"
@@ -1306,6 +1307,10 @@ import { backgroundTabMode } from '../composables/background-tab-mode'
 import { useWsService } from '../composables/use-ws'
 import { injectGtrackLanes, isLaneSpectrumAutoRangeOn, laneFocusStop, type GTrackAddPoint, type GTrackBalanceDragMove, type GTrackBeatDragMove, type GTrackDragMove, type GTrackFreeHandPoint, type GTrackPointDragMode, type GTrackPointRef, type GTrackSoloMode, type ResolvedGTrackLane } from '../composables/use-gtrack-lanes'
 import { watchFileConflictPrompt } from '../composables/editor-tab-conflict'
+// pcm-viz PCV2.3 (PCV-D8, owner п. 11): the clip summaries of the WHOLE project give the timbre scale.
+import { getClipSummaryStore } from '../composables/clip-summary-store'
+import { pcmTimbreScale } from '../composables/pcm-timbre'
+import { PCM_TYPE_INDEX } from '../composables/voice-types'
 // new-project NP7.11 (NP-D39): Free Hand's time axis and what the view does when it changes length.
 // NP7.7 (NP-D32): whether a click's value is lost to the cyclic tail — the status bar says so.
 import { clickValueWrapsToFirst, freeHandAxisSec, freeHandToggleView } from '../composables/free-hand-point'
@@ -1669,6 +1674,33 @@ watch(() => gtracks.journalReplayRefused.value, (refused) => {
   if (refused === null) return
   $q.notify({ type: 'warning', message: t('audio.journalReplayRefused'), timeout: 6000 })
 })
+
+// pcm-viz PCV2.3 (PCV-D8, owner п. 11 — «Запросить все клипы»): the timbre colour of a clip is its centroid
+// on the log scale of the whole project's centroid range, so the colour must not depend on which lanes are
+// open. As soon as ANY visible lane shows clips on its volume graph, the summaries of ALL the project's PCM
+// voices are asked for (the store runs three at a time; a path already held costs nothing). No lane shows
+// clips — nothing is asked and no scale is built.
+const clipSummaryStore = getClipSummaryStore()
+const projectClipPaths = computed<readonly string[]>(() => [
+  ...new Set(
+    gtracks.voices.value
+      .filter((v) => v.typeIndex === PCM_TYPE_INDEX && v.audioFilePath !== '')
+      .map((v) => v.audioFilePath),
+  ),
+])
+const anyLaneShowsClips = computed(() => gtracks.visibleLanes.value.some((l) => l.clipBand && l.modes.includes('volume')))
+/** The project's timbre scale (null: no lane shows clips, or no centroid is known yet) — to every GTrackView. */
+const clipTimbre = computed(() => {
+  if (!anyLaneShowsClips.value) return null
+  return pcmTimbreScale(projectClipPaths.value.map((path) => {
+    const entry = clipSummaryStore.entry(path)
+    return entry?.state === 'ready' ? entry.summary.centroidHz : null
+  }))
+})
+watch([anyLaneShowsClips, () => projectClipPaths.value.join('\n')], () => {
+  if (!anyLaneShowsClips.value) return
+  for (const path of projectClipPaths.value) clipSummaryStore.request(path)
+}, { immediate: true })
 // LP1.2 (LP-D4): navigateToDiagnostic / isDiagFixable / fixDiagnostic переехали в
 // LintProblemsPanel.vue вместе со списком — они трогают только общий синглтон gtracks,
 // и держать их здесь значило бы кормить панель через хост, которого больше нет.
