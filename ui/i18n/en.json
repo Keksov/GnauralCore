@@ -394,6 +394,7 @@
     "newProjectStartupNoAnswer": "The server did not answer, so the default project (noname) is not open. The application keeps working: open a file by hand; if the server never answers, restart the application.",
     "newProjectStartupOpenFailed": "The default project (noname) was received, but the editor did not open it. The application keeps working — open a file by hand.",
     "newProjectStartupReasonDefaults": "the server did not accept the defaults for new projects — check them in Settings",
+    "clipSummaryRouteMissing": "Clips and charts of PCM voices are unavailable: this server build cannot compute audio clip summaries — update the application. Everything else in the editor keeps working.",
     "projectNameSaveAsTitle": "Save project as",
     "projectNameRenameTitle": "Rename project",
     "projectNameField": "Project name",

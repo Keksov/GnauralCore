@@ -86,6 +86,8 @@ const PROJECT_CASES: Readonly<Record<keyof ProjectApi, readonly [Voice, (aApi: P
 
 const AUDIO_CASES: Readonly<Record<Exclude<keyof AudioApi, 'getFileUrl'>, readonly [Voice, (aApi: AudioApi) => Promise<unknown>]>> = {
   fetchSchedule: ['request', (a) => a.fetchSchedule('C:\\qf9\\a.gnaural')],
+  // pcm-viz PCV1.2: о сбое сводки клипа говорит стор клипов (запись failed; старый сервер — одна подсказка).
+  fetchClipSummary: ['silent', (a) => a.fetchClipSummary('C:\\qf9\\a.wav')],
   // QF11 (F-0077, F-0078): аудио-кэш — вкладка Настроек говорит сама (сводка на месте, удаление сообщением).
   fetchAudioCacheSummary: ['silent', (a) => a.fetchAudioCacheSummary()],
   deleteAudioCache: ['silent', (a) => a.deleteAudioCache({ cacheFile: 'qf9.wav' })],
@@ -316,6 +318,14 @@ const CALLER_SITES: readonly CallerSite[] = [
     site: 'settings/GnauralSettingsTab.vue:fetchAudioCacheSummary',
     voice: 'баннер аудио-кэша (cacheError), audioCacheFailureMessage(load)',
     guard: ['settings/settings-tab-actions.test.ts', 'аудио-кэш: отказ сводки — на месте, отказ удаления — сообщением'],
+  },
+  // pcm-viz PCV1.2: сводка клипа PCM-голоса. Тост выключен у самого запроса — сбой стор клипов превращает
+  // в запись `failed` (следующий request повторит), а «сервер старой сборки» — в флаг `routeMissing` и
+  // одно событие `onRouteMissing` (подсказка `clipSummaryRouteMissingMessage`; на экран её ставит холст).
+  {
+    site: 'composables/clip-summary-store.ts:fetchClipSummary',
+    voice: 'запись failed / флаг routeMissing + одна подсказка clipSummaryRouteMissingMessage (PCV-D13)',
+    guard: ['composables/clip-summary-store.test.ts', 'стор клипов: старый сервер (настоящий 404)'],
   },
   {
     site: 'settings/GnauralSettingsTab.vue:deleteAudioCache',

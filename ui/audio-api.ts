@@ -5,6 +5,7 @@ import type {
   AudioEditorSaveResponse,
   AudioEditorValidateRequest,
   AudioEditorValidateResponse,
+  AudioClipSummaryResponse,
   AudioScheduleVoicePatchRequest,
   AudioScheduleVoicePatchResponse,
   GnauralScheduleData,
@@ -64,6 +65,7 @@ interface AudioFileRequestOptions {
   readonly singleLoop?: boolean
 }
 
+import { API_ROUTE_NOT_FOUND_MESSAGE } from './project-api'
 import { CALLER_TELLS, idempotent, longWork, NO_EDIT, resilientFetch, type ResilientRequestOptions } from './resilient-request'
 
 /**
@@ -80,6 +82,16 @@ export class AudioApiError extends Error {
     this.status = aStatus
   }
 }
+
+/**
+ * pcm-viz PCV-D13: двойник `isApiRouteMissingError` (project-api.ts) для отказов АУДИО-ручек. Сервер
+ * прошлой сборки не знает `/api/audio/clip-summary` и отвечает тем же хвостом роутера — 404 «API route
+ * not found» (литерал один на клиенте, берётся оттуда). 404 с другим текстом («Audio file not found») —
+ * отказ самой ручки, а не её отсутствие. Проверка по классу, а не по статусу: `ProjectApiError` с тем же
+ * текстом — отказ другого API и сюда не относится.
+ */
+export const isAudioApiRouteMissingError = (aError: unknown): boolean =>
+  aError instanceof AudioApiError && aError.status === 404 && aError.message === API_ROUTE_NOT_FOUND_MESSAGE
 
 const isRecord = (value: unknown): value is Record<string, unknown> => {
   return typeof value === 'object' && value !== null
@@ -159,6 +171,18 @@ export const audioApi = {
       cache: 'no-store',
       signal,
     }, longWork(NO_EDIT))
+  },
+
+  // pcm-viz PCV1.2 (PCV-D3, PCV-D14): сводка аудиофрагмента PCM-голоса по выходу движка. Чтение, но
+  // долгое — холодный приход запускает `--convert-audio` (как fetchSchedule, F-0088): одна попытка со
+  // сроком серии. «Движок не загрузит файл» приходит 200 с `ok: false` — это данные, не отказ. О сбое
+  // (сеть, 500, старый сервер) говорит вызывающий — clip-summary-store.ts; общий тост выключен.
+  fetchClipSummary(filePath: string, signal?: AbortSignal): Promise<AudioClipSummaryResponse> {
+    return requestJson<AudioClipSummaryResponse>(`/api/audio/clip-summary?path=${encodeURIComponent(filePath)}`, {
+      method: 'GET',
+      cache: 'no-store',
+      signal,
+    }, longWork(CALLER_TELLS))
   },
 
   // GT6.2 (owner req. 13, GT-D11): audio output cache management.

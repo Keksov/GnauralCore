@@ -57,8 +57,9 @@ export const isProjectGoneError = (aError: unknown): boolean =>
 
 /** Текст, которым СТАРЫЙ сервер отвечает на неизвестный маршрут: `errorResponse(404, …)` в самом
  *  конце его роутера (MindWaveCore/server/server.ts). Литерал, а не догадка по статусу: «проекта
- *  нет» — тоже 404, и по коду их не различить. */
-const API_ROUTE_NOT_FOUND_MESSAGE = 'API route not found'
+ *  нет» — тоже 404, и по коду их не различить. Литерал на клиенте ОДИН: его берёт и двойник для
+ *  `AudioApiError` (audio-api.ts, `isAudioApiRouteMissingError`, pcm-viz PCV-D13). */
+export const API_ROUTE_NOT_FOUND_MESSAGE = 'API route not found'
 
 /**
  * NP2.4, память «Новая ручка ломает mounted»: ручки NP2.1-NP2.3 появились в сервере позже клиента,
