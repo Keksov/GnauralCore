@@ -3135,12 +3135,15 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     persist()
   }
   // VB-D1 (owner 2026-07-17): toggle the balance-corridor shading on a Volume lane (per-lane, persisted).
-  /** PCV-D5: the owner's explicit «Клипы» choice — stored as given (`false` survives a restart). */
-  function setLaneClipBand(id: number, clipBand: boolean): void {
-    lanes.value = lanes.value.map((l) => (l.id === id ? { ...l, clipBand } : l))
-  }
   function setLaneBalanceBand(id: number, balanceBand: boolean): void {
     lanes.value = lanes.value.map((l) => (l.id === id ? { ...l, balanceBand } : l))
+    persist()
+  }
+  /** PCV-D5: the owner's explicit «Клипы» choice — stored as given (`false` survives a restart).
+   *  PCV2.4: the lane setters persist THEMSELVES (there is no watcher on `lanes`); PCV2.1 shipped this one
+   *  without `persist()`, and the off-switch was lost on every restart — caught by T-170. */
+  function setLaneClipBand(id: number, clipBand: boolean): void {
+    lanes.value = lanes.value.map((l) => (l.id === id ? { ...l, clipBand } : l))
     persist()
   }
   // GT11.5 (owner 2026-07-14): fold/unfold a track (its curve + solo sub-lanes) from the header bar.
