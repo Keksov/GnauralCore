@@ -108,6 +108,12 @@ import { voiceDotColor } from '../composables/gtrack-voice-color'
 // «кривая под курсором без ограничения [first,last]», и выбор цели среди голосов дорожки.
 import { curvePointAt, pickFreeHandTarget } from '../composables/free-hand-point'
 import { formatTimeSec, timeAxisTicksWithMinor } from '../composables/spectrogram-axes'
+// pcm-viz PCV2.1: the capsule geometry is pure (pcm-clip-capsules.ts); summaries come from the
+// session store (PCV-D14 — asked lazily, only for PCM voices of a volume graph with «Клипы» on).
+import { getClipSummaryStore } from '../composables/clip-summary-store'
+import { clipShapeOf, pcmCapsules, pcmCurveRuns } from '../composables/pcm-clip-capsules'
+import type { PcmClipShape } from '../composables/pcm-clip-events'
+import { PCM_TYPE_INDEX } from '../composables/voice-types'
 import {
   FULL_UNIT,
   fractionToTime,
@@ -184,6 +190,10 @@ interface Props {
   /** VB-D1 (owner 2026-07-17): shade the stereo-balance corridor [volL, volR] around the volume mean
    *  line. Only has an effect in 'volume' mode. Controlled by a per-lane setting. */
   showBalanceBand?: boolean
+  /** pcm-viz PCV-D5/PCV-D6: draw the PCM clip capsules under the volume curve (and the curve solid
+   *  where a clip sounds, dashed where it is silent). The host passes the RESOLVED switch
+   *  (resolveLaneClipBand — absent = on for PCM). Only has an effect in 'volume' mode. */
+  showClipBand?: boolean
   /* SI4.1 (SI-D5): `showSideActions` is gone with the column it gated — see the template. */
   /** TS-D4 (owner 2026-07-18): the display scale for the base-frequency axis (global editor setting).
    *  Only affects mode==='base'. Defaults to 'log' (the classic auto axis). */
@@ -204,6 +214,7 @@ const props = withDefaults(defineProps<Props>(), {
   inlineUnderlay: false,
   showBeatBand: false,
   showBalanceBand: false,
+  showClipBand: false,
   baseScaleMode: 'log',
   freeHand: false,
 })
@@ -305,6 +316,22 @@ function yToValueUnit(plotY: number, plotH: number, offsetY: number): number {
 const hasData = computed(() => props.durationSec > 0 && props.voices.length > 0)
 // GT3.7: true when any voice in this lane is a locked generator (preparse) voice.
 const hasPreparse = computed(() => props.voices.some((v) => v.preparse))
+// pcm-viz PCV2.1 (PCV-D5, PCV-D14): the clip files this graph draws capsules for — none unless it is a
+// volume graph with «Клипы» on. A PCM voice whose file the engine did not resolve (empty path) has
+// nothing to summarise; it keeps the plain curve.
+const clipStore = getClipSummaryStore()
+const clipPaths = computed<readonly string[]>(() =>
+  props.mode === 'volume' && props.showClipBand
+    ? [...new Set(props.voices.filter((v) => v.typeIndex === PCM_TYPE_INDEX && v.audioFilePath !== '').map((v) => v.audioFilePath))]
+    : [],
+)
+/** The clip's shape when this voice draws capsules now (summary ready); null = the plain curve. */
+function clipShapeFor(voice: GTrackVoice): PcmClipShape | null {
+  if (props.mode !== 'volume' || !props.showClipBand) return null
+  if (voice.typeIndex !== PCM_TYPE_INDEX || voice.audioFilePath === '') return null
+  const entry = clipStore.entry(voice.audioFilePath)
+  return entry?.state === 'ready' ? clipShapeOf(entry.summary) : null
+}
 // GT10.34-followup: the freq axes gain headroom so a vertex can be dragged past the current data
 // range (otherwise the max/min point sits on the edge and clamps to itself). Active while a vertex is
 // being dragged (GT10.39-followup; PM2.1 dropped the point-edit mode, which also used to enable it).
@@ -503,8 +530,14 @@ function draw(): void {
         }
       }
     }
-    // GT2.8: Volume lanes draw classic-editor style FILLED envelopes under each voice's curve.
-    if (props.mode === 'volume') {
+    // pcm-viz PCV2.1 (PCV-D6): a PCM voice with its clip summary in hand draws CAPSULES instead of the
+    // filled envelope — the fill only where the clip sounds, the clip's mirrored peaks inside it. The
+    // capsules are an underlay: vertices, the balance corridor and every drag work exactly as before.
+    const clipShape = clipShapeFor(voice)
+    if (clipShape !== null) {
+      drawClipCapsules(ctx, pts, clipShape, color, plotX, plotW, win, valueToY)
+    } else if (props.mode === 'volume') {
+      // GT2.8: Volume lanes draw classic-editor style FILLED envelopes under each voice's curve.
       ctx.beginPath()
       const y0 = valueToY(0)
       ctx.moveTo(timeToX(pts[0]!.timeSec), y0)
@@ -587,15 +620,34 @@ function draw(): void {
     }
     ctx.strokeStyle = color
     ctx.lineWidth = 1.5
-    // GT3.7 (GT-D9): a generated (preparse) voice draws dashed — it's locked until "fixed".
-    if (voice.preparse) ctx.setLineDash([4, 3])
-    ctx.beginPath()
-    for (let i = 0; i < pts.length; i += 1) {
-      const v = pointValue(pts[i]!, props.mode)
-      if (i === 0) ctx.moveTo(timeToX(pts[0]!.timeSec), valueToY(v))
-      else lineToSampled(pts[i - 1]!.timeSec, pointValue(pts[i - 1]!, props.mode), pts[i]!.timeSec, v)
+    if (clipShape !== null) {
+      // PCV2.1 (п. 2 предложения): the same polyline, cut where the clip ends — solid while it sounds,
+      // dashed (and dimmer) where the volume is set but nothing plays. The volume axis is linear, so
+      // the runs are straight lines.
+      const runs = pcmCurveRuns(pts, clipShape.durationSec)
+      for (const sounding of [true, false]) {
+        ctx.setLineDash(sounding ? (voice.preparse ? [4, 3] : []) : CLIP_SILENT_DASH)
+        ctx.globalAlpha = sounding ? 1 : CLIP_SILENT_ALPHA
+        ctx.beginPath()
+        for (const run of runs) {
+          if (run.sounding !== sounding) continue
+          ctx.moveTo(timeToX(run.t0), valueToY(run.v0))
+          ctx.lineTo(timeToX(run.t1), valueToY(run.v1))
+        }
+        ctx.stroke()
+      }
+      ctx.globalAlpha = 1
+    } else {
+      // GT3.7 (GT-D9): a generated (preparse) voice draws dashed — it's locked until "fixed".
+      if (voice.preparse) ctx.setLineDash([4, 3])
+      ctx.beginPath()
+      for (let i = 0; i < pts.length; i += 1) {
+        const v = pointValue(pts[i]!, props.mode)
+        if (i === 0) ctx.moveTo(timeToX(pts[0]!.timeSec), valueToY(v))
+        else lineToSampled(pts[i - 1]!.timeSec, pointValue(pts[i - 1]!, props.mode), pts[i]!.timeSec, v)
+      }
+      ctx.stroke()
     }
-    ctx.stroke()
     ctx.setLineDash([])
     // Vertex dots (hover/selected/multi highlights below). PM2.1: the point-edit mode used to draw
     // them at 3.5 px; with the mode gone the plain 2 px size is the only one.
@@ -644,6 +696,74 @@ function draw(): void {
   // Playhead is drawn on the overlay canvas (drawPlayhead), not here.
   drawAxes(ctx, plotX, plotY, plotW, plotH)
   perfLog(`GTrackView[${props.mode}] draw`, perfStart, { calls: drawCallCount, voices: props.voices.length })
+}
+
+// pcm-viz PCV2.1: the silent stretch of a PCM voice's volume curve — short dashes, dimmed, so it never
+// reads as the generator-locked [4, 3] dash.
+const CLIP_SILENT_DASH = [2, 3]
+const CLIP_SILENT_ALPHA = 0.7
+// Capsule fills: the band the clip sounds in (envelope 0..V) and the clip's mirrored peaks inside it.
+const CLIP_BAND_ALPHA = 0.14
+const CLIP_PEAKS_ALPHA = 0.5
+const CLIP_OUTLINE_ALPHA = 0.9
+
+/**
+ * PCV-D6: one capsule per launch visible in the window (geometry — pcmCapsules). Column values are in
+ * axis units 0..1; x runs through column centres, clamped to the capsule's exact edges so the start of
+ * a launch and the end of the clip land on their own pixels. The outline is the voice colour — on a
+ * lane with several PCM voices each voice's capsules carry their own.
+ */
+function drawClipCapsules(
+  ctx: CanvasRenderingContext2D,
+  pts: readonly GTrackPoint[],
+  shape: PcmClipShape,
+  color: string,
+  plotX: number,
+  plotW: number,
+  win: TimeWindow,
+  valueToY: (value: number) => number,
+): void {
+  const y0 = valueToY(0)
+  for (const c of pcmCapsules(pts, shape, { startSec: win.startSec, endSec: win.endSec, plotW })) {
+    const n = c.envelope.length
+    const xStart = plotX + c.startPx
+    const xEnd = plotX + c.endPx
+    const xAt = (i: number): number => plotX + Math.min(c.endPx, Math.max(c.startPx, c.col0 + i + 0.5))
+    // the band the clip sounds in: 0..envelope
+    ctx.beginPath()
+    ctx.moveTo(xStart, y0)
+    ctx.lineTo(xStart, valueToY(c.envelope[0]!))
+    for (let i = 0; i < n; i += 1) ctx.lineTo(xAt(i), valueToY(c.envelope[i]!))
+    ctx.lineTo(xEnd, valueToY(c.envelope[n - 1]!))
+    ctx.lineTo(xEnd, y0)
+    ctx.closePath()
+    ctx.fillStyle = color
+    ctx.globalAlpha = CLIP_BAND_ALPHA
+    ctx.fill()
+    // the mirrored peaks: top left->right, bottom back
+    ctx.beginPath()
+    ctx.moveTo(xStart, valueToY(c.top[0]!))
+    for (let i = 0; i < n; i += 1) ctx.lineTo(xAt(i), valueToY(c.top[i]!))
+    ctx.lineTo(xEnd, valueToY(c.top[n - 1]!))
+    ctx.lineTo(xEnd, valueToY(c.bottom[n - 1]!))
+    for (let i = n - 1; i >= 0; i -= 1) ctx.lineTo(xAt(i), valueToY(c.bottom[i]!))
+    ctx.lineTo(xStart, valueToY(c.bottom[0]!))
+    ctx.closePath()
+    ctx.globalAlpha = CLIP_PEAKS_ALPHA
+    ctx.fill()
+    ctx.strokeStyle = color
+    ctx.lineWidth = 1
+    ctx.globalAlpha = CLIP_OUTLINE_ALPHA
+    ctx.stroke()
+    // the launch mark: where the clip starts from its beginning
+    if (c.startVisible) {
+      ctx.beginPath()
+      ctx.moveTo(Math.round(xStart) + 0.5, y0)
+      ctx.lineTo(Math.round(xStart) + 0.5, valueToY(c.envelope[0]!))
+      ctx.stroke()
+    }
+    ctx.globalAlpha = 1
+  }
 }
 
 // The playhead, on its own transparent canvas above the body. Redrawn on playback / view / resize
@@ -1423,6 +1543,14 @@ watch(() => props.inlineUnderlay, () => scheduleDraw())
 watch(() => props.baseScaleMode, () => scheduleDraw())
 watch(() => props.showBeatBand, () => scheduleDraw())
 watch(() => props.showBalanceBand, () => scheduleDraw())
+watch(() => props.showClipBand, () => scheduleDraw())
+// pcm-viz PCV2.1 (PCV-D14): ask for the summaries this graph needs — lazily, here and not in draw()
+// (the store writes its reactive map; draw only reads it). A path already asked for costs nothing.
+watch(() => clipPaths.value.join('\n'), () => {
+  for (const path of clipPaths.value) clipStore.request(path)
+}, { immediate: true })
+// A summary arriving (or replaced by a new revision) repaints: draw() reads the store outside any effect.
+watch(() => clipPaths.value.map((path) => clipStore.entry(path)), () => scheduleDraw())
 
 onMounted(() => {
   trackMount(`GTrackView[${props.mode}]`)

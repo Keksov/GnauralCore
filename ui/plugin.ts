@@ -6,6 +6,7 @@ import type { MenuNode } from './components/app-menu/menu-node'
 import { PERF_LOG_ENABLED } from './composables/perf-log'
 import { installProjectOpenFailureNotice, installRequestFailureNotice } from './composables/request-failure-notice'
 import { installWriteRetryNotice } from './composables/write-retry-notice'
+import { installClipSummaryRouteMissingNotice } from './composables/clip-summary-notice'
 import { configureViewKeys, type HostKeyFunction } from './view-keys'
 import {
   GNAURAL_ANSWERED_MESSAGE_TYPES,
@@ -137,6 +138,9 @@ export function createGnauralPlugin(options: GnauralPluginOptions): Plugin {
       // QF1 (F-0070, QF-D1): плашка «правки не записаны — повторяю…» — тоже здесь и по той же причине:
       // слой дорожек повторяет запись на любой странице.
       installWriteRetryNotice(translate)
+      // pcm-viz PCV-D13: сервер старой сборки не знает сводок клипов — одна подсказка за сессию; клипы и
+      // новые графики PCM-голосов не рисуются, остальной редактор работает.
+      installClipSummaryRouteMissingNotice(translate)
       // GCY4.1 (решение супервизора 6): профилировочный аппарат компонента (`perf-log.ts`) включает и
       // замеры Vue по компонентам — `app.config.performance`; до GCY4.1 это ставил хост MindWave в своём
       // boot-файле, читая флаг компонента глубоким импортом. Флаг — компонента, значит, и установка —

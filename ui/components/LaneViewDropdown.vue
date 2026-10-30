@@ -51,15 +51,19 @@
               <!-- The band belongs to its mode and is inert while that mode is unchecked — the same
                    rule the settings dialog had. Native `title` for the disabled hint (AGENTS.md
                    exception 2: Quasar's native `disabled` swallows the events a tooltip needs). -->
+              <!-- pcm-viz PCV-D5: a row may carry more than one band — «Громкость» has the balance
+                   corridor and, on a lane with a PCM voice, «Клипы» under it. -->
               <q-toggle
-                v-if="row.band !== null"
+                v-for="band in row.bands"
+                :key="band.band"
                 dense size="xs"
                 class="lane-view__band"
-                :model-value="row.band.on"
-                :label="row.band.label"
+                :class="`lane-view__band--${band.band}`"
+                :model-value="band.on"
+                :label="bandLabel(band.band)"
                 :disable="!row.on"
                 :title="row.on ? undefined : row.label"
-                @update:model-value="(v: boolean) => onBand(row.mode, v)"
+                @update:model-value="(v: boolean) => onBand(band.band, v)"
               />
             </div>
           </div>
@@ -140,6 +144,7 @@ import AppTooltip from '@tooltip/AppTooltip.vue'
 
 import { SOLO_PARTS, soloActive, soloParts, type SoloPart } from '../composables/lane-solo-audio'
 import { GTRACK_MODES, type GTrackMode } from '../composables/gtrack-render'
+import { laneModeBands, type LaneBand } from '../composables/lane-view-bands'
 import type { GTrackSoloMode } from '../composables/use-gtrack-lanes'
 
 const props = defineProps<{
@@ -158,6 +163,11 @@ const props = defineProps<{
   /** The band overlays that live on their mode's row. */
   beatBand: boolean
   balanceBand: boolean
+  /** pcm-viz PCV-D5: the RESOLVED «Клипы» switch (absent field = on for PCM, resolved by the host). */
+  clipBand: boolean
+  /** PCV-D5: the lane holds a PCM voice — only then does the «Клипы» toggle exist. Required, not `?`:
+   *  an absent Boolean prop casts to false and would hide the row silently. */
+  clipBandAvailable: boolean
   /**
    * new-project NP5.2 (NP-D13): имя голоса, который уберёт «Удалить голос» этой дорожки; `null` —
    * убирать нечего, и пункта нет.
@@ -180,6 +190,7 @@ const emit = defineEmits<{
   (event: 'toggle-mode', mode: GTrackMode, on: boolean): void
   (event: 'update:beatBand', value: boolean): void
   (event: 'update:balanceBand', value: boolean): void
+  (event: 'update:clipBand', value: boolean): void
   /** NP5.2 (NP-D13): «Удалить голос» нажата. БЕЗ аргумента: кого удалять, знает хозяин — он же и
    *  назвал имя в `removableVoiceName`, и второй экземпляр того же адреса тут разошёлся бы с ним. */
   (event: 'remove-voice'): void
@@ -189,22 +200,31 @@ const { t } = useI18n()
 
 const audioActive = computed(() => soloActive(props.soloMode))
 
-// LS-D15: one row per curve mode; the two modes that carry a band show it on the same row.
+// LS-D15: one row per curve mode; the modes that carry a band show it on the same row (which bands a
+// row has is the pure laneModeBands — PCV-D5 locks it by unit).
 const modeRows = computed(() =>
-  GTRACK_MODES.map((mode) => {
-    const band =
-      mode === 'base'
-        ? { on: props.beatBand, label: t('audio.gtrackBeatBand') }
-        : mode === 'volume'
-          ? { on: props.balanceBand, label: t('audio.gtrackBalanceBand') }
-          : null
-    return { mode, on: props.modes.includes(mode), label: t(`audio.gtrackMode_${mode}`), band }
-  }),
+  GTRACK_MODES.map((mode) => ({
+    mode,
+    on: props.modes.includes(mode),
+    label: t(`audio.gtrackMode_${mode}`),
+    bands: laneModeBands(mode, {
+      beatBand: props.beatBand,
+      balanceBand: props.balanceBand,
+      clipBand: props.clipBand,
+      clipBandAvailable: props.clipBandAvailable,
+    }),
+  })),
 )
-/** Which band a row carries is decided by its mode — one handler, two typed emits. */
-function onBand(mode: GTrackMode, on: boolean): void {
-  if (mode === 'base') emit('update:beatBand', on)
-  else if (mode === 'volume') emit('update:balanceBand', on)
+/** One handler, one typed emit per band. */
+function onBand(band: LaneBand, on: boolean): void {
+  if (band === 'beat') emit('update:beatBand', on)
+  else if (band === 'balance') emit('update:balanceBand', on)
+  else emit('update:clipBand', on)
+}
+function bandLabel(band: LaneBand): string {
+  if (band === 'beat') return t('audio.gtrackBeatBand')
+  if (band === 'balance') return t('audio.gtrackBalanceBand')
+  return t('audio.gtrackClipBand')
 }
 
 const PART_LABEL_KEY: Readonly<Record<SoloPart, string>> = {

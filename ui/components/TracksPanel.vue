@@ -405,6 +405,8 @@
                 :modes="block.lane.modes"
                 :beat-band="block.lane.beatBand"
                 :balance-band="block.lane.balanceBand"
+                :clip-band="block.lane.clipBand"
+                :clip-band-available="block.lane.clipBandAvailable"
                 :removable-voice-name="laneRemovableVoiceName(block.lane)"
                 @hide="gtracks.setLaneHidden(block.lane.id, true)"
                 @remove-voice="onRemoveVoiceOfLane(block.lane)"
@@ -415,6 +417,7 @@
                 @toggle-mode="(m: GTrackMode, on: boolean) => gtracks.toggleLaneMode(block.lane.id, m, on)"
                 @update:beat-band="(v: boolean) => gtracks.setLaneBeatBand(block.lane.id, v)"
                 @update:balance-band="(v: boolean) => gtracks.setLaneBalanceBand(block.lane.id, v)"
+                @update:clip-band="(v: boolean) => gtracks.setLaneClipBand(block.lane.id, v)"
               />
               <!-- SI3.1 (SI-D3, owner 2026-09-04 req 3.1: «иконка "отображать в общем спектре/волне"
                    должна переехать в трекбар и располагаться левее шестерёнки настроек трека»): moved
@@ -517,6 +520,7 @@
                 :accent-color="laneAccentColor(block.lane)"
                 :show-beat-band="block.lane.beatBand"
                 :show-balance-band="block.lane.balanceBand"
+                :show-clip-band="block.lane.clipBand"
                 :base-scale-mode="gtracks.baseScaleMode.value"
                 :free-hand="freeHand"
                 :class="{ 'audio-page__track--dragging': blockDragging === block.id }"

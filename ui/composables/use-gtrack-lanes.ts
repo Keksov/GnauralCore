@@ -18,6 +18,7 @@ import { GTRACK_MODES, pointValue, valuePatchForMode, type GTrackBaseScale, type
 import { findPreparseVoiceIds, patchGnauralXml } from './gtrack-xml'
 import { applyEndClickFix, applyLoopClickFix, applyLoopClickFixReverse, applyZeroRunFix, filterIgnored, isGTrackLintRule, lintSchedule, type GTrackDiagnostic, type GTrackLintIgnore, type GTrackLintRule } from './gtrack-lint'
 import { mergeStoredSettings, type SpectrogramSettings } from './spectrogram-settings'
+import { PCM_TYPE_INDEX } from './voice-types'
 import {
   appendProjectUndoLogNowFor,
   clearProjectUndoLogFor,
@@ -178,6 +179,12 @@ export interface GTrackLane {
   /** VB-D1 (owner 2026-07-17): on a Volume lane, shade the stereo-balance corridor [volL, volR] around
    *  the volume mean line V=(volL+volR)/2 (mirror of beatBand). Only rendered in 'volume' mode. */
   balanceBand?: boolean
+  /** pcm-viz PCV-D5 (owner 2026-10-30, пп. 6–7 плана): on a Volume lane, draw the PCM clip capsules
+   *  under the volume curve. TRI-STATE like spectrumAutoRange: `undefined` = «on when the lane holds a
+   *  PCM voice» (resolveLaneClipBand), `false` = the owner's explicit off, `true` = explicit on. Never
+   *  collapsed to `false` on restore — the balanceBand pattern would silently switch clips off on
+   *  every stored layout. Only rendered in 'volume' mode. */
+  clipBand?: boolean
   /** GT11.5 (owner 2026-07-14): collapse this track's graphs (curve + solo wave/spectrum sub-lanes)
    *  down to just its header bar. Persisted per file. */
   folded?: boolean
@@ -305,6 +312,10 @@ export interface ResolvedGTrackLane {
   readonly soloWaveScale: 'linear' | 'db'
   readonly beatBand: boolean
   readonly balanceBand: boolean
+  /** PCV-D5: the lane holds a PCM voice — only then does the «Клипы» row exist in its view menu. */
+  readonly clipBandAvailable: boolean
+  /** PCV-D5: the resolved «Клипы» switch (resolveLaneClipBand) — what the canvas gets. */
+  readonly clipBand: boolean
   readonly folded: boolean
   readonly soloWaveHidden: boolean
   readonly soloSpectrumHidden: boolean
@@ -331,6 +342,8 @@ export interface StoredLane {
   soloWaveScale?: string
   beatBand?: boolean
   balanceBand?: boolean
+  /** PCV-D5: tri-state mirror of GTrackLane.clipBand — written ONLY when set (absent = «on for PCM»). */
+  clipBand?: boolean
   folded?: boolean
   soloWaveHidden?: boolean
   soloSpectrumHidden?: boolean
@@ -423,6 +436,21 @@ function rebaseTook(aReport: GTrackRebaseReport, aWhere: string): boolean {
   return true
 }
 
+/** PCV-D5: the lane holds a PCM (audiofile) voice — the «Клипы» row and capsules exist only then. */
+export function laneHasPcmVoice(aVoices: readonly Pick<GTrackVoice, 'typeIndex'>[]): boolean {
+  return aVoices.some((v) => v.typeIndex === PCM_TYPE_INDEX)
+}
+
+/** PCV-D5 (owner п. 7, «Включено для PCM»): the resolver of the tri-state — an ABSENT field is ON when
+ *  the lane holds a PCM voice; only an explicit `false` turns clips off. A lane without a PCM voice has
+ *  nothing to draw, whatever the field says. Gate every consumer through this helper. */
+export function resolveLaneClipBand(
+  aClipBand: boolean | undefined,
+  aVoices: readonly Pick<GTrackVoice, 'typeIndex'>[],
+): boolean {
+  return aClipBand !== false && laneHasPcmVoice(aVoices)
+}
+
 function isTonal(voice: GTrackVoice): boolean {
   return voice.points.some((p) => p.baseFreq > 0)
 }
@@ -477,6 +505,7 @@ export function storedLaneSnapshot(l: GTrackLane): StoredLane {
     soloWaveScale: l.soloWaveScale,
     beatBand: l.beatBand ?? false,
     balanceBand: l.balanceBand ?? false,
+    clipBand: l.clipBand,
     folded: l.folded ?? false,
     soloWaveHidden: l.soloWaveHidden ?? false,
     soloSpectrumHidden: l.soloSpectrumHidden ?? false,
@@ -506,6 +535,8 @@ export function mapStoredLane(s: StoredLane, validIds: ReadonlySet<number>): GTr
     soloWaveScale: (s.soloWaveScale === 'db' || s.soloWaveScale === 'linear' ? s.soloWaveScale : undefined) as 'linear' | 'db' | undefined,
     beatBand: s.beatBand === true,
     balanceBand: s.balanceBand === true,
+    // PCV-D5: NOT `=== true` — absence stays absence («on for PCM»), see GTrackLane.clipBand.
+    clipBand: typeof s.clipBand === 'boolean' ? s.clipBand : undefined,
     folded: s.folded === true,
     soloWaveHidden: s.soloWaveHidden === true,
     soloSpectrumHidden: s.soloSpectrumHidden === true,
@@ -839,12 +870,13 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     const modes = GTRACK_MODES.filter((m) => lane.modes.includes(m))
     const modeHeights: Partial<Record<GTrackMode, number>> = {}
     for (const m of modes) modeHeights[m] = clampHeight(lane.modeHeights?.[m] ?? lane.curveHeight ?? laneHeight.value)
+    const resolvedVoices = voiceRefs.filter((v): v is GTrackVoice => v !== undefined)
     const resolved: ResolvedGTrackLane = {
       id: lane.id,
       modes,
       modeHeights,
       voiceIds: lane.voiceIds,
-      voices: voiceRefs.filter((v): v is GTrackVoice => v !== undefined),
+      voices: resolvedVoices,
       soloMode: lane.soloMode ?? 'off',
       soloInline: lane.soloInline ?? false,
       // amber default — distinct from the voice-curve palette so the wave stays visible (req 48)
@@ -853,6 +885,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       soloWaveScale: lane.soloWaveScale ?? 'linear',
       beatBand: lane.beatBand ?? false,
       balanceBand: lane.balanceBand ?? false,
+      clipBandAvailable: laneHasPcmVoice(resolvedVoices),
+      clipBand: resolveLaneClipBand(lane.clipBand, resolvedVoices),
       folded: lane.folded ?? false,
       soloWaveHidden: lane.soloWaveHidden ?? false,
       soloSpectrumHidden: lane.soloSpectrumHidden ?? false,
@@ -3080,6 +3114,10 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     persist()
   }
   // VB-D1 (owner 2026-07-17): toggle the balance-corridor shading on a Volume lane (per-lane, persisted).
+  /** PCV-D5: the owner's explicit «Клипы» choice — stored as given (`false` survives a restart). */
+  function setLaneClipBand(id: number, clipBand: boolean): void {
+    lanes.value = lanes.value.map((l) => (l.id === id ? { ...l, clipBand } : l))
+  }
   function setLaneBalanceBand(id: number, balanceBand: boolean): void {
     lanes.value = lanes.value.map((l) => (l.id === id ? { ...l, balanceBand } : l))
     persist()
@@ -4961,6 +4999,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     setLaneSoloInline,
     setLaneBeatBand,
     setLaneBalanceBand,
+    setLaneClipBand,
     toggleLaneFolded,
     setAllLanesFolded,
     setLaneSoloGraphHidden,

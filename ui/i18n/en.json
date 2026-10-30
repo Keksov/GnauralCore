@@ -518,6 +518,7 @@
     "gtrackMixAllExcluded": "All voices are excluded from the overall wave/spectrum",
     "gtrackBeatBand": "Beat band (base ± beat/2)",
     "gtrackBalanceBand": "Balance corridor (L/R volume)",
+    "gtrackClipBand": "Clips",
     "gtrackFold": "Collapse lane graphs",
     "gtrackUnfold": "Expand lane graphs",
     "gtrackReorder": "Drag the stripe to reorder the lane",
