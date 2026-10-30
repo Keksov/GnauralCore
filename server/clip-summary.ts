@@ -259,7 +259,14 @@ const readEngineWavSamples = async (aWavPath: string): Promise<Int16Array> => {
 
 const sha1OfFile = async (aPath: string): Promise<string> => {
   const hash = createHash("sha1")
-  for await (const chunk of Bun.file(aPath).stream()) hash.update(chunk)
+  // Через reader, а не `for await`: файл входит и в тестовые программы UI-хостов (замок PCV1.3), где
+  // ReadableStream типизирован по DOM — без асинхронного итератора.
+  const reader = Bun.file(aPath).stream().getReader()
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    hash.update(value)
+  }
   return hash.digest("hex")
 }
 
