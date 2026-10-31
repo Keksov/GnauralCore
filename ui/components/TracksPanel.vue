@@ -276,7 +276,7 @@
     <!-- SB2.1 (status-bar plan, req 1): the tracks stack scrolls INSIDE this region; the status bar
          below it stays pinned (always visible). Root is overflow:hidden; this div is the scroller. -->
     <div class="tracks-panel__scroll">
-    <div v-if="showGtracks || hasSpectrogramData || scoreVisible || voiceLevelsVisible" class="row no-wrap items-start" style="gap: 16px;">
+    <div v-if="showGtracks || hasSpectrogramData || scoreVisible || voiceLevelsVisible || stereoMapVisible" class="row no-wrap items-start" style="gap: 16px;">
       <div class="col column" style="min-width: 0;">
         <!-- graph-dragbars GD2.1 (GD-D3): ONE loop over the BLOCKS of the stack — the gtrack lanes
              and the two overall stacks — in whatever order the model resolves. The template used to
@@ -988,45 +988,18 @@
                wave's: block grip, fold, title, an eye that hides the graph (the wave hides with Ctrl-click on a
                channel eye; the score has no channels, so its eye hides it with a plain click). ===== -->
           <template v-else-if="block.kind === 'score' && scoreVisible">
-          <div
-            class="tracks-panel__gtrack-header tracks-panel__overall-header"
-            :class="{
-              'tracks-panel__gtrack-header--focused': focusedStop === OVERALL_SCORE_STOP,
-              'audio-page__track--dragging': blockDragging === OVERALL_SCORE_BLOCK,
-            }"
-            :data-focus-stop="OVERALL_SCORE_STOP"
-            :data-block-id="OVERALL_SCORE_BLOCK"
-            @pointerdown="setFocusedStop(OVERALL_SCORE_STOP)"
-          >
-            <span
-              class="tracks-panel__gtrack-header-stripe tracks-panel__gtrack-header-stripe--grip"
-              :style="{ background: NEUTRAL_STRIPE }"
-              :aria-label="t('audio.gtrackReorder')"
-              @pointerdown="onBlockGripDown(OVERALL_SCORE_BLOCK, $event)"
-            >
-              <app-tooltip>{{ t('audio.gtrackReorder') }}</app-tooltip>
-            </span>
-            <q-btn
-              dense flat round size="xs"
-              class="tracks-panel__gtrack-fold"
-              :icon="overallGraphs.isFolded(OVERALL_SCORE_GRAPH.id) ? 'chevron_right' : 'expand_more'"
-              :aria-label="overallGraphs.isFolded(OVERALL_SCORE_GRAPH.id) ? t('audio.gtrackUnfold') : t('audio.gtrackFold')"
-              @click="overallGraphs.setFolded(OVERALL_SCORE_GRAPH.id, !overallGraphs.isFolded(OVERALL_SCORE_GRAPH.id))"
-            >
-              <app-tooltip>{{ overallGraphs.isFolded(OVERALL_SCORE_GRAPH.id) ? t('audio.gtrackUnfold') : t('audio.gtrackFold') }}</app-tooltip>
-            </q-btn>
-            <span class="tracks-panel__gtrack-header-title">{{ t(OVERALL_SCORE_GRAPH.labelKey) }}</span>
-            <q-btn
-              dense flat size="xs"
-              class="tracks-panel__gtrack-header-act"
-              icon="visibility"
-              :aria-label="t('audio.trackHide')"
-              data-score-hide
-              @click="overallGraphs.setHidden(OVERALL_SCORE_GRAPH.id, true)"
-            >
-              <app-tooltip>{{ t('audio.trackHide') }}</app-tooltip>
-            </q-btn>
-          </div>
+          <overall-graph-header
+            :graph="OVERALL_SCORE_GRAPH"
+            :focused="focusedStop === OVERALL_SCORE_STOP"
+            :dragging="blockDragging === OVERALL_SCORE_BLOCK"
+            :folded="overallGraphs.isFolded(OVERALL_SCORE_GRAPH.id)"
+            :stripe-color="NEUTRAL_STRIPE"
+            hide-attr="data-score-hide"
+            @focus-stop="setFocusedStop(OVERALL_SCORE_STOP)"
+            @grip-down="onBlockGripDown(OVERALL_SCORE_BLOCK, $event)"
+            @toggle-fold="overallGraphs.setFolded(OVERALL_SCORE_GRAPH.id, !overallGraphs.isFolded(OVERALL_SCORE_GRAPH.id))"
+            @hide="overallGraphs.setHidden(OVERALL_SCORE_GRAPH.id, true)"
+          />
           <div v-show="!overallGraphs.isFolded(OVERALL_SCORE_GRAPH.id)" class="tracks-panel__score-stack" :data-block-id="OVERALL_SCORE_BLOCK">
             <overall-score-view
               :voices="gtracks.voices.value"
@@ -1045,45 +1018,18 @@
                dBFS; a graph of the registry with the score's rules (hidden by default, restored from the hidden-tracks
                dropdown, present only when the schedule has a PCM voice). The header is the score's. ===== -->
           <template v-else-if="block.kind === 'voice-levels' && voiceLevelsVisible">
-          <div
-            class="tracks-panel__gtrack-header tracks-panel__overall-header"
-            :class="{
-              'tracks-panel__gtrack-header--focused': focusedStop === OVERALL_VOICE_LEVELS_STOP,
-              'audio-page__track--dragging': blockDragging === OVERALL_VOICE_LEVELS_BLOCK,
-            }"
-            :data-focus-stop="OVERALL_VOICE_LEVELS_STOP"
-            :data-block-id="OVERALL_VOICE_LEVELS_BLOCK"
-            @pointerdown="setFocusedStop(OVERALL_VOICE_LEVELS_STOP)"
-          >
-            <span
-              class="tracks-panel__gtrack-header-stripe tracks-panel__gtrack-header-stripe--grip"
-              :style="{ background: NEUTRAL_STRIPE }"
-              :aria-label="t('audio.gtrackReorder')"
-              @pointerdown="onBlockGripDown(OVERALL_VOICE_LEVELS_BLOCK, $event)"
-            >
-              <app-tooltip>{{ t('audio.gtrackReorder') }}</app-tooltip>
-            </span>
-            <q-btn
-              dense flat round size="xs"
-              class="tracks-panel__gtrack-fold"
-              :icon="overallGraphs.isFolded(OVERALL_VOICE_LEVELS_GRAPH.id) ? 'chevron_right' : 'expand_more'"
-              :aria-label="overallGraphs.isFolded(OVERALL_VOICE_LEVELS_GRAPH.id) ? t('audio.gtrackUnfold') : t('audio.gtrackFold')"
-              @click="overallGraphs.setFolded(OVERALL_VOICE_LEVELS_GRAPH.id, !overallGraphs.isFolded(OVERALL_VOICE_LEVELS_GRAPH.id))"
-            >
-              <app-tooltip>{{ overallGraphs.isFolded(OVERALL_VOICE_LEVELS_GRAPH.id) ? t('audio.gtrackUnfold') : t('audio.gtrackFold') }}</app-tooltip>
-            </q-btn>
-            <span class="tracks-panel__gtrack-header-title">{{ t(OVERALL_VOICE_LEVELS_GRAPH.labelKey) }}</span>
-            <q-btn
-              dense flat size="xs"
-              class="tracks-panel__gtrack-header-act"
-              icon="visibility"
-              :aria-label="t('audio.trackHide')"
-              data-voice-levels-hide
-              @click="overallGraphs.setHidden(OVERALL_VOICE_LEVELS_GRAPH.id, true)"
-            >
-              <app-tooltip>{{ t('audio.trackHide') }}</app-tooltip>
-            </q-btn>
-          </div>
+          <overall-graph-header
+            :graph="OVERALL_VOICE_LEVELS_GRAPH"
+            :focused="focusedStop === OVERALL_VOICE_LEVELS_STOP"
+            :dragging="blockDragging === OVERALL_VOICE_LEVELS_BLOCK"
+            :folded="overallGraphs.isFolded(OVERALL_VOICE_LEVELS_GRAPH.id)"
+            :stripe-color="NEUTRAL_STRIPE"
+            hide-attr="data-voice-levels-hide"
+            @focus-stop="setFocusedStop(OVERALL_VOICE_LEVELS_STOP)"
+            @grip-down="onBlockGripDown(OVERALL_VOICE_LEVELS_BLOCK, $event)"
+            @toggle-fold="overallGraphs.setFolded(OVERALL_VOICE_LEVELS_GRAPH.id, !overallGraphs.isFolded(OVERALL_VOICE_LEVELS_GRAPH.id))"
+            @hide="overallGraphs.setHidden(OVERALL_VOICE_LEVELS_GRAPH.id, true)"
+          />
           <div v-show="!overallGraphs.isFolded(OVERALL_VOICE_LEVELS_GRAPH.id)" class="tracks-panel__voice-levels-stack" :data-block-id="OVERALL_VOICE_LEVELS_BLOCK">
             <overall-voice-levels-view
               :voices="gtracks.voices.value"
@@ -1091,6 +1037,36 @@
               :duration-sec="gtracks.durationSec.value"
               :master="voiceLevelsMaster"
               @pointerdown.capture="setFocusedStop(OVERALL_VOICE_LEVELS_STOP)"
+              @select-point="onScoreSelectPoint"
+              @seek="handleSeek"
+            />
+          </div>
+          </template>
+          <!-- ===== the OVERALL STEREO MAP block (pcm-viz PCV3.5, PCV-D12): time × the launch's actual balance, a circle
+               per launch; a graph of the registry with the score's rules (hidden by default, restored from the
+               hidden-tracks dropdown, present only when the schedule has a PCM voice). The header is the score's
+               (OverallGraphHeader); a click on a circle opens «Свойства точки» the way a click on a score block does. ===== -->
+          <template v-else-if="block.kind === 'stereo-map' && stereoMapVisible">
+          <overall-graph-header
+            :graph="OVERALL_STEREO_MAP_GRAPH"
+            :focused="focusedStop === OVERALL_STEREO_MAP_STOP"
+            :dragging="blockDragging === OVERALL_STEREO_MAP_BLOCK"
+            :folded="overallGraphs.isFolded(OVERALL_STEREO_MAP_GRAPH.id)"
+            :stripe-color="NEUTRAL_STRIPE"
+            hide-attr="data-stereo-map-hide"
+            @focus-stop="setFocusedStop(OVERALL_STEREO_MAP_STOP)"
+            @grip-down="onBlockGripDown(OVERALL_STEREO_MAP_BLOCK, $event)"
+            @toggle-fold="overallGraphs.setFolded(OVERALL_STEREO_MAP_GRAPH.id, !overallGraphs.isFolded(OVERALL_STEREO_MAP_GRAPH.id))"
+            @hide="overallGraphs.setHidden(OVERALL_STEREO_MAP_GRAPH.id, true)"
+          />
+          <div v-show="!overallGraphs.isFolded(OVERALL_STEREO_MAP_GRAPH.id)" class="tracks-panel__stereo-map-stack" :data-block-id="OVERALL_STEREO_MAP_BLOCK">
+            <overall-stereo-map-view
+              :voices="gtracks.voices.value"
+              :audible-voice-ids="scoreLayerVoiceSets.pcm"
+              :duration-sec="gtracks.durationSec.value"
+              :clip-timbre="clipTimbre"
+              :selection="gtracks.selection.value"
+              @pointerdown.capture="setFocusedStop(OVERALL_STEREO_MAP_STOP)"
               @select-point="onScoreSelectPoint"
               @seek="handleSeek"
             />
@@ -1408,6 +1384,8 @@ import GTrackView from './GTrackView.vue'
 import ClipStripView from './ClipStripView.vue'
 import OverallScoreView from './OverallScoreView.vue'
 import OverallVoiceLevelsView from './OverallVoiceLevelsView.vue'
+import OverallStereoMapView from './OverallStereoMapView.vue'
+import OverallGraphHeader from './OverallGraphHeader.vue'
 import GraphDragBar from './GraphDragBar.vue'
 import TrackStatusBar from './TrackStatusBar.vue'
 import { autoPickFormat, statusDurationSec, TIME_FORMATS, type TimeFormat } from '../composables/time-format'
@@ -1417,7 +1395,7 @@ import { useUndoJournalPanelState } from '../stores/undo-journal-panel'
 import { usePointInspectorPanelState } from '../stores/point-inspector-panel'
 import { useLintProblemsPanelState } from '../stores/lint-problems-panel'
 import { useOverallSpectrumOverridesStore } from '../stores/overall-spectrum-overrides'
-import { OVERALL_GRAPHS, OVERALL_SCORE_GRAPH, OVERALL_SPECTRUM_GRAPH, OVERALL_VOICE_LEVELS_GRAPH, OVERALL_WAVE_GRAPH, overallGraphByBlock } from '../composables/overall-graph-registry'
+import { OVERALL_GRAPHS, OVERALL_SCORE_GRAPH, OVERALL_SPECTRUM_GRAPH, OVERALL_STEREO_MAP_GRAPH, OVERALL_VOICE_LEVELS_GRAPH, OVERALL_WAVE_GRAPH, overallGraphByBlock } from '../composables/overall-graph-registry'
 import { voiceLevelMaster } from '../composables/pcm-voice-levels'
 import { useSpectrumSettingsPanelState } from '../stores/spectrum-settings-panel'
 import { useOverallGraphs } from '../composables/use-overall-graphs'
@@ -1459,6 +1437,7 @@ import {
   LANE_GRAPH_WAVE,
   OVERALL_SCORE_BLOCK,
   OVERALL_SPECTRUM_BLOCK,
+  OVERALL_STEREO_MAP_BLOCK,
   OVERALL_VOICE_LEVELS_BLOCK,
   OVERALL_WAVE_BLOCK,
   blockLaneId,
@@ -1850,6 +1829,10 @@ const voiceLevelsAvailable = computed(() => scoreAvailable.value)
 const voiceLevelsVisible = computed(() => voiceLevelsAvailable.value && !overallGraphs.isHidden(OVERALL_VOICE_LEVELS_GRAPH.id))
 /** The schedule's overall volume as the engine applies it — the stream's dBFS are the output's. */
 const voiceLevelsMaster = computed(() => voiceLevelMaster(gtracks.scheduleMeta.value))
+// pcm-viz PCV3.5 (PCV-D9, PCV-D12, PCV-D13): «Стерео-карта» — the same conditions as the score and the voice levels (a PCM
+// voice, gnaural mode, the clip-summary route known; hidden by default). Declared here for the same reason: TDZ.
+const stereoMapAvailable = computed(() => scoreAvailable.value)
+const stereoMapVisible = computed(() => stereoMapAvailable.value && !overallGraphs.isHidden(OVERALL_STEREO_MAP_GRAPH.id))
 /** Does a registry graph exist in this document at all? The wave and the spectrum always do (their own gates are
  *  `overallGraphVisible`); the hidden list and fold-all must not touch a graph that is absent. */
 const overallGraphAvailable = computed<ReadonlyMap<string, boolean>>(() => new Map([
@@ -1857,9 +1840,10 @@ const overallGraphAvailable = computed<ReadonlyMap<string, boolean>>(() => new M
   [OVERALL_SPECTRUM_GRAPH.id, true],
   [OVERALL_SCORE_GRAPH.id, scoreAvailable.value],
   [OVERALL_VOICE_LEVELS_GRAPH.id, voiceLevelsAvailable.value],
+  [OVERALL_STEREO_MAP_GRAPH.id, stereoMapAvailable.value],
 ]))
-/** Something on screen needs the clips' summaries (the lanes' clip views, the score or the voice levels) — the timbre scale is the project's. */
-const clipsWanted = computed(() => anyLaneShowsClips.value || scoreVisible.value || voiceLevelsVisible.value)
+/** Something on screen needs the clips' summaries (the lanes' clip views, the score, the voice levels or the stereo map) — the timbre scale is the project's. */
+const clipsWanted = computed(() => anyLaneShowsClips.value || scoreVisible.value || voiceLevelsVisible.value || stereoMapVisible.value)
 /** The project's timbre scale (null: nothing shows clips, or no centroid is known yet) — to every GTrackView and the score. */
 const clipTimbre = computed(() => {
   if (!clipsWanted.value) return null
@@ -3993,6 +3977,7 @@ const OVERALL_WAVE_STOP = OVERALL_WAVE_GRAPH.focusStop
 const OVERALL_SPECTRUM_STOP = OVERALL_SPECTRUM_GRAPH.focusStop
 const OVERALL_SCORE_STOP = OVERALL_SCORE_GRAPH.focusStop
 const OVERALL_VOICE_LEVELS_STOP = OVERALL_VOICE_LEVELS_GRAPH.focusStop
+const OVERALL_STEREO_MAP_STOP = OVERALL_STEREO_MAP_GRAPH.focusStop
 const overallWaveVisible = computed(() =>
   showWaveform.value && hasSpectrogramData.value && overallMixActive.value && !overallWaveHidden.value,
 )
@@ -4006,6 +3991,7 @@ const overallGraphVisible = computed<ReadonlyMap<string, boolean>>(() => new Map
   [OVERALL_SPECTRUM_GRAPH.id, overallSpectrumVisible.value],
   [OVERALL_SCORE_GRAPH.id, scoreVisible.value],
   [OVERALL_VOICE_LEVELS_GRAPH.id, voiceLevelsVisible.value],
+  [OVERALL_STEREO_MAP_GRAPH.id, stereoMapVisible.value],
 ]))
 // --- graph-dragbars GD2.1 (GD-D3): the stack renders from the ORDER MODEL, not from the template --
 //
@@ -4051,6 +4037,7 @@ type RenderBlock =
   | { readonly kind: 'spectrum'; readonly id: string }
   | { readonly kind: 'score'; readonly id: string }
   | { readonly kind: 'voice-levels'; readonly id: string }
+  | { readonly kind: 'stereo-map'; readonly id: string }
 
 /** A lane's graphs in render order. The canonical list is what the lane HAS on screen right now —
  *  curves (unless curvesHidden), then the solo sub-lanes — i.e. exactly the conditions the template
@@ -4095,6 +4082,8 @@ const renderBlocks = computed<RenderBlock[]>(() => {
       out.push({ kind: 'score', id })
     } else if (id === OVERALL_VOICE_LEVELS_BLOCK) {
       out.push({ kind: 'voice-levels', id })
+    } else if (id === OVERALL_STEREO_MAP_BLOCK) {
+      out.push({ kind: 'stereo-map', id })
     }
   }
   return out
@@ -5135,7 +5124,10 @@ onBeforeUnmount(() => {
   background: rgba(56, 189, 248, 0.18);
   box-shadow: inset 2px 0 0 rgba(56, 189, 248, 0.9);
 }
-.tracks-panel__gtrack-header-stripe {
+/* PCV3.5: the bar's inner parts below (stripe, grip, fold, action chips, title) are `:deep` — the overall graphs' bar is the
+   OverallGraphHeader component, whose inner elements carry ITS scope id, not this one's; a plain scoped rule would style
+   only its root. `[data-v-this] .x` has the specificity of `.x[data-v-this]`, so no cascade between these rules moved. */
+:deep(.tracks-panel__gtrack-header-stripe) {
   align-self: stretch;
   flex: 0 0 4px;
   width: 4px;
@@ -5146,14 +5138,14 @@ onBeforeUnmount(() => {
    a tile of 2d (dot plus a gap of d), make a column of 6d, which must fit the bar's 22px — d = 3px
    gives 18px and leaves 2px of stripe above and below. The same d sets the width: the dot plus 3.5px
    of stripe either side reads as inset rather than as a stripe cut in half, hence 10px. */
-.tracks-panel__gtrack-header-stripe--grip {
+:deep(.tracks-panel__gtrack-header-stripe--grip) {
   cursor: grab;
   flex-basis: 10px;
   position: relative;
   touch-action: none;
   width: 10px;
 }
-.tracks-panel__gtrack-header-stripe--grip:active {
+:deep(.tracks-panel__gtrack-header-stripe--grip:active) {
   cursor: grabbing;
 }
 /* The dots are a pseudo-element, not children: the stripe's colour arrives as an INLINE `background`
@@ -5161,7 +5153,7 @@ onBeforeUnmount(() => {
    background-size = 2d, so the column is exactly three tiles tall and needs no per-dot markup.
    `filter: drop-shadow` follows the painted alpha — the gaps are transparent, so each dot gets its
    own shadow and reads as raised («выпуклые») over any track colour, light or dark. */
-.tracks-panel__gtrack-header-stripe--grip::after {
+:deep(.tracks-panel__gtrack-header-stripe--grip)::after {
   background-image: radial-gradient(circle at 50% 50%, rgba(255, 255, 255, 0.95) 0 1.5px, transparent 1.5px);
   background-repeat: repeat-y;
   background-size: 3px 6px;
@@ -5175,10 +5167,10 @@ onBeforeUnmount(() => {
   transform: translate(-50%, -50%);
   width: 3px;
 }
-.tracks-panel__gtrack-fold,
-.tracks-panel__gtrack-header-act,
-.tracks-panel__gtrack-header-solo,
-.tracks-panel__gtrack-header-gear {
+:deep(.tracks-panel__gtrack-fold),
+:deep(.tracks-panel__gtrack-header-act),
+:deep(.tracks-panel__gtrack-header-solo),
+:deep(.tracks-panel__gtrack-header-gear) {
   flex: 0 0 auto;
 }
 /* LS4.3 (owner 2026-08-14, req 2: «стрелочка практически не видима, тоже самое относится к иконке
@@ -5188,9 +5180,9 @@ onBeforeUnmount(() => {
    in LaneSoloDropdown), so the cluster reads as a toolbar. The ACTIVE state (a panel open for this
    lane) still wins via Quasar's `color`. The fold chevron on the LEFT stays plain — it is a
    disclosure triangle, not a button — but gets the same contrast. */
-.tracks-panel__gtrack-header-gear,
-.tracks-panel__gtrack-header-act,
-.tracks-panel__gtrack-header-viewmode {
+:deep(.tracks-panel__gtrack-header-gear),
+:deep(.tracks-panel__gtrack-header-act),
+:deep(.tracks-panel__gtrack-header-viewmode) {
   background: rgba(148, 163, 184, 0.16);
   border: 1px solid rgba(148, 163, 184, 0.5);
   border-radius: 4px;
@@ -5198,13 +5190,13 @@ onBeforeUnmount(() => {
   min-height: 0;
   padding: 0 3px;
 }
-.tracks-panel__gtrack-header-gear:hover,
-.tracks-panel__gtrack-header-act:hover,
-.tracks-panel__gtrack-header-viewmode:hover {
+:deep(.tracks-panel__gtrack-header-gear:hover),
+:deep(.tracks-panel__gtrack-header-act:hover),
+:deep(.tracks-panel__gtrack-header-viewmode:hover) {
   background: rgba(148, 163, 184, 0.3);
   border-color: rgba(203, 213, 225, 0.8);
 }
-.tracks-panel__gtrack-fold {
+:deep(.tracks-panel__gtrack-fold) {
   color: #e2e8f0;
 }
 /* The channel a title-bar eye belongs to (L/R), drawn as a small badge beside the glyph. */
@@ -5239,7 +5231,7 @@ onBeforeUnmount(() => {
   margin-right: 6px;
 }
 
-.tracks-panel__gtrack-header-title {
+:deep(.tracks-panel__gtrack-header-title) {
   flex: 1 1 auto;
   font-size: 11px;
   font-weight: 600;

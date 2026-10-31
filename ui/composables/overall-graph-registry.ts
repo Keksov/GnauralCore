@@ -12,7 +12,14 @@
 // TracksPanel выбирается по `id` записи; новые графики получат общий вид блока, когда появятся.
 //
 // Модуль чистый: ни Vue, ни хранилища — его правила запираются юнитом.
-import { OVERALL_SCORE_BLOCK, OVERALL_SPECTRUM_BLOCK, OVERALL_VOICE_LEVELS_BLOCK, OVERALL_WAVE_BLOCK, type BlockId } from './graph-order'
+import {
+  OVERALL_SCORE_BLOCK,
+  OVERALL_SPECTRUM_BLOCK,
+  OVERALL_STEREO_MAP_BLOCK,
+  OVERALL_VOICE_LEVELS_BLOCK,
+  OVERALL_WAVE_BLOCK,
+  type BlockId,
+} from './graph-order'
 import type { OverallGraphFlags, OverallGraphsSnapshot } from './overall-graphs-state'
 
 export interface OverallGraphDescriptor {
@@ -69,8 +76,27 @@ export const OVERALL_VOICE_LEVELS_GRAPH: OverallGraphDescriptor = {
   defaultHidden: true,
 }
 
+/**
+ * pcm-viz PCV3.5 (PCV-D9, PCV-D12): «Стерео-карта» — время × фактический баланс запуска, кружок на запуск. Третий из
+ * трёх новых графиков: те же правила (существует, только если в расписании есть PCM-голос — решает TracksPanel; скрыт,
+ * пока владелец не включил из списка скрытых).
+ */
+export const OVERALL_STEREO_MAP_GRAPH: OverallGraphDescriptor = {
+  id: 'stereo-map',
+  blockId: OVERALL_STEREO_MAP_BLOCK,
+  focusStop: 'overall:stereo-map',
+  labelKey: 'audio.tracksOverallStereoMap',
+  defaultHidden: true,
+}
+
 /** Все общие графики в каноническом порядке стопки (до перетаскивания блоков). */
-export const OVERALL_GRAPHS: readonly OverallGraphDescriptor[] = [OVERALL_WAVE_GRAPH, OVERALL_SPECTRUM_GRAPH, OVERALL_SCORE_GRAPH, OVERALL_VOICE_LEVELS_GRAPH]
+export const OVERALL_GRAPHS: readonly OverallGraphDescriptor[] = [
+  OVERALL_WAVE_GRAPH,
+  OVERALL_SPECTRUM_GRAPH,
+  OVERALL_SCORE_GRAPH,
+  OVERALL_VOICE_LEVELS_GRAPH,
+  OVERALL_STEREO_MAP_GRAPH,
+]
 
 export function overallGraphById(aId: string): OverallGraphDescriptor | undefined {
   return OVERALL_GRAPHS.find((d) => d.id === aId)

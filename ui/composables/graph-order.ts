@@ -23,6 +23,8 @@ export const OVERALL_SPECTRUM_BLOCK = 'overall-spectrum'
 export const OVERALL_SCORE_BLOCK = 'overall-score'
 /** pcm-viz PCV3.4 (PCV-D11): the fourth overall stack, «Громкость по голосам» — same presence rule as the score. */
 export const OVERALL_VOICE_LEVELS_BLOCK = 'overall-voice-levels'
+/** pcm-viz PCV3.5 (PCV-D12): the fifth overall stack, «Стерео-карта» — same presence rule as the score. */
+export const OVERALL_STEREO_MAP_BLOCK = 'overall-stereo-map'
 
 export function laneBlockId(laneId: number): BlockId {
   return `lane:${laneId}`
