@@ -35,6 +35,8 @@ import type { HostServerModule } from "../../HostKitCore/server/start"
 import { AudioCacheManifest, pruneDirectoryToBudget } from "./audio-cache-manifest"
 import { createAudioRenderer } from "./audio-render"
 import { createClipSummaryService } from "./clip-summary"
+import { createSoloLevelsService } from "./solo-levels"
+import { SpectrogramAudioSource } from "./spectrogram-audio-source"
 import { configureDiagnosticsDir } from "./diagnostics-dir"
 import { createFsProviderRegistry } from "./fs-browser-provider"
 import { createLocalFsProvider } from "./fs-browser-local"
@@ -319,6 +321,18 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
     manifest: audioCacheManifest,
     convert: (aSourcePath) => convertAudioFile(aSourcePath, "wav"),
   })
+  // pcm-viz PCV3.3 (PCV-D21): уровни слоёв партитуры. Источник рендеров — свой экземпляр с теми же зависимостями,
+  // что у источника сокета (server-ws.ts): общий дисковый кэш рендеров, глушение и временная папка проекта,
+  // длительность из Настроек, — значит WAV набора голосов тот же, что у соло-волны того же набора.
+  const soloLevelsSource = new SpectrogramAudioSource({
+    wavCache: spectrogramWavCache,
+    projectMuteMap: projectVoiceMuteMap,
+    projectTempDir,
+    fallbackDurationSec,
+  })
+  const soloLevels = createSoloLevelsService({
+    acquire: (aFilePath, aSoloVoiceIds) => soloLevelsSource.acquire(aFilePath, "gnaural", aSoloVoiceIds),
+  })
   const { dumpGnauralSchedule, validateGnauralCandidate } = createScheduleDumper({
     gnauralExePath,
     gnauralCwd,
@@ -566,6 +580,7 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
     journalSrvDiag,
     createAudioFileResponse,
     clipSummary,
+    soloLevels,
     dumpGnauralSchedule,
     validateGnauralCandidate,
     beforeProjectRename,
@@ -639,7 +654,8 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
       // fs-browser roots (the whole machine), so — like the fs-browser itself (FB-D2) — restrict them to
       // loopback callers. A LAN client keeps the UI/WS but cannot pull arbitrary machine files as bytes.
       // pcm-viz PCV1.1 (PCV-D3): сводка клипа — тоже данные файла (его форма волны), она здесь же.
-      if (isRoute("audio", "file") || isRoute("audio", "schedule") || isRoute("audio", "clip-summary")) {
+      // pcm-viz PCV3.3 (PCV-D21): уровни набора голосов — огибающая звука расписания, и они здесь же.
+      if (isRoute("audio", "file") || isRoute("audio", "schedule") || isRoute("audio", "clip-summary") || isRoute("audio", "solo-levels")) {
         if (!isLoopbackAddress(aServer.requestIP(aRequest)?.address ?? null)) {
           return errorResponse(403, "Audio file access is restricted to same-machine (loopback) callers")
         }

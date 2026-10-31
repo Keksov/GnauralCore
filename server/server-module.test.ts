@@ -124,6 +124,12 @@ describe("L2: пути D25 обслуживает модуль, чужие — n
       ["GET", "/api/audio/clip-summary?path=x.txt"],
       ["GET", `/api/audio/clip-summary?path=${encodeURIComponent(FIXTURE)}`],
       ["POST", "/api/audio/clip-summary"],
+      // pcm-viz PCV3.3 (PCV-D21): уровни набора голосов — только расписание и только непустой набор.
+      ["GET", "/api/audio/solo-levels?solo=1"],
+      ["GET", `/api/audio/solo-levels?path=${encodeURIComponent(FIXTURE)}`],
+      ["GET", `/api/audio/solo-levels?path=${encodeURIComponent(FIXTURE)}&solo=a,1`],
+      ["GET", "/api/audio/solo-levels?path=x.txt&solo=1"],
+      ["POST", "/api/audio/solo-levels"],
       ["POST", "/api/audio/voice-mute", { path: "x", items: [] }],
       ["POST", "/api/audio/voice-mute", { path: "x", items: [{ voiceIndex: -1, muted: true }] }],
       ["POST", "/api/audio/schedule/voice-state", {}],
@@ -154,6 +160,11 @@ describe("L2: пути D25 обслуживает модуль, чужие — n
       "GET /api/audio/clip-summary?path=x.txt → 403 {\"error\":\"Requested audio file is outside the allowed roots or has an unsupported type\"}",
       `GET /api/audio/clip-summary?path=${encodeURIComponent(FIXTURE)} → 400 {\"error\":\"clip summary is for audio clips (.wav, .flac), not schedules\"}`,
       "POST /api/audio/clip-summary → 405 {\"error\":\"Method not allowed\"}",
+      "GET /api/audio/solo-levels?solo=1 → 400 {\"error\":\"path query parameter is required\"}",
+      `GET /api/audio/solo-levels?path=${encodeURIComponent(FIXTURE)} → 400 {\"error\":\"solo query parameter must be a non-empty list of voice ids\"}`,
+      `GET /api/audio/solo-levels?path=${encodeURIComponent(FIXTURE)}&solo=a,1 → 400 {\"error\":\"solo query parameter must be a non-empty list of voice ids\"}`,
+      "GET /api/audio/solo-levels?path=x.txt&solo=1 → 403 {\"error\":\"Requested audio file is outside the allowed roots or has an unsupported type\"}",
+      "POST /api/audio/solo-levels → 405 {\"error\":\"Method not allowed\"}",
       "POST /api/audio/voice-mute → 200 {\"applied\":0}",
       "POST /api/audio/voice-mute → 400 {\"error\":\"items must be {voiceIndex: int >= 0, muted: boolean}\"}",
       "POST /api/audio/schedule/voice-state → 400 {\"error\":\"path and integer voiceId are required\"}",
@@ -219,7 +230,7 @@ describe("L2: пути D25 обслуживает модуль, чужие — n
     const lan = serverFrom("192.168.1.20")
     const info = await call("GET", "/api/fs/info", undefined, lan)
     expect(await info?.text()).toBe("{\"available\":false,\"url\":null,\"providers\":[]}")
-    for (const path of ["/api/audio/file?path=x", "/api/audio/schedule?path=x", "/api/audio/clip-summary?path=x"]) {
+    for (const path of ["/api/audio/file?path=x", "/api/audio/schedule?path=x", "/api/audio/clip-summary?path=x", "/api/audio/solo-levels?path=x&solo=1"]) {
       const response = await call("GET", path, undefined, lan)
       expect(`${path} → ${response?.status} ${await response?.text()}`)
         .toBe(`${path} → 403 {"error":"Audio file access is restricted to same-machine (loopback) callers"}`)
@@ -258,6 +269,8 @@ describe("L2: пути D25 обслуживает модуль, чужие — n
       { route: "audio/schedule", query: `?path=${encodeURIComponent(join(filesDir, "f0099.gnaural"))}`, lan: guarded, loopback: "404 {\"error\":\"Audio file not found\"}" },
       // pcm-viz PCV1.1 (PCV-D3): сводка клипа отдаёт данные файла — она за тем же охранником.
       { route: "audio/clip-summary", query: `?path=${encodeURIComponent(join(filesDir, "pcv11-absent.wav"))}`, lan: guarded, loopback: "404 {\"error\":\"Audio file not found\"}" },
+      // pcm-viz PCV3.3 (PCV-D21): уровни набора голосов — огибающая звука расписания, за тем же охранником.
+      { route: "audio/solo-levels", query: `?path=${encodeURIComponent(join(filesDir, "pcv33-absent.gnaural"))}&solo=1`, lan: guarded, loopback: "404 {\"error\":\"Audio file not found\"}" },
       {
         route: "fs/info",
         query: "",

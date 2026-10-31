@@ -88,6 +88,8 @@ const AUDIO_CASES: Readonly<Record<Exclude<keyof AudioApi, 'getFileUrl'>, readon
   fetchSchedule: ['request', (a) => a.fetchSchedule('C:\\qf9\\a.gnaural')],
   // pcm-viz PCV1.2: о сбое сводки клипа говорит стор клипов (запись failed; старый сервер — одна подсказка).
   fetchClipSummary: ['silent', (a) => a.fetchClipSummary('C:\\qf9\\a.wav')],
+  // pcm-viz PCV3.3: о сбое уровней слоёв говорит стор уровней (запись failed; старый сервер — одна подсказка).
+  fetchSoloLevels: ['silent', (a) => a.fetchSoloLevels('C:\\qf9\\a.gnaural', [1])],
   // QF11 (F-0077, F-0078): аудио-кэш — вкладка Настроек говорит сама (сводка на месте, удаление сообщением).
   fetchAudioCacheSummary: ['silent', (a) => a.fetchAudioCacheSummary()],
   deleteAudioCache: ['silent', (a) => a.deleteAudioCache({ cacheFile: 'qf9.wav' })],
@@ -326,6 +328,13 @@ const CALLER_SITES: readonly CallerSite[] = [
     site: 'composables/clip-summary-store.ts:fetchClipSummary',
     voice: 'запись failed / флаг routeMissing + одна подсказка clipSummaryRouteMissingMessage (PCV-D13)',
     guard: ['composables/clip-summary-store.test.ts', 'стор клипов: старый сервер (настоящий 404)'],
+  },
+  // pcm-viz PCV3.3 (PCV-D21): уровни слоёв партитуры — тем же устройством, что сводка клипа: запись failed, старый
+  // сервер — флаг routeMissing и одна весть (подсказку `audio.soloLevelsRouteMissing` ставит clip-summary-notice.ts).
+  {
+    site: 'composables/solo-levels-store.ts:fetchSoloLevels',
+    voice: 'запись failed / флаг routeMissing + одна подсказка audio.soloLevelsRouteMissing (PCV-D21)',
+    guard: ['composables/solo-levels-store.test.ts', 'старый сервер — признак, одна весть, дальше запросов нет'],
   },
   {
     site: 'settings/GnauralSettingsTab.vue:deleteAudioCache',

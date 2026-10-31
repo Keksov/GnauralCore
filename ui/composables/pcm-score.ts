@@ -17,6 +17,7 @@ import { pcmClipLaunches, type PcmClipLaunch, type PcmClipPoint } from './pcm-cl
 import type { TimeWindow } from './spectrogram-viewport'
 import { passedThreshold } from './use-reorder-drag'
 import type { GTrackPointRef } from './use-gtrack-lanes'
+import { PCM_TYPE_INDEX } from './voice-types'
 
 /** Строки партитуры: PCM-голоса расписания в его порядке (и только они). */
 export function scoreVoices<V extends Pick<GTrackVoice, 'typeIndex'>>(aVoices: readonly V[]): ClipStripVoice<V>[] {
@@ -109,12 +110,101 @@ export interface ScoreLayout {
   readonly rowsHeight: number
   readonly curveTop: number
   readonly curveHeight: number
+  /** PCV3.3: полоса уровней слоёв под кривой одновременности (0 — уровней нет). */
+  readonly levelsTop: number
+  readonly levelsHeight: number
   readonly totalHeight: number
 }
-export function scoreLayout(aRowCount: number, aMaxCount: number, aRowHeightPx: number): ScoreLayout {
+export function scoreLayout(aRowCount: number, aMaxCount: number, aRowHeightPx: number, aLevelRows = 0): ScoreLayout {
   const rowsHeight = Math.max(0, aRowCount) * aRowHeightPx
   const curveHeight = Math.max(0, aMaxCount) * aRowHeightPx
-  return { rowsHeight, curveTop: rowsHeight, curveHeight, totalHeight: rowsHeight + curveHeight }
+  const levelsHeight = Math.max(0, aLevelRows) * aRowHeightPx
+  const levelsTop = rowsHeight + curveHeight
+  return { rowsHeight, curveTop: rowsHeight, curveHeight, levelsTop, levelsHeight, totalHeight: levelsTop + levelsHeight }
+}
+
+// --- PCV3.3 (PCV-D10, PCV-D21): слои — «все клипы» против «всех прочих голосов» микса по настоящему звуку --------------
+
+/**
+ * Наборы голосов двух слоёв: PCM-голоса микса и прочие голоса микса, в порядке расписания. Исключённые из микса и
+ * приглушённые не входят — их нет в звуке, который слушает владелец. Пустой набор — у слоя нет кривой (запрос с
+ * пустым набором сервер понял бы как ВЕСЬ микс и отказывает).
+ */
+export function scoreLayerSets(
+  aVoices: readonly Pick<GTrackVoice, 'id' | 'typeIndex'>[],
+  aInMix: (aVoiceId: number) => boolean,
+  aMuted: (aVoiceId: number) => boolean,
+): { readonly pcm: number[]; readonly others: number[] } {
+  const audible = aVoices.filter((v) => aInMix(v.id) && !aMuted(v.id))
+  return {
+    pcm: audible.filter((v) => v.typeIndex === PCM_TYPE_INDEX).map((v) => v.id),
+    others: audible.filter((v) => v.typeIndex !== PCM_TYPE_INDEX).map((v) => v.id),
+  }
+}
+
+/** Ось уровней: строка партитуры на каждые 10 дБ — единица оси, как «клип = строка» у кривой одновременности. */
+export const SCORE_DB_PER_ROW = 10
+/** Ниже не бывает: тишина выхода движка (16 бит) — шаг квантования, 20·lg(1/32768) ≈ −90,3 дБ. */
+export const SCORE_DB_QUANTUM = 20 * Math.log10(1 / 32768)
+
+/** RMS (доли полной шкалы) → дБ полной шкалы; тишина — −∞. */
+export function scoreLevelDb(aRms: number): number {
+  return aRms > 0 ? 20 * Math.log10(aRms) : Number.NEGATIVE_INFINITY
+}
+
+/**
+ * Нижняя граница оси уровней — из самих данных: самый тихий звучащий ведро обеих кривых, вниз до кратного
+ * `SCORE_DB_PER_ROW`, но не ниже шага квантования выхода движка. null — звука нет ни в одной кривой (полосы нет).
+ */
+export function scoreLevelsFloorDb(aCurves: readonly (Float32Array | null)[]): number | null {
+  let quietest = Number.POSITIVE_INFINITY
+  for (const curve of aCurves) {
+    if (curve === null) continue
+    for (const v of curve) if (v > 0) quietest = Math.min(quietest, scoreLevelDb(v))
+  }
+  if (!Number.isFinite(quietest)) return null
+  const floor = Math.floor(Math.max(quietest, SCORE_DB_QUANTUM) / SCORE_DB_PER_ROW) * SCORE_DB_PER_ROW
+  return Math.min(-SCORE_DB_PER_ROW, floor)
+}
+
+/** Строк в полосе уровней при нижней границе `aFloorDb` (null — полосы нет). */
+export function scoreLevelRows(aFloorDb: number | null): number {
+  return aFloorDb === null ? 0 : Math.round(-aFloorDb / SCORE_DB_PER_ROW)
+}
+
+/**
+ * Кривая уровня в пикселях: по столбцу холста — громчайшее ведро (пик огибающей не теряется при сжатии окна),
+ * y — по оси дБ от 0 (верх полосы) до нижней границы (низ). Тишина и всё ниже границы — на низу полосы.
+ */
+export function scoreLevelColumns(
+  aRms: Float32Array,
+  aBucketSec: number,
+  aWin: TimeWindow,
+  aPlotX: number,
+  aPlotW: number,
+  aFloorDb: number,
+): { readonly x: number; readonly unit: number }[] {
+  const out: { x: number; unit: number }[] = []
+  const span = aWin.endSec - aWin.startSec
+  if (!(span > 0) || aPlotW <= 0 || aBucketSec <= 0) return out
+  const columns = Math.max(1, Math.floor(aPlotW))
+  const best = new Float64Array(columns).fill(-1)
+  const first = Math.max(0, Math.floor(aWin.startSec / aBucketSec))
+  const last = Math.min(aRms.length - 1, Math.ceil(aWin.endSec / aBucketSec))
+  for (let i = first; i <= last; i += 1) {
+    const t = (i + 0.5) * aBucketSec
+    const c = Math.floor(((t - aWin.startSec) / span) * columns)
+    if (c < 0 || c >= columns) continue
+    best[c] = Math.max(best[c]!, aRms[i]!)
+  }
+  for (let c = 0; c < columns; c += 1) {
+    if (best[c]! < 0) continue
+    const db = scoreLevelDb(best[c]!)
+    // unit: 1 — 0 дБ (верх полосы), 0 — нижняя граница и тише.
+    const unit = Number.isFinite(db) ? Math.max(0, Math.min(1, 1 - db / aFloorDb)) : 0
+    out.push({ x: aPlotX + c + 0.5, unit })
+  }
+  return out
 }
 
 // --- правка: перетаскивание блока по времени -------------------------------------------------------------------------

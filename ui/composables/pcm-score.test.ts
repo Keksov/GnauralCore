@@ -14,6 +14,11 @@ import {
   scoreSoundingIntervals,
   scoreVoices,
   type ScoreDragApi,
+  SCORE_DB_QUANTUM,
+  scoreLayerSets,
+  scoreLevelColumns,
+  scoreLevelRows,
+  scoreLevelsFloorDb,
 } from './pcm-score'
 import { GTRACK_DRAG_THRESHOLD_PX } from './gtrack-plot-margins'
 import { PCM_TYPE_INDEX, voiceTypeIndexByName } from './voice-types'
@@ -134,10 +139,10 @@ describe('concurrency — how many clips sound at once', () => {
 
 describe('layout — one clip is one row high', () => {
   test('the curve band is (largest number of clips) x (row height), under the rows', () => {
-    expect(scoreLayout(30, 6, 20)).toEqual({ rowsHeight: 600, curveTop: 600, curveHeight: 120, totalHeight: 720 })
+    expect(scoreLayout(30, 6, 20)).toEqual({ rowsHeight: 600, curveTop: 600, curveHeight: 120, levelsTop: 720, levelsHeight: 0, totalHeight: 720 })
   })
   test('no curve, no rows', () => {
-    expect(scoreLayout(3, 0, 20)).toEqual({ rowsHeight: 60, curveTop: 60, curveHeight: 0, totalHeight: 60 })
+    expect(scoreLayout(3, 0, 20)).toEqual({ rowsHeight: 60, curveTop: 60, curveHeight: 0, levelsTop: 60, levelsHeight: 0, totalHeight: 60 })
     expect(scoreLayout(0, 0, 20).totalHeight).toBe(0)
   })
 })
@@ -210,5 +215,48 @@ describe('the gesture — click, drag, cancel', () => {
     const idle = recorder()
     createScoreDrag(idle.api, ref, 40, 100, win).cancel()
     expect(idle.calls).toEqual([])
+  })
+})
+
+// --- PCV3.3 (PCV-D10, PCV-D21): слои -------------------------------------------------------------------------------
+describe('PCV3.3: слои партитуры', () => {
+  test('наборы слоёв: PCM микса и прочие микса в порядке расписания; исключённые и приглушённые не входят', () => {
+    const tone = voiceTypeIndexByName('binaural')
+    const voices = [
+      { id: 0, typeIndex: tone }, { id: 1, typeIndex: PCM_TYPE_INDEX }, { id: 2, typeIndex: PCM_TYPE_INDEX },
+      { id: 3, typeIndex: tone }, { id: 4, typeIndex: PCM_TYPE_INDEX },
+    ]
+    const sets = scoreLayerSets(voices, (id) => id !== 2, (id) => id === 3)
+    expect(sets).toEqual({ pcm: [1, 4], others: [0] })
+    // Все клипы исключены — у слоя клипов набора нет (кривой не будет).
+    expect(scoreLayerSets(voices, (id) => ![1, 2, 4].includes(id), () => false).pcm).toEqual([])
+  })
+
+  test('нижняя граница оси — из данных: самый тихий звучащий ведро, вниз до 10 дБ; не ниже шага квантования; нет звука — null', () => {
+    const db = (aDb: number): number => 10 ** (aDb / 20)
+    expect(scoreLevelsFloorDb([new Float32Array([db(-3), db(-27.5), 0]), null])).toBe(-30)
+    expect(scoreLevelsFloorDb([new Float32Array([db(-3)]), new Float32Array([db(-41)])])).toBe(-50)
+    expect(scoreLevelsFloorDb([new Float32Array([db(-1)])])).toBe(-10) // хотя бы одна строка
+    expect(scoreLevelsFloorDb([new Float32Array([1e-9])])).toBe(Math.floor(SCORE_DB_QUANTUM / 10) * 10) // −100: шаг 16 бит
+    expect(scoreLevelsFloorDb([new Float32Array([0, 0]), null])).toBeNull()
+    expect(scoreLevelRows(-30)).toBe(3)
+    expect(scoreLevelRows(null)).toBe(0)
+  })
+
+  test('раскладка: полоса уровней под кривой одновременности, строка на 10 дБ', () => {
+    expect(scoreLayout(30, 6, 20, 3)).toEqual({ rowsHeight: 600, curveTop: 600, curveHeight: 120, levelsTop: 720, levelsHeight: 60, totalHeight: 780 })
+  })
+
+  test('кривая в пикселях: по столбцу — громчайшее ведро; 0 дБ — верх, граница и тишина — низ', () => {
+    const rms = new Float32Array([1, 0.1, 0.01, 0]) // 0, −20, −40 дБ, тишина
+    const win = { startSec: 0, endSec: 4 }
+    const cols = scoreLevelColumns(rms, 1, win, 10, 4, -40)
+    expect(cols.map((c) => c.x)).toEqual([10.5, 11.5, 12.5, 13.5])
+    expect(cols.map((c) => Math.round(c.unit * 100) / 100)).toEqual([1, 0.5, 0, 0])
+    // Сжатие: два ведра на столбец — берётся громкое (пик огибающей не теряется).
+    const squeezed = scoreLevelColumns(rms, 1, win, 0, 2, -40)
+    expect(squeezed.map((c) => Math.round(c.unit * 100) / 100)).toEqual([1, 0])
+    // Окно позже конца данных — столбцов нет.
+    expect(scoreLevelColumns(rms, 1, { startSec: 10, endSec: 12 }, 0, 2, -40)).toEqual([])
   })
 })

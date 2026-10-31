@@ -1034,6 +1034,7 @@
               :clip-timbre="clipTimbre"
               :selection="gtracks.selection.value"
               :drag-api="gtracks"
+              :layer-levels="scoreLayerLevels"
               @pointerdown.capture="setFocusedStop(OVERALL_SCORE_STOP)"
               @select-point="onScoreSelectPoint"
               @seek="handleSeek"
@@ -1389,6 +1390,8 @@ import { injectGtrackLanes, isLaneSpectrumAutoRangeOn, laneFocusStop, type GTrac
 import { watchFileConflictPrompt } from '../composables/editor-tab-conflict'
 // pcm-viz PCV2.3 (PCV-D8, owner п. 11): the clip summaries of the WHOLE project give the timbre scale.
 import { getClipSummaryStore } from '../composables/clip-summary-store'
+import { getSoloLevelsStore } from '../composables/solo-levels-store'
+import { scoreLayerSets } from '../composables/pcm-score'
 import { pcmTimbreScale } from '../composables/pcm-timbre'
 import { PCM_TYPE_INDEX } from '../composables/voice-types'
 // new-project NP7.11 (NP-D39): Free Hand's time axis and what the view does when it changes length.
@@ -4075,6 +4078,47 @@ function openFocusedRowSettings(): void {
 
 // AH3.3 (AH-D10): Ctrl+Shift+C / Ctrl+Shift+X fold every row of the stack — the gtrack lanes and,
 // per AH-D14, the overall graph groups as well (PCV-D9: every registry entry).
+// pcm-viz PCV3.3 (PCV-D10, PCV-D21, владелец п. 18): the score's two layers — all the PCM voices of the mix against
+// all the other voices of the mix (excluded and muted ones are not in the sound) — measured on the engine's render
+// through the solo-levels route, which holds no spectrogram analysis: the per-file analysis limit is untouched.
+// Requested only while the score is visible; each layer is refreshed by the reload key the overall wave uses for a
+// voice set (reloadKeyFor), so an edit re-measures only the layer whose voice changed. Declared at the end of setup:
+// the immediate watch reads refs declared all over this file.
+const soloLevelsStore = getSoloLevelsStore()
+const scoreLayerVoiceSets = computed(() => scoreLayerSets(gtracks.voices.value, gtracks.isVoiceInMix, isVoiceMuted))
+watch(
+  () => {
+    const sets = scoreLayerVoiceSets.value
+    return `${scoreVisible.value}|${panelFilePath.value ?? ''}|${sets.pcm.join(',')}:${reloadKeyFor(sets.pcm)}|${sets.others.join(',')}:${reloadKeyFor(sets.others)}`
+  },
+  () => {
+    const path = panelFilePath.value
+    if (!scoreVisible.value || path === null) return
+    const sets = scoreLayerVoiceSets.value
+    for (const ids of [sets.pcm, sets.others]) {
+      if (ids.length > 0) soloLevelsStore.request(path, ids, reloadKeyFor(ids))
+    }
+  },
+  { immediate: true },
+)
+const scoreLayerLevels = computed(() => {
+  const path = panelFilePath.value
+  const sets = scoreLayerVoiceSets.value
+  const read = (aIds: readonly number[]) => {
+    if (path === null || aIds.length === 0) return null
+    const entry = soloLevelsStore.entry(path, aIds)
+    return entry?.state === 'ready' ? entry : null
+  }
+  const pcm = read(sets.pcm)
+  const others = read(sets.others)
+  const any = pcm ?? others
+  return {
+    pcm: pcm?.rms ?? null,
+    others: others?.rms ?? null,
+    bucketSec: any === null ? 0 : any.levels.bucketFrames / any.levels.sampleRate,
+  }
+})
+
 function setAllRowsFolded(aFolded: boolean): void {
   gtracks.setAllLanesFolded(aFolded)
   for (const graph of OVERALL_GRAPHS) {

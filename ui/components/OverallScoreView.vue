@@ -13,6 +13,8 @@
     data-overall-score
     :data-score-rows="rows.length"
     :data-score-max-count="concurrency.maxCount"
+    :data-score-levels="levelsState"
+    :data-score-levels-floor="levelsFloorDb ?? undefined"
     :data-selected-voice="selection?.voiceId"
     :data-selected-point="selection?.pointIndex"
   >
@@ -56,13 +58,16 @@ import { voiceDotColor } from '../composables/gtrack-voice-color'
 import { pcmClipLaunches } from '../composables/pcm-clip-events'
 import { CLIP_LABEL_COLOR, CLIP_LABEL_FONT, CLIP_LABEL_PAD_PX, clipFileName, drawClipHatching, measureClipRowHeight } from '../composables/pcm-clip-draw'
 import { pcmClipTooltip } from '../composables/pcm-clip-tooltip'
-import type { PcmTimbreScale } from '../composables/pcm-timbre'
+import { TIMBRE_LIGHTNESS_PCT, TIMBRE_SATURATION_PCT, pcmTimbreHue, type PcmTimbreScale } from '../composables/pcm-timbre'
 import {
   createScoreDrag,
   scoreAlpha,
   scoreConcurrency,
   scoreLaunchVolume,
   scoreLayout,
+  scoreLevelColumns,
+  scoreLevelRows,
+  scoreLevelsFloorDb,
   scoreMaxLaunchVolume,
   scoreVoices,
   type ScoreDrag,
@@ -83,6 +88,9 @@ const props = defineProps<{
   selection: GTrackPointRef | null
   /** The two operations of the lanes layer the drag runs through — setPointTime and settleLiveEdit. */
   dragApi: ScoreDragApi
+  /** PCV3.3 (PCV-D10, PCV-D21): the two layers' levels by the engine's render — RMS per bucket of all the PCM voices
+   *  of the mix and of all the other voices of the mix; null — that layer has no voices or no levels (yet). */
+  layerLevels: { readonly pcm: Float32Array | null; readonly others: Float32Array | null; readonly bucketSec: number }
 }>()
 
 const emit = defineEmits<{
@@ -116,7 +124,12 @@ const concurrency = computed(() => scoreConcurrency(rowVoices.value.map(({ voice
   const entry = voice.audioFilePath === '' ? undefined : clipStore.entry(voice.audioFilePath)
   return { points: voice.points, clipSec: entry?.state === 'ready' ? entry.summary.durationSec : null }
 })))
-const layout = computed(() => scoreLayout(rows.value.length, concurrency.value.maxCount, rowH))
+/** PCV3.3: the levels band's floor (dBFS) from the data itself — null: no sound in either layer, no band. */
+const levelsFloorDb = computed(() => scoreLevelsFloorDb([props.layerLevels.pcm, props.layerLevels.others]))
+/** For probes: which layers have levels — 'pcm+others', 'pcm', 'others' or 'none'. */
+const levelsState = computed(() =>
+  [props.layerLevels.pcm !== null ? 'pcm' : '', props.layerLevels.others !== null ? 'others' : ''].filter((x) => x !== '').join('+') || 'none')
+const layout = computed(() => scoreLayout(rows.value.length, concurrency.value.maxCount, rowH, scoreLevelRows(levelsFloorDb.value)))
 
 function currentView(): TimeWindow {
   return shared?.view.value ?? fullWindow(props.durationSec)
@@ -137,6 +150,10 @@ watch(panelActive, (aActive) => {
 })
 
 const SELECTED_FRAME_COLOR = '#f8fafc'
+/** PCV3.3: the clips' layer in the timbre scale's middle hue (clips are coloured by timbre everywhere, PCV-D8); the
+ *  other voices' layer in the overall wave's colour — they are the tonal mix that wave shows. */
+const LAYER_PCM_COLOR = `hsl(${pcmTimbreHue(0.5)}, ${TIMBRE_SATURATION_PCT}%, ${TIMBRE_LIGHTNESS_PCT}%)`
+const LAYER_OTHERS_COLOR = '#67e8f9' // WaveformView's default colour
 const CURVE_COLOR = '#94a3b8'
 const SEPARATOR_COLOR = '#1e293b'
 const AXIS_LABEL_COLOR = '#94a3b8'
@@ -249,6 +266,51 @@ function draw(): void {
     ctx.textBaseline = 'top'
     ctx.fillStyle = AXIS_LABEL_COLOR
     ctx.fillText(String(maxCount), plotX - 6, bandTop + CLIP_LABEL_PAD_PX)
+  }
+
+  // PCV3.3: the layers — the clips' level against the other voices', in dBFS: the top of the band is 0 dB, a row per
+  // SCORE_DB_PER_ROW down to the floor the data itself gives (levelsFloorDb).
+  const floorDb = levelsFloorDb.value
+  if (floorDb !== null && layout.value.levelsHeight > 0) {
+    const top = layout.value.levelsTop
+    const height = layout.value.levelsHeight
+    ctx.fillStyle = SEPARATOR_COLOR
+    ctx.fillRect(plotX, top, plotW, 1)
+    ctx.save()
+    ctx.beginPath()
+    ctx.rect(plotX, top, plotW, height)
+    ctx.clip()
+    ctx.lineWidth = 1.5
+    for (const [curve, color] of [[props.layerLevels.others, LAYER_OTHERS_COLOR], [props.layerLevels.pcm, LAYER_PCM_COLOR]] as const) {
+      if (curve === null) continue
+      const columns = scoreLevelColumns(curve, props.layerLevels.bucketSec, win, plotX, plotW, floorDb)
+      ctx.strokeStyle = color
+      ctx.beginPath()
+      columns.forEach((c, i) => {
+        const y = top + (1 - c.unit) * (height - 1) + 0.5
+        if (i === 0) ctx.moveTo(c.x, y)
+        else ctx.lineTo(c.x, y)
+      })
+      ctx.stroke()
+    }
+    ctx.restore()
+    // The scale and the legend in the left margin: 0 dB at the top, the floor at the bottom, the two layers' names.
+    ctx.font = CLIP_LABEL_FONT
+    ctx.textAlign = 'right'
+    ctx.textBaseline = 'top'
+    ctx.fillStyle = AXIS_LABEL_COLOR
+    ctx.fillText('0', plotX - 6, top + 2)
+    ctx.textBaseline = 'bottom'
+    ctx.fillText(String(floorDb), plotX - 6, top + height - 2)
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'top'
+    let legendY = top + 2
+    for (const [name, color, curve] of [[t('audio.scoreLayerClips'), LAYER_PCM_COLOR, props.layerLevels.pcm], [t('audio.scoreLayerOthers'), LAYER_OTHERS_COLOR, props.layerLevels.others]] as const) {
+      if (curve === null) continue
+      ctx.fillStyle = color
+      ctx.fillText(name, plotX + CLIP_LABEL_PAD_PX, legendY)
+      legendY += rowH
+    }
   }
 }
 
@@ -388,6 +450,7 @@ watch(() => props.selection, () => scheduleDraw(), { deep: true })
 watch(() => (props.clipTimbre === null ? '' : `${props.clipTimbre.loHz}|${props.clipTimbre.hiHz}`), () => scheduleDraw())
 watch(() => shared?.view.value, () => scheduleDraw(), { deep: true })
 watch([rows, layout, maxVolume, concurrency], () => scheduleDraw())
+watch(() => props.layerLevels, () => scheduleDraw())
 // PCV-D14: ask for the summaries this score needs — all PCM voices of the project, lazily, here and not in draw()
 // (the store writes its reactive map; draw only reads it). A path already asked for costs nothing. The host asks as
 // well (the timbre scale needs the whole project); the store makes the second request free.

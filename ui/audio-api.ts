@@ -6,6 +6,7 @@ import type {
   AudioEditorValidateRequest,
   AudioEditorValidateResponse,
   AudioClipSummaryResponse,
+  AudioSoloLevels,
   AudioScheduleVoicePatchRequest,
   AudioScheduleVoicePatchResponse,
   GnauralScheduleData,
@@ -179,6 +180,16 @@ export const audioApi = {
   // (сеть, 500, старый сервер) говорит вызывающий — clip-summary-store.ts; общий тост выключен.
   fetchClipSummary(filePath: string, signal?: AbortSignal): Promise<AudioClipSummaryResponse> {
     return requestJson<AudioClipSummaryResponse>(`/api/audio/clip-summary?path=${encodeURIComponent(filePath)}`, {
+      method: 'GET',
+      cache: 'no-store',
+      signal,
+    }, longWork(CALLER_TELLS))
+  },
+  // pcm-viz PCV3.3 (PCV-D21): уровни набора голосов расписания по рендеру движка — слои партитуры. Рендер
+  // может идти секунды (первое открытие), поэтому долгая работа; об отказе говорит solo-levels-store.ts.
+  fetchSoloLevels(filePath: string, solo: readonly number[], signal?: AbortSignal): Promise<AudioSoloLevels> {
+    const query = `path=${encodeURIComponent(filePath)}&solo=${encodeURIComponent(solo.join(','))}`
+    return requestJson<AudioSoloLevels>(`/api/audio/solo-levels?${query}`, {
       method: 'GET',
       cache: 'no-store',
       signal,

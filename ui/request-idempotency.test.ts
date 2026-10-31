@@ -124,6 +124,7 @@ const PROJECT_CASES: Readonly<Record<string, Case>> = {
 const AUDIO_CASES: Readonly<Record<string, Case>> = {
   fetchSchedule: c('long', 'чтение, но каждый приход — Gnaural.exe --dump-schedule', () => audioApi.fetchSchedule(PATH)),
   fetchClipSummary: c('long', 'чтение, но холодный приход — процесс движка --convert-audio (PCV1.1)', () => audioApi.fetchClipSummary('C:\\qf12\\a.wav')),
+  fetchSoloLevels: c('long', 'чтение, но холодный приход — рендер набора голосов движком (PCV3.3)', () => audioApi.fetchSoloLevels('C:\\qf12\\a.gnaural', [1])),
   fetchAudioCacheSummary: c('repeat', 'чтение', () => audioApi.fetchAudioCacheSummary()),
   deleteAudioCache: c('repeat', 'rm с force: уже удалённое — тот же успех; вкладка числа не показывает', () => audioApi.deleteAudioCache({ cacheFile: 'qf12.wav' })),
   fetchEditorDocument: c('repeat', 'чтение', () => audioApi.fetchEditorDocument(PATH)),

@@ -190,6 +190,27 @@ export interface AudioClipSummaryRefusal {
 
 export type AudioClipSummaryResponse = AudioClipSummary | AudioClipSummaryRefusal
 
+/**
+ * pcm-viz PCV3.3 (PCV-D21): ответ `GET /api/audio/solo-levels?path=<.gnaural>&solo=<id,id,…>` — уровень НАБОРА
+ * голосов по рендеру движка (тот же, что у соло-волн: кэш рендеров, глушение по проекту, одна петля), без
+ * анализа спектрограммы. Мера — как у сводки клипа: ведро 50 мс, RMS слышимый (без среднего ведра), каналы —
+ * `sqrt((rmsL² + rmsR²) / 2)`. `revision` — отпечаток содержимого рендера: та же строка — те же уровни.
+ */
+export interface AudioSoloLevels {
+  readonly ok: true
+  readonly filePath: string
+  /** Набор голосов — отсортирован, без повторов (как его понял сервер). */
+  readonly solo: readonly number[]
+  readonly revision: string
+  readonly sampleRate: number
+  readonly frameCount: number
+  readonly durationSec: number
+  readonly bucketFrames: number
+  readonly bucketCount: number
+  /** base64 little-endian float32, одно число на ведро (декодер — `decodeClipSummaryPeaks`). */
+  readonly rmsB64: string
+}
+
 /** Чисел на ведро в `AudioClipSummary.peaksB64`: `[minL, maxL, rmsL, minR, maxR, rmsR]`. */
 export const CLIP_SUMMARY_PEAK_STRIDE = 6
 

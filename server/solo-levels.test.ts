@@ -1,0 +1,168 @@
+// ЗАМОК pcm-viz PCV3.3 (PCV-D21): уровни набора голосов по рендеру движка — против формулы, и без лишнего чтения.
+//
+// Что запирается:
+//   * мера — та же, что у сводки клипа: ведро 2205 кадров, RMS слышимый (сдвиг нуля не уровень), каналы —
+//     sqrt((rmsL² + rmsR²) / 2); хвост неполного ведра — по своим кадрам; чтение кусками даёт то же, что целиком;
+//   * сервис: повтор той же пары «путь + набор» с тем же отпечатком рендера — без чтения WAV; новый отпечаток —
+//     новое чтение; рендер отпускается всегда; пустой набор — отказ (у рендера пустой набор = ВЕСЬ микс).
+import { afterAll, describe, expect, test } from "bun:test"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+import { CLIP_SUMMARY_BUCKET_FRAMES } from "./clip-summary"
+import { decodeClipSummaryPeaks } from "./protocol"
+import { gnauralExeLocksEnabled } from "./gnaural-exe-locks"
+import { resolveGnauralExecutablePath } from "./gnaural-path"
+import { createSoloLevelsService, soloLevelsFromWav } from "./solo-levels"
+import { SpectrogramAudioSource } from "./spectrogram-audio-source"
+
+const FS = 44100
+const dir = mkdtempSync(join(tmpdir(), "pcv33-solo-levels-"))
+afterAll(() => rmSync(dir, { recursive: true, force: true }))
+
+/** Стерео 44100/16 — формат выхода движка. */
+const writeEngineWav = (aPath: string, aFrames: number, aLeft: (i: number) => number, aRight: (i: number) => number): void => {
+  const dataBytes = aFrames * 4
+  const buf = Buffer.alloc(44 + dataBytes)
+  buf.write("RIFF", 0); buf.writeUInt32LE(36 + dataBytes, 4); buf.write("WAVE", 8); buf.write("fmt ", 12)
+  buf.writeUInt32LE(16, 16); buf.writeUInt16LE(1, 20); buf.writeUInt16LE(2, 22); buf.writeUInt32LE(FS, 24)
+  buf.writeUInt32LE(FS * 4, 28); buf.writeUInt16LE(4, 32); buf.writeUInt16LE(16, 34); buf.write("data", 36); buf.writeUInt32LE(dataBytes, 40)
+  const q = (v: number): number => Math.max(-32768, Math.min(32767, Math.round(v * 32768)))
+  for (let f = 0; f < aFrames; f += 1) {
+    buf.writeInt16LE(q(aLeft(f)), 44 + f * 4)
+    buf.writeInt16LE(q(aRight(f)), 44 + f * 4 + 2)
+  }
+  writeFileSync(aPath, buf)
+}
+const sine = (aAmplitude: number, aHz: number) => (i: number): number => aAmplitude * Math.sin(2 * Math.PI * aHz * i / FS)
+
+describe("PCV-D21: soloLevelsFromWav — против формулы", () => {
+  test("синусы A в левом и B в правом со сдвигом нуля: ведро = sqrt((A²/2 + B²/2) / 2), сдвиг нуля не уровень", async () => {
+    // 1000 Гц и 2000 Гц — целое число периодов в ведре 50 мс: формула точна до квантования 16 бит.
+    const path = join(dir, "tones.wav")
+    const frames = CLIP_SUMMARY_BUCKET_FRAMES * 10
+    writeEngineWav(path, frames, (i) => 0.1 + sine(0.5, 1000)(i), (i) => -0.05 + sine(0.2, 2000)(i))
+    const { frameCount, rms } = await soloLevelsFromWav(path)
+    expect(frameCount).toBe(frames)
+    expect(rms.length).toBe(10)
+    const expected = Math.sqrt((0.5 ** 2 / 2 + 0.2 ** 2 / 2) / 2)
+    for (const v of rms) expect(Math.abs(v - expected)).toBeLessThan(1e-3)
+  })
+
+  test("хвост неполного ведра — по своим кадрам; чтение кусками (больше одного буфера) — как целиком", async () => {
+    const path = join(dir, "tail.wav")
+    // 600 вёдер — больше одного куска чтения; хвост — четверть ведра громче остального.
+    const full = CLIP_SUMMARY_BUCKET_FRAMES * 600
+    const tail = Math.floor(CLIP_SUMMARY_BUCKET_FRAMES / 4)
+    writeEngineWav(path, full + tail, (i) => (i < full ? sine(0.25, 1000)(i) : 0.6 * (i % 2 === 0 ? 1 : -1)), () => 0)
+    const { rms } = await soloLevelsFromWav(path)
+    expect(rms.length).toBe(601)
+    expect(Math.abs(rms[0]! - Math.sqrt(0.25 ** 2 / 2 / 2))).toBeLessThan(1e-3)
+    expect(Math.abs(rms[599]! - rms[0]!)).toBeLessThan(1e-4) // буфер на стыке кусков ничего не путает
+    expect(Math.abs(rms[600]! - Math.sqrt(0.6 ** 2 / 2))).toBeLessThan(2e-3) // меандр ±0.6 — только хвост
+  })
+
+  test("тишина — нули; пустой рендер — ноль вёдер", async () => {
+    const silent = join(dir, "silent.wav")
+    writeEngineWav(silent, CLIP_SUMMARY_BUCKET_FRAMES * 3, () => 0, () => 0)
+    expect([...(await soloLevelsFromWav(silent)).rms]).toEqual([0, 0, 0])
+    const empty = join(dir, "empty.wav")
+    writeEngineWav(empty, 0, () => 0, () => 0)
+    expect((await soloLevelsFromWav(empty)).rms.length).toBe(0)
+  })
+})
+
+describe("PCV-D21: служба уровней", () => {
+  const wav = join(dir, "service.wav")
+  writeEngineWav(wav, CLIP_SUMMARY_BUCKET_FRAMES * 4, sine(0.4, 1000), sine(0.4, 1000))
+
+  const makeService = () => {
+    const calls: { file: string; solo: readonly number[] }[] = []
+    let released = 0
+    let hash = "h1"
+    let wavPath = wav
+    const service = createSoloLevelsService({
+      acquire: async (aFile, aSolo) => {
+        calls.push({ file: aFile, solo: aSolo })
+        return { wavPath, contentHash: hash, release: async () => { released += 1 } }
+      },
+    })
+    return {
+      service, calls,
+      released: () => released,
+      setHash: (aHash: string) => { hash = aHash },
+      setWav: (aPath: string) => { wavPath = aPath },
+    }
+  }
+
+  test("ответ: набор отсортирован без повторов, ведро и уровни — как у расчёта, рендер отпущен", async () => {
+    const h = makeService()
+    const levels = await h.service.get("C:/p/a.gnaural", [5, 2, 5])
+    expect(h.calls).toEqual([{ file: "C:/p/a.gnaural", solo: [2, 5] }])
+    expect(levels.solo).toEqual([2, 5])
+    expect(levels.revision).toBe("h1")
+    expect(levels.bucketFrames).toBe(CLIP_SUMMARY_BUCKET_FRAMES)
+    expect(levels.bucketCount).toBe(4)
+    const rms = decodeClipSummaryPeaks(levels.rmsB64)
+    expect([...rms]).toEqual([...(await soloLevelsFromWav(wav)).rms])
+    expect(h.released()).toBe(1)
+  })
+
+  test("повтор с тем же отпечатком — без чтения WAV; новый отпечаток — новое чтение", async () => {
+    const h = makeService()
+    const first = await h.service.get("C:/p/a.gnaural", [1])
+    // WAV исчез: если служба прочтёт его снова — она упадёт.
+    h.setWav(join(dir, "gone.wav"))
+    expect(await h.service.get("C:/p/a.gnaural", [1])).toBe(first)
+    expect(h.released()).toBe(2)
+    h.setHash("h2")
+    await expect(h.service.get("C:/p/a.gnaural", [1])).rejects.toThrow()
+    expect(h.released()).toBe(3) // рендер отпущен и при сбое чтения
+  })
+
+  test("пустой набор — отказ: у рендера пустой набор означает весь микс", async () => {
+    const h = makeService()
+    await expect(h.service.get("C:/p/a.gnaural", [])).rejects.toThrow(/empty voice set/)
+    expect(h.calls).toEqual([])
+  })
+})
+
+// --- настоящий движок: соло-рендер набора голосов через SpectrogramAudioSource (как у ручки) ---------------
+const canRunEngine = gnauralExeLocksEnabled("solo-levels.test.ts")
+describe.if(canRunEngine)("PCV-D21: настоящий движок — уровни набора голосов", () => {
+  const { gnauralExePath, gnauralCwd } = resolveGnauralExecutablePath()
+  const voiceXml = (aId: number, aBase: number, aVol: number): string =>
+    `<voice><id>${aId}</id><type>0</type><description>v${aId}</description><voice_mute>0</voice_mute><voice_mono>0</voice_mono>` +
+    `<entries><entry duration="3" basefreq="${aBase}" beatfreq="10" volume_left="${aVol}" volume_right="${aVol}"/>` +
+    `<entry duration="3" basefreq="${aBase}" beatfreq="10" volume_left="${aVol}" volume_right="${aVol}"/></entries></voice>`
+  const schedulePath = join(dir, "two-voices.gnaural")
+  writeFileSync(schedulePath,
+    `<?xml version="1.0" encoding="UTF-8"?>\n<gnaural><title>PCV33</title><loops>1</loops>` +
+    `<overallvolume_left>1</overallvolume_left><overallvolume_right>1</overallvolume_right><stereoswap>0</stereoswap>` +
+    `${voiceXml(1, 300, 0.4)}${voiceXml(2, 700, 0.2)}</gnaural>\n`)
+  const source = new SpectrogramAudioSource({ gnauralExePath, gnauralCwd })
+  const service = createSoloLevelsService({ acquire: (aFile, aSolo) => source.acquire(aFile, "gnaural", aSolo) })
+  /** Средняя мощность по внутренним вёдрам (крайние — с краями рендера). */
+  const meanPower = (aB64: string): number => {
+    const rms = decodeClipSummaryPeaks(aB64)
+    let sum = 0
+    for (let i = 2; i < rms.length - 2; i += 1) sum += rms[i]! ** 2
+    return sum / (rms.length - 4)
+  }
+
+  test("громкость голосов 0.4 и 0.2 → отношение уровней 2; пара — сумма мощностей (разные частоты)", async () => {
+    const one = await service.get(schedulePath, [1])
+    const two = await service.get(schedulePath, [2])
+    const both = await service.get(schedulePath, [1, 2])
+    expect(one.durationSec).toBeCloseTo(6, 1)
+    const p1 = meanPower(one.rmsB64)
+    const p2 = meanPower(two.rmsB64)
+    const p12 = meanPower(both.rmsB64)
+    expect(p1).toBeGreaterThan(0)
+    expect(Math.abs(Math.sqrt(p1 / p2) - 2)).toBeLessThan(0.1)
+    expect(Math.abs(p12 / (p1 + p2) - 1)).toBeLessThan(0.05)
+    // Разные наборы — разные рендеры (отпечатки), а не один и тот же микс.
+    expect(new Set([one.revision, two.revision, both.revision]).size).toBe(3)
+  }, 60_000)
+})

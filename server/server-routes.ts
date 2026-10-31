@@ -21,6 +21,7 @@ import { resolveAllowedAudioFilePath } from "./audio-file-utils"
 import { ensureFile, parseRequestedAudioFormat, type AudioRenderer, type LocalAudioFileKind } from "./audio-render"
 import type { AudioCacheManifest } from "./audio-cache-manifest"
 import type { ClipSummaryService } from "./clip-summary"
+import type { SoloLevelsService } from "./solo-levels"
 import { isGnauralEditorStoreError, type GnauralEditorStore } from "./gnaural-editor-store"
 import type { GnauralSession } from "./gnaural-session"
 import { isGnauralSettingsError, type GnauralSettingsStore } from "./gnaural-settings"
@@ -154,6 +155,8 @@ export interface GnauralApiHandlerDeps {
   readonly createAudioFileResponse: AudioRenderer["createAudioFileResponse"]
   /** pcm-viz PCV1.1 (PCV-D3): сводка аудиофрагмента по выходу движка (`GET /api/audio/clip-summary`). */
   readonly clipSummary: ClipSummaryService
+  /** pcm-viz PCV3.3 (PCV-D21): уровни набора голосов по рендеру движка (`GET /api/audio/solo-levels`). */
+  readonly soloLevels: SoloLevelsService
   readonly dumpGnauralSchedule: ScheduleDumper["dumpGnauralSchedule"]
   readonly validateGnauralCandidate: ScheduleDumper["validateGnauralCandidate"]
   /** Хук ручки rename: отпустить держателей старого пути в этом процессе (до первого `fs.rename`). */
@@ -185,6 +188,7 @@ export const createGnauralApiHandler = (aDeps: GnauralApiHandlerDeps): ((aReques
     journalSrvDiag,
     createAudioFileResponse,
     clipSummary,
+    soloLevels,
     dumpGnauralSchedule,
     validateGnauralCandidate,
     beforeProjectRename,
@@ -1001,6 +1005,41 @@ export const createGnauralApiHandler = (aDeps: GnauralApiHandlerDeps): ((aReques
         return jsonResponse(await clipSummary.get(resolvedFile.filePath))
       } catch (error) {
         const message = error instanceof Error ? error.message : "Failed to summarize the audio clip"
+        return errorResponse(500, message)
+      }
+    }
+
+    // pcm-viz PCV3.3 (PCV-D21, владелец п. 18): уровни набора голосов расписания по рендеру движка — для кривых
+    // слоёв партитуры, без анализа спектрограммы. Доступ — как у сводки клипа (корни доступа 403, существование
+    // 404, loopback-охранник модуля). Только расписание (400), набор — непустой список id (400): пустой набор у
+    // рендера означает ВЕСЬ микс, и пустой слой молча стал бы «всем».
+    if (segments.length === 3 && segments[1] === "audio" && segments[2] === "solo-levels") {
+      if (aRequest.method !== "GET") {
+        return errorResponse(405, "Method not allowed")
+      }
+      const requestedPath = url.searchParams.get("path")
+      if (requestedPath === null || requestedPath.trim() === "") {
+        return errorResponse(400, "path query parameter is required")
+      }
+      const soloRaw = (url.searchParams.get("solo") ?? "").split(",").map((aPart) => aPart.trim()).filter((aPart) => aPart !== "")
+      const solo = soloRaw.map((aPart) => Number(aPart))
+      if (solo.length === 0 || solo.some((aId) => !Number.isInteger(aId) || aId < 0)) {
+        return errorResponse(400, "solo query parameter must be a non-empty list of voice ids")
+      }
+      const resolvedFile = resolveAllowedAudioFilePath(requestedPath, await getAudioAccessRoots())
+      if (resolvedFile === null) {
+        return errorResponse(403, "Requested audio file is outside the allowed roots or has an unsupported type")
+      }
+      if (resolvedFile.fileKind !== "gnaural") {
+        return errorResponse(400, "solo levels are for schedules (.gnaural)")
+      }
+      if (!(await ensureFile(resolvedFile.filePath))) {
+        return errorResponse(404, "Audio file not found")
+      }
+      try {
+        return jsonResponse(await soloLevels.get(resolvedFile.filePath, solo))
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Failed to measure the voice levels"
         return errorResponse(500, message)
       }
     }
