@@ -14,15 +14,17 @@
 // `TrackListPanel`, `TrackListDialog` и снимок `use-track-list-snapshot` берут те же четыре `ref` и
 // те же четыре действия. Переезд целиком внутри композабла: ни один из них не должен знать ни про
 // секцию, ни про файл — иначе правило «что показать» размазалось бы по четырём местам.
-import { effectScope, ref, watch, type EffectScope, type Ref } from 'vue'
+import { effectScope, ref, shallowRef, watch, type EffectScope, type Ref } from 'vue'
 import { isSameProjectPath } from './project-name-rules'
 import { readProjectSectionFor, writeProjectSectionFor } from './use-project'
 import {
   OVERALL_GRAPHS_TEMPLATE,
   decideOverallGraphs,
   parseOverallGraphsJson,
+  type OverallGraphFlags,
   type OverallGraphsSnapshot,
 } from './overall-graphs-state'
+import { overallGraphById, overallGraphFlags, withOverallGraphFlags } from './overall-graph-registry'
 import { viewKey } from '../view-keys'
 
 /** Общий (НЕ per-path) ключ умолчания редактора. Пути в нём нет и до NP5.4 не было — именно поэтому
@@ -42,6 +44,13 @@ export interface OverallGraphsState {
   toggleSpectrumFolded: () => void
   setWaveHidden: (hidden: boolean) => void
   setSpectrumHidden: (hidden: boolean) => void
+  // pcm-viz PCV3.1 (PCV-D9): то же по id записи реестра (`overall-graph-registry.ts`) — для всего, что
+  // перебирает общие графики списком. Волна и спектр идут в те же четыре ref выше, прочие графики — в
+  // карту снимка. Неизвестный id — ничего (чтение: «не свёрнут, не убран»).
+  isFolded: (id: string) => boolean
+  isHidden: (id: string) => boolean
+  setFolded: (id: string, folded: boolean) => void
+  setHidden: (id: string, hidden: boolean) => void
 }
 
 let shared: OverallGraphsState | null = null
@@ -116,12 +125,17 @@ export function useOverallGraphs(): OverallGraphsState {
       const spectrumFolded = ref(false)
       const waveHidden = ref(false)
       const spectrumHidden = ref(false)
+      // PCV-D9: флаги прочих графиков реестра. Заменяется целиком (не правится на месте) — наблюдателю
+      // записи хватает смены ссылки.
+      const graphs = shallowRef<Readonly<Record<string, OverallGraphFlags>>>({})
 
       const snapshot = (): OverallGraphsSnapshot => ({
         wave: waveFolded.value,
         spectrum: spectrumFolded.value,
         waveHidden: waveHidden.value,
         spectrumHidden: spectrumHidden.value,
+        // Без прочих графиков запись побайтно прежняя.
+        ...(Object.keys(graphs.value).length === 0 ? {} : { graphs: graphs.value }),
       })
       const apply = (s: OverallGraphsSnapshot): void => {
         applying = true
@@ -130,9 +144,26 @@ export function useOverallGraphs(): OverallGraphsState {
           spectrumFolded.value = s.spectrum
           waveHidden.value = s.waveHidden
           spectrumHidden.value = s.spectrumHidden
+          graphs.value = s.graphs ?? {}
         } finally {
           applying = false
         }
+      }
+      /** PCV-D9: флаги графика по id — из живых ref, чтобы читатели в computed отслеживали их. */
+      const flagsOf = (id: string): OverallGraphFlags | null => {
+        const graph = overallGraphById(id)
+        return graph === undefined ? null : overallGraphFlags(snapshot(), graph)
+      }
+      const setFlags = (id: string, patch: Partial<OverallGraphFlags>): void => {
+        const graph = overallGraphById(id)
+        if (graph === undefined) return
+        const current = snapshot()
+        const next = withOverallGraphFlags(current, graph, { ...overallGraphFlags(current, graph), ...patch })
+        waveFolded.value = next.wave
+        spectrumFolded.value = next.spectrum
+        waveHidden.value = next.waveHidden
+        spectrumHidden.value = next.spectrumHidden
+        if (next.graphs !== current.graphs) graphs.value = next.graphs ?? {}
       }
       core = { snapshot, apply }
 
@@ -152,15 +183,17 @@ export function useOverallGraphs(): OverallGraphsState {
       // ЖЕ файла и лишь повторяет только что прочитанное. Здесь второй адрес — ОБЩИЙ ключ
       // localStorage, и та же обратная запись сделала бы умолчанием редактора состояние
       // последнего открытого документа. Это и есть отменяемая шагом беда, только с другого конца.
-      watch([waveFolded, spectrumFolded, waveHidden, spectrumHidden], ([aWave, aSpectrum, aWaveHidden, aSpectrumHidden], aPrev) => {
+      watch([waveFolded, spectrumFolded, waveHidden, spectrumHidden, graphs], ([aWave, aSpectrum, aWaveHidden, aSpectrumHidden, aGraphs], aPrev) => {
         if (applying) return
         if (restorePending) {
           // QF13: правка владельца в окне ожидания — запомнить поле (запишется с восстановлением).
-          const [prevWave, prevSpectrum, prevWaveHidden, prevSpectrumHidden] = aPrev
+          const [prevWave, prevSpectrum, prevWaveHidden, prevSpectrumHidden, prevGraphs] = aPrev
           if (aWave !== prevWave) ownerEditsDuringRestore = { ...ownerEditsDuringRestore, wave: aWave }
           if (aSpectrum !== prevSpectrum) ownerEditsDuringRestore = { ...ownerEditsDuringRestore, spectrum: aSpectrum }
           if (aWaveHidden !== prevWaveHidden) ownerEditsDuringRestore = { ...ownerEditsDuringRestore, waveHidden: aWaveHidden }
           if (aSpectrumHidden !== prevSpectrumHidden) ownerEditsDuringRestore = { ...ownerEditsDuringRestore, spectrumHidden: aSpectrumHidden }
+          // PCV-D9: карта прочих графиков — по тому же правилу, целиком (правок в ней в окне ожидания — единицы).
+          if (aGraphs !== prevGraphs) ownerEditsDuringRestore = { ...ownerEditsDuringRestore, graphs: aGraphs }
           return
         }
         const s = snapshot()
@@ -178,6 +211,10 @@ export function useOverallGraphs(): OverallGraphsState {
         toggleSpectrumFolded: () => { spectrumFolded.value = !spectrumFolded.value },
         setWaveHidden: (hidden: boolean) => { waveHidden.value = hidden },
         setSpectrumHidden: (hidden: boolean) => { spectrumHidden.value = hidden },
+        isFolded: (id: string) => flagsOf(id)?.folded ?? false,
+        isHidden: (id: string) => flagsOf(id)?.hidden ?? false,
+        setFolded: (id: string, folded: boolean) => setFlags(id, { folded }),
+        setHidden: (id: string, hidden: boolean) => setFlags(id, { hidden }),
       }
     }) ?? null
     if (shared === null) throw new Error('useOverallGraphs: initialisation failed')

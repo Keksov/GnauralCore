@@ -493,3 +493,45 @@ describe('QF13 — правка владельца, пока восстанов�
     expect(storedPreference()).toEqual(snap(true, true))
   })
 })
+
+describe('PCV3.1 (PCV-D9) — правка по id реестра ведёт в те же поля и пишет запись прежнего вида', () => {
+  test('setFolded/setHidden по id волны и спектра — это прежние ref; секция без поля graphs', async () => {
+    sections[idForPath(FILE_A)] = { [SECTION]: snap(false, false) }
+    await open(FILE_A)
+
+    overall.setFolded('wave', true)
+    overall.setHidden('spectrum', true)
+    await settle()
+
+    expect(overall.waveFolded.value).toBe(true)
+    expect(overall.spectrumHidden.value).toBe(true)
+    expect(overall.isFolded('wave')).toBe(true)
+    expect(overall.isHidden('spectrum')).toBe(true)
+    expect(sectionOf(FILE_A)).toEqual({ ...snap(true, false), spectrumHidden: true })
+    expect('graphs' in (sectionOf(FILE_A) as object)).toBe(false)
+  })
+
+  test('неизвестный id — ничего не меняется и ничего не пишется', async () => {
+    sections[idForPath(FILE_A)] = { [SECTION]: snap(false, false) }
+    await open(FILE_A)
+    const puts = sectionPuts.length
+
+    overall.setHidden('no-such-graph', true)
+    await settle()
+
+    expect(overall.isHidden('no-such-graph')).toBe(false)
+    expect(shown()).toEqual(snap(false, false))
+    expect(sectionPuts.length).toBe(puts)
+  })
+
+  test('карта прочих графиков из секции переживает правку волны (чужая запись не теряется)', async () => {
+    const future = { future: { folded: true, hidden: false } }
+    sections[idForPath(FILE_A)] = { [SECTION]: { ...snap(false, false), graphs: future } }
+    await open(FILE_A)
+
+    overall.setFolded('wave', true)
+    await settle()
+
+    expect(sectionOf(FILE_A)).toEqual({ ...snap(true, false), graphs: future })
+  })
+})

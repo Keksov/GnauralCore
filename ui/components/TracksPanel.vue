@@ -1301,6 +1301,7 @@ import { useUndoJournalPanelState } from '../stores/undo-journal-panel'
 import { usePointInspectorPanelState } from '../stores/point-inspector-panel'
 import { useLintProblemsPanelState } from '../stores/lint-problems-panel'
 import { useOverallSpectrumOverridesStore } from '../stores/overall-spectrum-overrides'
+import { OVERALL_GRAPHS, OVERALL_SPECTRUM_GRAPH, OVERALL_WAVE_GRAPH, overallGraphByBlock } from '../composables/overall-graph-registry'
 import { useSpectrumSettingsPanelState } from '../stores/spectrum-settings-panel'
 import { useOverallGraphs } from '../composables/use-overall-graphs'
 // VS2.7 (VS-D3 rev 3): the lane solo-spectrum gear opens the standard dock/detach panel hosted in
@@ -2910,13 +2911,11 @@ function hiddenChannelEntries(kind: TrackKind): HiddenTrackEntry[] {
 }
 const hiddenTrackList = computed<HiddenTrackEntry[]>(() => {
   const out: HiddenTrackEntry[] = []
-  // PW5.8: fully-hidden overall wave/spectrum (Ctrl-click on the fold header, or the list eye) restore
-  // here, exactly like hidden gtrack lanes.
-  if (overallGraphs.waveHidden.value) {
-    out.push({ key: 'overall:wave', label: t('audio.tracksOverallWave'), restore: () => overallGraphs.setWaveHidden(false) })
-  }
-  if (overallGraphs.spectrumHidden.value) {
-    out.push({ key: 'overall:spectrum', label: t('audio.tracksOverallSpectrum'), restore: () => overallGraphs.setSpectrumHidden(false) })
+  // PW5.8: fully-hidden overall graphs (Ctrl-click on the fold header, or the list eye) restore
+  // here, exactly like hidden gtrack lanes. PCV-D9: one row per registry entry, in registry order.
+  for (const graph of OVERALL_GRAPHS) {
+    if (!overallGraphs.isHidden(graph.id)) continue
+    out.push({ key: graph.focusStop, label: t(graph.labelKey), restore: () => overallGraphs.setHidden(graph.id, false) })
   }
   // Channels are listed only when their KIND is shown by the view-mode preset (restoring under a
   // preset-hidden kind wouldn't surface it).
@@ -3827,14 +3826,20 @@ function playRegionFromSelection(aLoop: boolean): void {
 // then the overall spectrum group — because Up/Down are read as "the row above / below".
 // A group header is one stop, not one per L/R channel: the header is what carries the fold, the eye
 // and the gear, so it is the row the user sees and the row Shift+M acts on.
-const OVERALL_WAVE_STOP = 'overall:wave'
-const OVERALL_SPECTRUM_STOP = 'overall:spectrum'
+const OVERALL_WAVE_STOP = OVERALL_WAVE_GRAPH.focusStop
+const OVERALL_SPECTRUM_STOP = OVERALL_SPECTRUM_GRAPH.focusStop
 const overallWaveVisible = computed(() =>
   showWaveform.value && hasSpectrogramData.value && overallMixActive.value && !overallWaveHidden.value,
 )
 const overallSpectrumVisible = computed(() =>
   showSpectrogram.value && hasSpectrogramData.value && overallMixActive.value && !overallSpectrumHidden.value,
 )
+/** PCV-D9: is a registry graph on screen right now (its block renders and is a focus stop)? Each graph
+ *  has its own gate — the wave and the spectrum follow the view preset and the analysis. */
+const overallGraphVisible = computed<ReadonlyMap<string, boolean>>(() => new Map([
+  [OVERALL_WAVE_GRAPH.id, overallWaveVisible.value],
+  [OVERALL_SPECTRUM_GRAPH.id, overallSpectrumVisible.value],
+]))
 // --- graph-dragbars GD2.1 (GD-D3): the stack renders from the ORDER MODEL, not from the template --
 //
 // Two v-fors replace the hard-coded sequence: one over BLOCKS (the lanes and the two overall stacks,
@@ -3850,7 +3855,7 @@ const overallSpectrumVisible = computed(() =>
  *  resolveLane depends on the schedule): focusStops below reads this, and the AH2.4 note in
  *  use-gtrack-lanes asks that keyboard navigation not recompute on every point drag. */
 const blockOrderIds = computed<string[]>(() => resolveOrder(
-  [...gtracks.visibleLaneIds.value.map(laneBlockId), OVERALL_WAVE_BLOCK, OVERALL_SPECTRUM_BLOCK],
+  [...gtracks.visibleLaneIds.value.map(laneBlockId), ...OVERALL_GRAPHS.map((g) => g.blockId)],
   graphLayout.layout.value.blocks ?? undefined,
 ))
 
@@ -3918,8 +3923,8 @@ const renderBlocks = computed<RenderBlock[]>(() => {
 })
 
 const focusStops = computed<string[]>(() => blockOrderIds.value.flatMap((id) => {
-  if (id === OVERALL_WAVE_BLOCK) return overallWaveVisible.value ? [OVERALL_WAVE_STOP] : []
-  if (id === OVERALL_SPECTRUM_BLOCK) return overallSpectrumVisible.value ? [OVERALL_SPECTRUM_STOP] : []
+  const graph = overallGraphByBlock(id)
+  if (graph !== undefined) return overallGraphVisible.value.get(graph.id) === true ? [graph.focusStop] : []
   const laneId = blockLaneId(id)
   return laneId === null ? [] : [laneFocusStop(laneId)]
 }))
@@ -3964,11 +3969,10 @@ function openFocusedRowSettings(): void {
 }
 
 // AH3.3 (AH-D10): Ctrl+Shift+C / Ctrl+Shift+X fold every row of the stack — the gtrack lanes and,
-// per AH-D14, the two overall graph groups as well.
+// per AH-D14, the overall graph groups as well (PCV-D9: every registry entry).
 function setAllRowsFolded(aFolded: boolean): void {
   gtracks.setAllLanesFolded(aFolded)
-  overallGraphs.waveFolded.value = aFolded
-  overallGraphs.spectrumFolded.value = aFolded
+  for (const graph of OVERALL_GRAPHS) overallGraphs.setFolded(graph.id, aFolded)
 }
 
 // AH1.3 (audacity-hotkeys, AH-D7): the editor's hotkeys as a TABLE instead of a chain of ifs. Order

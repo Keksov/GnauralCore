@@ -30,6 +30,21 @@ export interface OverallGraphsSnapshot {
   readonly waveHidden: boolean
   /** Общий спектр убран целиком. */
   readonly spectrumHidden: boolean
+  /**
+   * pcm-viz PCV3.1 (PCV-D9): флаги ПРОЧИХ общих графиков реестра (`overall-graph-registry.ts`) по их
+   * id. Волна и спектр сюда не входят — их четыре поля выше остаются как есть, поэтому вчерашняя
+   * запись читается без перевода. Поля нет — прочих графиков в записи нет (у каждого умолчание его
+   * записи реестра); запись без них остаётся побайтно прежней.
+   */
+  readonly graphs?: Readonly<Record<string, OverallGraphFlags>>
+}
+
+/** PCV-D9: состояние одного общего графика. */
+export interface OverallGraphFlags {
+  /** Свёрнут в полоску заголовка. */
+  readonly folded: boolean
+  /** Убран целиком (возврат — из выпадашки скрытых). */
+  readonly hidden: boolean
 }
 
 /** Всё открыто и ничего не скрыто — состояние документа, о котором не известно ничего. */
@@ -71,13 +86,32 @@ export function parseOverallGraphs(aRaw: unknown): OverallGraphsSnapshot | null 
   }
 
   const raw = aRaw as Record<string, unknown>
+  const graphs = parseOverallGraphMap(raw.graphs)
 
   return {
     wave: raw.wave === true,
     spectrum: raw.spectrum === true,
     waveHidden: raw.waveHidden === true,
     spectrumHidden: raw.spectrumHidden === true,
+    ...(graphs === null ? {} : { graphs }),
   }
+}
+
+/**
+ * PCV-D9: карта `graphs`. Неизвестные id сохраняются — их могла записать более новая сборка, и
+ * выбросить их значило бы потерять чужое состояние на первой же записи. Запись, которая не похожа на
+ * флаги (не объект, массив), пропускается одна: из-за неё не пропадает ни карта, ни весь снимок.
+ * Пустая карта читается как «карты нет» — так снимок без прочих графиков не отличается от прежнего.
+ */
+function parseOverallGraphMap(aRaw: unknown): Record<string, OverallGraphFlags> | null {
+  if (typeof aRaw !== 'object' || aRaw === null || Array.isArray(aRaw)) return null
+  const out: Record<string, OverallGraphFlags> = {}
+  for (const [id, value] of Object.entries(aRaw as Record<string, unknown>)) {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) continue
+    const flags = value as Record<string, unknown>
+    out[id] = { folded: flags.folded === true, hidden: flags.hidden === true }
+  }
+  return Object.keys(out).length === 0 ? null : out
 }
 
 /** То же для СЫРОЙ строки localStorage. Битый JSON — это «записи нет», а не отказ: композабл уже
