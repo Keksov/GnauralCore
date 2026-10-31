@@ -284,6 +284,9 @@ function voicePointSnapshot(aState: VoiceCreateState, aPoint: VoiceCreatePoint, 
 
   return {
     mode: 'single',
+    // pcm-viz PCV-D20: черновик PCM-голоса — набор полей клипа; файла у черновика нет (адрес назначается
+    // потом, см. voiceCreateDescription), поэтому сведение — «файл не назначен».
+    clip: isPcmVoiceType(aState.typeIndex) ? { kind: 'no-file' } : null,
     // Имя, которое голос ВПРАВДУ получит, а не набранное: у PCM оно не уходит в файл
     // (`voiceCreateDescription`), и шапка формы не должна обещать подпись, которой не будет.
     voiceName: voiceCreateDescription(aState),

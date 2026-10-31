@@ -21,6 +21,7 @@ const emit = defineEmits<{ action: [action: PointInspectorAction] }>()
 // placeholder — mode 'none' also keeps every editing control inert during that brief gap.
 const EMPTY_SNAPSHOT: PointInspectorSnapshot = {
   mode: 'none',
+  clip: null,
   voiceName: '',
   multiCount: 0,
   // NP5.1: отсоединённое окно панели точки обслуживает ЖИВОЙ редактор — других снимков ему не

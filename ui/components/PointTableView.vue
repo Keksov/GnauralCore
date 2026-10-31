@@ -130,14 +130,20 @@
                   />
                 </td>
                 <td class="point-table__col-num" data-step-field="baseFreq" :data-step-row="`${row.voiceId}:${row.pointIndex}`">
+                  <!-- PCV-D20: у строки PCM-голоса частот нет — движок их у клипа не читает. -->
+                  <span v-if="pcmVoices.has(row.voiceId)" class="text-grey point-table__no-value" data-pcm-no-freq>—</span>
                   <q-input
+                    v-else
                     v-model.number="row.baseFreq" dense borderless type="number" input-class="text-right" :step="fieldStep('0.1')" min="0"
                     @update:model-value="(v) => liveRowField(row.voiceId, row.pointIndex, 'baseFreq', v)"
                     @blur="commitRowNow(row.voiceId, row.pointIndex)" @keyup.enter="commitRowNow(row.voiceId, row.pointIndex)"
                   />
                 </td>
                 <td class="point-table__col-num" data-step-field="beatFreq" :data-step-row="`${row.voiceId}:${row.pointIndex}`">
+                  <!-- PCV-D20: у строки PCM-голоса частот нет — движок их у клипа не читает. -->
+                  <span v-if="pcmVoices.has(row.voiceId)" class="text-grey point-table__no-value" data-pcm-no-freq>—</span>
                   <q-input
+                    v-else
                     v-model.number="row.beatFreq" dense borderless type="number" input-class="text-right" :step="fieldStep('0.1')" min="0"
                     @update:model-value="(v) => liveRowField(row.voiceId, row.pointIndex, 'beatFreq', v)"
                     @blur="commitRowNow(row.voiceId, row.pointIndex)" @keyup.enter="commitRowNow(row.voiceId, row.pointIndex)"
@@ -376,9 +382,17 @@ function setAllChecked(next: boolean | null): void {
   for (const row of rows.value) row.checked = on
 }
 
+// PCV-D20: строки PCM-голоса (у них частоты не правятся) и отбор строк, которые задевает правка колонки:
+// стрелки, общее поле и его живая правка частот строки PCM не трогают.
+const pcmVoices = computed<ReadonlySet<number>>(() => new Set(props.groups.filter((g) => g.pcm === true).map((g) => g.voiceId)))
+function columnTargets(field: ValueField): TableRowBuf[] {
+  const freq = field === 'baseFreq' || field === 'beatFreq'
+  return rows.value.filter((r) => r.checked && !(freq && pcmVoices.value.has(r.voiceId)))
+}
+
 function stepColumn(field: ValueField, direction: 1 | -1, ev: Event): void {
   const big = (ev as MouseEvent).altKey === true || altBigStep.value
-  const affected = rows.value.filter((r) => r.checked)
+  const affected = columnTargets(field)
   if (affected.length === 0) return
   for (const row of affected) {
     const rec = row as unknown as Record<string, number>
@@ -402,7 +416,7 @@ function writeBulkToBuffer(field: ValueField): TableRowBuf[] | null {
   if (raw === '') return null
   const parsed = Number(raw)
   if (!Number.isFinite(parsed)) return null
-  const affected = rows.value.filter((r) => r.checked)
+  const affected = columnTargets(field)
   if (affected.length === 0) return null
   const value = clampFieldValue(field, parsed)
   for (const row of affected) {
@@ -436,7 +450,7 @@ function liveBulk(field: ValueField, aValue: unknown): void {
   const raw = String(bulkInput[field] ?? '').trim()
   const parsed = Number(raw)
   if (raw === '' || !Number.isFinite(parsed)) return
-  const affected = rows.value.filter((r) => r.checked)
+  const affected = columnTargets(field)
   if (affected.length === 0) return
   const value = clampFieldValue(field, parsed)
   bulkLive = true

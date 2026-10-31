@@ -84,6 +84,15 @@
         </span>
         <span v-if="snapshot.pointCount != null">/{{ snapshot.pointCount }}</span>
       </div>
+      <!-- pcm-viz PCV-D20 (владелец п. 17): у точки клипа — строка-сведение над полями: файл, длина клипа,
+           сколько звучит до следующей точки и обрезан ли. Только чтение: длительность задаёт время
+           следующей точки. -->
+      <div
+        v-if="snapshot.clip !== null"
+        class="point-inspector-panel__clip text-caption"
+        data-point-clip-info
+        :data-clip-kind="snapshot.clip.kind"
+      >{{ clipInfoText }}</div>
       <div class="point-inspector-panel__body" :class="{ 'point-inspector-panel__body--columns': columnsLayout }">
         <span data-step-field="timeSec" style="display: contents">
           <q-input
@@ -93,8 +102,10 @@
             :label="t('audio.gtrackPointTime')" @blur="commitForm" @keyup.enter="commitForm"
           />
         </span>
-        <!-- Owner 2026-08-14: биения — СПРАВА от базовой частоты, парой. -->
-        <div class="point-inspector-panel__pair">
+        <!-- Owner 2026-08-14: биения — СПРАВА от базовой частоты, парой.
+             PCV-D20: у точки клипа пары нет — движок частоты у PCM-голоса не читает. Значения в буфере
+             остаются точкиными и уходят в правку как есть. -->
+        <div v-if="snapshot.clip === null" class="point-inspector-panel__pair">
           <span data-step-field="baseFreq" style="display: contents">
             <q-input
               v-model.number="form.baseFreq" class="point-inspector-panel__field"
@@ -196,6 +207,7 @@ import AppTooltip from '@tooltip/AppTooltip.vue'
 import PointTableView from './PointTableView.vue'
 import { ctrlStepValue } from '../composables/gtrack-render'
 import { formBufIsPristine } from '../composables/point-inspector-model'
+import { formatClipSec } from '../composables/pcm-clip-capsules'
 import type { PointFormValues, PointInspectorAction, PointInspectorSnapshot } from '../composables/point-inspector-model'
 import { useFieldBigStep } from '../composables/use-field-big-step'
 
@@ -212,6 +224,28 @@ const round3 = (x: number): number => Math.round(x * 1000) / 1000
 const identityPrefix = computed<string>(() => {
   const s = props.snapshot.pointSerial
   return t('audio.gtrackPointNumber', { n: s === null ? '' : `#${s}` }).trim()
+})
+
+// ---- clip info (pcm-viz PCV-D20) ---------------------------------------------------------------
+// Числа — тем же форматом, что подсказка над блоком (formatClipSec): форма и подсказка говорят об одном.
+const clipInfoText = computed<string>(() => {
+  const c = props.snapshot.clip
+  if (c === null) return ''
+  switch (c.kind) {
+    case 'no-file': return t('audio.pointClipInfoNoFile')
+    case 'no-launch': return t('audio.pointClipInfoNoLaunch', { file: c.file })
+    case 'unknown': return t('audio.pointClipInfoUnknown', { file: c.file })
+    case 'refused': return t('audio.pointClipInfoRefused', { file: c.file, reason: c.reason })
+    case 'sounds': {
+      const clip = formatClipSec(c.clipSec)
+      if (c.truncated) return t('audio.pointClipInfoTruncated', { file: c.file, play: formatClipSec(c.playSec), clip })
+      const gap = c.entrySec === null ? 0 : c.entrySec - c.clipSec
+      return gap > 0.005
+        ? t('audio.pointClipInfoWholeGap', { file: c.file, clip, gap: formatClipSec(gap) })
+        : t('audio.pointClipInfoWhole', { file: c.file, clip })
+    }
+  }
+  return ''
 })
 
 // ---- point-number editor (PN1.3, PN-D2/PN-D3) --------------------------------------------------
@@ -527,6 +561,12 @@ const { fieldStep } = useFieldBigStep((field, rowKey, direction) => {
 
 /* The identity line had no padding of its own and sat flush against the panel edge (the first letter
    of the voice name was clipped in a narrow dock) — it lines up with the fields below it now. */
+.point-inspector-panel__clip {
+  /* PCV-D20: строка-сведение клипа — подпись, не поле; переносится, а не растягивает форму. */
+  padding: 0 12px 4px;
+  color: var(--q-grey-5, #9e9e9e);
+  overflow-wrap: anywhere;
+}
 .point-inspector-panel__identity {
   align-items: center;
   display: flex;

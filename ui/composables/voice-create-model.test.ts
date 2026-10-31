@@ -194,6 +194,15 @@ describe('NP5.1: снимок для PointInspectorView', () => {
     expect(voiceCreateSnapshots(state).map((aSnapshot) => aSnapshot.voiceName)).toEqual(['', ''])
   })
 
+  test('pcm-viz PCV-D20: у черновика PCM-голоса — набор полей клипа («файл не назначен»), у тонального — прежний', () => {
+    const state = draft()
+    expect(voiceCreateSnapshots(state).map((aSnapshot) => aSnapshot.clip)).toEqual([null, null])
+    state.typeIndex = PCM_TYPE_INDEX
+    expect(voiceCreateSnapshots(state).map((aSnapshot) => aSnapshot.clip)).toEqual([{ kind: 'no-file' }, { kind: 'no-file' }])
+    // Форма несёт частоты черновика как есть — набор клипа их только не показывает (правка их не трогает).
+    expect(voiceCreateSnapshots(state)[0]!.form!.beatFreq).toBe(DEFAULTS.beatFreq)
+  })
+
   test('показ округляется до трёх знаков — той же разрядностью, что у живого снимка', () => {
     const state = draft()
     state.points[0]!.baseFreq = 1 / 3

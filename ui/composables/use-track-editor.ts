@@ -48,6 +48,7 @@ import {
   pasteAt,
 } from './point-table-ops'
 import { useSharedGtrackLanes } from './use-gtrack-lanes'
+import { PCM_TYPE_INDEX } from './voice-types'
 import { useAudioStore } from '../stores/audio'
 
 /** One voice of the edited track, as the editor's bars render it. */
@@ -203,6 +204,8 @@ function buildTrackEditor(): TrackEditor {
     return [{
       voiceId: voice.id,
       name: voice.description.trim() !== '' ? voice.description : `#${voice.id}`,
+      // pcm-viz PCV-D20: у строк PCM-голоса частоты не правятся.
+      ...(voice.typeIndex === PCM_TYPE_INDEX ? { pcm: true } : {}),
       rows: voice.points.map((p, index) => ({
         voiceId: voice.id,
         pointIndex: index,

@@ -36,10 +36,36 @@ export interface PointTableGroup {
   readonly voiceId: number
   readonly name: string
   readonly rows: readonly PointTableRow[]
+  /** pcm-viz PCV-D20: голос — PCM: ячейки частот его строк не правятся (движок их у клипа не читает). */
+  readonly pcm?: boolean
 }
+
+/**
+ * pcm-viz PCV-D20 (владелец п. 17: «Свой набор для клипа»): что форма знает о точке PCM-голоса — для
+ * строки-сведения над полями. Данными, а не текстом: снимок пересекает мост отсоединённого окна, а слова —
+ * дело языка формы. Считает `pcmClipPointInfo` (pcm-clip-point-info.ts) той же моделью запусков, что
+ * рисует блоки.
+ *   * `sounds`    — точка запускает клип: длина клипа, сколько звучит, длина отрезка (`null` —
+ *                   статичный голос, отрезок до конца), обрезан ли следующей точкой;
+ *   * `no-launch` — у точки нулевой отрезок: клип с неё не запускается;
+ *   * `unknown`   — сводки клипа нет (ещё считается, старый сервер): длина неизвестна;
+ *   * `refused`   — движок файл не загрузит (и почему);
+ *   * `no-file`   — файл голосу не назначен (черновик нового PCM-голоса).
+ */
+export type PointClipInfo =
+  | { readonly kind: 'sounds'; readonly file: string; readonly clipSec: number; readonly playSec: number; readonly entrySec: number | null; readonly truncated: boolean }
+  | { readonly kind: 'no-launch'; readonly file: string }
+  | { readonly kind: 'unknown'; readonly file: string }
+  | { readonly kind: 'refused'; readonly file: string; readonly reason: string }
+  | { readonly kind: 'no-file' }
 
 export interface PointInspectorSnapshot {
   readonly mode: 'single' | 'table' | 'none'
+  /**
+   * pcm-viz PCV-D20: точка PCM-голоса — свой набор полей (время, громкость, L, R, баланс; частот нет) и
+   * строка-сведение над ними. `null` — тональная точка или формы нет: набор прежний.
+   */
+  readonly clip: PointClipInfo | null
   /** Voice display name for the title (empty when nothing is targeted). */
   readonly voiceName: string
   /** Multi-selection size (drives the table-mode title count). */

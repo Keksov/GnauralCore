@@ -4,11 +4,14 @@
 // the latter pushes it over the panel bridge to the stateless child. Form/table values are MODEL-derived
 // (rounded to 3 decimals, beat shown as the full 2x-half), NOT the view's input buffer (PI-D8). Must run
 // where the singletons are live (main window only).
-import { computed, type ComputedRef } from 'vue'
+import { computed, watch, type ComputedRef } from 'vue'
 import { useSharedGtrackLanes } from './use-gtrack-lanes'
 import { usePointInspector } from './use-point-inspector'
 import { useFollowViewport } from './use-follow-viewport'
-import type { PointFormValues, PointInspectorSnapshot, PointTableGroup, PointTableRow } from './point-inspector-model'
+import type { PointClipInfo, PointFormValues, PointInspectorSnapshot, PointTableGroup, PointTableRow } from './point-inspector-model'
+import { getClipSummaryStore } from './clip-summary-store'
+import { pcmClipPointInfo } from './pcm-clip-point-info'
+import { PCM_TYPE_INDEX } from './voice-types'
 
 const r3 = (n: number): number => Number(n.toFixed(3))
 
@@ -16,6 +19,15 @@ export function usePointInspectorSnapshot(): ComputedRef<PointInspectorSnapshot>
   const gtracks = useSharedGtrackLanes()
   const inspector = usePointInspector()
   const { followViewport } = useFollowViewport()
+  const clipStore = getClipSummaryStore()
+
+  // PCV-D20: сводка клипа нужна сведению формы и тогда, когда голоса нет ни на одной дорожке (его точку
+  // открыли из таблицы или журнала). Запрос — здесь, а не в computed: тот только читает запись стора.
+  watch(() => {
+    const target = inspector.pointDialogTarget.value
+    const voice = target === null ? undefined : gtracks.getVoice(target.voiceId)
+    return voice !== undefined && voice.typeIndex === PCM_TYPE_INDEX ? voice.audioFilePath : ''
+  }, (aPath) => { if (aPath !== '') clipStore.request(aPath) }, { immediate: true })
 
   return computed<PointInspectorSnapshot>(() => {
     const mode = inspector.inspectorMode.value
@@ -25,6 +37,7 @@ export function usePointInspectorSnapshot(): ComputedRef<PointInspectorSnapshot>
     let pointNumber: number | null = null
     let pointSerial: number | null = null
     let pointCount: number | null = null
+    let clip: PointClipInfo | null = null
     if (mode === 'single' && target !== null) {
       const voice = gtracks.getVoice(target.voiceId)
       const point = voice?.points[target.pointIndex]
@@ -41,18 +54,23 @@ export function usePointInspectorSnapshot(): ComputedRef<PointInspectorSnapshot>
         pointNumber = target.pointIndex + 1
         pointSerial = point.serial ?? null
         pointCount = voice.points.length
+        // PCV-D20: точка PCM-голоса — свой набор полей и сведение о клипе.
+        if (voice.typeIndex === PCM_TYPE_INDEX) {
+          clip = pcmClipPointInfo(voice, target.pointIndex, voice.audioFilePath === '' ? undefined : clipStore.entry(voice.audioFilePath))
+        }
       }
     }
 
     const groups: PointTableGroup[] = []
     if (mode === 'table') {
-      const byVoice = new Map<number, { voiceId: number; name: string; rows: PointTableRow[] }>()
+      const byVoice = new Map<number, { voiceId: number; name: string; rows: PointTableRow[]; pcm?: boolean }>()
       for (const { voiceId, pointIndex, point } of gtracks.multiSelectionPoints.value) {
         let g = byVoice.get(voiceId)
         if (g === undefined) {
           const v = gtracks.getVoice(voiceId)
           const name = v === undefined ? `#${voiceId}` : v.description.trim() !== '' ? v.description : `#${v.id}`
-          g = { voiceId, name, rows: [] }
+          // PCV-D20: у строк PCM-голоса частоты не правятся.
+          g = { voiceId, name, rows: [], ...(v !== undefined && v.typeIndex === PCM_TYPE_INDEX ? { pcm: true } : {}) }
           byVoice.set(voiceId, g)
         }
         g.rows.push({
@@ -70,6 +88,7 @@ export function usePointInspectorSnapshot(): ComputedRef<PointInspectorSnapshot>
 
     return {
       mode,
+      clip,
       voiceName: inspector.pointDialogVoiceName.value,
       multiCount: gtracks.multiSelection.value.size,
       // NP5.1: ЭТО и есть живой редактор — журнал, соседние точки и вьюпорт здесь настоящие, и все
