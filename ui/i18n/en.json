@@ -548,6 +548,7 @@
     "gtrackReorder": "Drag the stripe to reorder the lane",
     "tracksOverallWave": "Overall waveform",
     "tracksOverallSpectrum": "Overall spectrogram",
+    "tracksOverallScore": "Score",
     "soundPrepIndicator": "preparing sound {n} of {m}",
     "scheduleTrackColor": "Color",
     "scheduleTrackPatchFailed": "Failed to update the track state.",

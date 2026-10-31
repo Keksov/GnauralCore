@@ -6,6 +6,7 @@ import {
   CANONICAL_LANE_GRAPHS,
   LANE_GRAPH_SPECTRUM,
   LANE_GRAPH_WAVE,
+  OVERALL_SCORE_BLOCK,
   OVERALL_SPECTRUM_BLOCK,
   OVERALL_WAVE_BLOCK,
   blockLaneId,
@@ -168,5 +169,26 @@ describe('sanitizers', () => {
     expect(sanitizeChannelList([0.5, -1])).toBeUndefined()
     expect(sanitizeChannelList(undefined)).toBeUndefined()
     expect(sanitizeChannelList({})).toBeUndefined()
+  })
+})
+
+describe('pcm-viz PCV3.2: a stored block order meets the new «Партитура» block', () => {
+  const lanes = [laneBlockId(1), laneBlockId(2)]
+
+  test('an order stored before the score existed gains it next to its canonical predecessor — nothing dropped, nothing moved', () => {
+    const stored = [laneBlockId(2), OVERALL_SPECTRUM_BLOCK, laneBlockId(1), OVERALL_WAVE_BLOCK]
+    const canonical = [...lanes, OVERALL_WAVE_BLOCK, OVERALL_SPECTRUM_BLOCK, OVERALL_SCORE_BLOCK]
+    // The score follows the spectrum (its canonical neighbour), wherever the owner dragged the spectrum.
+    expect(resolveOrder(canonical, stored)).toEqual([laneBlockId(2), OVERALL_SPECTRUM_BLOCK, OVERALL_SCORE_BLOCK, laneBlockId(1), OVERALL_WAVE_BLOCK])
+    // The common case (the three overall stacks in their canonical places): it comes last.
+    const canonicalStored = [...lanes, OVERALL_WAVE_BLOCK, OVERALL_SPECTRUM_BLOCK]
+    expect(resolveOrder(canonical, canonicalStored)).toEqual(canonical)
+  })
+  test('a stored order that names the score while the document has no PCM voice drops it (it is not canonical then)', () => {
+    const stored = [OVERALL_SCORE_BLOCK, laneBlockId(1), OVERALL_WAVE_BLOCK, OVERALL_SPECTRUM_BLOCK]
+    expect(resolveOrder([laneBlockId(1), OVERALL_WAVE_BLOCK, OVERALL_SPECTRUM_BLOCK], stored)).toEqual([laneBlockId(1), OVERALL_WAVE_BLOCK, OVERALL_SPECTRUM_BLOCK])
+  })
+  test('the score is not a lane', () => {
+    expect(blockLaneId(OVERALL_SCORE_BLOCK)).toBeNull()
   })
 })

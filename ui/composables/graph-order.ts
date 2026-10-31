@@ -19,6 +19,8 @@ import { GTRACK_MODES, type GTrackMode } from './gtrack-render'
 export type BlockId = string
 export const OVERALL_WAVE_BLOCK = 'overall-wave'
 export const OVERALL_SPECTRUM_BLOCK = 'overall-spectrum'
+/** pcm-viz PCV3.2 (PCV-D10): the third overall stack, the PCM «Партитура» — present only when the schedule has a PCM voice. */
+export const OVERALL_SCORE_BLOCK = 'overall-score'
 
 export function laneBlockId(laneId: number): BlockId {
   return `lane:${laneId}`

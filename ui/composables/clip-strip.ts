@@ -15,6 +15,7 @@ import type { ClipSummaryEntry } from './clip-summary-store'
 import type { GTrackVoice } from './gtrack-model'
 import { clipShapeOf, pcmCapsuleHitAt, pcmHatchHitAt } from './pcm-clip-capsules'
 import { pcmClipLaunches, type PcmClipPoint } from './pcm-clip-events'
+import { pcmTimbreColor, type PcmTimbreScale } from './pcm-timbre'
 import { PCM_TYPE_INDEX } from './voice-types'
 
 /** Голос дорожки, получивший строку полосы, и его место в полном списке дорожки (индекс цвета). */
@@ -80,6 +81,15 @@ export function clipStripHeightPx(aRowCount: number, aRowHeightPx: number): numb
 /** Строка, в которую попадает y (CSS-пиксели холста полосы), или null. */
 export function clipStripRowAt(aRows: readonly ClipStripRow[], aY: number): ClipStripRow | null {
   return aRows.find((r) => aY >= r.top && aY < r.top + r.height) ?? null
+}
+
+/**
+ * Цвет заливки блока клипа (PCV-D8): тембр клипа в шкале проекта; нет шкалы или сводка не готова — цвет
+ * голоса. Один на полосу клипов и на партитуру (PCV3.2): «цвет значит одно во всех видах».
+ */
+export function clipFillColor(aScale: PcmTimbreScale | null, aEntry: ClipSummaryEntry | undefined, aVoiceColor: string): string {
+  if (aScale === null || aEntry?.state !== 'ready') return aVoiceColor
+  return pcmTimbreColor(aScale, aEntry.summary.centroidHz ?? null)
 }
 
 /** Запуск клипа под курсором строки: точка голоса и отказан ли файл (штриховка). */

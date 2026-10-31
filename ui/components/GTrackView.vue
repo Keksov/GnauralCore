@@ -127,7 +127,7 @@ import { pcmClipLaunches, type PcmClipShape } from '../composables/pcm-clip-even
 // (ClipStripView.vue) — one drawing, one set of words; the plot's side margins too (the strip must align).
 import { clipFileName, drawClipCapsules, drawClipHatching } from '../composables/pcm-clip-draw'
 import { pcmClipTooltip } from '../composables/pcm-clip-tooltip'
-import { GTRACK_AXIS_MARGIN } from '../composables/gtrack-plot-margins'
+import { GTRACK_AXIS_MARGIN, GTRACK_DRAG_THRESHOLD_PX } from '../composables/gtrack-plot-margins'
 import { PCM_TYPE_INDEX } from '../composables/voice-types'
 // pcm-viz PCV2.3 (PCV-D8): the capsule's fill is the clip's timbre colour on the project-wide scale.
 import { pcmTimbreColor, type PcmTimbreScale } from '../composables/pcm-timbre'
@@ -1085,7 +1085,7 @@ let dragRange = false
 // group. Suppresses the deferred select-point emit (which would clear the multi-selection this drag
 // must preserve — the same @select-point→clearMultiSelection trap as PM-D2).
 let dragGroup = false
-const DRAG_THRESHOLD_PX = 3
+const DRAG_THRESHOLD_PX = GTRACK_DRAG_THRESHOLD_PX // pcm-viz PCV3.2: the same distance drags a score block
 // GT10.39-followup (owner 2026-07-12): a vertex drag makes the axis 'editable' too, so a Ctrl-drag
 // in NORMAL mode gets the same headroom as point-edit mode (drag a vertex past the data range).
 const dragging = ref(false)

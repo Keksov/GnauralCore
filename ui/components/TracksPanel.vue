@@ -276,7 +276,7 @@
     <!-- SB2.1 (status-bar plan, req 1): the tracks stack scrolls INSIDE this region; the status bar
          below it stays pinned (always visible). Root is overflow:hidden; this div is the scroller. -->
     <div class="tracks-panel__scroll">
-    <div v-if="showGtracks || hasSpectrogramData" class="row no-wrap items-start" style="gap: 16px;">
+    <div v-if="showGtracks || hasSpectrogramData || scoreVisible" class="row no-wrap items-start" style="gap: 16px;">
       <div class="col column" style="min-width: 0;">
         <!-- graph-dragbars GD2.1 (GD-D3): ONE loop over the BLOCKS of the stack — the gtrack lanes
              and the two overall stacks — in whatever order the model resolves. The template used to
@@ -840,7 +840,7 @@
         </div>
           </template>
           <!-- ===== the OVERALL SPECTRUM block ===== -->
-          <template v-else>
+          <template v-else-if="block.kind === 'spectrum'">
         <!-- Render-loading placeholder for the spectrum graph (peer of the waveform one above). -->
         <div
           v-if="renderPending && showSpectrogram && overallMixActive && !overallSpectrumHidden"
@@ -981,6 +981,64 @@
           />
           </div>
         </template>
+          </template>
+          <!-- ===== the OVERALL SCORE block (pcm-viz PCV3.2, PCV-D10): a row per PCM voice + the «how many clips
+               sound at once» curve; a graph of the registry — hidden by default, restored from the hidden-tracks
+               dropdown, present only when the schedule has a PCM voice (scoreVisible). The header is the overall
+               wave's: block grip, fold, title, an eye that hides the graph (the wave hides with Ctrl-click on a
+               channel eye; the score has no channels, so its eye hides it with a plain click). ===== -->
+          <template v-else-if="block.kind === 'score' && scoreVisible">
+          <div
+            class="tracks-panel__gtrack-header tracks-panel__overall-header"
+            :class="{
+              'tracks-panel__gtrack-header--focused': focusedStop === OVERALL_SCORE_STOP,
+              'audio-page__track--dragging': blockDragging === OVERALL_SCORE_BLOCK,
+            }"
+            :data-focus-stop="OVERALL_SCORE_STOP"
+            :data-block-id="OVERALL_SCORE_BLOCK"
+            @pointerdown="setFocusedStop(OVERALL_SCORE_STOP)"
+          >
+            <span
+              class="tracks-panel__gtrack-header-stripe tracks-panel__gtrack-header-stripe--grip"
+              :style="{ background: NEUTRAL_STRIPE }"
+              :aria-label="t('audio.gtrackReorder')"
+              @pointerdown="onBlockGripDown(OVERALL_SCORE_BLOCK, $event)"
+            >
+              <app-tooltip>{{ t('audio.gtrackReorder') }}</app-tooltip>
+            </span>
+            <q-btn
+              dense flat round size="xs"
+              class="tracks-panel__gtrack-fold"
+              :icon="overallGraphs.isFolded(OVERALL_SCORE_GRAPH.id) ? 'chevron_right' : 'expand_more'"
+              :aria-label="overallGraphs.isFolded(OVERALL_SCORE_GRAPH.id) ? t('audio.gtrackUnfold') : t('audio.gtrackFold')"
+              @click="overallGraphs.setFolded(OVERALL_SCORE_GRAPH.id, !overallGraphs.isFolded(OVERALL_SCORE_GRAPH.id))"
+            >
+              <app-tooltip>{{ overallGraphs.isFolded(OVERALL_SCORE_GRAPH.id) ? t('audio.gtrackUnfold') : t('audio.gtrackFold') }}</app-tooltip>
+            </q-btn>
+            <span class="tracks-panel__gtrack-header-title">{{ t(OVERALL_SCORE_GRAPH.labelKey) }}</span>
+            <q-btn
+              dense flat size="xs"
+              class="tracks-panel__gtrack-header-act"
+              icon="visibility"
+              :aria-label="t('audio.trackHide')"
+              data-score-hide
+              @click="overallGraphs.setHidden(OVERALL_SCORE_GRAPH.id, true)"
+            >
+              <app-tooltip>{{ t('audio.trackHide') }}</app-tooltip>
+            </q-btn>
+          </div>
+          <div v-show="!overallGraphs.isFolded(OVERALL_SCORE_GRAPH.id)" class="tracks-panel__score-stack" :data-block-id="OVERALL_SCORE_BLOCK">
+            <overall-score-view
+              :voices="gtracks.voices.value"
+              :duration-sec="gtracks.durationSec.value"
+              :clip-timbre="clipTimbre"
+              :selection="gtracks.selection.value"
+              :drag-api="gtracks"
+              @pointerdown.capture="setFocusedStop(OVERALL_SCORE_STOP)"
+              @select-point="onScoreSelectPoint"
+              @seek="handleSeek"
+            />
+          </div>
           </template>
         </template>
         <!-- SB2.1: the minimap moved OUT of the scroll flow into the bottom status bar (see below). -->
@@ -1292,6 +1350,7 @@ import { syncChannelHeights } from '../composables/channel-heights'
 import { voiceDotColor } from '../composables/gtrack-voice-color'
 import GTrackView from './GTrackView.vue'
 import ClipStripView from './ClipStripView.vue'
+import OverallScoreView from './OverallScoreView.vue'
 import GraphDragBar from './GraphDragBar.vue'
 import TrackStatusBar from './TrackStatusBar.vue'
 import { autoPickFormat, statusDurationSec, TIME_FORMATS, type TimeFormat } from '../composables/time-format'
@@ -1301,7 +1360,7 @@ import { useUndoJournalPanelState } from '../stores/undo-journal-panel'
 import { usePointInspectorPanelState } from '../stores/point-inspector-panel'
 import { useLintProblemsPanelState } from '../stores/lint-problems-panel'
 import { useOverallSpectrumOverridesStore } from '../stores/overall-spectrum-overrides'
-import { OVERALL_GRAPHS, OVERALL_SPECTRUM_GRAPH, OVERALL_WAVE_GRAPH, overallGraphByBlock } from '../composables/overall-graph-registry'
+import { OVERALL_GRAPHS, OVERALL_SCORE_GRAPH, OVERALL_SPECTRUM_GRAPH, OVERALL_WAVE_GRAPH, overallGraphByBlock } from '../composables/overall-graph-registry'
 import { useSpectrumSettingsPanelState } from '../stores/spectrum-settings-panel'
 import { useOverallGraphs } from '../composables/use-overall-graphs'
 // VS2.7 (VS-D3 rev 3): the lane solo-spectrum gear opens the standard dock/detach panel hosted in
@@ -1338,6 +1397,7 @@ import { clickValueWrapsToFirst, freeHandAxisSec, freeHandToggleView } from '../
 import {
   LANE_GRAPH_SPECTRUM,
   LANE_GRAPH_WAVE,
+  OVERALL_SCORE_BLOCK,
   OVERALL_SPECTRUM_BLOCK,
   OVERALL_WAVE_BLOCK,
   blockLaneId,
@@ -1711,16 +1771,37 @@ const projectClipPaths = computed<readonly string[]>(() => [
 ])
 // PCV-D15: the clip lane ('clips') shows clips whatever the «Капсулы» switch says; the clip strip shows them in any mode.
 const anyLaneShowsClips = computed(() => gtracks.visibleLanes.value.some((l) => (l.clipBand && l.modes.includes('volume')) || (l.clipBandAvailable && l.modes.includes('clips')) || (l.clipStrip && !l.curvesHidden)))
-/** The project's timbre scale (null: no lane shows clips, or no centroid is known yet) — to every GTrackView. */
+// pcm-viz PCV3.2 (PCV-D9, PCV-D13): the «Партитура» overall graph exists only when the schedule has a PCM voice and
+// the server knows the clip-summary route; it is shown when it is not hidden (hidden by default, PCV-D9). These
+// are declared HERE, before the watch below that reads them at setup (a later const would be a TDZ crash).
+// `overallGraphs` moved up from the overall-graphs section for the same reason. The boolean `scoreAvailable`
+// recomputes on every point drag but wakes its readers (the block order, the focus stops) only when it flips.
+const overallGraphs = useOverallGraphs()
+const scoreAvailable = computed(() =>
+  panelMode.value === 'gnaural'
+  && !clipSummaryStore.routeMissing
+  && gtracks.voices.value.some((v) => v.typeIndex === PCM_TYPE_INDEX),
+)
+const scoreVisible = computed(() => scoreAvailable.value && !overallGraphs.isHidden(OVERALL_SCORE_GRAPH.id))
+/** Does a registry graph exist in this document at all? The wave and the spectrum always do (their own gates are
+ *  `overallGraphVisible`); the hidden list and fold-all must not touch a graph that is absent. */
+const overallGraphAvailable = computed<ReadonlyMap<string, boolean>>(() => new Map([
+  [OVERALL_WAVE_GRAPH.id, true],
+  [OVERALL_SPECTRUM_GRAPH.id, true],
+  [OVERALL_SCORE_GRAPH.id, scoreAvailable.value],
+]))
+/** Something on screen needs the clips' summaries (the lanes' clip views or the score) — the timbre scale is the project's. */
+const clipsWanted = computed(() => anyLaneShowsClips.value || scoreVisible.value)
+/** The project's timbre scale (null: nothing shows clips, or no centroid is known yet) — to every GTrackView and the score. */
 const clipTimbre = computed(() => {
-  if (!anyLaneShowsClips.value) return null
+  if (!clipsWanted.value) return null
   return pcmTimbreScale(projectClipPaths.value.map((path) => {
     const entry = clipSummaryStore.entry(path)
     return entry?.state === 'ready' ? entry.summary.centroidHz : null
   }))
 })
-watch([anyLaneShowsClips, () => projectClipPaths.value.join('\n')], () => {
-  if (!anyLaneShowsClips.value) return
+watch([clipsWanted, () => projectClipPaths.value.join('\n')], () => {
+  if (!clipsWanted.value) return
   for (const path of projectClipPaths.value) clipSummaryStore.request(path)
 }, { immediate: true })
 // LP1.2 (LP-D4): navigateToDiagnostic / isDiagFixable / fixDiagnostic переехали в
@@ -1741,6 +1822,19 @@ const {
   redoWithFocus,
 } = usePointInspector()
 
+// pcm-viz PCV3.2 (PCV-D10, PCV-D19): a click on a block of the score selects the voice's launch point on the NEAREST
+// visible lane that holds the voice — the way a click on a problem in the «Проблемы» panel finds its point
+// (LintProblemsPanel.navigateToDiagnostic) — and opens «Свойства точки» there, as a click on a vertex does. A voice
+// no lane shows: the same hint as the problems panel gives.
+function onScoreSelectPoint(p: GTrackPointRef): void {
+  const lane = gtracks.visibleLanes.value.find((l) => l.voiceIds.includes(p.voiceId))
+  if (lane === undefined) {
+    $q.notify({ type: 'info', message: t('audio.gtrackProblemVoiceHidden') })
+    return
+  }
+  gtracks.clearMultiSelection()
+  openPointDialog(lane.id, p)
+}
 // GT3.7: a generated (preparse) voice is locked — offer to fix it instead of opening the editor (its
 // points can't be edited until baked into concrete entries). The confirm needs Quasar+i18n, so the gate
 // stays in the component; the editable case delegates to the shared inspector.
@@ -2913,8 +3007,9 @@ const hiddenTrackList = computed<HiddenTrackEntry[]>(() => {
   const out: HiddenTrackEntry[] = []
   // PW5.8: fully-hidden overall graphs (Ctrl-click on the fold header, or the list eye) restore
   // here, exactly like hidden gtrack lanes. PCV-D9: one row per registry entry, in registry order.
+  // PCV3.2: only graphs that EXIST in this document (a project without a PCM voice has no «Партитура» to restore).
   for (const graph of OVERALL_GRAPHS) {
-    if (!overallGraphs.isHidden(graph.id)) continue
+    if (overallGraphAvailable.value.get(graph.id) !== true || !overallGraphs.isHidden(graph.id)) continue
     out.push({ key: graph.focusStop, label: t(graph.labelKey), restore: () => overallGraphs.setHidden(graph.id, false) })
   }
   // Channels are listed only when their KIND is shown by the view-mode preset (restoring under a
@@ -3051,7 +3146,7 @@ const waveformOverlay = computed(() => viewMode.value === 'overlay')
 // (like the per-track fold GT11.5). State moved into a shared singleton (useOverallGraphs) so the
 // AudioPage-hosted «Список треков» panel toggles the SAME source; still persisted globally to
 // 'mindwave-tracks-overall-folded'. The template refs/handlers below keep their names.
-const overallGraphs = useOverallGraphs()
+// (`overallGraphs` itself is declared further up, next to the clip summaries — PCV3.2.)
 const overallWaveFolded = overallGraphs.waveFolded
 const overallSpectrumFolded = overallGraphs.spectrumFolded
 const overallWaveHidden = overallGraphs.waveHidden
@@ -3828,6 +3923,7 @@ function playRegionFromSelection(aLoop: boolean): void {
 // and the gear, so it is the row the user sees and the row Shift+M acts on.
 const OVERALL_WAVE_STOP = OVERALL_WAVE_GRAPH.focusStop
 const OVERALL_SPECTRUM_STOP = OVERALL_SPECTRUM_GRAPH.focusStop
+const OVERALL_SCORE_STOP = OVERALL_SCORE_GRAPH.focusStop
 const overallWaveVisible = computed(() =>
   showWaveform.value && hasSpectrogramData.value && overallMixActive.value && !overallWaveHidden.value,
 )
@@ -3839,6 +3935,7 @@ const overallSpectrumVisible = computed(() =>
 const overallGraphVisible = computed<ReadonlyMap<string, boolean>>(() => new Map([
   [OVERALL_WAVE_GRAPH.id, overallWaveVisible.value],
   [OVERALL_SPECTRUM_GRAPH.id, overallSpectrumVisible.value],
+  [OVERALL_SCORE_GRAPH.id, scoreVisible.value],
 ]))
 // --- graph-dragbars GD2.1 (GD-D3): the stack renders from the ORDER MODEL, not from the template --
 //
@@ -3855,7 +3952,12 @@ const overallGraphVisible = computed<ReadonlyMap<string, boolean>>(() => new Map
  *  resolveLane depends on the schedule): focusStops below reads this, and the AH2.4 note in
  *  use-gtrack-lanes asks that keyboard navigation not recompute on every point drag. */
 const blockOrderIds = computed<string[]>(() => resolveOrder(
-  [...gtracks.visibleLaneIds.value.map(laneBlockId), ...OVERALL_GRAPHS.map((g) => g.blockId)],
+  // PCV3.2: a graph that does not exist in this document (the score without a PCM voice) is not a block — a stored
+  // order that names it keeps its place only until it exists again (resolveOrder drops what is not canonical).
+  [
+    ...gtracks.visibleLaneIds.value.map(laneBlockId),
+    ...OVERALL_GRAPHS.filter((g) => overallGraphAvailable.value.get(g.id) === true).map((g) => g.blockId),
+  ],
   graphLayout.layout.value.blocks ?? undefined,
 ))
 
@@ -3877,6 +3979,7 @@ type RenderBlock =
     }
   | { readonly kind: 'wave'; readonly id: string }
   | { readonly kind: 'spectrum'; readonly id: string }
+  | { readonly kind: 'score'; readonly id: string }
 
 /** A lane's graphs in render order. The canonical list is what the lane HAS on screen right now —
  *  curves (unless curvesHidden), then the solo sub-lanes — i.e. exactly the conditions the template
@@ -3917,6 +4020,8 @@ const renderBlocks = computed<RenderBlock[]>(() => {
       out.push({ kind: 'wave', id })
     } else if (id === OVERALL_SPECTRUM_BLOCK) {
       out.push({ kind: 'spectrum', id })
+    } else if (id === OVERALL_SCORE_BLOCK) {
+      out.push({ kind: 'score', id })
     }
   }
   return out
@@ -3972,7 +4077,9 @@ function openFocusedRowSettings(): void {
 // per AH-D14, the overall graph groups as well (PCV-D9: every registry entry).
 function setAllRowsFolded(aFolded: boolean): void {
   gtracks.setAllLanesFolded(aFolded)
-  for (const graph of OVERALL_GRAPHS) overallGraphs.setFolded(graph.id, aFolded)
+  for (const graph of OVERALL_GRAPHS) {
+    if (overallGraphAvailable.value.get(graph.id) === true) overallGraphs.setFolded(graph.id, aFolded) // PCV3.2: an absent graph has no state to write
+  }
 }
 
 // AH1.3 (audacity-hotkeys, AH-D7): the editor's hotkeys as a TABLE instead of a chain of ifs. Order

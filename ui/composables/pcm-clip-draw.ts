@@ -6,6 +6,7 @@
 //
 // Геометрия — чистая, в pcm-clip-capsules.ts; здесь только штрихи. Единицы оси — 0..1, `valueToY` переводит их в
 // пиксели холста: у графика это ось с запасом под вершины, у полосы клипов — строка во всю высоту.
+import { clipRowHeightPx, clipTextHeightPx } from './clip-strip'
 import type { GTrackPoint, GTrackVoice } from './gtrack-model'
 import { hatchSegments, pcmCapsules, pcmHatchSpans, tornEdgePolyline } from './pcm-clip-capsules'
 import type { PcmClipShape } from './pcm-clip-events'
@@ -25,6 +26,18 @@ export const CLIP_LABEL_PAD_PX = 4
 const CLIP_HATCH_SPACING_PX = 6
 const CLIP_HATCH_ALPHA = 0.6
 const CLIP_HATCH_FILL_ALPHA = 0.06
+
+/**
+ * PCV-D15: высота строки блока клипа в CSS-пикселях — строка текста подписи (меряет холст) + отступ сверху и
+ * снизу. Одна для полосы клипов и партитуры (PCV3.2): строка партитуры — та же строка полосы.
+ */
+export function measureClipRowHeight(): number {
+  const ctx = document.createElement('canvas').getContext('2d')
+  const fontPx = Number.parseFloat(CLIP_LABEL_FONT)
+  if (ctx === null) return clipRowHeightPx(fontPx, CLIP_LABEL_PAD_PX)
+  ctx.font = CLIP_LABEL_FONT
+  return clipRowHeightPx(clipTextHeightPx(ctx.measureText('Mg'), fontPx), CLIP_LABEL_PAD_PX)
+}
 
 function labelWidth(ctx: CanvasRenderingContext2D, aText: string): number {
   ctx.font = CLIP_LABEL_FONT

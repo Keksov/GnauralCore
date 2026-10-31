@@ -44,13 +44,12 @@ import AppTooltip from '@tooltip/AppTooltip.vue'
 
 import { getClipSummaryStore } from '../composables/clip-summary-store'
 import {
-  clipRowHeightPx,
+  clipFillColor,
   clipStripHeightPx,
   clipStripHitAt,
   clipStripRowAt,
   clipStripRows,
   clipStripVoices,
-  clipTextHeightPx,
 } from '../composables/clip-strip'
 import type { GTrackPointRef } from '../composables/use-gtrack-lanes'
 import type { GTrackVoice } from '../composables/gtrack-model'
@@ -58,9 +57,9 @@ import { GTRACK_AXIS_MARGIN } from '../composables/gtrack-plot-margins'
 import { voiceDotColor } from '../composables/gtrack-voice-color'
 import { clipShapeOf } from '../composables/pcm-clip-capsules'
 import { pcmClipLaunches } from '../composables/pcm-clip-events'
-import { CLIP_LABEL_FONT, CLIP_LABEL_PAD_PX, clipFileName, drawClipCapsules, drawClipHatching } from '../composables/pcm-clip-draw'
+import { clipFileName, drawClipCapsules, drawClipHatching, measureClipRowHeight } from '../composables/pcm-clip-draw'
 import { pcmClipTooltip } from '../composables/pcm-clip-tooltip'
-import { pcmTimbreColor, type PcmTimbreScale } from '../composables/pcm-timbre'
+import type { PcmTimbreScale } from '../composables/pcm-timbre'
 import { injectTabPanelActive } from '../composables/tab-panel-activity'
 import { fractionToTime, fullWindow, timeToFraction, type TimeWindow } from '../composables/spectrogram-viewport'
 
@@ -99,15 +98,9 @@ let resizeObserver: ResizeObserver | null = null
 const stripVoices = computed(() => clipStripVoices(props.voices))
 const clipPaths = computed<readonly string[]>(() => [...new Set(stripVoices.value.map((s) => s.voice.audioFilePath).filter((p) => p !== ''))])
 
-/** The label font's line height (+ the label's padding above and below), measured once by the canvas. */
-function measureRowHeight(): number {
-  const ctx = document.createElement('canvas').getContext('2d')
-  const fontPx = Number.parseFloat(CLIP_LABEL_FONT)
-  if (ctx === null) return clipRowHeightPx(fontPx, CLIP_LABEL_PAD_PX)
-  ctx.font = CLIP_LABEL_FONT
-  return clipRowHeightPx(clipTextHeightPx(ctx.measureText('Mg'), fontPx), CLIP_LABEL_PAD_PX)
-}
-const rowH = measureRowHeight()
+// The label font's line height (+ the label's padding above and below), measured once by the canvas
+// (pcm-clip-draw.ts — the score's rows are as high).
+const rowH = measureClipRowHeight()
 const rows = computed(() => clipStripRows(stripVoices.value.length, rowH))
 const stripH = computed(() => clipStripHeightPx(rows.value.length, rowH))
 
@@ -131,11 +124,7 @@ watch(panelActive, (aActive) => {
 
 // --- colour of a block's fill: the clip's timbre on the project's scale (as GTrackView) ------------------------------
 function fillColorFor(voice: GTrackVoice, voiceColor: string): string {
-  const scale = props.clipTimbre
-  if (scale === null) return voiceColor
-  const entry = clipStore.entry(voice.audioFilePath)
-  if (entry?.state !== 'ready') return voiceColor
-  return pcmTimbreColor(scale, entry.summary.centroidHz ?? null)
+  return clipFillColor(props.clipTimbre, clipStore.entry(voice.audioFilePath), voiceColor)
 }
 
 const SELECTED_FRAME_COLOR = '#f8fafc'

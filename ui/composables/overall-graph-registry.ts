@@ -12,7 +12,7 @@
 // TracksPanel выбирается по `id` записи; новые графики получат общий вид блока, когда появятся.
 //
 // Модуль чистый: ни Vue, ни хранилища — его правила запираются юнитом.
-import { OVERALL_SPECTRUM_BLOCK, OVERALL_WAVE_BLOCK, type BlockId } from './graph-order'
+import { OVERALL_SCORE_BLOCK, OVERALL_SPECTRUM_BLOCK, OVERALL_WAVE_BLOCK, type BlockId } from './graph-order'
 import type { OverallGraphFlags, OverallGraphsSnapshot } from './overall-graphs-state'
 
 export interface OverallGraphDescriptor {
@@ -43,8 +43,21 @@ export const OVERALL_SPECTRUM_GRAPH: OverallGraphDescriptor = {
   defaultHidden: false,
 }
 
+/**
+ * pcm-viz PCV3.2 (PCV-D9, PCV-D10): «Партитура» — строка на PCM-голос. Существует, только если в расписании
+ * есть PCM-голос (это решает TracksPanel, реестр о расписании не знает), и скрыта, пока владелец её не
+ * включил из списка скрытых.
+ */
+export const OVERALL_SCORE_GRAPH: OverallGraphDescriptor = {
+  id: 'score',
+  blockId: OVERALL_SCORE_BLOCK,
+  focusStop: 'overall:score',
+  labelKey: 'audio.tracksOverallScore',
+  defaultHidden: true,
+}
+
 /** Все общие графики в каноническом порядке стопки (до перетаскивания блоков). */
-export const OVERALL_GRAPHS: readonly OverallGraphDescriptor[] = [OVERALL_WAVE_GRAPH, OVERALL_SPECTRUM_GRAPH]
+export const OVERALL_GRAPHS: readonly OverallGraphDescriptor[] = [OVERALL_WAVE_GRAPH, OVERALL_SPECTRUM_GRAPH, OVERALL_SCORE_GRAPH]
 
 export function overallGraphById(aId: string): OverallGraphDescriptor | undefined {
   return OVERALL_GRAPHS.find((d) => d.id === aId)

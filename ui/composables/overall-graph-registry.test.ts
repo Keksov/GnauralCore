@@ -1,4 +1,4 @@
-// ЗАМОК pcm-viz PCV3.1 (PCV-D9): реестр общих графиков при неизменном поведении.
+// ЗАМОК pcm-viz PCV3.1 (PCV-D9): реестр общих графиков при неизменном поведении; PCV3.2 — запись «Партитура».
 //
 // Что запирается:
 //   * две записи реестра называют ровно то, что называл код до шага: блоки стопки (graph-order),
@@ -10,29 +10,33 @@
 //   * флаги графика, о котором запись молчит, — умолчание его записи реестра (новые графики скрыты).
 import { describe, expect, test } from 'bun:test'
 
-import { OVERALL_SPECTRUM_BLOCK, OVERALL_WAVE_BLOCK } from './graph-order'
+import { OVERALL_SCORE_BLOCK, OVERALL_SPECTRUM_BLOCK, OVERALL_WAVE_BLOCK } from './graph-order'
 import {
   OVERALL_GRAPHS,
+  OVERALL_SCORE_GRAPH,
   OVERALL_SPECTRUM_GRAPH,
   OVERALL_WAVE_GRAPH,
   overallGraphByBlock,
   overallGraphById,
   overallGraphFlags,
   withOverallGraphFlags,
-  type OverallGraphDescriptor,
 } from './overall-graph-registry'
 import { decideOverallGraphs, parseOverallGraphs, parseOverallGraphsJson, type OverallGraphsSnapshot } from './overall-graphs-state'
 
 const LEGACY: OverallGraphsSnapshot = { wave: true, spectrum: false, waveHidden: false, spectrumHidden: true }
-/** Запись реестра, которой в реестре нет — так проверяется ветка «прочих» графиков, не дожидаясь PCV3.2. */
-const SCORE: OverallGraphDescriptor = { id: 'score', blockId: 'overall-score', focusStop: 'overall:score', labelKey: 'x', defaultHidden: true }
+/** «Партитура» (PCV3.2) — первая запись реестра, чьи флаги живут в карте `graphs`, а не в четырёх полях PW5.4/PW5.8. */
+const SCORE = OVERALL_SCORE_GRAPH
 
 describe('PCV-D9: реестр общих графиков', () => {
-  test('две записи называют прежние блоки, точки фокуса и подписи, в прежнем порядке', () => {
+  test('записи называют блоки, точки фокуса и подписи; волна и спектр — прежние, партитура — после них и скрыта', () => {
     expect(OVERALL_GRAPHS.map((g) => [g.id, g.blockId, g.focusStop, g.labelKey, g.defaultHidden])).toEqual([
       ['wave', OVERALL_WAVE_BLOCK, 'overall:wave', 'audio.tracksOverallWave', false],
       ['spectrum', OVERALL_SPECTRUM_BLOCK, 'overall:spectrum', 'audio.tracksOverallSpectrum', false],
+      ['score', OVERALL_SCORE_BLOCK, 'overall:score', 'audio.tracksOverallScore', true],
     ])
+    expect(OVERALL_SCORE_BLOCK).toBe('overall-score')
+    expect(overallGraphByBlock(OVERALL_SCORE_BLOCK)).toBe(OVERALL_SCORE_GRAPH)
+    expect(overallGraphById('score')).toBe(OVERALL_SCORE_GRAPH)
     expect(overallGraphByBlock(OVERALL_SPECTRUM_BLOCK)).toBe(OVERALL_SPECTRUM_GRAPH)
     expect(overallGraphByBlock('lane:3')).toBeUndefined()
     expect(overallGraphById('wave')).toBe(OVERALL_WAVE_GRAPH)

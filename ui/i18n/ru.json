@@ -548,6 +548,7 @@
     "gtrackReorder": "Перетащите за полоску, чтобы переставить дорожку",
     "tracksOverallWave": "Общая волна",
     "tracksOverallSpectrum": "Общий спектр",
+    "tracksOverallScore": "Партитура",
     "soundPrepIndicator": "готовлю звук {n} из {m}",
     "scheduleTrackColor": "Цвет",
     "scheduleTrackPatchFailed": "Не удалось обновить состояние дорожки.",
