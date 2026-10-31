@@ -10,10 +10,11 @@
 //   * флаги графика, о котором запись молчит, — умолчание его записи реестра (новые графики скрыты).
 import { describe, expect, test } from 'bun:test'
 
-import { OVERALL_SCORE_BLOCK, OVERALL_SPECTRUM_BLOCK, OVERALL_WAVE_BLOCK } from './graph-order'
+import { OVERALL_SCORE_BLOCK, OVERALL_SPECTRUM_BLOCK, OVERALL_VOICE_LEVELS_BLOCK, OVERALL_WAVE_BLOCK } from './graph-order'
 import {
   OVERALL_GRAPHS,
   OVERALL_SCORE_GRAPH,
+  OVERALL_VOICE_LEVELS_GRAPH,
   OVERALL_SPECTRUM_GRAPH,
   OVERALL_WAVE_GRAPH,
   overallGraphByBlock,
@@ -33,8 +34,12 @@ describe('PCV-D9: реестр общих графиков', () => {
       ['wave', OVERALL_WAVE_BLOCK, 'overall:wave', 'audio.tracksOverallWave', false],
       ['spectrum', OVERALL_SPECTRUM_BLOCK, 'overall:spectrum', 'audio.tracksOverallSpectrum', false],
       ['score', OVERALL_SCORE_BLOCK, 'overall:score', 'audio.tracksOverallScore', true],
+      ['voice-levels', OVERALL_VOICE_LEVELS_BLOCK, 'overall:voice-levels', 'audio.tracksOverallVoiceLevels', true],
     ])
     expect(OVERALL_SCORE_BLOCK).toBe('overall-score')
+    expect(OVERALL_VOICE_LEVELS_BLOCK).toBe('overall-voice-levels')
+    expect(overallGraphByBlock(OVERALL_VOICE_LEVELS_BLOCK)).toBe(OVERALL_VOICE_LEVELS_GRAPH)
+    expect(overallGraphById('voice-levels')).toBe(OVERALL_VOICE_LEVELS_GRAPH)
     expect(overallGraphByBlock(OVERALL_SCORE_BLOCK)).toBe(OVERALL_SCORE_GRAPH)
     expect(overallGraphById('score')).toBe(OVERALL_SCORE_GRAPH)
     expect(overallGraphByBlock(OVERALL_SPECTRUM_BLOCK)).toBe(OVERALL_SPECTRUM_GRAPH)

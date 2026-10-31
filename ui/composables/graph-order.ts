@@ -21,6 +21,8 @@ export const OVERALL_WAVE_BLOCK = 'overall-wave'
 export const OVERALL_SPECTRUM_BLOCK = 'overall-spectrum'
 /** pcm-viz PCV3.2 (PCV-D10): the third overall stack, the PCM «Партитура» — present only when the schedule has a PCM voice. */
 export const OVERALL_SCORE_BLOCK = 'overall-score'
+/** pcm-viz PCV3.4 (PCV-D11): the fourth overall stack, «Громкость по голосам» — same presence rule as the score. */
+export const OVERALL_VOICE_LEVELS_BLOCK = 'overall-voice-levels'
 
 export function laneBlockId(laneId: number): BlockId {
   return `lane:${laneId}`

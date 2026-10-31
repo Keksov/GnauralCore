@@ -19,6 +19,11 @@ export interface ClipTooltip {
   readonly rows: ClipTooltipRow[]
 }
 
+/** The voice's name in a tooltip: its description, else «#id» — one rule for the clip tooltip and the voice-levels tooltip (PCV3.4). */
+export function pcmClipVoiceName(aVoice: Pick<GTrackVoice, 'id' | 'description'>): string {
+  return aVoice.description.trim() !== '' ? aVoice.description : `#${aVoice.id}`
+}
+
 /**
  * The tooltip over a clip capsule/block — file, launch, how long it sounds of how long the segment is,
  * truncated or not, volume L/R at the launch, the clip's centroid (PCV2.3). Over a hatched segment — the
@@ -33,7 +38,7 @@ export function pcmClipTooltip(
   const voice = aVoice
   if (voice.audioFilePath === '') return null
   const entry = aEntry
-  const name = voice.description.trim() !== '' ? voice.description : `#${voice.id}`
+  const name = pcmClipVoiceName(voice)
   const fileRow: ClipTooltipRow = { label: t('audio.gtrackClipFile'), value: voice.audioFilePath.split(/[\\/]/).pop() ?? voice.audioFilePath }
   const pointRow: ClipTooltipRow = { label: t('audio.gtrackPointLabel'), value: `${aPointIndex + 1}/${voice.points.length}` }
   if (entry?.state === 'refused') {
