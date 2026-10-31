@@ -116,6 +116,7 @@ function buildPointInspector() {
   // dismissing the table can't "reveal" a stale single inspector left over from before the
   // multi-selection began.
   function closeInspector(): void {
+    gtracks.settleLiveEdit() // PCV-D18: a detached window can close mid-typing — its blur never arrives
     gtracks.clearMultiSelection()
     pointDialogTarget.value = null
   }
@@ -253,28 +254,31 @@ function buildPointInspector() {
   // TE3.3: the halving itself moved to point-inspector-model (tableValuesToPointPatch) so the staging
   // adapter of the track editor uses the very same conversion — see the note there.
   const toValuePatch = tableValuesToPointPatch
-  function commitForm(values: PointFormValues): void {
+  // PCV-D18: `live` — the value typed so far; it lands in the field's live edit at once, and the
+  // field's own commit (or endLiveEdit) closes that edit as one journal step.
+  function commitForm(values: PointFormValues, live = false): void {
     const tgt = pointDialogTarget.value
     if (tgt === null) return
     gtracks.applyPointEdit(
       { voiceId: tgt.voiceId, pointIndex: tgt.pointIndex },
       { timeSec: Math.max(0, Number(values.timeSec) || 0), ...toValuePatch(values) },
+      live,
     )
   }
-  function commitRow(voiceId: number, pointIndex: number, values: PointRowValues): void {
-    gtracks.setPointValues({ voiceId, pointIndex }, toValuePatch(values))
+  function commitRow(voiceId: number, pointIndex: number, values: PointRowValues, live = false): void {
+    gtracks.setPointValues({ voiceId, pointIndex }, toValuePatch(values), live)
   }
   // TE3.2 (TE-D7): the table's time cell. Clamping lives in setPointTime/movePoint, so a typed time
   // can never reorder the rows and the positional keys stay valid.
-  function commitRowTime(voiceId: number, pointIndex: number, timeSec: number): void {
-    gtracks.setPointTime({ voiceId, pointIndex }, Math.max(0, Number(timeSec) || 0))
+  function commitRowTime(voiceId: number, pointIndex: number, timeSec: number, live = false): void {
+    gtracks.setPointTime({ voiceId, pointIndex }, Math.max(0, Number(timeSec) || 0), live)
   }
-  function commitAllRows(rowsIn: readonly { readonly voiceId: number; readonly pointIndex: number; readonly values: PointRowValues; readonly timeSec?: number }[]): void {
+  function commitAllRows(rowsIn: readonly { readonly voiceId: number; readonly pointIndex: number; readonly values: PointRowValues; readonly timeSec?: number }[], live = false): void {
     gtracks.setMultiplePointValues(rowsIn.map((r) => ({
       ref: { voiceId: r.voiceId, pointIndex: r.pointIndex },
       patch: toValuePatch(r.values),
       ...(r.timeSec === undefined ? {} : { timeSec: Math.max(0, Number(r.timeSec) || 0) }),
-    })))
+    })), live)
   }
   // TE3.4: the Excel row operations against the LIVE model. Each is ONE transaction built from the
   // pure transforms in point-table-ops, applied through replaceVoicePoints — the same primitive the
@@ -348,6 +352,7 @@ function buildPointInspector() {
     selectPointByNumber,
     // PI3.2: value-taking commit methods for the remote-control applier
     commitForm,
+    endLiveEdit: gtracks.settleLiveEdit,
     commitRow,
     commitRowTime,
     commitAllRows,

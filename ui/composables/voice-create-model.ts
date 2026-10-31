@@ -335,6 +335,10 @@ export type VoiceCreateAction = Extract<PointInspectorAction, { kind: 'apply' }>
 export function applyVoiceCreateAction(aState: VoiceCreateState, aPointIndex: number, aAction: PointInspectorAction): boolean {
   switch (aAction.kind) {
     case 'apply':
+      // pcm-viz PCV-D18: живое значение показывается на графике сразу — а графика у черновика нет.
+      // Правка формы приходит ему, как и раньше, на уходе фокуса; поверх неё живые значения только
+      // переставляли бы точки черновика на каждой цифре (он привязан к позициям, NP7.9).
+      if (aAction.live === true) return false
       return applyVoiceCreateForm(aState, aPointIndex, aAction.values)
     default:
       return false

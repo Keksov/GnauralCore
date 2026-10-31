@@ -90,6 +90,7 @@
                 v-model="bulkInput[col.field]" dense outlined type="text" inputmode="decimal"
                 input-class="text-right" :disable="!anyChecked"
                 class="point-table__bulk-input"
+                @update:model-value="(v) => liveBulk(col.field, v)"
                 @blur="onBulkCommit(col.field)"
                 @keyup.enter="onBulkCommit(col.field)"
               />
@@ -124,30 +125,35 @@
                 <td class="point-table__col-num" data-step-field="timeSec" :data-step-row="`${row.voiceId}:${row.pointIndex}`">
                   <q-input
                     v-model.number="row.timeSec" dense borderless type="number" input-class="text-right" :step="fieldStep('0.01')" min="0"
+                    @update:model-value="(v) => liveRowField(row.voiceId, row.pointIndex, 'timeSec', v)"
                     @blur="commitRowTimeNow(row.voiceId, row.pointIndex)" @keyup.enter="commitRowTimeNow(row.voiceId, row.pointIndex)"
                   />
                 </td>
                 <td class="point-table__col-num" data-step-field="baseFreq" :data-step-row="`${row.voiceId}:${row.pointIndex}`">
                   <q-input
                     v-model.number="row.baseFreq" dense borderless type="number" input-class="text-right" :step="fieldStep('0.1')" min="0"
+                    @update:model-value="(v) => liveRowField(row.voiceId, row.pointIndex, 'baseFreq', v)"
                     @blur="commitRowNow(row.voiceId, row.pointIndex)" @keyup.enter="commitRowNow(row.voiceId, row.pointIndex)"
                   />
                 </td>
                 <td class="point-table__col-num" data-step-field="beatFreq" :data-step-row="`${row.voiceId}:${row.pointIndex}`">
                   <q-input
                     v-model.number="row.beatFreq" dense borderless type="number" input-class="text-right" :step="fieldStep('0.1')" min="0"
+                    @update:model-value="(v) => liveRowField(row.voiceId, row.pointIndex, 'beatFreq', v)"
                     @blur="commitRowNow(row.voiceId, row.pointIndex)" @keyup.enter="commitRowNow(row.voiceId, row.pointIndex)"
                   />
                 </td>
                 <td class="point-table__col-num" data-step-field="volL" :data-step-row="`${row.voiceId}:${row.pointIndex}`">
                   <q-input
                     v-model.number="row.volL" dense borderless type="number" input-class="text-right" :step="fieldStep('0.01')" min="0" max="1"
+                    @update:model-value="(v) => liveRowField(row.voiceId, row.pointIndex, 'volL', v)"
                     @blur="commitRowNow(row.voiceId, row.pointIndex)" @keyup.enter="commitRowNow(row.voiceId, row.pointIndex)"
                   />
                 </td>
                 <td class="point-table__col-num" data-step-field="volR" :data-step-row="`${row.voiceId}:${row.pointIndex}`">
                   <q-input
                     v-model.number="row.volR" dense borderless type="number" input-class="text-right" :step="fieldStep('0.01')" min="0" max="1"
+                    @update:model-value="(v) => liveRowField(row.voiceId, row.pointIndex, 'volR', v)"
                     @blur="commitRowNow(row.voiceId, row.pointIndex)" @keyup.enter="commitRowNow(row.voiceId, row.pointIndex)"
                   />
                 </td>
@@ -186,7 +192,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppTooltip from '@tooltip/AppTooltip.vue'
 import PointTailModeDialog from './PointTailModeDialog.vue'
@@ -215,8 +221,15 @@ const collapsed = ref<Set<number>>(new Set())
 // Reconcile the local buffers against every recompute of `groups` (reconcileTableRows, PI-model):
 // keeps mid-edit typing while the model is unchanged, and RE-SEEDS a row when its model values change
 // — so an undo/redo done while the table is open updates the rows too, not only the graph.
+// PCV-D18: rows being typed into keep their buffer — the model moving under them is the typing coming
+// back. `liveRows` is declared here, before the immediate watch reads it (setup order).
+type LivePart = 'time' | 'values'
+const liveRows = new Set<string>()
+function liveRowKeys(): ReadonlySet<string> {
+  return new Set([...liveRows].map((k) => k.slice(0, k.indexOf('|'))))
+}
 watch(() => props.groups, (groups) => {
-  rows.value = reconcileTableRows(rows.value, groups, props.defaultChecked !== false)
+  rows.value = reconcileTableRows(rows.value, groups, props.defaultChecked !== false, liveRowKeys())
 }, { immediate: true })
 
 const displayGroups = computed(() => {
@@ -264,23 +277,67 @@ function currentRow(voiceId: number, pointIndex: number): TableRowBuf | undefine
 }
 
 function commitRowNow(voiceId: number, pointIndex: number): void {
+  const wasLive = endRowLive(voiceId, pointIndex, 'values')
   const row = currentRow(voiceId, pointIndex)
   // TD3.3: a row nobody typed in has nothing to commit. In one window that was merely wasted work
   // (the journal dropped the no-op); in a DETACHED window it resurrected undone edits — see
   // rowBufIsPristine for the full mechanism.
-  if (row === undefined || rowBufIsPristine(row)) return
-  emit('action', { kind: 'apply-row', voiceId, pointIndex, values: rowValues(row) })
-  // Sent — so Enter followed by leaving the cell is ONE commit, not two (TD3.3).
-  markRowBufCommitted(row)
+  if (row !== undefined && !rowBufIsPristine(row)) {
+    emit('action', { kind: 'apply-row', voiceId, pointIndex, values: rowValues(row) })
+    // Sent — so Enter followed by leaving the cell is ONE commit, not two (TD3.3).
+    markRowBufCommitted(row)
+  }
+  if (wasLive) afterRowLive(voiceId, pointIndex)
 }
 
 // TE3.2: the time cell commits on its own action — commitRow's patch is value-only by contract.
 function commitRowTimeNow(voiceId: number, pointIndex: number): void {
+  const wasLive = endRowLive(voiceId, pointIndex, 'time')
   const row = currentRow(voiceId, pointIndex)
-  if (row === undefined || rowBufIsPristine(row)) return
-  emit('action', { kind: 'apply-row-time', voiceId, pointIndex, timeSec: Number(row.timeSec) || 0 })
-  markRowBufCommitted(row)
+  if (row !== undefined && !rowBufIsPristine(row)) {
+    emit('action', { kind: 'apply-row-time', voiceId, pointIndex, timeSec: Number(row.timeSec) || 0 })
+    markRowBufCommitted(row)
+  }
+  if (wasLive) afterRowLive(voiceId, pointIndex)
 }
+
+// ---- live edit (pcm-viz PCV-D18, владелец п. 15) ------------------------------------------------
+// Every change of a cell reaches the model at once (`live: true`); its blur/Enter (the commits above)
+// closes the edit as ONE journal step. The time cell and the value cells of a row are separate edits,
+// as their commits are. An unfinished entry («», «-») is not a value: v-model.number leaves it a string.
+const liveKey = (voiceId: number, pointIndex: number, part: LivePart): string => `${voiceId}:${pointIndex}|${part}`
+const isNumber = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
+function liveRowField(voiceId: number, pointIndex: number, field: 'timeSec' | ValueField, value: unknown): void {
+  const row = currentRow(voiceId, pointIndex)
+  if (row === undefined) return
+  ;(row as unknown as Record<string, unknown>)[field] = value // the same assignment v-model made, order-independent
+  const part: LivePart = field === 'timeSec' ? 'time' : 'values'
+  const key = liveKey(voiceId, pointIndex, part)
+  if (!liveRows.has(key) && rowBufIsPristine(row)) return
+  if (part === 'time') {
+    if (!isNumber(row.timeSec)) return
+    liveRows.add(key)
+    emit('action', { kind: 'apply-row-time', voiceId, pointIndex, timeSec: row.timeSec, live: true })
+    return
+  }
+  if (![row.baseFreq, row.beatFreq, row.volL, row.volR].every(isNumber)) return
+  liveRows.add(key)
+  emit('action', { kind: 'apply-row', voiceId, pointIndex, values: rowValues(row), live: true })
+}
+function endRowLive(voiceId: number, pointIndex: number, part: LivePart): boolean {
+  return liveRows.delete(liveKey(voiceId, pointIndex, part))
+}
+/** After a live cell's commit: close the edit (the commit may have had nothing new to send) and show
+ *  what the model kept — a clamp between the neighbours, a rounding — instead of what was typed. */
+function afterRowLive(voiceId: number, pointIndex: number): void {
+  emit('action', { kind: 'live-end' })
+  const row = currentRow(voiceId, pointIndex)
+  if (row !== undefined) row.seedSig = ''
+  rows.value = reconcileTableRows(rows.value, props.groups, props.defaultChecked !== false, liveRowKeys())
+}
+onBeforeUnmount(() => {
+  if (liveRows.size > 0 || bulkLive) emit('action', { kind: 'live-end' })
+})
 
 function applyAllRows(): void {
   // PGS6.1: flush any value still sitting in a bulk-SET cell into the buffer, so «Применить» — not
@@ -363,8 +420,31 @@ function commitRows(affected: readonly TableRowBuf[]): void {
 }
 
 function onBulkCommit(field: ValueField): void {
+  const wasLive = bulkLive
+  bulkLive = false
   const affected = writeBulkToBuffer(field)
   if (affected !== null) commitRows(affected)
+  else if (wasLive) emit('action', { kind: 'live-end' }) // typed, then erased: the model keeps the last value
+}
+
+// PCV-D18: the bulk-SET cell is live too — every checked row shows the value as it is typed. The
+// buffers are not written until the commit (writeBulkToBuffer): rows not being typed into re-seed
+// from the model, so the cells follow the typing by themselves.
+let bulkLive = false
+function liveBulk(field: ValueField, aValue: unknown): void {
+  bulkInput[field] = String(aValue ?? '') // the same assignment v-model made, order-independent
+  const raw = String(bulkInput[field] ?? '').trim()
+  const parsed = Number(raw)
+  if (raw === '' || !Number.isFinite(parsed)) return
+  const affected = rows.value.filter((r) => r.checked)
+  if (affected.length === 0) return
+  const value = clampFieldValue(field, parsed)
+  bulkLive = true
+  emit('action', {
+    kind: 'apply-all-rows',
+    rows: affected.map((r) => ({ voiceId: r.voiceId, pointIndex: r.pointIndex, values: { ...rowValues(r), [field]: value } })),
+    live: true,
+  })
 }
 
 // ---- TE3.4: Excel operations -------------------------------------------------------------------

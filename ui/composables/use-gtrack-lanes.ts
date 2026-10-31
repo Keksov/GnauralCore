@@ -2160,6 +2160,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
    * the next edit bootstraps its baseline snapshot from THIS state rather than from the edited one.
    */
   function resetToInitialAndClearHistory(): boolean {
+    settleLiveEdit() // PCV-D18: a field being typed into does not make this refuse
     const m = model.value
     if (m === null || m.inTransaction) return false
     rollbackToCursor(0)
@@ -2273,6 +2274,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   }
 
   function forgetJournalAfterProjectDelete(): void {
+    settleLiveEdit()
     const m = model.value
     if (m !== null && !m.inTransaction) m.clearHistory('all', 0)
     journalDiag('journal: проект удалён владельцем — история сессии очищена из памяти и UI', {})
@@ -2666,6 +2668,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
 
   /** Reconstruct the state of `cid` (snapshot anchor + redo) and apply it as a checkout edit. */
   async function checkoutUndoCommit(cid: string): Promise<'ok' | 'no-snapshot' | 'mismatch' | 'failed'> {
+    settleLiveEdit()
     const key = filePath.value
     const live = model.value
     if (key === null || live === null || !undoLogReady || live.inTransaction) return 'failed'
@@ -2709,6 +2712,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   /** BM2.2 (BM-D5/M5): reconstruct base (fork parent) + theirs (branch tip) and compute the pure
    *  three-way plan. The caller shows the conflict dialog when plan.conflicts is non-empty. */
   async function planUndoBranchMergeFor(tip: string): Promise<PlannedBranchMerge | 'no-base' | 'failed'> {
+    settleLiveEdit()
     const key = filePath.value
     const live = model.value
     if (key === null || live === null || !undoLogReady || live.inTransaction) return 'failed'
@@ -2738,6 +2742,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     planned: PlannedBranchMerge,
     choices: ReadonlyMap<string, MergeChoice>,
   ): { applied: number } | 'stale' | 'nothing' | 'failed' {
+    settleLiveEdit()
     const live = model.value
     if (live === null || live.inTransaction) return 'failed'
     if (live.currentSignature !== planned.oursSig) return 'stale'
@@ -3448,18 +3453,15 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   function setPointValues(
     ref_: GTrackPointRef,
     patch: { baseFreq: number; beatFreqHalf: number; volL: number; volR: number },
+    aLive = false, // PCV-D18: a value typed into the row, see applyFieldEdit
   ): boolean {
     const m = model.value
     if (m === null || !m.isVoiceEditable(ref_.voiceId)) return false
     const perfStart = perfNow()
-    try {
-      m.edit(() => m.setPointFields(ref_.voiceId, ref_.pointIndex, patch), 'point-edit')
-    } catch {
-      return false
-    }
-    afterEdit()
-    perfLog('setPointValues', perfStart, scheduleSize(m.schedule))
-    return true
+    const ok = applyFieldEdit(`row:${ref_.voiceId}:${ref_.pointIndex}`, 'point-edit', ref_, (lm, aRef) =>
+      lm.setPointFields(aRef.voiceId, aRef.pointIndex, patch), aLive)
+    if (ok && !aLive) perfLog('setPointValues', perfStart, scheduleSize(m.schedule))
+    return ok
   }
   /**
    * track-editor TE2.3: run ONE caller-supplied transaction against the live model and do the
@@ -3849,19 +3851,16 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
    * and the keys stay valid. Typing past a neighbour clamps instead of failing. Negative input is
    * floored at 0 — the first point has no lower neighbour to clamp against.
    */
-  function setPointTime(ref_: GTrackPointRef, timeSec: number): boolean {
+  function setPointTime(ref_: GTrackPointRef, timeSec: number, aLive = false): boolean {
     const m = model.value
     if (m === null || !m.isVoiceEditable(ref_.voiceId)) return false
     if (!Number.isFinite(timeSec)) return false
     const perfStart = perfNow()
-    try {
-      m.edit(() => m.movePoint(ref_.voiceId, ref_.pointIndex, Math.max(0, timeSec)), 'point-move')
-    } catch {
-      return false
-    }
-    afterEdit()
-    perfLog('setPointTime', perfStart, scheduleSize(m.schedule))
-    return true
+    // PCV-D18: a time typed into the row lands at once — the clamp keeps the order, so the key holds.
+    const ok = applyFieldEdit(`row-time:${ref_.voiceId}:${ref_.pointIndex}`, 'point-move', ref_, (lm, aRef) =>
+      lm.movePoint(aRef.voiceId, aRef.pointIndex, Math.max(0, timeSec)), aLive)
+    if (ok && !aLive) perfLog('setPointTime', perfStart, scheduleSize(m.schedule))
+    return ok
   }
   /**
    * GT3.16: apply value-field edits to SEVERAL points as ONE undo unit (table "Apply all").
@@ -3871,26 +3870,24 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
    */
   function setMultiplePointValues(
     edits: ReadonlyArray<{ ref: GTrackPointRef; patch: { baseFreq: number; beatFreqHalf: number; volL: number; volR: number }; timeSec?: number }>,
+    aLive = false, // PCV-D18: a value typed into the bulk-SET cell, see applyFieldEdit
   ): boolean {
     const m = model.value
     if (m === null || edits.length === 0) return false
     const perfStart = perfNow()
-    try {
-      m.edit(() => {
-        for (const { ref: ref_, patch, timeSec } of edits) {
-          if (!m.isVoiceEditable(ref_.voiceId)) continue
-          if (timeSec !== undefined && Number.isFinite(timeSec)) {
-            m.movePoint(ref_.voiceId, ref_.pointIndex, Math.max(0, timeSec))
-          }
-          m.setPointFields(ref_.voiceId, ref_.pointIndex, patch)
+    // The key names the rows, so a live edit of the same rows needs no anchor: the values are this call's.
+    const key = `rows:${edits.map((e) => `${e.ref.voiceId}:${e.ref.pointIndex}`).join(',')}`
+    const ok = applyFieldEdit(key, 'point-edit', null, (lm) => {
+      for (const { ref: ref_, patch, timeSec } of edits) {
+        if (!lm.isVoiceEditable(ref_.voiceId)) continue
+        if (timeSec !== undefined && Number.isFinite(timeSec)) {
+          lm.movePoint(ref_.voiceId, ref_.pointIndex, Math.max(0, timeSec))
         }
-      }, 'point-edit')
-    } catch {
-      return false
-    }
-    afterEdit()
-    perfLog('setMultiplePointValues', perfStart, { ...scheduleSize(m.schedule), edits: edits.length })
-    return true
+        lm.setPointFields(ref_.voiceId, ref_.pointIndex, patch)
+      }
+    }, aLive)
+    if (ok && !aLive) perfLog('setMultiplePointValues', perfStart, { ...scheduleSize(m.schedule), edits: edits.length })
+    return ok
   }
 
   /** GT3.15: bulk-delete every point in the multi-selection as ONE undo unit. */
@@ -4058,6 +4055,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   // only that a drag is in progress — the debounced write must not persist a half-gesture (JF1.1).
   let dragging = false
   function beginPointDrag(ref_: GTrackPointRef): boolean {
+    settleLiveEdit() // PCV-D18: pointerdown comes before the field's blur — finish its edit first
     const m = model.value
     if (m === null || !m.isVoiceEditable(ref_.voiceId)) return false
     dragging = true
@@ -4328,39 +4326,99 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     refreshEditState()
     return true
   }
+  // --- pcm-viz PCV-D18: live field edits ---------------------------------------------------------
+  // The anchor of the OPEN live edit: what the field addressed when its typing began. Every later
+  // value of the same field is applied to the state before the edit (GTrackModel.liveEdit), so it
+  // must address the same point — not whatever the selection says now (a crossover moved it).
+  let liveAnchor: unknown = null
+  /**
+   * PCV-D18 (владелец п. 15): one entry for every field that edits a point. `aLive` — a value typed
+   * mid-edit: it reaches the model at once inside the field's open transaction. Otherwise — the
+   * field's commit (blur/Enter): with a live edit of THIS field open it applies the final value and
+   * closes it as ONE step; without one it is today's one-shot edit. A drag holding the transaction
+   * refuses a live value (false) — the field commits on its blur instead, like before.
+   */
+  function applyFieldEdit<TAnchor>(
+    aKey: string,
+    aKind: string,
+    aAnchor: TAnchor,
+    aMutate: (aModel: LiveGTrackModel, aAnchor: TAnchor) => void,
+    aLive: boolean,
+  ): boolean {
+    const m = model.value
+    if (m === null) return false
+    if (!aLive && m.liveEditKey !== aKey) {
+      try {
+        m.edit(() => aMutate(m, aAnchor), aKind)
+      } catch {
+        return false
+      }
+      afterEdit()
+      return true
+    }
+    if (m.liveEditKey !== null && m.liveEditKey !== aKey) settleLiveEdit()
+    if (m.inTransaction && m.liveEditKey === null) return false
+    if (m.liveEditKey === null) {
+      liveAnchor = aAnchor
+      journalDiag('live BEGIN', { key: aKey, kind: aKind })
+    }
+    const anchor = liveAnchor as TAnchor
+    try {
+      m.liveEdit(aKey, aKind, () => aMutate(m, anchor))
+    } catch {
+      syncSchedule()
+      return false
+    }
+    if (aLive) syncSchedule()
+    else settleLiveEdit()
+    return true
+  }
+  /**
+   * PCV-D18: close the open live field edit as one journal step. Called by the field's own end
+   * (blur/Enter) and FIRST by every path that would otherwise refuse or throw inside an open
+   * transaction — undo/redo, journal checkout and rollback, saving, a drag. The model also settles it
+   * on its own in beginEdit/undo/redo; this entry adds the post-edit refresh the journal needs.
+   */
+  function settleLiveEdit(): boolean {
+    const m = model.value
+    if (m === null) return false
+    const key = m.liveEditKey
+    if (!m.settleLiveEdit()) return false
+    liveAnchor = null
+    journalDiag('live END', { key })
+    afterEdit()
+    return true
+  }
+
   /**
    * Apply the point dialog: set every field in ONE undo unit. Time uses crossover semantics
    * (an exact time may legitimately pass neighbours); the selection follows the new index.
+   * PCV-D18: `aLive` — the value typed so far, applied in the form's live edit (applyFieldEdit).
    */
   function applyPointEdit(
     ref_: GTrackPointRef,
     patch: { timeSec: number; baseFreq: number; beatFreqHalf: number; volL: number; volR: number },
+    aLive = false,
   ): boolean {
     const m = model.value
     if (m === null || !m.isVoiceEditable(ref_.voiceId)) return false
     const perfStart = perfNow()
-    try {
-      m.edit(() => {
-        const ni = m.movePointCrossing(ref_.voiceId, ref_.pointIndex, patch.timeSec)
-        m.setPointFields(ref_.voiceId, ni, {
-          baseFreq: patch.baseFreq,
-          beatFreqHalf: patch.beatFreqHalf,
-          volL: patch.volL,
-          volR: patch.volR,
-        })
-        const sel = selection.value
-        if (sel !== null && sel.voiceId === ref_.voiceId) {
-          selection.value = { laneId: sel.laneId, voiceId: sel.voiceId, pointIndex: ni }
-        }
-        dropMultiSelectionForVoice(ref_.voiceId) // GT3.15: crossover re-sort — can't be reindexed
-      }, 'point-edit')
-    } catch {
-      return false
-    }
-    syncSchedule()
-    refreshEditState()
-    perfLog('applyPointEdit', perfStart, scheduleSize(m.schedule))
-    return true
+    const ok = applyFieldEdit('point-form', 'point-edit', ref_, (lm, aRef) => {
+      const ni = lm.movePointCrossing(aRef.voiceId, aRef.pointIndex, patch.timeSec)
+      lm.setPointFields(aRef.voiceId, ni, {
+        baseFreq: patch.baseFreq,
+        beatFreqHalf: patch.beatFreqHalf,
+        volL: patch.volL,
+        volR: patch.volR,
+      })
+      const sel = selection.value
+      if (sel !== null && sel.voiceId === aRef.voiceId) {
+        selection.value = { laneId: sel.laneId, voiceId: sel.voiceId, pointIndex: ni }
+      }
+      dropMultiSelectionForVoice(aRef.voiceId) // GT3.15: crossover re-sort — can't be reindexed
+    }, aLive)
+    if (ok && !aLive) perfLog('applyPointEdit', perfStart, scheduleSize(m.schedule))
+    return ok
   }
   /** GT3.6: insert an interpolated point at timeSec and select it. False when not possible. */
   function insertPointAt(laneId: number, voiceId: number, timeSec: number): boolean {
@@ -4587,6 +4645,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
    * доехала до владельца: его Ctrl+Z идёт через undoWithFocus, и тот переставлял выделение ПОСЛЕ.
    */
   function undoEdit(): boolean {
+    settleLiveEdit() // PCV-D18: Ctrl+Z right after typing takes the typed edit back
     const m = model.value
     if (m === null || m.inTransaction) return false // never undo mid-drag (the model would throw)
     // PS7.1: шаг, который сейчас откатывается, — тот, что стоит ПЕРЕД курсором.
@@ -4605,6 +4664,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     return true
   }
   function redoEdit(): void {
+    settleLiveEdit()
     const m = model.value
     if (m === null || m.inTransaction) return
     // NP1.4: шаг, который сейчас применится ВПЕРЁД, стоит НА курсоре (у отмены — перед ним).
@@ -4619,6 +4679,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   /** UG3.2 (req 7/8): clear the history (whole / older-than / undone tail). State is untouched;
    *  the journal re-persists so the disk copy shrinks too. */
   function clearUndoHistory(mode: 'all' | 'before' | 'redo-tail', cursorPos = 0): void {
+    settleLiveEdit()
     const m = model.value
     if (m === null || m.inTransaction) return
     m.clearHistory(mode, cursorPos)
@@ -4654,6 +4715,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
    *  steps.length = everything applied) — a run of undo()/redo() applied as ONE visual update.
    *  The two-step confirmation (select, then «Применить») lives in the panel; this is the apply. */
   function rollbackToCursor(target: number): boolean {
+    settleLiveEdit()
     const m = model.value
     // F-0003: the owner reported «the first rollback did not move the graph, the second did». Both
     // ways out of here are SILENT — an open transaction refuses outright, and a cursor that cannot
@@ -4712,6 +4774,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   // pure composable stays creatable without an active Pinia (the unit tests do exactly that).
   const saving = ref(false)
   async function saveEdits(): Promise<'saved' | 'unchanged' | 'nochange' | 'skip' | 'conflict'> {
+    settleLiveEdit() // PCV-D18: the file never gets the middle of a typed edit (the auto-write waits for it)
     const m = model.value
     const fp = filePath.value
     // 2026-08-13: у КАЖДОГО выхода без записи теперь своя строка следа. Дважды подряд разбор упирался
@@ -5014,6 +5077,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     ignoreDiagnostic,
     unignoreDiagnostic,
     applyPointEdit,
+    applyFieldEdit,
+    settleLiveEdit,
     insertPointAt,
     addPointAfter,
     addFreeHandPoint,

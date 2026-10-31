@@ -222,16 +222,21 @@ function buildTrackEditor(): TrackEditor {
     // TE4.2/TE4.4-fix: each branch hands editStaging the voices it touches — that single funnel writes
     // the draft entry, and only when the transaction actually changed something.
     switch (action.kind) {
+      // PCV-D18: a cell's typed value (`live`) and its commit go through the same live field edit
+      // as the group table's (applyFieldEdit, the same keys) — the graph follows the typing.
       case 'apply-row':
-        editStaging(action.kind, [action.voiceId], (m) =>
+        editField(action.kind, `row:${action.voiceId}:${action.pointIndex}`, action.live === true, (m) =>
           m.setPointFields(action.voiceId, action.pointIndex, tableValuesToPointPatch(action.values)))
         break
       case 'apply-row-time':
-        editStaging(action.kind, [action.voiceId], (m) =>
+        editField(action.kind, `row-time:${action.voiceId}:${action.pointIndex}`, action.live === true, (m) =>
           m.movePoint(action.voiceId, action.pointIndex, Math.max(0, action.timeSec)))
         break
+      case 'live-end':
+        gtracks.settleLiveEdit()
+        break
       case 'apply-all-rows':
-        editStaging(action.kind, [...new Set(action.rows.map((r) => r.voiceId))], (m) => {
+        editField(action.kind, `rows:${action.rows.map((r) => `${r.voiceId}:${r.pointIndex}`).join(',')}`, action.live === true, (m) => {
           for (const row of action.rows) {
             if (row.timeSec !== undefined && Number.isFinite(row.timeSec)) {
               m.movePoint(row.voiceId, row.pointIndex, Math.max(0, row.timeSec))
@@ -317,6 +322,11 @@ function buildTrackEditor(): TrackEditor {
   ): boolean {
     void voiceIds // routing died with capture — the live model is the only destination
     return gtracks.applyEditTransaction((m) => mutate(m as unknown as GTrackModel), JOURNAL_KIND[kind] ?? kind)
+  }
+
+  /** PCV-D18: a field's edit — live while typed, one journal step on its commit (applyFieldEdit). */
+  function editField(kind: string, key: string, live: boolean, mutate: (model: GTrackModel) => void): boolean {
+    return gtracks.applyFieldEdit(key, JOURNAL_KIND[kind] ?? kind, null, (m) => mutate(m as unknown as GTrackModel), live)
   }
 
   /**

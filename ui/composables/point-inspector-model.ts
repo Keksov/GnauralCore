@@ -117,8 +117,13 @@ export interface PointRowValues {
   readonly volR: number
 }
 
+// pcm-viz PCV-D18 (владелец п. 15): `live: true` on a value-carrying action — the field's value TYPED SO FAR,
+// shown on the graph at once inside the field's open edit. The same action without the flag is the
+// field's commit (blur/Enter): it closes that edit as one journal step. `live-end` closes it when the
+// commit itself has nothing to send (the model already holds what was typed).
 export type PointInspectorAction =
-  | { readonly kind: 'apply'; readonly values: PointFormValues }
+  | { readonly kind: 'apply'; readonly values: PointFormValues; readonly live?: true }
+  | { readonly kind: 'live-end' }
   /** PN1.1 (point-number-nav): navigate to the point with this 1-based POSITIONAL number (PN-D2).
    *  Absolute, not ±1 (PN-D10): a snapshot one bridge round-trip stale in the detached window can
    *  miss the target, but cannot accumulate drift. Selection change only — never journalled (PN-D4). */
@@ -132,10 +137,10 @@ export type PointInspectorAction =
   | { readonly kind: 'add-point-right' }
   | { readonly kind: 'undo' }
   | { readonly kind: 'redo' }
-  | { readonly kind: 'apply-row'; readonly voiceId: number; readonly pointIndex: number; readonly values: PointRowValues }
+  | { readonly kind: 'apply-row'; readonly voiceId: number; readonly pointIndex: number; readonly values: PointRowValues; readonly live?: true }
   /** TE3.2 (TE-D7): a row's TIME, committed on its own (the time cell's blur/Enter under autosave). */
-  | { readonly kind: 'apply-row-time'; readonly voiceId: number; readonly pointIndex: number; readonly timeSec: number }
-  | { readonly kind: 'apply-all-rows'; readonly rows: readonly { readonly voiceId: number; readonly pointIndex: number; readonly values: PointRowValues; readonly timeSec?: number }[] }
+  | { readonly kind: 'apply-row-time'; readonly voiceId: number; readonly pointIndex: number; readonly timeSec: number; readonly live?: true }
+  | { readonly kind: 'apply-all-rows'; readonly rows: readonly { readonly voiceId: number; readonly pointIndex: number; readonly values: PointRowValues; readonly timeSec?: number }[]; readonly live?: true }
   // TE3.4 (owner p. 15): the Excel row operations. They replaced the old bare 'remove-checked' — the
   // owner requires deletion to ASK about the tail (p. 16), so every delete now carries a mode. That
   // mode is already resolved by the table: it owns the dialog and the remembered setting (TE-D8), so
@@ -173,7 +178,7 @@ export interface PointClipboardEntry {
 export type PointTableAction = Extract<
   PointInspectorAction,
   {
-    kind: 'apply-row' | 'apply-row-time' | 'apply-all-rows'
+    kind: 'apply-row' | 'apply-row-time' | 'apply-all-rows' | 'live-end'
       | 'delete-rows' | 'insert-after' | 'append-point' | 'paste-rows'
   }
 >
@@ -299,7 +304,9 @@ export function formBufIsPristine(
  *   - absent before                → seed from the snapshot (checked);
  *   - present, model UNCHANGED     → keep the buffer (mid-edit typing survives);
  *   - present, model CHANGED       → re-seed from the snapshot (undo/redo/committed edit shows up),
- *                                    preserving the checked state.
+ *                                    preserving the checked state;
+ *   - present, key in `aKeep`        → keep the buffer whatever the model says (PCV-D18: a row being
+ *                                    typed into gets its own typing back from the model).
  * Deselected keys drop (not carried over). Pure — unit-testable without a mounted component.
  */
 export function reconcileTableRows(
@@ -312,6 +319,7 @@ export function reconcileTableRows(
    * every point in it.
    */
   defaultChecked = true,
+  aKeep: ReadonlySet<string> = new Set(),
 ): TableRowBuf[] {
   const existing = new Map(prev.map((r) => [`${r.voiceId}:${r.pointIndex}`, r]))
   const next: TableRowBuf[] = []
@@ -319,7 +327,7 @@ export function reconcileTableRows(
     for (const r of g.rows) {
       const buf = existing.get(`${r.voiceId}:${r.pointIndex}`)
       const sig = rowModelSig(r)
-      if (buf !== undefined && buf.seedSig === sig) next.push(buf)
+      if (buf !== undefined && (buf.seedSig === sig || aKeep.has(`${r.voiceId}:${r.pointIndex}`))) next.push(buf)
       else {
         next.push({
           voiceId: r.voiceId, pointIndex: r.pointIndex, timeSec: r.timeSec,

@@ -19,6 +19,7 @@ const inspector = usePointInspector()
 
 const api: PointInspectorApi = {
   commitForm: inspector.commitForm,
+  endLiveEdit: inspector.endLiveEdit,
   selectPointNumber: inspector.selectPointByNumber,
   setFollowViewport,
   deleteCurrentPoint: inspector.deleteCurrentPointFromDialog,

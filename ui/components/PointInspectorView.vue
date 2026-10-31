@@ -88,6 +88,7 @@
         <span data-step-field="timeSec" style="display: contents">
           <q-input
             v-model.number="form.timeSec" class="point-inspector-panel__field"
+            @update:model-value="(v) => liveField('timeSec', v)"
             dense outlined type="number" :step="fieldStep('0.01')" min="0"
             :label="t('audio.gtrackPointTime')" @blur="commitForm" @keyup.enter="commitForm"
           />
@@ -97,6 +98,7 @@
           <span data-step-field="baseFreq" style="display: contents">
             <q-input
               v-model.number="form.baseFreq" class="point-inspector-panel__field"
+              @update:model-value="(v) => liveField('baseFreq', v)"
               dense outlined type="number" :step="fieldStep('0.1')" min="0"
               :label="t('audio.gtrackPointBase')" @blur="commitForm" @keyup.enter="commitForm"
             />
@@ -104,6 +106,7 @@
           <span data-step-field="beatFreq" style="display: contents">
             <q-input
               v-model.number="form.beatFreq" class="point-inspector-panel__field"
+              @update:model-value="(v) => liveField('beatFreq', v)"
               dense outlined type="number" :step="fieldStep('0.1')" min="0"
               :label="t('audio.gtrackPointBeat')" @blur="commitForm" @keyup.enter="commitForm"
             />
@@ -115,13 +118,14 @@
           :model-value="Number(volume.toFixed(3))" class="point-inspector-panel__field"
           dense outlined type="number" :step="fieldStep('0.01')" min="0" max="1"
           :label="t('audio.gtrackMode_volume')"
-          @update:model-value="(v) => setVolume(Number(v) || 0)"
+          @update:model-value="(v) => { setVolume(Number(v) || 0); emitLive() }"
           @blur="commitForm" @keyup.enter="commitForm"
         />
         <div class="point-inspector-panel__pair">
           <span data-step-field="volL" style="display: contents">
             <q-input
               v-model.number="form.volL" class="point-inspector-panel__field"
+              @update:model-value="(v) => liveField('volL', v)"
               dense outlined type="number" :step="fieldStep('0.01')" min="0" max="1"
               :label="t('audio.gtrackPointVolL')" @blur="commitForm" @keyup.enter="commitForm"
             />
@@ -129,6 +133,7 @@
           <span data-step-field="volR" style="display: contents">
             <q-input
               v-model.number="form.volR" class="point-inspector-panel__field"
+              @update:model-value="(v) => liveField('volR', v)"
               dense outlined type="number" :step="fieldStep('0.01')" min="0" max="1"
               :label="t('audio.gtrackPointVolR')" @blur="commitForm" @keyup.enter="commitForm"
             />
@@ -141,7 +146,7 @@
           <div class="point-inspector-panel__balance-slider">
             <q-slider
               :model-value="balance" :min="-1" :max="1" :step="0.01" dense
-              @update:model-value="(v) => setBalance(v ?? 0)" @change="commitForm"
+              @update:model-value="(v) => { setBalance(v ?? 0); emitLive() }" @change="commitForm"
             />
           </div>
         </div>
@@ -378,6 +383,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   ro?.disconnect()
   ro = null
+  // PCV-D18: the panel closing or moving mid-typing still ends the edit it opened.
+  if (liveSent) emit('action', { kind: 'live-end' })
 })
 // A mono/stereo or mode change resizes the CONTENT, not the panel box — no ResizeObserver tick fires,
 // so re-measure by hand once the new markup is in the DOM.
@@ -385,6 +392,9 @@ watch(() => [props.snapshot.mode, props.snapshot.mono], () => void nextTick(meas
 
 // ---- single-point input buffer (PI-D8) ---------------------------------------------------------
 const form = reactive({ timeSec: 0, baseFreq: 0, beatFreq: 0, volL: 0, volR: 0 })
+// PCV-D18: has this form sent a live value since its last commit (see emitLive)? Declared before the
+// immediate re-seed watch below reads it.
+let liveSent = false
 // Re-seed the buffer only when the MODEL form values actually change (a new target, an applied edit,
 // an undo) — never on an unrelated snapshot recompute, so mid-typing is not clobbered. A stable value
 // key (not object identity) drives the watch.
@@ -392,7 +402,9 @@ const formKey = computed<string>(() => {
   const f = props.snapshot.form
   return f === null ? 'none' : `${f.timeSec},${f.baseFreq},${f.beatFreq},${f.volL},${f.volR}`
 })
-watch(formKey, () => {
+// PCV-D18: WHICH point the form edits — a crossover re-sort moves the number, not the serial.
+const targetKey = computed<string>(() => `${props.snapshot.voiceName}|${props.snapshot.pointSerial ?? `n${props.snapshot.pointNumber}`}`)
+function reseedForm(): void {
   const f = props.snapshot.form
   if (f === null) return
   form.timeSec = f.timeSec
@@ -400,6 +412,18 @@ watch(formKey, () => {
   form.beatFreq = f.beatFreq
   form.volL = f.volL
   form.volR = f.volR
+}
+watch([formKey, targetKey], ([, aTarget], [, aOldTarget]) => {
+  if (liveSent) {
+    // PCV-D18: the model moving under the typing is the typing itself coming back — re-seeding
+    // would overwrite what is being typed (and a clamped «1» would eat the next digit).
+    if (aTarget === aOldTarget) return
+    // The target changed without a blur (keyboard navigation): its edit ends here, not on the
+    // blur that may never come for it.
+    liveSent = false
+    emit('action', { kind: 'live-end' })
+  }
+  reseedForm()
 }, { immediate: true })
 
 const volume = computed(() => (form.volL + form.volR) / 2)
@@ -435,8 +459,31 @@ function formValues(): PointFormValues {
  *  reads the target at apply time, so once navigation makes the target movable, an unconditional
  *  blur-commit would write the old point's values into the new one (TD3.3, the form's turn). */
 function commitForm(): void {
-  if (formBufIsPristine(form, props.snapshot.form)) return
-  emit('action', { kind: 'apply', values: formValues() })
+  const wasLive = liveSent
+  liveSent = false
+  if (!formBufIsPristine(form, props.snapshot.form)) emit('action', { kind: 'apply', values: formValues() })
+  if (!wasLive) return
+  // PCV-D18: what was typed is already in the model — the commit above had nothing new to send, so
+  // the live edit is closed explicitly; then the form shows what the model kept (a clamp, a rounding).
+  emit('action', { kind: 'live-end' })
+  reseedForm()
+}
+
+// ---- live edit (pcm-viz PCV-D18, владелец п. 15) ------------------------------------------------
+// «клип на графике должен сразу изменять свою позицию, а не дожидаться, когда фокус покинет
+// редактор времени»: every change of a field goes to the model at once (`live: true`), and the
+// field's blur/Enter (commitForm) closes the edit as ONE journal step. An unfinished entry («», «-»)
+// is not a value — v-model.number leaves it a string — and waits for the next keystroke.
+function liveField(aField: keyof typeof form, aValue: unknown): void {
+  ;(form as Record<string, unknown>)[aField] = aValue // the same assignment v-model made, order-independent
+  emitLive()
+}
+function emitLive(): void {
+  const values = [form.timeSec, form.baseFreq, form.beatFreq, form.volL, form.volR]
+  if (!values.every((v) => typeof v === 'number' && Number.isFinite(v))) return
+  if (!liveSent && formBufIsPristine(form, props.snapshot.form)) return
+  liveSent = true
+  emit('action', { kind: 'apply', values: formValues(), live: true })
 }
 
 // ---- Alt+Arrow big-step (GT10.22) --------------------------------------------------------------

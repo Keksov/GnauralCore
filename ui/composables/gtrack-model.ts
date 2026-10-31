@@ -1312,6 +1312,9 @@ export class GTrackModel {
   // addVoice (новый голос ничего не наследует: `null` и `false`) и вызывающий removeVoice (что было у
   // уходящего голоса). Несказанное поле означает «шаг об этом не говорит»: дельта его не получит.
   private txnProjectRecords = new Map<number, GTrackVoiceProjectRecord>()
+  // pcm-viz PCV-D18: the key of the FIELD whose typing holds the open transaction (see liveEdit);
+  // null — the open transaction, if any, is an ordinary gesture's (a drag, edit()).
+  private liveKey: string | null = null
 
   /** PS7.2: кто расскажет модели про активную точку в момент жеста. Ставит слой дорожек; у моделей
    *  реплея и усыновления его нет — их шаги пометки не получают, и это честно: восстановленный
@@ -1437,6 +1440,11 @@ export class GTrackModel {
     return this.txnBefore !== null
   }
 
+  /** PCV-D18: the field whose live edit holds the open transaction, or null. */
+  public get liveEditKey(): string | null {
+    return this.liveKey
+  }
+
   private recomputeDirty(): void {
     this.dirtyFlag = signature(this.current, 'recomputeDirty') !== this.savedSig
   }
@@ -1474,6 +1482,8 @@ export class GTrackModel {
   // transaction on pointerdown, mutate on each move, and commit on pointerup.
 
   public beginEdit(kind = 'edit'): void {
+    // PCV-D18: a field being typed into never blocks another gesture — its edit is finished first.
+    this.settleLiveEdit()
     if (this.txnBefore !== null) throw new Error('gtrack: a transaction is already open')
     // Mutations replace objects immutably (never mutate in place), so the current reference is a
     // safe snapshot — no deep clone required.
@@ -1490,6 +1500,7 @@ export class GTrackModel {
    *  the kind declared at beginEdit, a label from the changed voices' names, and a timestamp. */
   public commitEdit(): void {
     if (this.txnBefore === null) throw new Error('gtrack: no open transaction')
+    this.liveKey = null // PCV-D18: whoever closes the transaction closes the field's live edit with it
     const perfStart = perfNow()
     const before = this.txnBefore
     this.txnBefore = null
@@ -1639,6 +1650,7 @@ export class GTrackModel {
   /** Abort the open transaction, restoring the pre-transaction state. */
   public cancelEdit(): void {
     if (this.txnBefore === null) throw new Error('gtrack: no open transaction')
+    this.liveKey = null
     this.current = this.txnBefore
     this.txnBefore = null
     this.txnSelection = undefined // PS7.2: отменённый жест не оставляет пометки следующему
@@ -1656,6 +1668,46 @@ export class GTrackModel {
       throw error
     }
     this.commitEdit()
+  }
+
+  /**
+   * pcm-viz PCV-D18 (владелец п. 15: «клип на графике должен сразу изменять свою позицию, а не
+   * дожидаться, когда фокус покинет редактор времени»): правка ПОЛЯ, видная на каждом изменении.
+   *
+   * Тот же приём, что у перетаскивания вершины: одна транзакция на весь жест и один шаг журнала в
+   * конце. Отличие одно, и ради него метод отдельный: каждое новое значение поля применяется к
+   * состоянию ДО правки, а не поверх прошлого значения. Тяга мыши непрерывна, а набор — нет: «12»
+   * проходит через «1», и «1» с перескоком соседей переставило бы точки. От состояния до правки
+   * итог зависит только от последнего значения — как если бы его ввели сразу.
+   *
+   * Первый вызов с ключом открывает транзакцию (`beginEdit` — он же закроет чужую живую правку);
+   * следующие с тем же ключом откатывают к её началу и применяют заново. Закрывает
+   * `settleLiveEdit` (уход фокуса, Enter) — либо любой другой жест: `beginEdit`, `undo`, `redo`.
+   * Открытую транзакцию обычного жеста (тяги) эта правка не трогает — `beginEdit` бросит.
+   */
+  public liveEdit(key: string, kind: string, mutator: () => void): void {
+    if (this.liveKey !== null && this.liveKey !== key) this.settleLiveEdit()
+    if (this.liveKey === key) {
+      this.current = this.txnBefore!
+      this.txnLanes.clear()
+      this.txnProjectRecords.clear()
+    } else {
+      this.beginEdit(kind)
+      this.liveKey = key
+    }
+    try {
+      mutator()
+    } catch (error) {
+      this.cancelEdit()
+      throw error
+    }
+  }
+
+  /** PCV-D18: закрыть живую правку поля одним шагом журнала (возврат к прежнему — шага нет). */
+  public settleLiveEdit(): boolean {
+    if (this.liveKey === null) return false
+    this.commitEdit()
+    return true
   }
 
   // --- Mutations ------------------------------------------------------------
@@ -2154,6 +2206,7 @@ export class GTrackModel {
   // --- Undo / redo ----------------------------------------------------------
 
   public undo(): boolean {
+    this.settleLiveEdit() // PCV-D18: Ctrl+Z after typing takes back the typed edit, it does not throw
     if (this.txnBefore !== null) throw new Error('gtrack: cannot undo during an open transaction')
     if (this.history.cursor === 0) return false
     const step = this.history.steps[this.history.cursor - 1]!
@@ -2165,6 +2218,7 @@ export class GTrackModel {
   }
 
   public redo(): boolean {
+    this.settleLiveEdit()
     if (this.txnBefore !== null) throw new Error('gtrack: cannot redo during an open transaction')
     if (this.history.cursor >= this.history.steps.length) return false
     const step = this.history.steps[this.history.cursor]!
