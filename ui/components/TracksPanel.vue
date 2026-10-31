@@ -471,7 +471,7 @@
               :clip-timbre="clipTimbre"
               :selection="gtracks.selectionForLane(block.lane.id)"
               @pointerdown.capture="gtracks.setFocusedLane(block.lane.id)"
-              @select-point="(p: GTrackPointRef) => { gtracks.selectPoint(block.lane.id, p); gtracks.clearMultiSelection() }"
+              @select-point="(p: GTrackPointRef) => { gtracks.clearMultiSelection(); openPointDialog(block.lane.id, p) }"
             />
             <template v-for="g in block.graphs" :key="g.id">
             <div
