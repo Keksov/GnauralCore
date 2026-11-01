@@ -1085,6 +1085,11 @@ let dragRange = false
 // group. Suppresses the deferred select-point emit (which would clear the multi-selection this drag
 // must preserve — the same @select-point→clearMultiSelection trap as PM-D2).
 let dragGroup = false
+// pcm-viz PCV-D22 (владелец п. 20: «Ctrl-тяга за тело блока двигает запуск только по времени»): this drag started
+// on a clip's BODY, not on its vertex — the launch follows the cursor's Δtime from the press (not the cursor's
+// position: the press lands mid-block) and keeps its value. `curve`: what a Ctrl-click (no movement) at the press
+// would have hit before PCV-D22 — the volume curve crosses a clip block, and a Ctrl-click on it still adds a node.
+let dragTimeOnly: { pressSec: number; origSec: number; value: number; curve: { voiceId: number; timeSec: number } | null } | null = null
 const DRAG_THRESHOLD_PX = GTRACK_DRAG_THRESHOLD_PX // pcm-viz PCV3.2: the same distance drags a score block
 // GT10.39-followup (owner 2026-07-12): a vertex drag makes the axis 'editable' too, so a Ctrl-drag
 // in NORMAL mode gets the same headroom as point-edit mode (drag a vertex past the data range).
@@ -1154,6 +1159,27 @@ function beginBalanceEdgeDrag(aEvent: PointerEvent, edge: BalanceEdgeRef): void 
   emit('drag-start', ref_)
 }
 
+// pcm-viz PCV-D22: Ctrl-press on a clip's body (the «Клипы» block, a capsule — the same hit as its tooltip and its
+// click, PCV-D19) is the launch point's Ctrl-press: a drag moves the launch in TIME only (the group drag if it is in a
+// ≥2 selection), a press-release without movement is the vertex's Ctrl-click (toggle into the selection) — or, on the
+// volume curve that crosses the block, the old «add a node» (see onPointerUp). False — no clip under the press.
+function beginClipTimeDrag(aEvent: PointerEvent): boolean {
+  const clip = clipHitAtPixel(aEvent.offsetX, aEvent.offsetY)
+  const clipPoint = clip === null ? undefined : props.voices.find((v) => v.id === clip.voiceId)?.points[clip.pointIndex]
+  const pressTv = cursorToTimeValue(aEvent.offsetX, aEvent.offsetY)
+  if (clip === null || clipPoint === undefined || pressTv === null) return false
+  const ref_: GTrackPointRef = { voiceId: clip.voiceId, pointIndex: clip.pointIndex }
+  const inMulti = props.multiSelected?.has(`${ref_.voiceId}:${ref_.pointIndex}`) ?? false
+  dragTimeOnly = {
+    pressSec: pressTv.timeSec,
+    origSec: clipPoint.timeSec,
+    value: pointValue(clipPoint, props.mode),
+    curve: voiceCurveAtPixel(aEvent.offsetX, aEvent.offsetY),
+  }
+  beginVertexDrag(aEvent, ref_, true, false, inMulti && (props.multiSelected?.size ?? 0) >= 2)
+  return true
+}
+
 function onPointerDown(aEvent: PointerEvent): void {
   if (!hasData.value || aEvent.button !== 0) return
   // GT10.10 (owner reqs 57-58): Ctrl — click a vertex to drag it, click a curve to add a node.
@@ -1186,6 +1212,8 @@ function onPointerDown(aEvent: PointerEvent): void {
       beginBalanceEdgeDrag(aEvent, balanceEdge)
       return
     }
+    // pcm-viz PCV-D22: Ctrl-press on a clip's body — see beginClipTimeDrag.
+    if (beginClipTimeDrag(aEvent)) return
     const curve = voiceCurveAtPixel(aEvent.offsetX, aEvent.offsetY)
     if (curve !== null) emit('add-point', curve)
   }
@@ -1242,7 +1270,9 @@ function onPointerMove(aEvent: PointerEvent): void {
       }
     }
     const tv = cursorToTimeValue(aEvent.offsetX, aEvent.offsetY)
-    if (tv !== null) emit('drag-move', { point: dragRef, timeSec: tv.timeSec, value: tv.value })
+    if (tv !== null && dragTimeOnly !== null) {
+      emit('drag-move', { point: dragRef, timeSec: dragTimeOnly.origSec + (tv.timeSec - dragTimeOnly.pressSec), value: dragTimeOnly.value })
+    } else if (tv !== null) emit('drag-move', { point: dragRef, timeSec: tv.timeSec, value: tv.value })
     hoverPos.value = null // GT3.13: no hover tooltip while actively dragging
     return
   }
@@ -1307,6 +1337,8 @@ function onPointerUp(aEvent: PointerEvent): void {
   const clicked = !dragMoved
   const multiSelect = dragMultiSelect
   const rangeSelect = dragRange
+  const clipCurve = dragTimeOnly?.curve ?? null
+  dragTimeOnly = null
   dragRef = null
   dragStart = null
   dragMultiSelect = false
@@ -1318,6 +1350,11 @@ function onPointerUp(aEvent: PointerEvent): void {
     // GT10.10 (owner req. 55): a press-release without movement is a CLICK — cancel the (empty)
     // drag transaction and open the point dialog.
     emit('drag-cancel')
+    // PCV-D22: a Ctrl-click on the volume curve where it crosses a clip block keeps adding a node, as before.
+    if (clipCurve !== null) {
+      emit('add-point', clipCurve)
+      return
+    }
     // PM1.1 (PM-D1): ...unless the click carried Ctrl/Shift — then it accumulates the multi-selection
     // (the point mode's gesture, now on the plain graph). The unmodified click still opens the
     // inspector, so the dialog is not lost: a modified one used to open it too, redundantly.
@@ -1348,6 +1385,7 @@ function onPointerUp(aEvent: PointerEvent): void {
 function finishInterruptedDrag(): void {
   if (dragRef === null && beatDragRef === null && balanceDragRef === null) return
   const moved = dragMoved || beatDragMoved || balanceDragMoved
+  dragTimeOnly = null
   dragRef = null
   dragStart = null
   dragMoved = false
@@ -1582,7 +1620,24 @@ function handleNavKey(aEvent: KeyboardEvent): void {
   }
   aEvent.preventDefault()
 }
-defineExpose({ handleNavKey })
+/**
+ * pcm-viz PCV-D22 (владелец п. 20: «Шаг — один пиксель при текущем масштабе по обеим осям»): where Ctrl+arrows put a
+ * point that started at (timeSec, value) after (dxPx, dyPx) screen pixels of THIS graph — x through the shared time
+ * window, y through this graph's value axis (the log base axis included); dyPx > 0 is up. The value stays inside the
+ * axis range, the time does not go below 0. null — the graph has no size yet.
+ */
+function nudgeTo(aTimeSec: number, aValue: number, aDxPx: number, aDyPx: number): { timeSec: number; value: number } | null {
+  const rect = plotRect()
+  if (rect === null) return null
+  const { plotX, plotY, plotW, plotH } = rect
+  const x = plotX + timeToFraction(aTimeSec, view.value) * plotW + aDxPx
+  const y = valueUnitToY(plotY, plotH, valueToUnit(aValue, axis.value)) - aDyPx
+  return {
+    timeSec: Math.max(0, fractionToTime((x - plotX) / plotW, view.value)),
+    value: unitToValue(yToValueUnit(plotY, plotH, y), axis.value),
+  }
+}
+defineExpose({ handleNavKey, nudgeTo })
 
 watch(() => props.durationSec, (dur) => {
   if (dur > 0 && (shared === null || shared.view.value === null)) view.value = fullWindow(dur)

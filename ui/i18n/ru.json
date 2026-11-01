@@ -598,6 +598,7 @@
     "hotkey_cursorLongJumpRight": "Позиция на 15 с вперёд",
     "hotkey_cursorPrevPoint": "Позиция на предыдущую точку дорожки",
     "hotkey_cursorNextPoint": "Позиция на следующую точку дорожки",
+    "hotkey_nudgeSelection": "Сдвинуть выделенные точки на пиксель (с Alt — на 10); отпустить Ctrl — один шаг журнала",
     "hotkey_selectionExtendLeft": "Расширить выделение влево",
     "hotkey_selectionExtendRight": "Расширить выделение вправо",
     "hotkey_selectionContractLeft": "Сжать выделение слева",

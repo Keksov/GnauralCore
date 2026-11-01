@@ -4164,12 +4164,24 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       }
       groupDragAnchorKey = multiSelectionKey(ref_.voiceId, ref_.pointIndex)
     }
-    const anchor = groupDragAnchorKey !== null ? groupDragOrigins.get(groupDragAnchorKey) : undefined
+    if (groupDragAnchorKey === null) return
+    applyGroupMove(m, groupDragOrigins, groupDragAnchorKey, timeSec, modeValue, mode)
+    syncSchedule()
+  }
+  type GroupOrigins = ReadonlyMap<string, { voiceId: number; pointIndex: number; timeSec: number; value: number }>
+  /**
+   * The rigid block move itself — shared by the mouse group drag (origins snapshotted on its first frame) and the
+   * keyboard nudge of PCV-D22 (origins read from the state before its live edit). The anchor moves to
+   * (timeSec, modeValue); every origin follows by the same Δtime/Δvalue, Δtime clamped so no selected point crosses a
+   * NON-selected neighbour (keys stay valid).
+   */
+  function applyGroupMove(m: NonNullable<typeof model.value>, aOrigins: GroupOrigins, aAnchorKey: string, timeSec: number, modeValue: number, mode: GTrackMode): void {
+    const anchor = aOrigins.get(aAnchorKey)
     if (anchor === undefined) return
     const dv = modeValue - anchor.value
     let minDt = Number.NEGATIVE_INFINITY
     let maxDt = Number.POSITIVE_INFINITY
-    for (const o of groupDragOrigins.values()) {
+    for (const o of aOrigins.values()) {
       const voice = m.schedule.voices.find((v) => v.id === o.voiceId)
       if (voice === undefined) continue
       minDt = Math.max(minDt, -o.timeSec) // floor every point's time at 0
@@ -4184,7 +4196,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     }
     if (minDt > maxDt) return // fully pinned this frame — leave the block where it is
     const dt = Math.max(minDt, Math.min(maxDt, timeSec - anchor.timeSec))
-    for (const o of groupDragOrigins.values()) {
+    for (const o of aOrigins.values()) {
       if (!m.isVoiceEditable(o.voiceId)) continue
       const voice = m.schedule.voices.find((v) => v.id === o.voiceId)
       const p = voice?.points[o.pointIndex]
@@ -4192,7 +4204,6 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       const patch = valuePatchForMode(p, mode, o.value + dv, voice.mono)
       m.setPointFields(o.voiceId, o.pointIndex, { timeSec: o.timeSec + dt, ...patch })
     }
-    syncSchedule()
   }
 
   /** Live-move the dragged vertex: time per the drag mode (clamp/crossover), value per the lane mode. */
@@ -4204,9 +4215,16 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       dragGroupBlock(m, ref_, timeSec, modeValue, mode)
       return
     }
+    moveSinglePoint(m, ref_, timeSec, modeValue, mode)
+    syncSchedule()
+  }
+  /** One point to (timeSec, modeValue): time per the drag mode (clamp/crossover), value per the lane mode; the
+   *  selection follows a crossover. Shared by the mouse drag and the keyboard nudge of PCV-D22. Returns the point's
+   *  index after the move (null — no such point). */
+  function moveSinglePoint(m: NonNullable<typeof model.value>, ref_: GTrackPointRef, timeSec: number, modeValue: number, mode: GTrackMode): number | null {
     const voice = m.schedule.voices.find((v) => v.id === ref_.voiceId)
     const p = voice?.points[ref_.pointIndex]
-    if (voice === undefined || p === undefined) return
+    if (voice === undefined || p === undefined) return null
     const patch = valuePatchForMode(p, mode, modeValue, voice.mono)
     if (pointDragMode.value === 'crossover') {
       // Cross neighbours: the model re-sorts and hands back the point's new index; keep the
@@ -4230,11 +4248,76 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
         selection.value = { laneId: sel.laneId, voiceId: sel.voiceId, pointIndex: newIndex }
       }
       dropMultiSelectionForVoice(ref_.voiceId) // GT3.15: an arbitrary re-sort can't be reindexed
-    } else {
-      const clampedTime = clampPointTime(voice.points, ref_.pointIndex, timeSec)
-      m.setPointFields(ref_.voiceId, ref_.pointIndex, { timeSec: clampedTime, ...patch })
+      return newIndex
     }
-    syncSchedule()
+    const clampedTime = clampPointTime(voice.points, ref_.pointIndex, timeSec)
+    m.setPointFields(ref_.voiceId, ref_.pointIndex, { timeSec: clampedTime, ...patch })
+    return ref_.pointIndex
+  }
+
+  // --- pcm-viz PCV-D22 (владелец пп. 19–20): Ctrl+стрелки двигают выделенные точки ---------------------------------
+  /**
+   * Что двигают Ctrl+стрелки: все точки множественного выделения (≥ 2 — группой, якорь — последняя Ctrl-щёлкнутая,
+   * MSR-D1), иначе одну — её или единственную выделенную. null — двигать нечего.
+   */
+  function nudgeTargets(): { readonly anchor: GTrackPointRef; readonly group: boolean } | null {
+    const multi = multiSelection.value
+    if (multi.size >= 2) {
+      const a = multiAnchor.value
+      const key = a !== null && multi.has(multiSelectionKey(a.voiceId, a.pointIndex)) ? multiSelectionKey(a.voiceId, a.pointIndex) : [...multi][0]!
+      const [voiceId, pointIndex] = key.split(':').map(Number) as [number, number]
+      return { anchor: { voiceId, pointIndex }, group: true }
+    }
+    if (multi.size === 1) {
+      const [voiceId, pointIndex] = [...multi][0]!.split(':').map(Number) as [number, number]
+      return { anchor: { voiceId, pointIndex }, group: false }
+    }
+    const sel = selection.value
+    return sel === null ? null : { anchor: { voiceId: sel.voiceId, pointIndex: sel.pointIndex }, group: false }
+  }
+  /**
+   * Живой шаг сдвига: якорь — в (timeSec, modeValue) режима `mode` (modeValue null — значение не трогается: у клипа в
+   * полосе и партитуре оси значения нет), остальные выделенные — за ним, как при групповой тяге. Это живая правка
+   * PCV-D18 с ключом 'nudge': каждый шаг считается от состояния ДО правки (поэтому вызывающий передаёт ПОЛНОЕ смещение
+   * от начала удержания Ctrl), отпускание Ctrl (settleLiveEdit) или любой другой жест закрывают её одним шагом журнала.
+   * Точки, ключи и якорь берутся из состояния до правки — обычное выделение за перескоком поедет само
+   * (moveSinglePoint). Множественное из ОДНОЙ точки (так его оставляет Ctrl-клик, обычного выделения у вершины
+   * нет) перескок сносит (GT3.15) — здесь оно возвращается на сдвинутую точку, иначе следующее нажатие стрелки не
+   * нашло бы цели (проба PCV3.8: удержание двигало точку на один пиксель).
+   */
+  function nudgeSelection(aAnchor: GTrackPointRef, aGroup: boolean, timeSec: number, modeValue: number | null, mode: GTrackMode): boolean {
+    const m = model.value
+    if (m === null || !m.isVoiceEditable(aAnchor.voiceId)) return false
+    const groupKeys = aGroup ? [...multiSelection.value] : []
+    const soleMulti = !aGroup && multiSelection.value.size === 1
+    let movedTo: GTrackPointRef | null = null
+    const ok = applyFieldEdit('nudge', 'point-move', { anchor: aAnchor, groupKeys }, (lm, a) => {
+      const anchorPoint = lm.schedule.voices.find((v) => v.id === a.anchor.voiceId)?.points[a.anchor.pointIndex]
+      if (anchorPoint === undefined) return
+      const value = modeValue ?? pointValue(anchorPoint, mode)
+      if (a.groupKeys.length >= 2) {
+        const origins = new Map<string, { voiceId: number; pointIndex: number; timeSec: number; value: number }>()
+        for (const key of a.groupKeys) {
+          const [voiceId, pointIndex] = key.split(':').map(Number) as [number, number]
+          const p = lm.schedule.voices.find((v) => v.id === voiceId)?.points[pointIndex]
+          if (p !== undefined) origins.set(key, { voiceId, pointIndex, timeSec: p.timeSec, value: pointValue(p, mode) })
+        }
+        applyGroupMove(lm, origins, multiSelectionKey(a.anchor.voiceId, a.anchor.pointIndex), timeSec, value, mode)
+      } else {
+        const index = moveSinglePoint(lm, a.anchor, timeSec, value, mode)
+        if (index !== null) movedTo = { voiceId: a.anchor.voiceId, pointIndex: index }
+      }
+    }, true)
+    if (soleMulti && movedTo !== null) {
+      const to: GTrackPointRef = movedTo
+      multiSelection.value = new Set([multiSelectionKey(to.voiceId, to.pointIndex)])
+      multiAnchor.value = { voiceId: to.voiceId, pointIndex: to.pointIndex }
+    }
+    return ok
+  }
+  /** Ключ открытой живой правки ('nudge', 'point-form', 'row:…') или null — вызывающему, чтобы понять, своя ли она. */
+  function liveEditKey(): string | null {
+    return model.value?.liveEditKey ?? null
   }
   /**
    * GT11.4: live-set the dragged beat-band edge's beatFreqHalf (half the binaural beat, i.e. the
@@ -5004,6 +5087,9 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     clearSelection,
     beginPointDrag,
     dragPoint,
+    nudgeTargets,
+    nudgeSelection,
+    liveEditKey,
     dragPointBeat,
     dragPointBalance,
     endPointDrag,

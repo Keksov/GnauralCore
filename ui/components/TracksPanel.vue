@@ -470,8 +470,10 @@
               :lane-id="block.lane.id"
               :clip-timbre="clipTimbre"
               :selection="gtracks.selectionForLane(block.lane.id)"
-              @pointerdown.capture="gtracks.setFocusedLane(block.lane.id)"
+              :drag-api="gtracks"
+              @pointerdown.capture="() => { gtracks.setFocusedLane(block.lane.id); nudgeGraph = null }"
               @select-point="(p: GTrackPointRef) => { gtracks.clearMultiSelection(); openPointDialog(block.lane.id, p) }"
+              @toggle-multi-select="(p: GTrackPointRef) => gtracks.toggleMultiSelect(p.voiceId, p.pointIndex)"
             />
             <template v-for="g in block.graphs" :key="g.id">
             <div
@@ -544,7 +546,8 @@
                 :base-scale-mode="gtracks.baseScaleMode.value"
                 :free-hand="freeHand"
                 :class="{ 'audio-page__track--dragging': blockDragging === block.id }"
-                @pointerdown.capture="gtracks.setFocusedLane(block.lane.id)"
+                :ref="(el) => registerNudgeView(block.lane.id, g.mode, el)"
+                @pointerdown.capture="() => { gtracks.setFocusedLane(block.lane.id); nudgeGraph = { laneId: block.lane.id, mode: g.mode } }"
                 @seek="handleSeek"
                 @hide="gtracks.toggleLaneMode(block.lane.id, g.mode, false)"
                 @select-point="(p: GTrackPointRef | null) => { gtracks.selectPoint(block.lane.id, p); gtracks.clearMultiSelection() }"
@@ -1008,7 +1011,7 @@
               :selection="gtracks.selection.value"
               :drag-api="gtracks"
               :layer-levels="scoreLayerLevels"
-              @pointerdown.capture="setFocusedStop(OVERALL_SCORE_STOP)"
+              @pointerdown.capture="() => { setFocusedStop(OVERALL_SCORE_STOP); nudgeGraph = null }"
               @select-point="onScoreSelectPoint"
               @seek="handleSeek"
             />
@@ -1456,7 +1459,7 @@ import { useGraphLayout } from '../composables/use-graph-layout'
 import { useReorderDrag } from '../composables/use-reorder-drag'
 import { autoSpectrumRange, autoWindowSeed, resolveRangeFields, voicesFreqRange, type AutoSpectrumRange } from '../composables/schedule-freq-range'
 import type { GTrackDiagnostic } from '../composables/gtrack-lint'
-import { GTRACK_MODES, type GTrackMode } from '../composables/gtrack-render'
+import { GTRACK_MODES, pointValue, type GTrackMode } from '../composables/gtrack-render'
 import { usePointInspector } from '../composables/use-point-inspector'
 import { useFollowViewport } from '../composables/use-follow-viewport'
 import { selectionRevealPlan } from '../composables/selection-reveal'
@@ -4178,6 +4181,53 @@ const scoreLayerLevels = computed(() => {
   }
 })
 
+// --- pcm-viz PCV-D22 (владелец пп. 19–20): Ctrl+стрелки --------------------------------------------------------------
+// The graph the user last pressed in decides the axes: its time window and its value axis (GTrackView.nudgeTo, the
+// inverse of its own drawing). null — the last press was in a clip strip or the score: those have no value axis, so
+// ↑↓ do nothing and ←→ use any lane graph's time mapping (every graph shares the window and the side margins).
+const nudgeGraph = ref<{ readonly laneId: number; readonly mode: GTrackMode } | null>(null)
+type NudgeView = { nudgeTo: (aTimeSec: number, aValue: number, aDxPx: number, aDyPx: number) => { timeSec: number; value: number } | null }
+const nudgeViews = new Map<string, NudgeView>()
+function registerNudgeView(aLaneId: number, aMode: GTrackMode, aEl: unknown): void {
+  const key = `${aLaneId}:${aMode}`
+  if (aEl !== null && typeof (aEl as Partial<NudgeView>).nudgeTo === 'function') nudgeViews.set(key, aEl as NudgeView)
+  else nudgeViews.delete(key)
+}
+/** The held-Ctrl session: where the anchor started and how many pixels it has travelled (the live edit is applied to
+ *  the state BEFORE it, so every key press sends the whole offset — PCV-D18). */
+let nudgeSession: { anchorKey: string; originTime: number; originValue: number; dx: number; dy: number } | null = null
+function nudgeByKey(aEvent: KeyboardEvent): void {
+  const targets = gtracks.nudgeTargets()
+  if (targets === null) return
+  const graph = nudgeGraph.value
+  const view = (graph === null ? undefined : nudgeViews.get(`${graph.laneId}:${graph.mode}`)) ?? nudgeViews.values().next().value
+  if (view === undefined) return
+  const mode: GTrackMode = graph?.mode ?? 'volume'
+  const anchorKey = `${targets.anchor.voiceId}:${targets.anchor.pointIndex}`
+  if (nudgeSession === null || gtracks.liveEditKey() !== 'nudge' || nudgeSession.anchorKey !== anchorKey) {
+    const point = gtracks.getPoint(targets.anchor)
+    if (point === null) return
+    nudgeSession = { anchorKey, originTime: point.timeSec, originValue: pointValue(point, mode), dx: 0, dy: 0 }
+  }
+  const step = aEvent.altKey ? 10 : 1
+  if (aEvent.key === 'ArrowLeft') nudgeSession.dx -= step
+  else if (aEvent.key === 'ArrowRight') nudgeSession.dx += step
+  else if (aEvent.key === 'ArrowUp') nudgeSession.dy += step
+  else if (aEvent.key === 'ArrowDown') nudgeSession.dy -= step
+  const to = view.nudgeTo(nudgeSession.originTime, nudgeSession.originValue, nudgeSession.dx, graph === null ? 0 : nudgeSession.dy)
+  if (to === null) return
+  gtracks.nudgeSelection(targets.anchor, targets.group, to.timeSec, graph === null ? null : to.value, mode)
+  // While the live edit is open the anchor's index may change (a crossover) — keep the session on the moved point.
+  const now = gtracks.nudgeTargets()
+  if (now !== null) nudgeSession.anchorKey = `${now.anchor.voiceId}:${now.anchor.pointIndex}`
+}
+/** Ctrl released (or the window lost focus): the held-Ctrl nudge is ONE journal step. */
+function settleNudge(aEvent?: KeyboardEvent): void {
+  if (aEvent !== undefined && aEvent.key !== 'Control' && aEvent.key !== 'Meta') return
+  nudgeSession = null
+  if (gtracks.liveEditKey() === 'nudge') gtracks.settleLiveEdit()
+}
+
 function setAllRowsFolded(aFolded: boolean): void {
   gtracks.setAllLanesFolded(aFolded)
   for (const graph of OVERALL_GRAPHS) {
@@ -4575,6 +4625,22 @@ const TRACKS_HOTKEYS: readonly HotkeyCommand<null>[] = [
     when: () => gtracks.focusedLane.value !== null,
     run: () => seekToPoint('next'),
   },
+  // pcm-viz PCV-D22 (владелец пп. 19–20): Ctrl+стрелки двигают выделенные точки на пиксель экрана, Ctrl+Alt — на
+  // десять; одна правка журнала на удержание Ctrl (nudgeByKey). Не в поле ввода ('editor'): там Ctrl+стрелки —
+  // переход по словам. Ctrl+Shift+стрелки — выделение области (ниже), они не задеты: модификаторы сверяются точно.
+  {
+    id: 'nudgeSelection',
+    keys: [
+      namedKey('ArrowLeft', { ctrl: true }), namedKey('ArrowRight', { ctrl: true }),
+      namedKey('ArrowUp', { ctrl: true }), namedKey('ArrowDown', { ctrl: true }),
+      namedKey('ArrowLeft', { ctrl: true, alt: true }), namedKey('ArrowRight', { ctrl: true, alt: true }),
+      namedKey('ArrowUp', { ctrl: true, alt: true }), namedKey('ArrowDown', { ctrl: true, alt: true }),
+    ],
+    titleKey: 'audio.hotkey_nudgeSelection',
+    group: 'tracks',
+    when: () => gtracks.nudgeTargets() !== null,
+    run: (_ctx, event) => nudgeByKey(event),
+  },
   // AH4.2 (AH-D13): selection. Shift+←/→ grow it, Ctrl+Shift+←/→ shrink it — note the crossed
   // pairing, which is Audacity's: contracting from the LEFT moves the left edge RIGHT.
   {
@@ -4799,15 +4865,23 @@ const rootEl = ref<HTMLElement | null>(null)
 // editor-tabs ET2.5 (ET-D9): хоткеи окна — только у панели активной вкладки.
 let windowHotkeysOn = false
 let panelMounted = false
+function onWindowBlurSettleNudge(): void {
+  settleNudge()
+}
 function setWindowHotkeys(aOn: boolean): void {
   if (aOn === windowHotkeysOn) return
   windowHotkeysOn = aOn
   if (aOn) {
     window.addEventListener('keydown', handleTracksKeyDownCapture, true) // AH1.5: must beat QBtn
     window.addEventListener('keydown', handleTracksKeyDown)
+    window.addEventListener('keyup', settleNudge, true) // PCV-D22: Ctrl released — the nudge is one step
+    window.addEventListener('blur', onWindowBlurSettleNudge)
   } else {
     window.removeEventListener('keydown', handleTracksKeyDownCapture, true)
     window.removeEventListener('keydown', handleTracksKeyDown)
+    window.removeEventListener('keyup', settleNudge, true)
+    window.removeEventListener('blur', onWindowBlurSettleNudge)
+    settleNudge()
   }
 }
 // ET4.1: хоткеи окна — только у АКТИВНОЙ панели (фоновая в KeepAlive снимает их, иначе Пробел ушёл бы

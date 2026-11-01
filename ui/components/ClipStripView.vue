@@ -19,7 +19,10 @@
       :class="{ 'clip-strip__canvas--hit': hover !== null }"
       role="img"
       :aria-label="t('audio.gtrackClipStrip')"
+      @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
+      @pointerup="onPointerUp"
+      @pointercancel="onPointerCancel"
       @pointerleave="onPointerLeave"
       @click="onClick"
     />
@@ -61,6 +64,7 @@ import { clipFileName, drawClipCapsules, drawClipHatching, measureClipRowHeight 
 import { pcmClipTooltip } from '../composables/pcm-clip-tooltip'
 import type { PcmTimbreScale } from '../composables/pcm-timbre'
 import { injectTabPanelActive } from '../composables/tab-panel-activity'
+import { createScoreDrag, type ScoreDrag, type ScoreDragApi } from '../composables/pcm-score'
 import { fractionToTime, fullWindow, timeToFraction, type TimeWindow } from '../composables/spectrogram-viewport'
 
 const props = defineProps<{
@@ -74,11 +78,15 @@ const props = defineProps<{
   clipTimbre: PcmTimbreScale | null
   /** The lane's selected point (null = none): its launch's block gets a bright frame. */
   selection: GTrackPointRef | null
+  /** PCV-D22: the lanes layer's two operations a Ctrl-drag of a block runs through (the score's drag, PCV-D10). */
+  dragApi: ScoreDragApi
 }>()
 
 const emit = defineEmits<{
   /** A click on a block: the launch point (voice + index of the point that starts the launch). */
   (event: 'select-point', point: GTrackPointRef): void
+  /** PCV-D22: a Ctrl-click (no movement) on a block — the launch point joins/leaves the selection, as a vertex's. */
+  (event: 'toggle-multi-select', point: GTrackPointRef): void
 }>()
 
 // The lane graphs' shared time window — the strip is aligned with them by construction (same window, same side
@@ -213,7 +221,54 @@ function hitAt(aEvent: { offsetX: number; offsetY: number }): ClipHoverRef | nul
   return hit === null ? null : { voiceId: voice.id, pointIndex: hit.pointIndex }
 }
 
+// --- pcm-viz PCV-D22 (владелец пп. 19–20): Ctrl-тяга блока — время запуска, Ctrl-клик — в выделение ---------------------
+// The strip is otherwise read-only (a plain click selects and opens the launch point). Under Ctrl a press on a block is
+// the score's drag (createScoreDrag: setPointTime live, clamped by the neighbours, one journal step); a press-release
+// without movement toggles the launch into the selection, so Ctrl+arrows can move it. The native click that follows the
+// pointerup of a Ctrl-press is swallowed — it would open the inspector on top of the toggle.
+let ctrlPress: { pointerId: number; x0: number; y0: number; hit: ClipHoverRef; drag: ScoreDrag } | null = null
+let swallowClick = false
+function plotWidth(): number {
+  const canvas = canvasEl.value
+  return canvas === null ? 1 : Math.max(1, Math.floor(canvas.clientWidth) - GTRACK_AXIS_MARGIN.left - GTRACK_AXIS_MARGIN.right)
+}
+function onPointerDown(aEvent: PointerEvent): void {
+  if (aEvent.button !== 0 || !(aEvent.ctrlKey || aEvent.metaKey)) return
+  const hit = hitAt(aEvent)
+  const point = hit === null ? undefined : props.voices.find((v) => v.id === hit.voiceId)?.points[hit.pointIndex]
+  const canvas = canvasEl.value
+  if (hit === null || point === undefined || canvas === null) return
+  ctrlPress = {
+    pointerId: aEvent.pointerId, x0: aEvent.clientX, y0: aEvent.clientY, hit,
+    drag: createScoreDrag(props.dragApi, { voiceId: hit.voiceId, pointIndex: hit.pointIndex }, point.timeSec, plotWidth(), currentView()),
+  }
+  canvas.setPointerCapture?.(aEvent.pointerId)
+  aEvent.preventDefault()
+}
+function endCtrlPress(): void {
+  const canvas = canvasEl.value
+  if (ctrlPress !== null && canvas !== null && canvas.hasPointerCapture?.(ctrlPress.pointerId)) canvas.releasePointerCapture(ctrlPress.pointerId)
+  ctrlPress = null
+}
+function onPointerUp(aEvent: PointerEvent): void {
+  const press = ctrlPress
+  if (press === null) return
+  endCtrlPress()
+  swallowClick = true
+  if (press.drag.end(aEvent.clientX - press.x0) === 'click') {
+    emit('toggle-multi-select', { voiceId: press.hit.voiceId, pointIndex: press.hit.pointIndex })
+  }
+}
+function onPointerCancel(): void {
+  ctrlPress?.drag.cancel()
+  endCtrlPress()
+}
+
 function onPointerMove(aEvent: PointerEvent): void {
+  if (ctrlPress !== null) {
+    ctrlPress.drag.move(aEvent.clientX - ctrlPress.x0, aEvent.clientY - ctrlPress.y0)
+    return
+  }
   const next = hitAt(aEvent)
   if (next?.voiceId !== hover.value?.voiceId || next?.pointIndex !== hover.value?.pointIndex) hover.value = next
   hoverPos.value = next !== null ? { x: aEvent.clientX, y: aEvent.clientY } : null
@@ -223,6 +278,10 @@ function onPointerLeave(): void {
   hoverPos.value = null
 }
 function onClick(aEvent: MouseEvent): void {
+  if (swallowClick) {
+    swallowClick = false
+    return
+  }
   const hit = hitAt(aEvent)
   if (hit !== null) emit('select-point', { voiceId: hit.voiceId, pointIndex: hit.pointIndex })
 }

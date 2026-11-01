@@ -598,6 +598,7 @@
     "hotkey_cursorLongJumpRight": "Position 15 s forward",
     "hotkey_cursorPrevPoint": "Position to the previous point of the track",
     "hotkey_cursorNextPoint": "Position to the next point of the track",
+    "hotkey_nudgeSelection": "Nudge the selected points by a pixel (with Alt — by 10); releasing Ctrl makes one journal step",
     "hotkey_selectionExtendLeft": "Extend the selection left",
     "hotkey_selectionExtendRight": "Extend the selection right",
     "hotkey_selectionContractLeft": "Contract the selection from the left",
