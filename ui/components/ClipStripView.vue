@@ -60,7 +60,8 @@ import { GTRACK_AXIS_MARGIN } from '../composables/gtrack-plot-margins'
 import { voiceDotColor } from '../composables/gtrack-voice-color'
 import { clipShapeOf } from '../composables/pcm-clip-capsules'
 import { pcmClipLaunches } from '../composables/pcm-clip-events'
-import { clipFileName, drawClipCapsules, drawClipHatching, measureClipRowHeight } from '../composables/pcm-clip-draw'
+import { CLIP_LABEL_PAD_PX, clipFileName, clipLabelMeasure, drawClipCapsules, drawClipHatching, drawClipNameLabels, measureClipRowHeight } from '../composables/pcm-clip-draw'
+import { CLIP_NAME_GAP_PX, clipNameLabelAt, rowClipNameLabels, type ClipNameLabel } from '../composables/clip-name-labels'
 import { pcmClipTooltip } from '../composables/pcm-clip-tooltip'
 import type { PcmTimbreScale } from '../composables/pcm-timbre'
 import { injectTabPanelActive } from '../composables/tab-panel-activity'
@@ -137,6 +138,11 @@ function fillColorFor(voice: GTrackVoice, voiceColor: string): string {
 
 const SELECTED_FRAME_COLOR = '#f8fafc'
 
+// PCV3.10 (PCV-D23): the file names stand in the left field of their rows, right-aligned to the axis. The layout of the
+// last draw is kept for the hover — what is under the pointer is what was drawn.
+const NAME_FIELD_RIGHT = GTRACK_AXIS_MARGIN.left - CLIP_NAME_GAP_PX
+let nameLabels: readonly ClipNameLabel[] = []
+
 function draw(): void {
   if (skipWhileHidden()) return
   const canvas = canvasEl.value
@@ -173,7 +179,7 @@ function draw(): void {
     if (entry?.state === 'ready') {
       const shape = clipShapeOf(entry.summary)
       clipSec = shape.durationSec
-      drawClipCapsules(ctx, voice.points, shape, color, fillColorFor(voice, color), plotX, plotW, win, valueToY, clipFileName(voice))
+      drawClipCapsules(ctx, voice.points, shape, color, fillColorFor(voice, color), plotX, plotW, win, valueToY, true)
     } else if (entry?.state === 'refused') {
       drawClipHatching(ctx, voice.points, color, plotX, plotW, win, valueToY, props.durationSec, true)
     }
@@ -192,6 +198,12 @@ function draw(): void {
     }
     ctx.restore()
   }
+  const sources = stripVoices.value.map((s) => ({ voiceId: s.voice.id, colorIndex: s.colorIndex, name: clipFileName(s.voice) }))
+  nameLabels = rowClipNameLabels(rows.value, sources, NAME_FIELD_RIGHT - CLIP_LABEL_PAD_PX, clipLabelMeasure(ctx))
+  drawClipNameLabels(ctx, nameLabels, NAME_FIELD_RIGHT, (l) => {
+    const voice = stripVoices.value.find((s) => s.voice.id === l.voiceId)?.voice
+    return voice === undefined ? '#94a3b8' : voiceDotColor(voice, l.colorIndex ?? 0)
+  })
 }
 
 function scheduleDraw(): void {
@@ -205,6 +217,8 @@ function scheduleDraw(): void {
 // --- hover and click: pixel -> row -> voice -> launch ---------------------------------------------------------------
 interface ClipHoverRef { readonly voiceId: number; readonly pointIndex: number }
 const hover = ref<ClipHoverRef | null>(null)
+/** PCV-D23: the tooltip lines of the name under the pointer (the whole of a cut name); null — no name tooltip. */
+const hoverNameLines = ref<readonly string[] | null>(null)
 const hoverPos = ref<{ x: number; y: number } | null>(null)
 
 function hitAt(aEvent: { offsetX: number; offsetY: number }): ClipHoverRef | null {
@@ -271,10 +285,14 @@ function onPointerMove(aEvent: PointerEvent): void {
   }
   const next = hitAt(aEvent)
   if (next?.voiceId !== hover.value?.voiceId || next?.pointIndex !== hover.value?.pointIndex) hover.value = next
-  hoverPos.value = next !== null ? { x: aEvent.clientX, y: aEvent.clientY } : null
+  // PCV-D23: a cut name in the left field shows the whole name.
+  const name = next === null ? clipNameLabelAt(nameLabels, aEvent.offsetX, aEvent.offsetY, NAME_FIELD_RIGHT) : null
+  hoverNameLines.value = name?.tooltip ?? null
+  hoverPos.value = next !== null || hoverNameLines.value !== null ? { x: aEvent.clientX, y: aEvent.clientY } : null
 }
 function onPointerLeave(): void {
   hover.value = null
+  hoverNameLines.value = null
   hoverPos.value = null
 }
 function onClick(aEvent: MouseEvent): void {
@@ -290,7 +308,7 @@ function onClick(aEvent: MouseEvent): void {
 // motionless cursor changes it.
 const hoverTooltip = computed(() => {
   const h = hover.value
-  if (h === null) return null
+  if (h === null) return hoverNameLines.value !== null ? { name: hoverNameLines.value.join('\n'), rows: [] } : null
   const voice = props.voices.find((v) => v.id === h.voiceId)
   if (voice === undefined) return null
   return pcmClipTooltip(voice, h.pointIndex, clipStore.entry(voice.audioFilePath), t)
@@ -350,6 +368,7 @@ onBeforeUnmount(() => {
 .clip-strip__tooltip-name {
   font-weight: 700;
   margin-bottom: 3px;
+  white-space: pre-line; /* PCV-D23: a name tooltip may list several names, one per line */
 }
 .clip-strip__tooltip-grid {
   column-gap: 10px;

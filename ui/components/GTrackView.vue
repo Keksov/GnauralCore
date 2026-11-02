@@ -125,7 +125,8 @@ import {
 import { pcmClipLaunches, type PcmClipShape } from '../composables/pcm-clip-events'
 // pcm-viz PCV2.9 (PCV-D15): the strokes of a capsule/block and the tooltip text are shared with the clip strip
 // (ClipStripView.vue) — one drawing, one set of words; the plot's side margins too (the strip must align).
-import { clipFileName, drawClipCapsules, drawClipHatching } from '../composables/pcm-clip-draw'
+import { CLIP_LABEL_PAD_PX, clipFileName, clipLabelMeasure, drawClipCapsules, drawClipHatching, drawClipNameLabels, measureClipTextHeight } from '../composables/pcm-clip-draw'
+import { CLIP_NAME_GAP_PX, clipLaneNameColumn, clipNameLabelAt, type ClipNameLabel, type ClipNameSource } from '../composables/clip-name-labels'
 import { pcmClipTooltip } from '../composables/pcm-clip-tooltip'
 import { GTRACK_AXIS_MARGIN, GTRACK_DRAG_THRESHOLD_PX } from '../composables/gtrack-plot-margins'
 import { PCM_TYPE_INDEX } from '../composables/voice-types'
@@ -305,6 +306,9 @@ const hoverEdge = ref<BeatEdgeRef | BalanceEdgeRef | null>(null)
 // PCM voice, addressed by its point. Lowest priority: only set where no vertex and no edge is hit.
 interface ClipHoverRef { readonly voiceId: number; readonly pointIndex: number; readonly refused: boolean }
 const hoverClip = ref<ClipHoverRef | null>(null)
+// pcm-viz PCV-D23: the tooltip lines of the clip lane's file name under the pointer (the whole of a cut name, the
+// hidden names of «+N»); null — no name tooltip. Lowest priority, after the clip.
+const hoverNameLines = ref<readonly string[] | null>(null)
 // GT3.13/3.17: cursor VIEWPORT position (clientX/Y) for the hover tooltip; null while not hovering /
 // while dragging. Viewport coords because the tooltip is teleported to <body> + position:fixed.
 const hoverPos = ref<{ x: number; y: number } | null>(null)
@@ -594,10 +598,10 @@ function draw(): void {
     // PCV2.2 (PCV-D6): the engine refused this voice's file — hatching under the curve over every segment
     // (the length of a segment needs no summary), and the curve itself dashed below.
     const clipRefused = clipShape === null && clipRefusalFor(voice) !== null
-    // PCV-D15: on the clip lane the same capsules are full-height BLOCKS with the file name inside.
+    // PCV-D15: on the clip lane the same capsules are full-height BLOCKS (PCV-D23: the file name is in the left field).
     const blocks = clipUnderlay.value === 'blocks'
     if (clipShape !== null) {
-      drawClipCapsules(ctx, pts, clipShape, color, clipFillColorFor(voice, color), plotX, plotW, win, valueToY, blocks ? clipFileName(voice) : null)
+      drawClipCapsules(ctx, pts, clipShape, color, clipFillColorFor(voice, color), plotX, plotW, win, valueToY, blocks)
     } else if (clipRefused) {
       drawClipHatching(ctx, pts, color, plotX, plotW, win, valueToY, props.durationSec, blocks)
     } else if (props.mode === 'volume') {
@@ -805,6 +809,30 @@ function drawPlayhead(): void {
   ctx.stroke()
 }
 
+// The top and bottom value labels sit this far inside the plot's edges (their text centre).
+const AXIS_EDGE_LABEL_INSET_PX = 6
+// PCV3.10 (PCV-D23): the clip lane's file names in the left field — the last draw's layout, kept for the hover — and
+// the column's line pitch: one line of the labels' text, measured once.
+let nameLabels: readonly ClipNameLabel[] = []
+const clipNameLineH = measureClipTextHeight()
+
+/** PCV-D23: the «Клипы» lane's name column — the PCM voices it draws, between the top and the bottom value label. */
+function clipLaneNames(ctx: CanvasRenderingContext2D, plotX: number, plotY: number, plotH: number): ClipNameLabel[] {
+  const sources: ClipNameSource[] = []
+  props.voices.forEach((voice, vi) => {
+    if (voicePlottedInMode(voice, 'clips')) sources.push({ voiceId: voice.id, colorIndex: vi, name: clipFileName(voice) })
+  })
+  const half = clipNameLineH / 2
+  return clipLaneNameColumn(
+    sources,
+    plotY + AXIS_EDGE_LABEL_INSET_PX + half,
+    plotY + plotH - AXIS_EDGE_LABEL_INSET_PX - half,
+    clipNameLineH,
+    plotX - CLIP_NAME_GAP_PX - CLIP_LABEL_PAD_PX,
+    clipLabelMeasure(ctx),
+  )
+}
+
 function drawAxes(
   ctx: CanvasRenderingContext2D,
   plotX: number,
@@ -817,9 +845,23 @@ function drawAxes(
   ctx.fillStyle = '#94a3b8'
   ctx.textAlign = 'right'
   ctx.textBaseline = 'middle'
-  ctx.fillText(ax.topLabel, plotX - 5, plotY + 6)
-  ctx.fillText(ax.midLabel, plotX - 5, plotY + plotH / 2)
-  ctx.fillText(ax.botLabel, plotX - 5, plotY + plotH - 6)
+  ctx.fillText(ax.topLabel, plotX - 5, plotY + AXIS_EDGE_LABEL_INSET_PX)
+  // PCV3.10 (PCV-D23): on the clip lane the middle label gives way to the clips' file names — a column between the top
+  // and the bottom label, cut to the field, «+N» when the lane has more PCM voices than lines.
+  nameLabels = props.mode === 'clips' ? clipLaneNames(ctx, plotX, plotY, plotH) : []
+  if (nameLabels.length > 0) {
+    drawClipNameLabels(ctx, nameLabels, plotX - CLIP_NAME_GAP_PX, (l) => {
+      const vi = props.voices.findIndex((v) => v.id === l.voiceId)
+      return vi < 0 ? '#94a3b8' : voiceDotColor(props.voices[vi]!, vi)
+    })
+    ctx.font = '10px sans-serif'
+    ctx.fillStyle = '#94a3b8'
+    ctx.textAlign = 'right'
+    ctx.textBaseline = 'middle'
+  } else {
+    ctx.fillText(ax.midLabel, plotX - 5, plotY + plotH / 2)
+  }
+  ctx.fillText(ax.botLabel, plotX - 5, plotY + plotH - AXIS_EDGE_LABEL_INSET_PX)
 
   // Time ruler on the requested edges (same style as the waveform/spectrogram lanes).
   const win = view.value
@@ -1302,7 +1344,14 @@ function onPointerMove(aEvent: PointerEvent): void {
   if (nextClip?.voiceId !== prevClip?.voiceId || nextClip?.pointIndex !== prevClip?.pointIndex || nextClip?.refused !== prevClip?.refused) {
     hoverClip.value = nextClip
   }
-  hoverPos.value = next !== null || nextEdge !== null || nextClip !== null ? { x: aEvent.clientX, y: aEvent.clientY } : null
+  // PCV-D23: lowest of all — a cut name (or «+N») in the clip lane's left field shows the whole name(s).
+  const nextName = next === null && nextEdge === null && nextClip === null
+    ? clipNameLabelAt(nameLabels, aEvent.offsetX, aEvent.offsetY, AXIS_MARGIN.left - CLIP_NAME_GAP_PX)
+    : null
+  hoverNameLines.value = nextName?.tooltip ?? null
+  hoverPos.value = next !== null || nextEdge !== null || nextClip !== null || hoverNameLines.value !== null
+    ? { x: aEvent.clientX, y: aEvent.clientY }
+    : null
 }
 
 function onPointerUp(aEvent: PointerEvent): void {
@@ -1408,6 +1457,7 @@ function onPointerLeave(): void {
   if (hoverPoint.value !== null) { hoverPoint.value = null; scheduleDraw() }
   if (hoverEdge.value !== null) { hoverEdge.value = null; scheduleDraw() } // GT11.4
   hoverClip.value = null // PCV2.2
+  hoverNameLines.value = null // PCV-D23
   hoverPos.value = null
 }
 
@@ -1434,7 +1484,10 @@ const hoverTooltip = computed<{ name: string; rows: TooltipRow[] } | null>(() =>
   // it is drawn at base ± beat/2 of it — so it gets the same readout. Vertex still wins when both are
   // under the cursor, matching the hit-test order in onPointerMove.
   const hp = hoverPoint.value ?? hoverEdge.value
-  if (hp === null) return hoverClip.value !== null ? clipHoverTooltip(hoverClip.value) : null
+  if (hp === null) {
+    if (hoverClip.value !== null) return clipHoverTooltip(hoverClip.value)
+    return hoverNameLines.value !== null ? { name: hoverNameLines.value.join('\n'), rows: [] } : null // PCV-D23
+  }
   const voice = props.voices.find((v) => v.id === hp.voiceId)
   const p = voice?.points[hp.pointIndex]
   if (voice === undefined || p === undefined) return null
@@ -1847,6 +1900,7 @@ onBeforeUnmount(() => {
 .gtrack-view__tooltip-name {
   font-weight: 700;
   margin-bottom: 3px;
+  white-space: pre-line; /* PCV-D23: the «+N» tooltip lists the hidden names, one per line */
 }
 
 .gtrack-view__tooltip-grid {

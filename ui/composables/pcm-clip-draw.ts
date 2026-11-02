@@ -6,6 +6,7 @@
 //
 // Геометрия — чистая, в pcm-clip-capsules.ts; здесь только штрихи. Единицы оси — 0..1, `valueToY` переводит их в
 // пиксели холста: у графика это ось с запасом под вершины, у полосы клипов — строка во всю высоту.
+import type { ClipNameLabel } from './clip-name-labels'
 import { clipRowHeightPx, clipTextHeightPx } from './clip-strip'
 import type { GTrackPoint, GTrackVoice } from './gtrack-model'
 import { hatchSegments, pcmCapsules, pcmHatchSpans, tornEdgePolyline } from './pcm-clip-capsules'
@@ -17,9 +18,8 @@ const CLIP_BAND_ALPHA = 0.14
 const CLIP_PEAKS_ALPHA = 0.5
 const CLIP_OUTLINE_ALPHA = 0.9
 
-// PCV-D15: the file name inside a clip block — drawn only where the whole name fits, never cut.
+// The clip views' text: the file names in the left field (PCV-D23 — no longer on the blocks), the score's legend.
 export const CLIP_LABEL_FONT = '10px sans-serif'
-export const CLIP_LABEL_COLOR = '#e2e8f0'
 export const CLIP_LABEL_PAD_PX = 4
 
 // pcm-viz PCV2.2: the hatching of a clip the engine refused — diagonal strokes, the voice colour.
@@ -28,23 +28,27 @@ const CLIP_HATCH_ALPHA = 0.6
 const CLIP_HATCH_FILL_ALPHA = 0.06
 
 /**
- * PCV-D15: высота строки блока клипа в CSS-пикселях — строка текста подписи (меряет холст) + отступ сверху и
- * снизу. Одна для полосы клипов и партитуры (PCV3.2): строка партитуры — та же строка полосы.
+ * PCV3.10 (PCV-D23): высота строки текста шрифта подписей в CSS-пикселях (меряет холст) — шаг столбика имён режима
+ * «Клипы» и основа высоты строки полосы и партитуры.
  */
-export function measureClipRowHeight(): number {
+export function measureClipTextHeight(): number {
   const ctx = document.createElement('canvas').getContext('2d')
   const fontPx = Number.parseFloat(CLIP_LABEL_FONT)
-  if (ctx === null) return clipRowHeightPx(fontPx, CLIP_LABEL_PAD_PX)
+  if (ctx === null) return fontPx
   ctx.font = CLIP_LABEL_FONT
-  return clipRowHeightPx(clipTextHeightPx(ctx.measureText('Mg'), fontPx), CLIP_LABEL_PAD_PX)
+  return clipTextHeightPx(ctx.measureText('Mg'), fontPx)
 }
 
-function labelWidth(ctx: CanvasRenderingContext2D, aText: string): number {
-  ctx.font = CLIP_LABEL_FONT
-  return ctx.measureText(aText).width
+/**
+ * PCV-D15: высота строки блока клипа в CSS-пикселях — строка текста подписи (меряет холст) + отступ сверху и
+ * снизу. Одна для полосы клипов и партитуры (PCV3.2): строка партитуры — та же строка полосы. С PCV-D23 имя стоит
+ * в левом поле строки, а не на блоке, — высота та же.
+ */
+export function measureClipRowHeight(): number {
+  return clipRowHeightPx(measureClipTextHeight(), CLIP_LABEL_PAD_PX)
 }
 
-/** The clip's file name (no folders) — what the block is labelled with. */
+/** The clip's file name (no folders) — what the left field (PCV-D23) and the tooltips show. */
 export function clipFileName(voice: Pick<GTrackVoice, 'audioFilePath' | 'description'>): string {
   const path = voice.audioFilePath !== '' ? voice.audioFilePath : voice.description
   return path.split(/[\\/]/).pop() ?? path
@@ -77,12 +81,10 @@ export function drawClipCapsules(
   plotW: number,
   win: TimeWindow,
   valueToY: (value: number) => number,
-  blockLabel: string | null = null,
+  block = false,
 ): void {
   const y0 = valueToY(0)
-  // PCV-D15: a non-null label = the clip lane — full-height blocks, the file name inside where it fits.
-  const block = blockLabel !== null
-  const labelW = block ? labelWidth(ctx, blockLabel) : 0
+  // PCV-D15: block = the clip lane / strip — full-height blocks. PCV-D23: no file name on them (the left field has it).
   for (const c of pcmCapsules(pts, shape, { startSec: win.startSec, endSec: win.endSec, plotW, block })) {
     const n = c.envelope.length
     const xStart = plotX + c.startPx
@@ -121,14 +123,32 @@ export function drawClipCapsules(
       ctx.stroke()
     }
     ctx.globalAlpha = 1
-    if (blockLabel !== null && xEnd - xStart >= labelW + 2 * CLIP_LABEL_PAD_PX) {
-      ctx.font = CLIP_LABEL_FONT
-      ctx.textAlign = 'left'
-      ctx.textBaseline = 'top'
-      ctx.fillStyle = CLIP_LABEL_COLOR
-      ctx.fillText(blockLabel, xStart + CLIP_LABEL_PAD_PX, valueToY(1) + CLIP_LABEL_PAD_PX)
-    }
   }
+}
+
+/**
+ * PCV3.10 (PCV-D23): the names in the left field — right-aligned to the axis (as the value labels), each in its voice
+ * colour, «+N» in the axis label colour. Layout and truncation — clip-name-labels.ts; here only the strokes.
+ */
+export function drawClipNameLabels(
+  ctx: CanvasRenderingContext2D,
+  labels: readonly ClipNameLabel[],
+  rightX: number,
+  colorOf: (label: ClipNameLabel) => string,
+): void {
+  ctx.font = CLIP_LABEL_FONT
+  ctx.textAlign = 'right'
+  ctx.textBaseline = 'middle'
+  for (const l of labels) {
+    ctx.fillStyle = colorOf(l)
+    ctx.fillText(l.text, rightX, (l.top + l.bottom) / 2)
+  }
+}
+
+/** PCV3.10: the text width a name is fitted to — measured in the labels' font on the canvas that draws them. */
+export function clipLabelMeasure(ctx: CanvasRenderingContext2D): (aText: string) => number {
+  ctx.font = CLIP_LABEL_FONT
+  return (aText) => ctx.measureText(aText).width
 }
 
 /**
