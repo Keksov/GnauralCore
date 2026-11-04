@@ -485,6 +485,27 @@ export function resolveLaneClipStrip(
 }
 
 /**
+ * PCV-D25 (п. 24, 2026-11-04, F-0117 повторно — снимок владельца: «Базовая частота + Частота биений + Громкость» с
+ * Meditative и семью Nature-клипами; «Если сейчас убрать галочку и Meditave Voice, то область с PCM графиками (верх
+ * скриншота) тоже пропадёт»). The default alone cannot keep the strip: on a PCM-only lane in «Громкость» the capsules
+ * show the clips, so PCV-D24 resolves it OFF. The rule is the owner's — a strip that WAS SHOWN stays shown when the
+ * lane's voice set changes: every lane in `aShownBefore` (strip resolved ON before the change) whose field is still
+ * absent and whose strip now resolves OFF gets an explicit `clipStrip: true`. An explicit value is never touched; a
+ * lane left without a PCM voice stays as it is (nothing to draw — the resolver gates it). Pure: the caller resolves.
+ */
+export function keepShownClipStrips<TLane extends { readonly id: number; readonly clipStrip?: boolean }>(
+  aAfter: readonly TLane[],
+  aShownBefore: ReadonlySet<number>,
+  aStripNow: (aLane: TLane) => { readonly available: boolean; readonly shown: boolean },
+): TLane[] {
+  return aAfter.map((lane) => {
+    if (!aShownBefore.has(lane.id) || lane.clipStrip !== undefined) return lane
+    const now = aStripNow(lane)
+    return now.available && !now.shown ? { ...lane, clipStrip: true } : lane
+  })
+}
+
+/**
  * pcm-viz PCV2.2 (PCV-D7): ВСЕ находки расписания = синхронный линт + находки стора сводок клипов.
  * Два computed, а не один: приход сводки меняет только второй, и `lintSchedule` (O(точек), перерисовка
  * бейджа) не пересчитывается. Второй источник только ЧИТАЕТ записи (`entryOf`) — просят сводки дорожки,
@@ -980,6 +1001,27 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     }
     laneCache.set(lane.id, { lane, voiceRefs, laneHeight: laneHeight.value, resolved })
     return resolved
+  }
+  /**
+   * PCV-D25: the lanes whose «Полоса клипов» is shown NOW — read BEFORE a change of a lane's voice set. The last
+   * resolution of the very same lane object wins over a fresh one: the journal replay (applyLifecycleLanes) runs after
+   * the model already lost the disappearing voice, and only the cache still knows what the lane showed with it.
+   */
+  function clipStripsShown(): Set<number> {
+    const shown = new Set<number>()
+    for (const lane of lanes.value) {
+      const cached = laneCache.get(lane.id)
+      const resolved = cached !== undefined && cached.lane === lane ? cached.resolved : resolveLane(lane)
+      if (resolved.clipStrip) shown.add(lane.id)
+    }
+    return shown
+  }
+  /** PCV-D25: the lanes after a voice-set change, with every strip that was shown kept shown (keepShownClipStrips). */
+  function keepStrips(aAfter: readonly GTrackLane[], aShownBefore: ReadonlySet<number>): GTrackLane[] {
+    return keepShownClipStrips(aAfter, aShownBefore, (aLane) => {
+      const r = resolveLane(aLane)
+      return { available: r.clipStripAvailable, shown: r.clipStrip }
+    })
   }
 
   // --- persistence ---
@@ -3296,11 +3338,12 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     persist()
   }
   function toggleLaneVoice(id: number, voiceId: number): void {
-    lanes.value = lanes.value.map((l) => {
+    const shown = clipStripsShown() // PCV-D25: before the change
+    lanes.value = keepStrips(lanes.value.map((l) => {
       if (l.id !== id) return l
       const has = l.voiceIds.includes(voiceId)
       return { ...l, voiceIds: has ? l.voiceIds.filter((v) => v !== voiceId) : [...l.voiceIds, voiceId] }
-    })
+    }), shown)
     persist()
   }
   function setLaneHidden(id: number, hidden: boolean): void {
@@ -3668,11 +3711,12 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     if (model.value === null || !voices.value.some((v) => v.id === voiceId)) return false
     const refs = laneRefsForVoice(lanes.value, voiceId, (aLane, aIndex) => laneSnapshotFor(aLane, aIndex, voiceId))
     const record = projectRecordOf(voiceId)
+    const shown = clipStripsShown() // PCV-D25: before the transaction — the voice still exists
     const ok = applyEditTransaction((m) => (m as unknown as GTrackModel).removeVoice(voiceId, refs, record), 'voice-remove')
     if (!ok) return false
     const { lanes: next, removed } = lanesAfterVoiceRemoved(lanes.value, voiceId)
     handOffFocus(removed.map((l) => l.id))
-    lanes.value = next
+    lanes.value = keepStrips(next, shown)
     forgetDisappearedVoice(voiceId)
     applyLifecycleProjectState(lastCommittedStep(), 'redo')
     persist()
@@ -3753,9 +3797,10 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   function applyLifecycleLanes(aStep: GTrackUndoStep | undefined, aSide: LifecycleSide): void {
     const { disappearing, appearing } = stepLifecycleVoices(aStep, aSide)
     if (disappearing.length === 0 && appearing.length === 0) return
+    const shown = clipStripsShown() // PCV-D25: the cache still holds what the lanes showed with the leaving voice
     const next = lanesAfterLifecycleStep(lanes.value, aStep, aSide, laneFromSnapshot)
     handOffFocus(lanes.value.filter((l) => !next.some((n) => n.id === l.id)).map((l) => l.id))
-    lanes.value = next
+    lanes.value = keepStrips(next, shown)
     for (const delta of disappearing) forgetDisappearedVoice(delta.voiceId)
     persist()
   }
