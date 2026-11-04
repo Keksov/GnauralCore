@@ -463,17 +463,25 @@ export function resolveLaneClipBand(
   return aClipBand !== false && laneHasPcmVoice(aVoices)
 }
 
-/** PCV-D15 (owner п. 14: «на дорожке с тональным голосом режимы не меняются, но появляется полоса клипов»):
- *  the resolver of the «Полоса клипов» tri-state. An ABSENT field is ON only on a MIXED lane (a PCM voice AND
- *  a non-PCM one) — a PCM-only lane already shows its clips in the «Клипы» mode; an explicit value wins,
- *  but never `true` without a PCM voice (nothing to draw). Gate every consumer through this helper. */
+/** PCV-D15 (owner п. 14: «на дорожке с тональным голосом режимы не меняются, но появляется полоса клипов») and
+ *  PCV-D24 (п. 23, F-0117: «если убрать бинуриальный голос, то вместе с ним исчезает график pcm клипов, если выбраны
+ *  клипы, то их нужно продолжать показывать»): the resolver of the «Полоса клипов» tri-state. An ABSENT field is ON
+ *  when the lane holds a PCM voice AND either the lane is MIXED (a non-PCM voice too) or none of its modes shows the
+ *  clips — no «Клипы» mode and no «Громкость» with the capsules (`aClipBand`, already resolved). The default follows
+ *  what the lane SHOWS, not how it got there: unticking the tonal voice of a «База» lane leaves a PCM-only lane in
+ *  «База» (PCM is not drawn there, PCV-D17) — its strip stays. An explicit value wins, but never `true` without a
+ *  PCM voice (nothing to draw). Gate every consumer through this helper. */
 export function resolveLaneClipStrip(
   aClipStrip: boolean | undefined,
   aVoices: readonly Pick<GTrackVoice, 'typeIndex'>[],
+  aModes: readonly GTrackMode[],
+  aClipBand: boolean,
 ): boolean {
   if (!laneHasPcmVoice(aVoices)) return false
   if (aClipStrip !== undefined) return aClipStrip
-  return aVoices.some((v) => v.typeIndex !== PCM_TYPE_INDEX)
+  if (aVoices.some((v) => v.typeIndex !== PCM_TYPE_INDEX)) return true
+  const clipsShown = aModes.includes('clips') || (aModes.includes('volume') && aClipBand)
+  return !clipsShown
 }
 
 /**
@@ -943,6 +951,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     const modeHeights: Partial<Record<GTrackMode, number>> = {}
     for (const m of modes) modeHeights[m] = clampHeight(lane.modeHeights?.[m] ?? lane.curveHeight ?? laneHeight.value)
     const resolvedVoices = voiceRefs.filter((v): v is GTrackVoice => v !== undefined)
+    const clipBand = resolveLaneClipBand(lane.clipBand, resolvedVoices)
     const resolved: ResolvedGTrackLane = {
       id: lane.id,
       modes,
@@ -958,9 +967,9 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       beatBand: lane.beatBand ?? false,
       balanceBand: lane.balanceBand ?? false,
       clipBandAvailable: laneHasPcmVoice(resolvedVoices),
-      clipBand: resolveLaneClipBand(lane.clipBand, resolvedVoices),
+      clipBand,
       clipStripAvailable: laneHasPcmVoice(resolvedVoices),
-      clipStrip: resolveLaneClipStrip(lane.clipStrip, resolvedVoices),
+      clipStrip: resolveLaneClipStrip(lane.clipStrip, resolvedVoices, modes, clipBand),
       folded: lane.folded ?? false,
       soloWaveHidden: lane.soloWaveHidden ?? false,
       soloSpectrumHidden: lane.soloSpectrumHidden ?? false,
