@@ -6,6 +6,7 @@
 //      дважды, а лишний пересчёт гонял бы снапшот по мосту впустую;
 //   3. зеркало в снапшоте читается ВНУТРИ computed — иначе чекбокс отсоединённого окна молча
 //      протухнет, показывая старое значение (класс F-0039/F-0051).
+// lane-panel LNP1.2 (LNP-D5): второй показ флага переехал в «Свойства проекта» → «Редактор».
 import { beforeAll, describe, expect, test } from 'bun:test'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick, watch } from 'vue'
@@ -64,19 +65,28 @@ describe('зеркало настройки в снапшоте инспекто
   })
 })
 
-describe('два показа одного флага (VF1.1b / VF-D10)', () => {
-  test('снапшот инспектора и снапшот «Списка треков» ходят вместе — состояние ОДНО', () => {
+describe('два показа одного флага (VF1.1b / VF-D10; место второго — lane-panel LNP1.2, LNP-D5)', () => {
+  test('второй показ — «Свойства проекта» → «Редактор» — читает тот же синглтон; «Список треков» флага больше не несёт', () => {
+    // Владелец выбрал ДВА места показа (VF-D10). Второе переехало из низа «Списка треков» в «Свойства
+    // проекта» (LNP-D5): панель не отсоединяется (JF6.4) и читает синглтон напрямую — `useFollowViewport()`
+    // отдаёт ТОТ ЖЕ ref, что зеркалит снапшот инспектора. Живой жест в обе стороны (и из отсоединённого
+    // инспектора) стережёт T-89, части 5–6.
     const inspectorSnapshot = usePointInspectorSnapshot()
-    const trackListSnapshot = useTrackListSnapshot()
+    const dialogShown = useFollowViewport().followViewport
+    expect(dialogShown).toBe(useFollowViewport().followViewport)
 
-    // Владелец выбрал ДВА места показа, поэтому зеркал два и контракта два. Рассинхрон двух видов
-    // одного флага пользователь заметил бы раньше теста — вот замок, который заметит первым.
     setFollowViewport(false)
     expect(inspectorSnapshot.value.followViewport).toBe(false)
-    expect(trackListSnapshot.value.followViewport).toBe(false)
+    expect(dialogShown.value).toBe(false)
 
     setFollowViewport(true)
     expect(inspectorSnapshot.value.followViewport).toBe(true)
-    expect(trackListSnapshot.value.followViewport).toBe(true)
+    expect(dialogShown.value).toBe(true)
+
+    // Третьей копии нет: снимок «Списка треков» настроек редактора не содержит.
+    const trackListSnapshot = useTrackListSnapshot().value as unknown as Record<string, unknown>
+    expect('followViewport' in trackListSnapshot).toBe(false)
+    expect('pointDragMode' in trackListSnapshot).toBe(false)
+    expect('baseScaleMode' in trackListSnapshot).toBe(false)
   })
 })

@@ -120,6 +120,8 @@
     "schedulePropsVolL": "Overall volume L",
     "schedulePropsVolR": "Overall volume R",
     "schedulePropsStereoSwap": "Swap channels",
+    "schedulePropsEditorTitle": "Editor",
+    "schedulePropsEditorHint": "Editor preferences, not file properties: shared by all projects, not saved to the file.",
     "schedulePropsCyclic": "Cyclic",
     "schedulePropsCyclicHint": "Off — the last point is played literally, so a fade at the end is possible. On — the end of the schedule wraps back to the first point (the format default).",
     "undoKind_schedule-props": "Schedule properties",

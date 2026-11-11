@@ -120,6 +120,8 @@
     "schedulePropsVolL": "Общая громкость L",
     "schedulePropsVolR": "Общая громкость R",
     "schedulePropsStereoSwap": "Поменять каналы местами",
+    "schedulePropsEditorTitle": "Редактор",
+    "schedulePropsEditorHint": "Предпочтения редактора, а не свойства файла: общие для всех проектов, в файл не сохраняются.",
     "schedulePropsCyclic": "Цикличность",
     "schedulePropsCyclicHint": "Выключено — последняя точка звучит буквально, поэтому в конце возможно затухание. Включено — конец расписания заворачивается на первую точку (поведение формата по умолчанию).",
     "undoKind_schedule-props": "Свойства расписания",

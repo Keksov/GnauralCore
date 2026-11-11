@@ -26,11 +26,6 @@ const $q = useQuasar()
 const EMPTY_SNAPSHOT: TrackListSnapshot = {
   isGnaural: false,
   allLanesHidden: false,
-  pointDragMode: 'crossover',
-  baseScaleMode: 'log',
-  // VF1.1b: заглушка зеркала до первого снапшота. Литерал, а не импорт синглтона: у дочернего
-  // окна нет своего состояния и своего localStorage (PW-D11).
-  followViewport: true,
   waveHidden: false,
   spectrumHidden: false,
   voices: [],

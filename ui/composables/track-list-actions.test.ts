@@ -20,8 +20,6 @@ function makeCtx(fixResult = true): { ctx: TrackListActionContext; calls: unknow
       setVoiceMode: rec('setVoiceMode'),
       setVoiceVisible: rec('setVoiceVisible'),
       setVoiceInMix: rec('setVoiceInMix'),
-      setPointDragMode: rec('setPointDragMode'),
-      setBaseScaleMode: rec('setBaseScaleMode'),
       fixPreparseVoice: (voiceId: number): boolean => { calls.push(['fixPreparseVoice', voiceId]); return fixResult },
     },
     overall: {
@@ -29,7 +27,6 @@ function makeCtx(fixResult = true): { ctx: TrackListActionContext; calls: unknow
       setSpectrumHidden: rec('setSpectrumHidden'),
     },
     toggleVoiceMuted: rec('toggleVoiceMuted'),
-    setFollowViewport: rec('setFollowViewport'),
     onFixed: (): void => { fixedCount += 1 },
   }
   return { ctx, calls, fixed: () => fixedCount }
@@ -49,11 +46,6 @@ describe('applyTrackListAction (PW5.7b)', () => {
     [{ kind: 'set-voice-visible', voiceId: 7, visible: false }, ['setVoiceVisible', 7, false]],
     [{ kind: 'toggle-voice-muted', voiceId: 9 }, ['toggleVoiceMuted', 9]],
     [{ kind: 'set-voice-in-mix', voiceId: 9, inMix: true }, ['setVoiceInMix', 9, true]],
-    [{ kind: 'set-point-drag-mode', mode: 'clamp' }, ['setPointDragMode', 'clamp']],
-    [{ kind: 'set-base-scale-mode', mode: 'linear' }, ['setBaseScaleMode', 'linear']],
-    // VF1.1b (VF-D7/VF-D10): второй показ того же флага — своё действие, set с явным значением.
-    [{ kind: 'set-follow-viewport', value: false }, ['setFollowViewport', false]],
-    [{ kind: 'set-follow-viewport', value: true }, ['setFollowViewport', true]],
     [{ kind: 'set-wave-hidden', hidden: false }, ['setWaveHidden', false]],
     [{ kind: 'set-spectrum-hidden', hidden: true }, ['setSpectrumHidden', true]],
   ]

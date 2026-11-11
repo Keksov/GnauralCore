@@ -117,6 +117,55 @@
           @update:model-value="(v: boolean) => patch({ stereoSwap: v })"
         />
       </template>
+      <!-- lane-panel LNP1.2 (LNP-D5, владелец п. 3: «В «Свойства проекта»» — «Рядом с другими общими
+           параметрами; но они не свойство файла, а предпочтение редактора»): раздел «Редактор». Переехал
+           из низа «Списка треков» без смены хранения: режим перетаскивания точек и шкала базовой частоты —
+           localStorage редактора (use-gtrack-lanes.ts, setPointDragMode/setBaseScaleMode), «Показывать
+           выбранную точку» — синглтон use-follow-viewport (VF-D10; второй показ того же флага — на форме
+           точки). Общие для всех проектов, в .gnaural не попадают — подпись раздела говорит это прямо.
+           Вне v-else: раздел не про файл, ему не нужна модель документа. -->
+      <div class="schedule-props__editor" data-schedule-props-editor>
+        <q-separator class="q-my-md" />
+        <div class="text-subtitle2">{{ t('audio.schedulePropsEditorTitle') }}</div>
+        <div class="text-caption text-grey-7 q-mb-sm">{{ t('audio.schedulePropsEditorHint') }}</div>
+        <div class="text-caption text-grey q-mb-xs">{{ t('audio.gtrackDragMode') }}</div>
+        <q-btn-toggle
+          :model-value="gtracks.pointDragMode.value"
+          dense unelevated no-caps spread
+          toggle-color="primary"
+          data-editor-setting="point-drag-mode"
+          :options="[
+            { label: t('audio.gtrackDragMode_crossover'), value: 'crossover' },
+            { label: t('audio.gtrackDragMode_clamp'), value: 'clamp' },
+          ]"
+          @update:model-value="(m: GTrackPointDragMode) => gtracks.setPointDragMode(m)"
+        />
+        <!-- TS-D1 (owner 2026-07-18): global base-frequency display scale — log (classic auto) / linear.
+             Only affects the base-frequency lanes. -->
+        <div class="text-caption text-grey q-mb-xs q-mt-sm">{{ t('audio.gtrackBaseScale') }}</div>
+        <q-btn-toggle
+          :model-value="gtracks.baseScaleMode.value"
+          dense unelevated no-caps spread
+          toggle-color="primary"
+          data-editor-setting="base-scale"
+          :options="[
+            { label: t('audio.gtrackBaseScale_log'), value: 'log' },
+            { label: t('audio.gtrackBaseScale_linear'), value: 'linear' },
+          ]"
+          @update:model-value="(m: GTrackBaseScale) => gtracks.setBaseScaleMode(m)"
+        />
+        <!-- VF-D7: set с явным значением, не тогл. -->
+        <q-checkbox
+          :model-value="followViewport"
+          dense size="xs"
+          class="q-mt-sm text-caption"
+          :label="t('audio.gtrackFollowViewport')"
+          data-follow-viewport
+          @update:model-value="(v: boolean | null) => setFollowViewport(v === true)"
+        >
+          <app-tooltip>{{ t('audio.gtrackFollowViewportHint') }}</app-tooltip>
+        </q-checkbox>
+      </div>
     </div>
   </PanelWindow>
 </template>
@@ -125,8 +174,11 @@
 import { computed, onBeforeUnmount, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import PanelWindow from '@panel/PanelWindow.vue'
+import AppTooltip from '@tooltip/AppTooltip.vue'
 import { useSchedulePropsPanelState } from '../stores/schedule-props-panel'
-import { useSharedGtrackLanes } from '../composables/use-gtrack-lanes'
+import { useSharedGtrackLanes, type GTrackPointDragMode } from '../composables/use-gtrack-lanes'
+import type { GTrackBaseScale } from '../composables/gtrack-render'
+import { useFollowViewport } from '../composables/use-follow-viewport'
 import { useCommitBuffers } from '../composables/commit-buffer'
 import type { GTrackScheduleMeta } from '../composables/gtrack-model'
 import { formatTime } from '../composables/time-format'
@@ -134,6 +186,8 @@ import { formatTime } from '../composables/time-format'
 const { t } = useI18n()
 const panel = useSchedulePropsPanelState()
 const gtracks = useSharedGtrackLanes()
+// LNP1.2: «Показывать выбранную точку» — тот же синглтон, что читает форма точки (VF-D10).
+const { followViewport, setFollowViewport } = useFollowViewport()
 
 const meta = computed(() => gtracks.scheduleMeta.value)
 // JF7.6: the duration is DERIVED from the points, so it is shown and never typed.

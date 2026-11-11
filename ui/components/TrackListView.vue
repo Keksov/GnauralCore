@@ -136,58 +136,15 @@
         </q-item-section>
       </q-item>
     </q-list>
-    <!-- Editor properties (GT-D16): point-drag mode — gnaural-only (curve editing). -->
-    <template v-if="snapshot.isGnaural">
-      <q-separator class="q-my-sm" />
-      <div class="text-caption text-grey q-mb-xs">{{ t('audio.gtrackDragMode') }}</div>
-      <q-btn-toggle
-        :model-value="snapshot.pointDragMode"
-        dense unelevated no-caps spread
-        toggle-color="primary"
-        :options="[
-          { label: t('audio.gtrackDragMode_crossover'), value: 'crossover' },
-          { label: t('audio.gtrackDragMode_clamp'), value: 'clamp' },
-        ]"
-        @update:model-value="(m: GTrackPointDragMode) => emit('action', { kind: 'set-point-drag-mode', mode: m })"
-      />
-      <!-- TS-D1 (owner 2026-07-18): global base-frequency display scale — log (classic auto) / linear.
-           Only affects the base-frequency lanes; mirrors the schedule editor's «Шкала» toggle. -->
-      <div class="text-caption text-grey q-mb-xs q-mt-sm">{{ t('audio.gtrackBaseScale') }}</div>
-      <q-btn-toggle
-        :model-value="snapshot.baseScaleMode"
-        dense unelevated no-caps spread
-        toggle-color="primary"
-        :options="[
-          { label: t('audio.gtrackBaseScale_log'), value: 'log' },
-          { label: t('audio.gtrackBaseScale_linear'), value: 'linear' },
-        ]"
-        @update:model-value="(m: GTrackBaseScale) => emit('action', { kind: 'set-base-scale-mode', mode: m })"
-      />
-      <!-- VF1.1b (VF-D10, owner 2026-08-31: «и на форме точки, и в настройках»): ВТОРОЙ показ флага
-           «Показывать выбранную точку». Отдельной «шестерёнки настроек» у редактора нет — редакторские
-           настройки живут здесь, рядом с режимом драга и шкалой базы, и внутри того же
-           v-if="snapshot.isGnaural" (без кривых настройка бессмысленна). Состояние ОДНО: и этот
-           чекбокс, и тот, что на форме точки, читают синглтон use-follow-viewport и шлют set с явным
-           значением (VF-D7) — каждый через свой контракт. -->
-      <q-checkbox
-        :model-value="snapshot.followViewport"
-        dense size="xs"
-        class="q-mt-sm text-caption"
-        :label="t('audio.gtrackFollowViewport')"
-        data-follow-viewport
-        @update:model-value="(v: boolean | null) => emit('action', { kind: 'set-follow-viewport', value: v === true })"
-      >
-        <app-tooltip>{{ t('audio.gtrackFollowViewportHint') }}</app-tooltip>
-      </q-checkbox>
-    </template>
+    <!-- lane-panel LNP1.2 (LNP-D5): editor settings (point-drag mode, base-frequency scale, «Показывать
+         выбранную точку») moved to «Свойства проекта» → «Редактор» (ScheduleSettingsDialog.vue). -->
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { offeredModes, type GTrackBaseScale, type GTrackMode } from '../composables/gtrack-render'
-import type { GTrackPointDragMode } from '../composables/use-gtrack-lanes'
+import { offeredModes, type GTrackMode } from '../composables/gtrack-render'
 import type { TrackListSnapshot, TrackListAction, TrackListVoiceSnapshot } from '../composables/track-list-model'
 import { PCM_TYPE_INDEX, VOICE_TYPES } from '../composables/voice-types'
 import AppTooltip from '@tooltip/AppTooltip.vue'

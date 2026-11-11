@@ -10,8 +10,7 @@
 //   * the child's parent (TrackListDialog, PW5.7c) applies the forwarded actions to the authoritative
 //     singletons.
 // Everything here MUST stay JSON-serializable — a snapshot and every action cross a BroadcastChannel.
-import type { GTrackBaseScale, GTrackMode } from './gtrack-render'
-import type { GTrackPointDragMode } from './use-gtrack-lanes'
+import type { GTrackMode } from './gtrack-render'
 
 export interface TrackListVoiceSnapshot {
   readonly id: number
@@ -31,14 +30,8 @@ export interface TrackListSnapshot {
   /** gnaural document → the gnaural-only controls (bulk lane actions, point-drag mode) are shown. */
   readonly isGnaural: boolean
   readonly allLanesHidden: boolean
-  readonly pointDragMode: GTrackPointDragMode
-  /** TS-D2 (owner 2026-07-18): global base-frequency display scale (log/linear). */
-  readonly baseScaleMode: GTrackBaseScale
-  /** VF1.1b (viewport-follow-point, VF-D10): ЗЕРКАЛО настройки «Показывать выбранную точку» —
-   *  ВТОРОЙ показ того же флага (первый на форме точки). Источник истины один — синглтон
-   *  use-follow-viewport; здесь, как и в снапшоте инспектора, оно есть только чтобы отсоединённое
-   *  окно могло нарисовать чекбокс (PW-D11). Своей копии состояния у панели НЕТ. */
-  readonly followViewport: boolean
+  // lane-panel LNP1.2 (LNP-D5): pointDragMode / baseScaleMode / followViewport left the snapshot — the
+  // editor settings live in «Свойства проекта» → «Редактор» now.
   readonly waveHidden: boolean
   readonly spectrumHidden: boolean
   readonly voices: readonly TrackListVoiceSnapshot[]
@@ -57,11 +50,6 @@ export type TrackListAction =
   | { readonly kind: 'set-voice-visible'; readonly voiceId: number; readonly visible: boolean }
   | { readonly kind: 'toggle-voice-muted'; readonly voiceId: number }
   | { readonly kind: 'set-voice-in-mix'; readonly voiceId: number; readonly inMix: boolean }
-  | { readonly kind: 'set-point-drag-mode'; readonly mode: GTrackPointDragMode }
-  | { readonly kind: 'set-base-scale-mode'; readonly mode: GTrackBaseScale }
-  /** VF1.1b (VF-D7/VF-D10): второй контракт того же флага — set с явным значением, не тогл.
-   *  Действие своё (у панели свой мост), состояние общее. */
-  | { readonly kind: 'set-follow-viewport'; readonly value: boolean }
   | { readonly kind: 'fix-preparse'; readonly voiceId: number }
   | { readonly kind: 'set-wave-hidden'; readonly hidden: boolean }
   | { readonly kind: 'set-spectrum-hidden'; readonly hidden: boolean }

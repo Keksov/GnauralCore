@@ -5,7 +5,6 @@
 import { computed, type ComputedRef } from 'vue'
 import { useSharedGtrackLanes } from './use-gtrack-lanes'
 import { useOverallGraphs } from './use-overall-graphs'
-import { useFollowViewport } from './use-follow-viewport'
 import { voiceDotColor } from './gtrack-voice-color'
 import { useAudioStore } from '../stores/audio'
 import type { TrackListSnapshot } from './track-list-model'
@@ -14,7 +13,6 @@ export function useTrackListSnapshot(): ComputedRef<TrackListSnapshot> {
   const audio = useAudioStore()
   const gtracks = useSharedGtrackLanes()
   const overall = useOverallGraphs()
-  const { followViewport } = useFollowViewport()
 
   // BK8a: mute lives in the schedule dump (the editor model drops it), not in gtracks. The project's
   // voiceState is merged into that dump SERVER-side — server.ts::dumpGnauralSchedule via
@@ -26,11 +24,6 @@ export function useTrackListSnapshot(): ComputedRef<TrackListSnapshot> {
   return computed<TrackListSnapshot>(() => ({
     isGnaural: audio.displayMode === 'gnaural',
     allLanesHidden: gtracks.allLanesHidden.value,
-    pointDragMode: gtracks.pointDragMode.value,
-    baseScaleMode: gtracks.baseScaleMode.value,
-    // VF1.1b: тот же синглтон, что читает снапшот инспектора, и читается он ВНУТРИ computed —
-    // иначе пуш моста не среагирует и чекбокс отсоединённой панели протухнет (F-0039/F-0051).
-    followViewport: followViewport.value,
     waveHidden: overall.waveHidden.value,
     spectrumHidden: overall.spectrumHidden.value,
     voices: gtracks.voices.value.map((v, vi) => ({

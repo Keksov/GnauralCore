@@ -5,8 +5,7 @@
 //
 // The dependencies are typed structurally (not via the composable return types) so the applier stays
 // trivially unit-testable with fakes and free of Vue/Pinia imports.
-import type { GTrackBaseScale, GTrackMode } from './gtrack-render'
-import type { GTrackPointDragMode } from './use-gtrack-lanes'
+import type { GTrackMode } from './gtrack-render'
 import type { TrackListAction } from './track-list-model'
 
 export interface TrackListGtracksApi {
@@ -20,8 +19,6 @@ export interface TrackListGtracksApi {
   readonly setVoiceMode: (voiceId: number, mode: GTrackMode) => void
   readonly setVoiceVisible: (voiceId: number, visible: boolean) => void
   readonly setVoiceInMix: (voiceId: number, inMix: boolean) => void
-  readonly setPointDragMode: (mode: GTrackPointDragMode) => void
-  readonly setBaseScaleMode: (mode: GTrackBaseScale) => void
   readonly fixPreparseVoice: (voiceId: number) => boolean
 }
 
@@ -35,9 +32,6 @@ export interface TrackListActionContext {
   readonly overall: TrackListOverallApi
   /** Mute is not a gtracks edit: it round-trips through AudioPage (voice_mute patch + reload). */
   readonly toggleVoiceMuted: (voiceId: number) => void
-  /** VF1.1b (VF-D10): «Показывать выбранную точку» — редакторская настройка, не свойство файла,
-   *  поэтому она не в gtracks и не в overall, а рядом с ними: сеттер общего синглтона. */
-  readonly setFollowViewport: (value: boolean) => void
   /** Called after a successful fixPreparseVoice — the caller decides whether to notify. */
   readonly onFixed?: () => void
 }
@@ -73,15 +67,6 @@ export function applyTrackListAction(action: TrackListAction, ctx: TrackListActi
       break
     case 'set-voice-in-mix':
       ctx.gtracks.setVoiceInMix(action.voiceId, action.inMix)
-      break
-    case 'set-point-drag-mode':
-      ctx.gtracks.setPointDragMode(action.mode)
-      break
-    case 'set-base-scale-mode':
-      ctx.gtracks.setBaseScaleMode(action.mode)
-      break
-    case 'set-follow-viewport':
-      ctx.setFollowViewport(action.value)
       break
     case 'fix-preparse':
       if (ctx.gtracks.fixPreparseVoice(action.voiceId)) {

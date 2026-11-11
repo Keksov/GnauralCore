@@ -15,7 +15,6 @@ import { useOverallGraphs } from '../composables/use-overall-graphs'
 import { useAudioStore } from '../stores/audio'
 import { useTrackListSnapshot } from '../composables/use-track-list-snapshot'
 import { applyTrackListAction } from '../composables/track-list-actions'
-import { setFollowViewport } from '../composables/use-follow-viewport'
 import type { TrackListAction } from '../composables/track-list-model'
 
 type VoiceStatePatch = { voiceId: number; muted?: boolean; hidden?: boolean; color?: string }
@@ -55,7 +54,6 @@ function onAction(action: TrackListAction): void {
     gtracks,
     overall: overallGraphs,
     toggleVoiceMuted: (voiceId) => emit('patch-voice-state', { voiceId, muted: !isVoiceMuted(voiceId) }),
-    setFollowViewport,
   })
 }
 
