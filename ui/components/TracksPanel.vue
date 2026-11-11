@@ -395,32 +395,14 @@
                    bar exists only for VISIBLE lanes (visibleLanes = !hidden && modes.length > 0), so
                    the eye here always means "hide"; restoring stays in the hidden-tracks dropdown /
                    «Список треков» panel. -->
+              <!-- lane-panel LNP2.2 (LNP-D4): меню рисует ОДНУ форму дорожки (LaneForm, вариант 'menu') по снимку
+                   laneFormOf; любой жест формы — действие панели «Дорожки», применяет его тот же применитель, что и
+                   панель (applyLanePanelAction, контекст — laneActionCtx ниже). -->
               <LaneViewDropdown
                 class="tracks-panel__gtrack-header-solo"
-                :solo-mode="block.lane.soloMode"
-                :solo-inline="block.lane.soloInline"
-                :graphs-shown="laneSoloGraphsShown(block.lane)"
-                :hidden-parts="laneSoloHiddenParts(block.lane)"
-                :curves-shown="!block.lane.curvesHidden"
-                :modes="block.lane.modes"
-                :beat-band="block.lane.beatBand"
-                :balance-band="block.lane.balanceBand"
-                :clip-band="block.lane.clipBand"
-                :clip-band-available="block.lane.clipBandAvailable"
-                :clip-strip="block.lane.clipStrip"
-                :clip-strip-available="block.lane.clipStripAvailable"
-                :removable-voice-name="laneRemovableVoiceName(block.lane)"
+                :form="laneFormOf(block.lane)"
                 @hide="gtracks.setLaneHidden(block.lane.id, true)"
-                @remove-voice="onRemoveVoiceOfLane(block.lane)"
-                @toggle-part="(p: SoloPart, on: boolean) => onLaneSoloPart(block.lane, p, on)"
-                @update:solo-inline="(v: boolean) => gtracks.setLaneSoloInline(block.lane.id, v)"
-                @update:graphs-shown="(v: boolean) => setLaneSoloGraphsShown(block.lane, v)"
-                @update:curves-shown="(v: boolean) => gtracks.setLaneCurvesHidden(block.lane.id, !v)"
-                @toggle-mode="(m: GTrackMode, on: boolean) => gtracks.toggleLaneMode(block.lane.id, m, on)"
-                @update:beat-band="(v: boolean) => gtracks.setLaneBeatBand(block.lane.id, v)"
-                @update:balance-band="(v: boolean) => gtracks.setLaneBalanceBand(block.lane.id, v)"
-                @update:clip-band="(v: boolean) => gtracks.setLaneClipBand(block.lane.id, v)"
-                @update:clip-strip="(v: boolean) => gtracks.setLaneClipStrip(block.lane.id, v)"
+                @action="(a: LanePanelAction) => applyLanePanelAction(a, laneActionCtx)"
               />
               <!-- SI3.1 (SI-D3, owner 2026-09-04 req 3.1: «иконка "отображать в общем спектре/волне"
                    должна переехать в трекбар и располагаться левее шестерёнки настроек трека»): moved
@@ -1466,7 +1448,9 @@ import { selectionRevealPlan } from '../composables/selection-reveal'
 import { buildHotkeyHelp, classifyHotkeyFocus, codeKey, findHotkeyCommand, formatHotkey, letterKey, namedKey, type HotkeyCommand } from '../composables/editor-hotkeys'
 import { clampFocus, focusByDelta, focusEdge } from '../composables/lane-focus'
 import { muteSnapshot, restoreMutePatches, soloMutePatches, type VoiceMutePatch } from '../composables/lane-solo'
-import { soloPartSlot, toggleSoloPart, type SoloPart } from '../composables/lane-solo-audio'
+import { applyLanePanelAction, type LanePanelActionContext } from '../composables/lane-panel-actions'
+import { buildLaneFormSnapshot, type LaneFormSnapshot, type LanePanelAction, type LanePanelVoiceInput } from '../composables/lane-panel-model'
+import { selectLanePanelRow } from '../composables/lane-panel-selection'
 import {
   LONG_JUMP_SEC,
   nextPointTime,
@@ -3107,50 +3091,9 @@ function onOverallChannelEye(kind: TrackKind, ch: HeaderChannel, ev: Event): voi
   // Unchanged behaviour, including PW5.8's Ctrl/⌘-click = hide the whole graph.
   onOverallChannelHide(kind, ch.channel, ev)
 }
-// lane-solo-eye LS4.2 (owner 2026-08-14, req 1+3): the GT11.8 hidden-graphs eye is gone from the
-// lane header; the «Отображать графики» checkbox in the eye's dropdown took over. It is one switch
-// over BOTH solo sub-graphs: checked = every sub-graph this lane is configured to draw is visible.
-type LaneSoloGraphsShape = LaneSoloShape & { id: number; soloWaveHidden: boolean; soloSpectrumHidden: boolean }
-// LS-D16: which hide FLAGS this lane's audio graphs actually use — by soloMode alone, regardless of
-// placement. The inline underlay obeys the same flags now (laneInlineKind), so the block's checkbox
-// means the same thing for «Отдельным графиком ниже» and «Фоном под кривыми».
-function laneSoloSlots(lane: LaneSoloShape): ('wave' | 'spectrum')[] {
-  if (!laneSoloActive(lane)) return []
-  const out: ('wave' | 'spectrum')[] = []
-  if (lane.soloMode === 'wave' || lane.soloMode === 'both') out.push('wave')
-  if (lane.soloMode === 'spectrum' || lane.soloMode === 'both' || lane.soloMode === 'overlay') out.push('spectrum')
-  return out
-}
-function laneSlotHidden(lane: LaneSoloGraphsShape, slot: 'wave' | 'spectrum'): boolean {
-  return slot === 'wave' ? lane.soloWaveHidden : lane.soloSpectrumHidden
-}
-function laneSoloGraphsShown(lane: LaneSoloGraphsShape): boolean {
-  return laneSoloSlots(lane).some((slot) => !laneSlotHidden(lane, slot))
-}
-// LS5.3 (owner 2026-08-14): a solo graph hidden by its OWN eye makes its chip read as OFF — the
-// plain unlit state, and still clickable. Only a graph that actually EXISTS can be hidden: a stale
-// soloSpectrumHidden left over from an earlier mode must not unlight «Спектр» before that graph is
-// even configured. The overlay shares the spectrum slot (VS4.6), so the two chips follow one flag.
-function laneSoloHiddenParts(lane: LaneSoloGraphsShape): SoloPart[] {
-  const slots = laneSoloSlots(lane)
-  const out: SoloPart[] = []
-  if (slots.includes('wave') && lane.soloWaveHidden) out.push('wave')
-  if (slots.includes('spectrum') && lane.soloSpectrumHidden) out.push('spectrum', 'overlay')
-  return out
-}
-// LS5.3: one chip click = «this graph is on screen» / «it is not». Switching a part ON also clears
-// its slot's hidden flag — otherwise a chip that reads off because the graph is hidden would light
-// up on click and still show nothing (and a stale flag would swallow the next enable too).
-function onLaneSoloPart(lane: LaneSoloGraphsShape, part: SoloPart, on: boolean): void {
-  const nextMode = toggleSoloPart(lane.soloMode, part, on)
-  gtracks.setLaneSolo(lane.id, nextMode)
-  if (on) gtracks.setLaneSoloGraphHidden(lane.id, soloPartSlot(part), false)
-  // SA3.1 (SA-D7): the one-time auto-window seed lives HERE, at the setLaneSolo caller — the
-  // composable can reach neither the sampleRate nor the global window, and without them the
-  // "only up" rule is not computable.
-  if (on && (nextMode === 'spectrum' || nextMode === 'both' || nextMode === 'overlay')) maybeSeedLaneAutoWindow(lane.id)
-}
-
+// lane-panel LNP2.2: правила «Аудио-графиков» дорожки (LS4.2, LS5.3, LS-D16 — laneSoloSlots / laneSoloGraphsShown /
+// laneSoloHiddenParts / onLaneSoloPart / setLaneSoloGraphsShown) переехали в composables/lane-solo-graphs.ts: форма
+// дорожки одна на меню-глаз и панель «Дорожки», и считает её снимок сборщик модели, а жесты исполняет применитель.
 // SA3.1 (SA-D7, §7б.8): seed the auto FFT window ONCE, when a spectrum sub-lane appears. Narrow
 // slot only (laneSpectrumWindow) — never a whole-object laneSpectrum copy (PR-D13). Guards: an
 // occupied slot is never re-seeded; a lane with a full laneSpectrum override keeps its owner-chosen
@@ -3173,18 +3116,6 @@ function maybeSeedLaneAutoWindow(laneId: number): void {
   const globalWindow = spectrogramStore.settings.window
   const seed = autoWindowSeed(range.minHz, sampleRate, globalWindow)
   if (seed !== null) gtracks.setLaneSpectrumWindow(laneId, seed)
-}
-function setLaneSoloGraphsShown(lane: LaneSoloGraphsShape, shown: boolean): void {
-  const slots = laneSoloSlots(lane)
-  // LS-D16: with no audio graph configured yet the box would be a dead control, so checking it seeds
-  // the default one (wave) — the same «show never yields an empty result» rule as VS-D5's un-hide.
-  if (slots.length === 0) {
-    if (!shown) return
-    gtracks.setLaneSolo(lane.id, 'wave')
-    gtracks.setLaneSoloGraphHidden(lane.id, 'wave', false)
-    return
-  }
-  for (const slot of slots) gtracks.setLaneSoloGraphHidden(lane.id, slot, !shown)
 }
 
 // SF23.3: the view mode drives which layers are shown.
@@ -3807,11 +3738,14 @@ function laneMuted(aLane: { voices: readonly { id: number }[] }): boolean {
   return aLane.voices.length > 0 && aLane.voices.every((v) => isVoiceMuted(v.id))
 }
 async function onToggleLaneMuted(aLane: { voices: readonly { id: number }[] }): Promise<void> {
-  if (aLane.voices.length === 0) return
+  await muteVoices(aLane.voices.map((v) => v.id), !laneMuted(aLane))
+}
+/** BK8a + LNP2.2: заглушить/вернуть голоса одной пачкой — кнопка дорожки и форма дорожки (свойство ГОЛОСА, LNP-D4). */
+async function muteVoices(aVoiceIds: readonly number[], aMuted: boolean): Promise<void> {
+  if (aVoiceIds.length === 0) return
   // AH6.1: a mute set by hand is a new intent — solo stops being "in effect", and its snapshot is
   // dropped rather than restored (restoring would undo the very mute just requested).
   forgetSolo()
-  const nextMuted = !laneMuted(aLane)
   if (gtracks.dirty.value) {
     // JF1.3: flush the write-through debounce tail before the patch's content-changing reload.
     await gtracks.saveEdits().catch((error: unknown) => {
@@ -3819,7 +3753,54 @@ async function onToggleLaneMuted(aLane: { voices: readonly { id: number }[] }): 
     })
     if (gtracks.dirty.value) return
   }
-  emit('patch-voice-state-batch', aLane.voices.map((v) => ({ voiceId: v.id, muted: nextMuted })))
+  emit('patch-voice-state-batch', aVoiceIds.map((voiceId) => ({ voiceId, muted: aMuted })))
+}
+
+// lane-panel LNP2.2 (LNP-D4): снимок формы дорожки для меню-глаза — тем же сборщиком, что у панели «Дорожки»
+// (buildLaneFormSnapshot). Голоса — общим списком: форма показывает каждый с галкой состава.
+const laneFormVoices = computed<LanePanelVoiceInput[]>(() => gtracks.voices.value.map((v, vi) => ({
+  id: v.id,
+  label: v.description.trim() !== '' ? v.description : `#${v.id}`,
+  type: v.type,
+  dotColor: voiceDotColor(v, vi),
+  muted: isVoiceMuted(v.id),
+  inMix: gtracks.isVoiceInMix(v.id),
+  preparse: gtracks.isVoicePreparse(v.id),
+})))
+function laneFormOf(aLane: ResolvedGTrackLane): LaneFormSnapshot {
+  // У разрешённой дорожки нет `hidden` — он у сырой (`gtracks.lanes`); меню-глаз есть только у видимой, но снимок честный.
+  const hidden = gtracks.lanes.value.find((l) => l.id === aLane.id)?.hidden ?? false
+  return buildLaneFormSnapshot({ ...aLane, hidden }, laneFormVoices.value, panelMode.value === 'gnaural', laneRemovableVoiceName(aLane))
+}
+/** LNP2.2: контекст применителя действий формы — gtracks, общие графики и то, что умеет только эта панель. */
+const laneActionCtx: LanePanelActionContext = {
+  gtracks,
+  overall: overallGraphs,
+  get isGnaural() { return panelMode.value === 'gnaural' },
+  laneState: (aLaneId) => {
+    const lane = gtracks.lanes.value.find((l) => l.id === aLaneId)
+    if (lane === undefined) return null
+    return {
+      voiceIds: lane.voiceIds,
+      folded: lane.folded ?? false,
+      soloMode: lane.soloMode ?? 'off',
+      soloWaveHidden: lane.soloWaveHidden ?? false,
+      soloSpectrumHidden: lane.soloSpectrumHidden ?? false,
+    }
+  },
+  setVoicesMuted: (aVoiceIds, aMuted) => { void muteVoices(aVoiceIds, aMuted) },
+  removeLane: (aLaneId) => onRemoveLane(aLaneId),
+  removeVoiceOfLane: (aLaneId) => {
+    const lane = [...gtracks.visibleLanes.value, ...gtracks.hiddenLanes.value].find((l) => l.id === aLaneId)
+    if (lane !== undefined) onRemoveVoiceOfLane(lane)
+  },
+  seedLaneAutoWindow: (aLaneId) => maybeSeedLaneAutoWindow(aLaneId),
+  select: (aSelection) => selectLanePanelRow(aSelection, {
+    filePath: panelFilePath.value,
+    lanes: gtracks.lanes.value,
+    overallIds: OVERALL_GRAPHS.filter((g) => overallGraphAvailable.value.get(g.id) === true).map((g) => g.id),
+    samePath: isSameProjectPath,
+  }),
 }
 
 // AH6.1 (audacity-hotkeys, AH-D4): Shift+S — solo the focused lane by muting every other one, which

@@ -253,7 +253,9 @@ export function buildLanePanelSnapshot(aInput: LanePanelBuildInput): LanePanelSn
   // Выбор, указывающий на то, чего в снимке нет, снимается здесь же: вид не рисует форму-призрак.
   const selection = aInput.selection !== null && rowOf(rows, aInput.selection) !== undefined ? aInput.selection : null
   const selectedLane = selection?.kind === 'lane' ? lanes.find((aLane) => aLane.id === selection.laneId) : undefined
-  const form = selectedLane === undefined ? null : laneForm(selectedLane, laneVoices(selectedLane), aInput)
+  const form = selectedLane === undefined
+    ? null
+    : buildLaneFormSnapshot(selectedLane, aInput.voices, aInput.isGnaural, aInput.removableVoiceName(selectedLane.id))
 
   return {
     isGnaural: aInput.isGnaural,
@@ -272,16 +274,30 @@ export function rowOf(aRows: readonly LanePanelRow[], aSelection: LanePanelSelec
     : aRow.kind === 'overall' && aRow.graphId === aSelection.graphId))
 }
 
-function laneForm(aLane: LanePanelLaneInput, aVoices: readonly LanePanelVoiceInput[], aInput: LanePanelBuildInput): LaneFormSnapshot {
+/**
+ * Форма одной дорожки (LNP-D4). Её же строит трекбар для меню-глаза (LNP2.2) — одна сборка на оба места.
+ * `aVoices` — ВСЕ голоса расписания по порядку (форма показывает каждый с галкой состава).
+ */
+export function buildLaneFormSnapshot(
+  aLane: LanePanelLaneInput,
+  aVoices: readonly LanePanelVoiceInput[],
+  aIsGnaural: boolean,
+  aRemovableVoiceName: string | null,
+): LaneFormSnapshot {
+  const byId = new Map(aVoices.map((aVoice) => [aVoice.id, aVoice]))
+  const laneVoices = aLane.voiceIds.flatMap((aId) => {
+    const voice = byId.get(aId)
+    return voice === undefined ? [] : [voice]
+  })
   return {
     laneId: aLane.id,
     modes: aLane.modes.slice(),
-    voiceNames: aVoices.map((aVoice) => aVoice.label),
+    voiceNames: laneVoices.map((aVoice) => aVoice.label),
     hidden: aLane.hidden || aLane.modes.length === 0,
     soloMode: aLane.soloMode,
     soloInline: aLane.soloInline,
-    graphsShown: laneSoloGraphsShown(aLane, aInput.isGnaural),
-    hiddenParts: laneSoloHiddenParts(aLane, aInput.isGnaural),
+    graphsShown: laneSoloGraphsShown(aLane, aIsGnaural),
+    hiddenParts: laneSoloHiddenParts(aLane, aIsGnaural),
     curvesShown: !aLane.curvesHidden,
     beatBand: aLane.beatBand,
     balanceBand: aLane.balanceBand,
@@ -289,8 +305,8 @@ function laneForm(aLane: LanePanelLaneInput, aVoices: readonly LanePanelVoiceInp
     clipBandAvailable: aLane.clipBandAvailable,
     clipStrip: aLane.clipStrip,
     clipStripAvailable: aLane.clipStripAvailable,
-    removableVoiceName: aInput.removableVoiceName(aLane.id),
-    voices: aInput.voices.map((aVoice) => ({
+    removableVoiceName: aRemovableVoiceName,
+    voices: aVoices.map((aVoice) => ({
       voiceId: aVoice.id,
       label: aVoice.label,
       type: aVoice.type,

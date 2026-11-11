@@ -1,0 +1,231 @@
+// ЗАМОК LNP2.2 (план lane-panel, LNP-D4): ФОРМА ДОРОЖКИ LaneForm — ОДИН КОНТРОЛ → ОДНО ДЕЙСТВИЕ.
+//
+// Что запирается:
+//   * каждый контрол формы выпускает ровно одно действие панели с правильным адресом и ЯВНЫМ значением (VF-D7):
+//     кривые, режимы, полосы режимов, «Полоса клипов», «Отображать графики», чипы соло, размещение, состав голосов,
+//     mute и микс голоса, «зафиксировать» preparse, «Удалить голос», «Удалить дорожку»;
+//   * вариант 'menu' (меню-глаз до LNP3.1) — прежний состав: два блока отображения и «Удалить голос» только при
+//     адресате; ни «Голосов», ни «Удалить дорожку» (их держит диалог «Настройки дорожки» до LNP3.1); вариант 'panel' —
+//     полная форма.
+//
+// КАК УСТРОЕН. Приёмом settings/new-project-sync-banner.test.ts: компонент собирается настоящим компилятором Vue из файла
+// на диске и отрисовывается SSR; Quasar-контролы — заглушки, которые при отрисовке записывают свои пропсы и обработчики
+// в реестр. Тест «нажимает» обработчик заглушки и смотрит, что ушло в `action`. Правила (offeredModes, laneModeBands,
+// soloParts) — настоящие модули. Незнакомый импорт компонента — отказ, а не пропуск.
+import { afterAll, describe, expect, test } from 'bun:test'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, dirname, join, resolve } from 'node:path'
+import { createSSRApp, defineComponent, h, type Component } from 'vue'
+import { compileScript, parse } from 'vue/compiler-sfc'
+import { renderToString } from 'vue/server-renderer'
+
+import ru from '../i18n/ru.json'
+import type { LaneFormSnapshot, LanePanelAction } from '../composables/lane-panel-model'
+
+const DIR = import.meta.dir
+const SFC_PATH = resolve(DIR, 'LaneForm.vue')
+const workDir = mkdtempSync(join(tmpdir(), 'lnp22-lane-form-'))
+afterAll(() => {
+  if (basename(workDir).startsWith('lnp22-lane-form-') && dirname(workDir) === tmpdir()) rmSync(workDir, { recursive: true, force: true })
+})
+const literal = (aPath: string): string => JSON.stringify(aPath)
+
+/** Перевод — по ru.json, путь ключа через точку; незнакомый ключ — сам ключ (видно в подписи). */
+function translate(aKey: string): string {
+  let node: unknown = ru
+  for (const part of aKey.split('.')) node = (node as Record<string, unknown> | undefined)?.[part]
+  return typeof node === 'string' ? node : aKey
+}
+
+let component: Component | null = null
+async function loadLaneForm(): Promise<Component> {
+  if (component !== null) return component
+  const i18nStub = join(workDir, 'vue-i18n-stub.mjs')
+  writeFileSync(i18nStub, `export const useI18n = () => ({ t: globalThis.__lnp22t })\n`)
+  const tooltipStub = join(workDir, 'tooltip-stub.mjs')
+  writeFileSync(tooltipStub, `import { defineComponent, h } from ${literal(Bun.resolveSync('vue', DIR))}\nexport default defineComponent({ name: 'AppTooltip', setup: (_, { slots }) => () => h('i', slots.default?.()) })\n`)
+  const redirect: Readonly<Record<string, string>> = {
+    vue: Bun.resolveSync('vue', DIR),
+    'vue-i18n': i18nStub,
+    '@tooltip/AppTooltip.vue': tooltipStub,
+    '../composables/lane-solo-audio': Bun.resolveSync('../composables/lane-solo-audio', DIR),
+    '../composables/gtrack-render': Bun.resolveSync('../composables/gtrack-render', DIR),
+    '../composables/lane-view-bands': Bun.resolveSync('../composables/lane-view-bands', DIR),
+  }
+  const { descriptor, errors } = parse(readFileSync(SFC_PATH, 'utf8'), { filename: SFC_PATH })
+  if (errors.length > 0) throw new Error(`разбор SFC: ${errors.map(String).join('; ')}`)
+  const compiled = compileScript(descriptor, { id: 'lnp22', inlineTemplate: true })
+  const js = new Bun.Transpiler({ loader: 'ts' }).transformSync(compiled.content)
+  const unknown: string[] = []
+  const rewritten = js.replace(/(\bfrom\s*)(['"])([^'"]+)\2/gu, (aMatch, aFrom: string, _q: string, aSpec: string) => {
+    const target = redirect[aSpec]
+    if (target === undefined) {
+      unknown.push(aSpec)
+      return aMatch
+    }
+    return `${aFrom}${literal(target)}`
+  })
+  if (unknown.length > 0) throw new Error(`компонент импортирует незнакомое: ${unknown.join(', ')}`)
+  const modulePath = join(workDir, 'LaneForm.mjs')
+  writeFileSync(modulePath, rewritten)
+  component = ((await import(modulePath)) as { default: Component }).default
+  return component
+}
+
+/** Что отрисованный контрол о себе сказал: тег, класс, подпись, значение и обработчики. */
+interface Control {
+  readonly tag: string
+  readonly cls: string
+  readonly label: string
+  readonly modelValue: unknown
+  readonly disable: boolean
+  readonly ariaLabel: string
+  readonly update?: (aValue: unknown) => void
+  readonly click?: () => void
+  readonly options?: readonly { label: string; value: unknown }[]
+}
+
+const QUASAR_TAGS = ['q-checkbox', 'q-toggle', 'q-btn', 'q-btn-toggle'] as const
+
+async function renderForm(aForm: LaneFormSnapshot, aVariant: 'menu' | 'panel'): Promise<{ controls: Control[]; actions: LanePanelAction[]; html: string }> {
+  const LaneForm = await loadLaneForm()
+  ;(globalThis as Record<string, unknown>).__lnp22t = translate
+  const controls: Control[] = []
+  const actions: LanePanelAction[] = []
+  const app = createSSRApp(defineComponent({
+    setup: () => () => h(LaneForm, { form: aForm, variant: aVariant, onAction: (a: LanePanelAction) => actions.push(a) }),
+  }))
+  for (const tag of QUASAR_TAGS) {
+    app.component(tag, defineComponent({
+      inheritAttrs: false,
+      setup(_props, { attrs, slots }) {
+        const a = attrs as Record<string, unknown>
+        controls.push({
+          tag,
+          cls: String(a.class ?? ''),
+          label: String(a.label ?? ''),
+          modelValue: a['model-value'] ?? a.modelValue,
+          disable: a.disable === true || a.disable === '',
+          ariaLabel: String(a['aria-label'] ?? ''),
+          update: a['onUpdate:modelValue'] as Control['update'],
+          click: a.onClick as Control['click'],
+          options: a.options as Control['options'],
+        })
+        return () => h('span', { class: `stub-${tag} ${String(a.class ?? '')}` }, slots.default?.())
+      },
+    }))
+  }
+  app.directive('close-popup', { getSSRProps: () => ({}) })
+  const html = await renderToString(app)
+  return { controls, actions, html }
+}
+
+const FORM: LaneFormSnapshot = {
+  laneId: 7,
+  modes: ['base', 'volume'],
+  voiceNames: ['A', 'Clip'],
+  hidden: false,
+  soloMode: 'wave',
+  soloInline: false,
+  graphsShown: true,
+  hiddenParts: [],
+  curvesShown: true,
+  beatBand: false,
+  balanceBand: true,
+  clipBand: true,
+  clipBandAvailable: true,
+  clipStrip: false,
+  clipStripAvailable: true,
+  removableVoiceName: 'A',
+  voices: [
+    { voiceId: 1, label: 'A', type: 'binaural', dotColor: '#f00', inLane: true, muted: false, inMix: true, preparse: false },
+    { voiceId: 2, label: 'Clip', type: 'pcm', dotColor: '#0f0', inLane: true, muted: true, inMix: false, preparse: false },
+    { voiceId: 3, label: 'Gen', type: 'binaural', dotColor: '#00f', inLane: false, muted: false, inMix: true, preparse: true },
+  ],
+}
+
+/** Нажать контрол и вернуть единственное выпущенное действие. */
+function fire(aControls: readonly Control[], aActions: LanePanelAction[], aPick: (aC: Control) => boolean, aValue?: unknown): LanePanelAction {
+  const control = aControls.find(aPick)
+  if (control === undefined) throw new Error('контрол не найден')
+  const before = aActions.length
+  if (control.update !== undefined) control.update(aValue)
+  else if (control.click !== undefined) control.click()
+  else throw new Error(`у контрола ${control.cls} нет обработчика`)
+  expect(aActions.length - before).toBe(1)
+  return aActions[aActions.length - 1]!
+}
+
+describe('LNP2.2: LaneForm, вариант panel — каждый контрол → одно действие', () => {
+  test('блок «Gnaural расписание»: кривые, режимы, полосы, «Полоса клипов»', async () => {
+    const { controls, actions } = await renderForm(FORM, 'panel')
+    expect(fire(controls, actions, (c) => c.cls.includes('lane-view__head--schedule'), false))
+      .toEqual({ kind: 'set-curves-shown', laneId: 7, value: false })
+    expect(fire(controls, actions, (c) => c.cls.includes('lane-view__mode-box') && c.label === ru.audio.gtrackMode_beat, true))
+      .toEqual({ kind: 'toggle-mode', laneId: 7, mode: 'beat', on: true })
+    expect(fire(controls, actions, (c) => c.cls.includes('lane-view__mode-box') && c.label === ru.audio.gtrackMode_base, false))
+      .toEqual({ kind: 'toggle-mode', laneId: 7, mode: 'base', on: false })
+    // Полоса биений — на строке «Базы» (режим включён — активна); у «Громкости» — баланс и «Клипы».
+    expect(controls.find((c) => c.cls.includes('lane-view__band--beat'))!.disable).toBe(false)
+    // Режим снят — его полоса инертна.
+    const noBase = await renderForm({ ...FORM, modes: ['volume'] }, 'panel')
+    expect(noBase.controls.find((c) => c.cls.includes('lane-view__band--beat'))!.disable).toBe(true)
+    expect(fire(controls, actions, (c) => c.cls.includes('lane-view__band--balance'), false))
+      .toEqual({ kind: 'set-balance-band', laneId: 7, value: false })
+    expect(fire(controls, actions, (c) => c.cls.includes('lane-view__band--clips'), false))
+      .toEqual({ kind: 'set-clip-band', laneId: 7, value: false })
+    expect(fire(controls, actions, (c) => c.cls.includes('lane-view__band--beat'), true))
+      .toEqual({ kind: 'set-beat-band', laneId: 7, value: true })
+    expect(fire(controls, actions, (c) => c.cls.includes('lane-view__clip-strip'), true))
+      .toEqual({ kind: 'set-clip-strip', laneId: 7, value: true })
+  })
+
+  test('блок «Аудио-графики»: флажок, чипы, размещение', async () => {
+    const { controls, actions } = await renderForm(FORM, 'panel')
+    expect(fire(controls, actions, (c) => c.cls.includes('lane-view__head--audio'), false))
+      .toEqual({ kind: 'set-graphs-shown', laneId: 7, value: false })
+    const chips = controls.filter((c) => c.cls.includes('lane-view__chip'))
+    expect(chips.map((c) => c.label)).toEqual([ru.audio.gtrackSoloWave, ru.audio.gtrackSoloSpectrum, ru.audio.gtrackSoloOverlay])
+    expect(fire(chips, actions, (c) => c.label === ru.audio.gtrackSoloWave)).toEqual({ kind: 'toggle-solo-part', laneId: 7, part: 'wave', on: false })
+    expect(fire(chips, actions, (c) => c.label === ru.audio.gtrackSoloSpectrum)).toEqual({ kind: 'toggle-solo-part', laneId: 7, part: 'spectrum', on: true })
+    expect(fire(controls, actions, (c) => c.cls.includes('lane-view__placement'), true))
+      .toEqual({ kind: 'set-solo-inline', laneId: 7, value: true })
+  })
+
+  test('блок «Голоса»: состав, mute, микс, preparse — свойства голоса с явным значением', async () => {
+    const { controls, actions, html } = await renderForm(FORM, 'panel')
+    expect(html).toContain('data-lane-form-voices')
+    const boxes = controls.filter((c) => c.cls.includes('lane-form__voice-box'))
+    expect(boxes.map((c) => c.modelValue)).toEqual([true, true, false])
+    expect(fire(boxes, actions, (c) => c === boxes[2], true)).toEqual({ kind: 'set-lane-voice', laneId: 7, voiceId: 3, inLane: true })
+    expect(fire(boxes, actions, (c) => c === boxes[0], false)).toEqual({ kind: 'set-lane-voice', laneId: 7, voiceId: 1, inLane: false })
+    const mutes = controls.filter((c) => c.cls.includes('lane-form__voice-mute'))
+    expect(fire(mutes, actions, (c) => c === mutes[0])).toEqual({ kind: 'set-voice-muted', voiceId: 1, muted: true })
+    expect(fire(mutes, actions, (c) => c === mutes[1])).toEqual({ kind: 'set-voice-muted', voiceId: 2, muted: false })
+    const mixes = controls.filter((c) => c.cls.includes('lane-form__voice-mix'))
+    expect(fire(mixes, actions, (c) => c === mixes[1])).toEqual({ kind: 'set-voice-in-mix', voiceId: 2, inMix: true })
+    expect(fire(controls, actions, (c) => c.ariaLabel === ru.audio.gtrackFix)).toEqual({ kind: 'fix-preparse', voiceId: 3 })
+  })
+
+  test('разрушающий блок: «Удалить голос» и «Удалить дорожку»', async () => {
+    const { controls, actions } = await renderForm(FORM, 'panel')
+    expect(fire(controls, actions, (c) => c.cls.includes('lane-view__remove-voice'))).toEqual({ kind: 'remove-voice', laneId: 7 })
+    expect(fire(controls, actions, (c) => c.cls.includes('lane-form__remove-lane'))).toEqual({ kind: 'remove-lane', laneId: 7 })
+  })
+})
+
+describe('LNP2.2: LaneForm, вариант menu — прежний состав меню-глаза', () => {
+  test('без «Голосов» и «Удалить дорожку»; «Удалить голос» только при адресате', async () => {
+    const withVoice = await renderForm(FORM, 'menu')
+    expect(withVoice.html).not.toContain('data-lane-form-voices')
+    expect(withVoice.controls.some((c) => c.cls.includes('lane-form__remove-lane'))).toBe(false)
+    expect(withVoice.controls.filter((c) => c.cls.includes('lane-view__remove-voice')).length).toBe(1)
+    const noVoice = await renderForm({ ...FORM, removableVoiceName: null }, 'menu')
+    expect(noVoice.html).not.toContain('lane-view__block--voice')
+    // А в панели разрушающий блок есть и без адресата — в нём «Удалить дорожку».
+    const panelNoVoice = await renderForm({ ...FORM, removableVoiceName: null }, 'panel')
+    expect(panelNoVoice.html).toContain('lane-view__block--voice')
+    expect(panelNoVoice.controls.some((c) => c.cls.includes('lane-view__remove-voice'))).toBe(false)
+  })
+})

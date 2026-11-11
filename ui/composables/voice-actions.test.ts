@@ -206,11 +206,26 @@ describe('NP5.2: подписи и единственность вопроса (
   })
 
   test('выпадашка дорожки произносит ключ подписью И aria-label', () => {
-    const dropdown = readUi('components', 'LaneViewDropdown.vue')
-    expect(dropdown.match(/t\('audio\.voiceRemove'\)/g)).toHaveLength(2)
-    expect(dropdown.includes(':aria-label="t(\'audio.voiceRemove\')"')).toBe(true)
-    // И это НЕ «Удалить дорожку»: соседний ключ живёт в другом файле и означает другое.
-    expect(dropdown.includes('audio.gtrackRemoveLane')).toBe(false)
+    // lane-panel LNP2.2 (LNP-D4): разметка меню-глаза — теперь ОДНА форма дорожки LaneForm.vue.
+    const form = readUi('components', 'LaneForm.vue')
+    expect(form.match(/t\('audio\.voiceRemove'\)/g)).toHaveLength(2)
+    expect(form.includes(':aria-label="t(\'audio.voiceRemove\')"')).toBe(true)
+    // И это НЕ «Удалить дорожку». В той же форме (вариант панели) есть и она — но ОТДЕЛЬНОЙ кнопкой со своим ключом и
+    // своим действием: кнопка голоса не произносит ключ дорожки и не шлёт её действие, и наоборот.
+    /** Разметка одной кнопки: от её `<q-btn` до ближайшего конца — `</q-btn>` или самозакрытия `/>`. */
+    const button = (aClass: string): string => {
+      const at = form.indexOf(`class="${aClass}"`)
+      expect(at).toBeGreaterThan(0)
+      const ends = [form.indexOf('</q-btn>', at), form.indexOf('/>', at)].filter((aI) => aI >= 0)
+      return form.slice(form.lastIndexOf('<q-btn', at), Math.min(...ends))
+    }
+    const removeVoice = button('lane-view__remove-voice')
+    const removeLane = button('lane-form__remove-lane')
+    expect(removeVoice).toContain("kind: 'remove-voice'")
+    expect(removeVoice.includes('audio.gtrackRemoveLane')).toBe(false)
+    expect(removeLane).toContain("kind: 'remove-lane'")
+    expect(removeLane).toContain("t('audio.gtrackRemoveLane')")
+    expect(removeLane.includes('audio.voiceRemove')).toBe(false)
   })
 
   test('вопрос задаётся ровно в ОДНОМ месте программы', () => {

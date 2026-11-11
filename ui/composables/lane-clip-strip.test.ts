@@ -409,30 +409,39 @@ describe('the resolved lane and the setter of the real composable', () => {
   })
 })
 
+// lane-panel LNP2.2 (LNP-D4): the menu's markup moved into the ONE lane form (LaneForm.vue), its inputs into the form
+// snapshot (lane-panel-model.ts) and the update into the shared applier (lane-panel-actions.ts) — the locks follow it.
 describe('the menu row exists only on a lane with a PCM voice', () => {
   const UI_DIR = resolve(import.meta.dir, '..')
-  const dropdown = readFileSync(resolve(UI_DIR, 'components', 'LaneViewDropdown.vue'), 'utf8')
+  const form = readFileSync(resolve(UI_DIR, 'components', 'LaneForm.vue'), 'utf8')
+  const model = readFileSync(resolve(UI_DIR, 'composables', 'lane-panel-model.ts'), 'utf8')
+  const actions = readFileSync(resolve(UI_DIR, 'composables', 'lane-panel-actions.ts'), 'utf8')
   const panel = readFileSync(resolve(UI_DIR, 'components', 'TracksPanel.vue'), 'utf8')
 
-  test('LaneViewDropdown: the toggle is gated by clipStripAvailable and sits outside the mode rows', () => {
-    const open = /<q-toggle\s+v-if="clipStripAvailable"[^>]*?class="lane-view__clip-strip"/su
-    expect(open.test(dropdown)).toBeTrue()
+  test('LaneForm: the toggle is gated by clipStripAvailable and sits outside the mode rows', () => {
+    const open = /<q-toggle\s+v-if="form\.clipStripAvailable"[^>]*?class="lane-view__clip-strip"/su
+    expect(open.test(form)).toBeTrue()
     // OUTSIDE the mode rows: after the v-for row block closes, not inside it.
-    expect(dropdown.indexOf('lane-view__clip-strip')).toBeGreaterThan(dropdown.indexOf('v-for="row in modeRows"'))
-    const rowsEnd = dropdown.indexOf('<!-- pcm-viz PCV-D15: «Полоса клипов»')
-    expect(rowsEnd).toBeGreaterThan(dropdown.indexOf('v-for="band in row.bands"'))
+    expect(form.indexOf('lane-view__clip-strip')).toBeGreaterThan(form.indexOf('v-for="row in modeRows"'))
+    const rowsEnd = form.indexOf('<!-- PCV-D15: «Полоса клипов»')
+    expect(rowsEnd).toBeGreaterThan(form.indexOf('v-for="band in row.bands"'))
   })
 
-  test('the props are REQUIRED (an absent Boolean prop casts to false and would hide the row silently)', () => {
-    expect(dropdown).toMatch(/\n\s+clipStrip: boolean\n/u)
-    expect(dropdown).toMatch(/\n\s+clipStripAvailable: boolean\n/u)
-    expect(dropdown).not.toMatch(/clipStrip\??:\s*boolean\s*\|\s*undefined|clipStripAvailable\?:/u)
+  test('the fields are REQUIRED (an absent Boolean casts to false and would hide the row silently)', () => {
+    expect(model).toMatch(/\n\s+readonly clipStrip: boolean\n/u)
+    expect(model).toMatch(/\n\s+readonly clipStripAvailable: boolean\n/u)
+    expect(model).not.toMatch(/clipStrip\??:\s*boolean\s*\|\s*undefined|clipStripAvailable\?:/u)
+    expect(form).toMatch(/defineProps<\{\n\s+form: LaneFormSnapshot\n/u)
   })
 
   test('TracksPanel wires the resolved flags, the update and the strip itself', () => {
-    expect(panel).toContain(':clip-strip="block.lane.clipStrip"')
-    expect(panel).toContain(':clip-strip-available="block.lane.clipStripAvailable"')
-    expect(panel).toMatch(/@update:clip-strip="\(v: boolean\) => gtracks\.setLaneClipStrip\(block\.lane\.id, v\)"/u)
+    // The resolved flags travel in the form snapshot built from the RESOLVED lane …
+    expect(panel).toContain(':form="laneFormOf(block.lane)"')
+    expect(model).toContain('clipStrip: aLane.clipStrip,')
+    expect(model).toContain('clipStripAvailable: aLane.clipStripAvailable,')
+    // … and the update is one action applied by the shared applier.
+    expect(panel).toContain('@action="(a: LanePanelAction) => applyLanePanelAction(a, laneActionCtx)"')
+    expect(actions).toMatch(/case 'set-clip-strip':\n\s+g\.setLaneClipStrip\(aAction\.laneId, aAction\.value\)/u)
     expect(panel).toMatch(/<ClipStripView\s+v-if="block\.lane\.clipStrip && !block\.lane\.curvesHidden"\s+v-show="!block\.lane\.folded"/u)
     // above the graph stack
     expect(panel.indexOf('<ClipStripView')).toBeLessThan(panel.indexOf('<template v-for="g in block.graphs"'))
