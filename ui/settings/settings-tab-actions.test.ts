@@ -136,6 +136,15 @@ async function loadTab(): Promise<void> {
         + "const mode = ref('model-and-frame')\n"
         + 'export const useBackgroundTabMode = () => mode\n',
     ),
+    // LNP1.1: флаги «Внешний вид → Дорожки» — одиночки с подгрузкой из localStorage; вкладке нужны только ref.
+    '../composables/lane-view-settings': stub(
+      'lane-view-settings.mjs',
+      `import { ref } from ${literal(vuePath)}\n`
+        + 'const dropdown = ref(false)\n'
+        + 'const nameClick = ref(true)\n'
+        + 'export const useHiddenLanesToolbarDropdown = () => dropdown\n'
+        + 'export const useLaneNameClickOpensPanel = () => nameClick\n',
+    ),
     '../composables/use-gtrack-lanes': stub(
       'lanes.mjs',
       // ET2.3: слой ЭТОЙ вкладки по пути (null — вкладки нет или её слой выгружен), не фасад активной.
@@ -199,7 +208,7 @@ let tabComponent: TabComponent
 /** Теги Quasar шаблона — пустышки, выводящие своё имя и содержимое слота по умолчанию. */
 const QUASAR_TAGS = [
   'q-input', 'q-btn', 'q-space', 'q-list', 'q-item', 'q-item-section', 'q-item-label', 'q-badge',
-  'q-separator', 'q-checkbox', 'q-expansion-item', 'q-banner', 'q-radio',
+  'q-separator', 'q-checkbox', 'q-expansion-item', 'q-banner', 'q-radio', 'q-toggle',
 ] as const
 
 /**

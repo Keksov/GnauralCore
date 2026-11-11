@@ -46,6 +46,10 @@ export const VIEW_KEY_NAMES = [
   // composables/background-tab-mode.ts — what a background editor tab keeps: unload / model-and-frame /
   // keep-all (editor-tabs ET4.2, ET-D4). Added after 4bb93a2 — see view-keys.test.ts
   'editor-background-mode',
+  // composables/lane-view-settings.ts — «Внешний вид → Дорожки»: the toolbar's hidden-lanes dropdown and what a
+  // click on a lane name does (lane-panel LNP1.1, LNP-D6/LNP-D7). Added after 4bb93a2 — see view-keys.test.ts
+  'lane-hidden-toolbar-dropdown',
+  'lane-name-click-opens-panel',
   // stores/spectrogram.ts — spectrum settings and the user's presets
   'spectrogram-settings',
   'spectrogram-user-presets',

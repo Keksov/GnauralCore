@@ -102,8 +102,15 @@ const KEYS_AT_4BB93A2 = [
  * (с шагом) и в VIEW_KEY_NAMES; лишний или потерянный ключ красит замок. Порядок — по алфавиту.
  *   * editor-tabs ET4.2 (ET-D4, владелец п. 4): режим фоновой вкладки (composables/background-tab-mode.ts).
  *   * editor-tabs ET3.1 (ET-D6, владелец п. 8): открытые вкладки редактора (stores/editor-tabs-restore.ts).
+ *   * lane-panel LNP1.1 (LNP-D6, LNP-D7, владелец пп. 5–6): «Внешний вид → Дорожки» — выпадашка скрытых в
+ *     тулбаре и клик по имени дорожки (composables/lane-view-settings.ts).
  */
-const KEYS_ADDED_AFTER_4BB93A2 = ['mindwave-editor-background-mode', 'mindwave-editor-tabs']
+const KEYS_ADDED_AFTER_4BB93A2 = [
+  'mindwave-editor-background-mode',
+  'mindwave-editor-tabs',
+  'mindwave-lane-hidden-toolbar-dropdown',
+  'mindwave-lane-name-click-opens-panel',
+]
 
 // Семейства с частью времени исполнения — шаблоны 4bb93a2 ДОСЛОВНО:
 //   components/GnauralScheduleView.vue: buildStorageKey → `mindwave-audio-${scope}-${key}`, key — одна из

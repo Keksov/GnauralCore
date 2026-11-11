@@ -116,6 +116,20 @@
           <div class="text-caption text-grey-7 gnaural-settings-tab__background-mode-hint">{{ $t(option.hintKey) }}</div>
         </div>
       </div>
+      <!-- lane-panel LNP1.1 (LNP-D6, LNP-D7; владелец пп. 5–6): подраздел «Дорожки» — два флага программы,
+           модульные синглтоны composables/lane-view-settings.ts (хранение по view key, чтение лениво).
+           Потребители: выпадашка «Скрытые» — LNP2.3 (LNP-D13), клик по имени — LNP3.1. -->
+      <div class="text-h6" data-settings-subsection="lanes">{{ $t('settings.appearanceLanesTitle') }}</div>
+      <div class="gnaural-settings-tab__lane-flags">
+        <div data-lane-flag="hidden-toolbar-dropdown">
+          <q-toggle v-model="hiddenLanesToolbarDropdown" dense :label="$t('settings.lanesHiddenToolbarDropdown')" />
+          <div class="text-caption text-grey-7 gnaural-settings-tab__background-mode-hint">{{ $t('settings.lanesHiddenToolbarDropdownHint') }}</div>
+        </div>
+        <div data-lane-flag="name-click-opens-panel">
+          <q-toggle v-model="laneNameClickOpensPanel" dense :label="$t('settings.lanesNameClickOpensPanel')" />
+          <div class="text-caption text-grey-7 gnaural-settings-tab__background-mode-hint">{{ $t('settings.lanesNameClickOpensPanelHint') }}</div>
+        </div>
+      </div>
     </template>
 
     <template v-else-if="section === 'undo'">
@@ -224,6 +238,7 @@ import {
 import { useUndoJournalSettings, type UndoJournalSettings } from '../composables/use-undo-journal-settings'
 import { gtrackLanesForTab } from '../composables/use-gtrack-lanes'
 import { useBackgroundTabMode, type BackgroundTabMode } from '../composables/background-tab-mode'
+import { useHiddenLanesToolbarDropdown, useLaneNameClickOpensPanel } from '../composables/lane-view-settings'
 import { isSameProjectPath } from '../composables/project-name-rules'
 import { useAudioStore } from '../stores/audio'
 import type { ProjectInfo, ProjectSettingsResponse } from '../protocol'
@@ -255,6 +270,10 @@ const backgroundModeOptions: readonly { readonly mode: BackgroundTabMode; readon
   { mode: 'model-and-frame', labelKey: 'settings.backgroundModeModelAndFrame', hintKey: 'settings.backgroundModeModelAndFrameHint' },
   { mode: 'keep-all', labelKey: 'settings.backgroundModeKeepAll', hintKey: 'settings.backgroundModeKeepAllHint' },
 ]
+// lane-panel LNP1.1 (LNP-D6, LNP-D7): «Внешний вид → Дорожки» — the module singletons themselves, so a change
+// reaches their consumers at once; persisted by the composable (viewKey, read lazily).
+const hiddenLanesToolbarDropdown = useHiddenLanesToolbarDropdown()
+const laneNameClickOpensPanel = useLaneNameClickOpensPanel()
 function toLimit(v: string | number | null): number {
   const n = Number(v)
   return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0
@@ -713,6 +732,11 @@ onMounted(() => {
 }
 
 /* ET4.2: режим фоновой вкладки — столбик «переключатель + строка пояснения под ним». */
+.gnaural-settings-tab__lane-flags {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
 .gnaural-settings-tab__background-mode-option {
   margin-top: 6px;
 }
