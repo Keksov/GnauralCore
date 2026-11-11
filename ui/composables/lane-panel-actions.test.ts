@@ -33,7 +33,7 @@ function harness(aNewLaneId = 42): { ctx: LanePanelActionContext; calls: unknown
     setLaneHidden: rec('setLaneHidden'),
     toggleLaneFolded: rec('toggleLaneFolded'),
     setVoiceInMix: rec('setVoiceInMix'),
-    addLane: (): number => { calls.push(['addLane']); return aNewLaneId },
+    addLaneForVoice: (aVoiceId: number): number => { calls.push(['addLaneForVoice', aVoiceId]); return aNewLaneId },
     toggleLaneVoice: rec('toggleLaneVoice'),
     setLaneSolo: rec('setLaneSolo'),
     setLaneSoloGraphHidden: rec('setLaneSoloGraphHidden'),
@@ -79,7 +79,7 @@ const CASES: ReadonlyArray<readonly [LanePanelAction, unknown[][]]> = [
   [{ kind: 'set-lane-in-mix', laneId: 1, inMix: false }, [['setVoiceInMix', 1, false], ['setVoiceInMix', 2, false]]],
   [{ kind: 'set-overall-hidden', graphId: 'score', hidden: false }, [['overall.setHidden', 'score', false]]],
   [{ kind: 'set-overall-folded', graphId: 'wave', folded: true }, [['overall.setFolded', 'wave', true]]],
-  [{ kind: 'add-lane-for-voice', voiceId: 4 }, [['addLane'], ['toggleLaneVoice', 42, 4], ['select', { kind: 'lane', laneId: 42 }]]],
+  [{ kind: 'add-lane-for-voice', voiceId: 4 }, [['addLaneForVoice', 4], ['select', { kind: 'lane', laneId: 42 }]]],
   // Спектр включён на дорожке без соло: режим + снятие скрытия слота + посев авто-окна (SA3.1).
   [{ kind: 'toggle-solo-part', laneId: 1, part: 'spectrum', on: true },
     [['setLaneSolo', 1, 'spectrum'], ['setLaneSoloGraphHidden', 1, 'spectrum', false], ['seedLaneAutoWindow', 1]]],

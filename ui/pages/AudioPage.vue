@@ -243,11 +243,9 @@
       @folder-target="handleProjectFolderFollowed"
       @folder-cancel="cancelProjectFolderPick"
     />
-    <TrackListDialog
-      v-if="tracksListPanel.open"
-      @patch-voice-state="handleScheduleVoiceStatePatch"
-      @patch-voice-state-batch="handleScheduleVoiceStateBatch"
-    />
+    <!-- lane-panel LNP2.3: панель «Дорожки». Mute голосов из неё идёт через панель активной вкладки (TracksPanel →
+         patch-voice-state-batch, как с трекбара), поэтому своих слушателей у неё больше нет. -->
+    <TrackListDialog v-if="tracksListPanel.open" />
     <ScheduleSettingsDialog v-if="schedulePropsPanel.open" />
     <PointInspectorDialog v-if="pointInspectorPanel.open" />
     <SpectrumSettingsDialog v-if="spectrumSettingsPanel.open" />

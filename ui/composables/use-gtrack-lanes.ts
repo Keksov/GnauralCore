@@ -4033,15 +4033,24 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     // PCV-D16: the lane the voice panel (`setVoiceVisible`) creates for a PCM voice opens in «Клипы».
     return defaultModeForVoices([voiceById(voiceId)])
   }
+  /**
+   * lane-panel LNP2.3 (LNP-D3): «+ дорожка» у голоса без дорожки — дорожка из одного этого голоса в режиме ПО ГОЛОСУ
+   * (PCV-D16: у PCM-голоса — «Клипы»). Та же дорожка, что глаз голоса создавал в «Списке треков» (setVoiceVisible ниже
+   * зовёт сюда же — одна реализация). Возвращает id новой дорожки.
+   */
+  function addLaneForVoice(voiceId: number): number {
+    const id = nextLaneId++
+    lanes.value = [...lanes.value, { id, voiceIds: [voiceId], modes: [defaultModeForVoice(voiceId)], hidden: false }]
+    persist()
+    return id
+  }
   function setVoiceVisible(voiceId: number, visible: boolean): void {
     const owned = lanesForVoice(voiceId)
     if (owned.length === 0) {
-      if (visible) {
-        lanes.value = [...lanes.value, { id: nextLaneId++, voiceIds: [voiceId], modes: [defaultModeForVoice(voiceId)], hidden: false }]
-      }
-    } else {
-      lanes.value = lanes.value.map((l) => (l.voiceIds.includes(voiceId) ? { ...l, hidden: !visible } : l))
+      if (visible) addLaneForVoice(voiceId)
+      return
     }
+    lanes.value = lanes.value.map((l) => (l.voiceIds.includes(voiceId) ? { ...l, hidden: !visible } : l))
     persist()
   }
   function setVoiceMode(voiceId: number, mode: GTrackMode): void {
@@ -5280,6 +5289,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     visibleLaneIds,
     reorderLanes,
     addLane,
+    addLaneForVoice,
     removeLane,
     restoreLane,
     setLaneMode,

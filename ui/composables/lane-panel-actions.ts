@@ -21,7 +21,8 @@ export interface LanePanelGtracksApi {
   readonly setLaneHidden: (laneId: number, hidden: boolean) => void
   readonly toggleLaneFolded: (laneId: number) => void
   readonly setVoiceInMix: (voiceId: number, inMix: boolean) => void
-  readonly addLane: () => number
+  /** LNP2.3: дорожка из одного голоса в режиме по голосу (PCV-D16) — как её создавал глаз голоса. */
+  readonly addLaneForVoice: (voiceId: number) => number
   readonly toggleLaneVoice: (laneId: number, voiceId: number) => void
   readonly setLaneSolo: (laneId: number, mode: GTrackSoloMode) => void
   readonly setLaneSoloGraphHidden: (laneId: number, slot: 'wave' | 'spectrum', hidden: boolean) => void
@@ -106,9 +107,9 @@ export function applyLanePanelAction(aAction: LanePanelAction, aCtx: LanePanelAc
       aCtx.overall.setFolded(aAction.graphId, aAction.folded)
       return
     case 'add-lane-for-voice': {
-      // GT10.14: «+ дорожка» создаёт ПУСТУЮ дорожку; голос в неё ставит его же чекбокс состава — тот же сеттер.
-      const laneId = g.addLane()
-      g.toggleLaneVoice(laneId, aAction.voiceId)
+      // LNP-D3: «+ дорожка» у голоса без дорожки — его дорожка с режимом по голосу (у PCM — «Клипы», PCV-D16), тем же
+      // сеттером, каким её создавал глаз голоса в «Списке треков». Пустая addLane() дала бы общий режим умолчания.
+      const laneId = g.addLaneForVoice(aAction.voiceId)
       aCtx.select({ kind: 'lane', laneId })
       return
     }

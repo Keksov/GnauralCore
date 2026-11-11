@@ -52,9 +52,12 @@
             <app-tooltip>{{ withHotkey(t('audio.spectrogramFit'), 'fitToWidth') }}</app-tooltip>
           </q-btn>
           <q-space />
-          <!-- SF28.5: hidden-tracks dropdown, just left of the view-mode dropdown. -->
+          <!-- SF28.5: hidden-tracks dropdown, just left of the view-mode dropdown.
+               lane-panel LNP2.3 (LNP-D6, LNP-D13; владелец п. 5.1 «по умолчанию off», п. 8 «вместе с панелью»): рисуется
+               только при настройке «Внешний вид → Дорожки → Выпадашка «Скрытые» в тулбаре»; скрытые дорожки и общие
+               графики всегда возвращаются из строк панели «Дорожки». -->
           <q-btn-dropdown
-            v-if="hiddenTrackList.length > 0"
+            v-if="hiddenLanesToolbarDropdown && hiddenTrackList.length > 0"
             dense flat no-caps size="sm"
             icon="visibility_off"
             :label="`${t('audio.hiddenTracks')} (${hiddenTrackList.length})`"
@@ -1449,8 +1452,10 @@ import { buildHotkeyHelp, classifyHotkeyFocus, codeKey, findHotkeyCommand, forma
 import { clampFocus, focusByDelta, focusEdge } from '../composables/lane-focus'
 import { muteSnapshot, restoreMutePatches, soloMutePatches, type VoiceMutePatch } from '../composables/lane-solo'
 import { applyLanePanelAction, type LanePanelActionContext } from '../composables/lane-panel-actions'
-import { buildLaneFormSnapshot, type LaneFormSnapshot, type LanePanelAction, type LanePanelVoiceInput } from '../composables/lane-panel-model'
-import { selectLanePanelRow } from '../composables/lane-panel-selection'
+import { buildLaneFormSnapshot, type LaneFormSnapshot, type LanePanelAction, type LanePanelBuildInput, type LanePanelVoiceInput } from '../composables/lane-panel-model'
+import { selectLanePanelRow, type LanePanelSelectionScope } from '../composables/lane-panel-selection'
+import { registerLanePanelHost } from '../composables/lane-panel-host'
+import { useHiddenLanesToolbarDropdown } from '../composables/lane-view-settings'
 import {
   LONG_JUMP_SEC,
   nextPointTime,
@@ -3042,6 +3047,8 @@ function hiddenChannelEntries(kind: TrackKind): HiddenTrackEntry[] {
   }
   return out
 }
+// lane-panel LNP2.3 (LNP-D6): показывать ли выпадашку «Скрытые» — настройка программы, умолчание выкл (LNP1.1).
+const hiddenLanesToolbarDropdown = useHiddenLanesToolbarDropdown()
 const hiddenTrackList = computed<HiddenTrackEntry[]>(() => {
   const out: HiddenTrackEntry[] = []
   // PW5.8: fully-hidden overall graphs (Ctrl-click on the fold header, or the list eye) restore
@@ -3795,13 +3802,46 @@ const laneActionCtx: LanePanelActionContext = {
     if (lane !== undefined) onRemoveVoiceOfLane(lane)
   },
   seedLaneAutoWindow: (aLaneId) => maybeSeedLaneAutoWindow(aLaneId),
-  select: (aSelection) => selectLanePanelRow(aSelection, {
+  select: (aSelection) => selectLanePanelRow(aSelection, lanePanelScope()),
+}
+// lane-panel LNP2.3 (LNP-D8): панель «Дорожки» (одна на страницу) берёт снимок и отдаёт действия ПАНЕЛИ АКТИВНОЙ
+// вкладки — этой, пока она показана (lane-panel-host.ts). Вход сборщика — то же, что видит этот трекбар: слой gtracks
+// вкладки, разрешённые дорожки (клипы — как их получает канва; hidden — с сырой дорожки), доступность общих графиков
+// (PCV3.2), сохранённый порядок блоков вкладки; контекст — тот же laneActionCtx, что у меню-глаза.
+function lanePanelScope(): LanePanelSelectionScope {
+  return {
     filePath: panelFilePath.value,
     lanes: gtracks.lanes.value,
     overallIds: OVERALL_GRAPHS.filter((g) => overallGraphAvailable.value.get(g.id) === true).map((g) => g.id),
     samePath: isSameProjectPath,
-  }),
+  }
 }
+const resolvedLaneById = computed(() => new Map([...gtracks.visibleLanes.value, ...gtracks.hiddenLanes.value].map((l) => [l.id, l])))
+function lanePanelInput(): Omit<LanePanelBuildInput, 'selection'> {
+  const resolved = resolvedLaneById.value
+  return {
+    isGnaural: panelMode.value === 'gnaural',
+    lanes: gtracks.lanes.value.flatMap((raw) => {
+      const lane = resolved.get(raw.id)
+      return lane === undefined ? [] : [{ ...lane, hidden: raw.hidden }]
+    }),
+    voices: laneFormVoices.value,
+    overall: OVERALL_GRAPHS.map((g) => ({
+      graphId: g.id,
+      blockId: g.blockId,
+      labelKey: g.labelKey,
+      available: overallGraphAvailable.value.get(g.id) === true,
+      hidden: overallGraphs.isHidden(g.id),
+      folded: overallGraphs.isFolded(g.id),
+    })),
+    storedBlockOrder: graphLayout.layout.value.blocks ?? undefined,
+    removableVoiceName: (aLaneId) => {
+      const lane = resolved.get(aLaneId)
+      return lane === undefined ? null : laneRemovableVoiceName(lane)
+    },
+  }
+}
+onBeforeUnmount(registerLanePanelHost({ input: lanePanelInput, scope: lanePanelScope, ctx: laneActionCtx }, () => panelActive.value))
 
 // AH6.1 (audacity-hotkeys, AH-D4): Shift+S — solo the focused lane by muting every other one, which
 // is how the owner defined it. Since mute is the real per-voice flag, solo is a BULK MUTE, so the
