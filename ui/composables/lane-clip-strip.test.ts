@@ -435,12 +435,14 @@ describe('the menu row exists only on a lane with a PCM voice', () => {
   })
 
   test('TracksPanel wires the resolved flags, the update and the strip itself', () => {
-    // The resolved flags travel in the form snapshot built from the RESOLVED lane …
-    expect(panel).toContain(':form="laneFormOf(block.lane)"')
+    // lane-panel LNP3.1: the form lives in the «Дорожки» panel only. The resolved flags travel in its snapshot, built from
+    // the tab's RESOLVED lanes that TracksPanel registers as the panel's host …
+    expect(panel).toContain('registerLanePanelHost({ input: lanePanelInput, scope: lanePanelScope, ctx: laneActionCtx }')
+    expect(panel).toMatch(/const resolvedLaneById = computed\(\(\) => new Map\(\[\.\.\.gtracks\.visibleLanes\.value, \.\.\.gtracks\.hiddenLanes\.value\]/u)
     expect(model).toContain('clipStrip: aLane.clipStrip,')
     expect(model).toContain('clipStripAvailable: aLane.clipStripAvailable,')
-    // … and the update is one action applied by the shared applier.
-    expect(panel).toContain('@action="(a: LanePanelAction) => applyLanePanelAction(a, laneActionCtx)"')
+    // … and the update is one action applied by the shared applier through the tab's context.
+    expect(panel).toContain('const laneActionCtx: LanePanelActionContext = {')
     expect(actions).toMatch(/case 'set-clip-strip':\n\s+g\.setLaneClipStrip\(aAction\.laneId, aAction\.value\)/u)
     expect(panel).toMatch(/<ClipStripView\s+v-if="block\.lane\.clipStrip && !block\.lane\.curvesHidden"\s+v-show="!block\.lane\.folded"/u)
     // above the graph stack

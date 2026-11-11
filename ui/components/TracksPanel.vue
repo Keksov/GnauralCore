@@ -370,10 +370,14 @@
                    exception in AGENTS.md — the browser shows it only when the text is actually
                    clipped, whereas a tooltip would pop up on every pass over the bar. Same pattern as
                    the track cards in GnauralScheduleView. -->
+              <!-- lane-panel LNP3.1 (LNP-D7, владелец пп. 5.2, 6): клик по имени выбирает дорожку в панели «Дорожки» и, по
+                   настройке «Клик по имени дорожки открывает панель» (умолчание вкл), открывает закрытую панель; выключено —
+                   только выбор (открытая панель переключается). Тяга — за цветную полосу слева (SI1.1), имя её не задевает. -->
               <span
-                class="tracks-panel__gtrack-header-title"
+                class="tracks-panel__gtrack-header-title tracks-panel__gtrack-header-title--lane"
                 :style="laneTitleStyle(block.lane)"
                 :title="gtrackLaneLabel(block.lane)"
+                @click="onLaneNameClick(block.lane.id)"
               >{{ gtrackLaneLabel(block.lane) }}</span>
               <!-- VS1.1 (owner req. 1): the settings gear moved here from the graph overlay
                    (GTrackView) — the title's flex:1 pushes it to the right edge, matching the
@@ -392,21 +396,18 @@
               >
                 <app-tooltip>{{ t('audio.trackEditorTitle') }}</app-tooltip>
               </q-btn>
-              <!-- lane-solo-eye LS2.1 (owner 2026-08-14): the visibility eye moved here from the
-                   settings dialog's header (LS-D1) — immediately left of the gear — and its caret
-                   opens the «Соло-звук» sub-form that used to be a tab in that dialog (LS-D3). The
-                   bar exists only for VISIBLE lanes (visibleLanes = !hidden && modes.length > 0), so
-                   the eye here always means "hide"; restoring stays in the hidden-tracks dropdown /
-                   «Список треков» panel. -->
-              <!-- lane-panel LNP2.2 (LNP-D4): меню рисует ОДНУ форму дорожки (LaneForm, вариант 'menu') по снимку
-                   laneFormOf; любой жест формы — действие панели «Дорожки», применяет его тот же применитель, что и
-                   панель (applyLanePanelAction, контекст — laneActionCtx ниже). -->
-              <LaneViewDropdown
-                class="tracks-panel__gtrack-header-solo"
-                :form="laneFormOf(block.lane)"
-                @hide="gtracks.setLaneHidden(block.lane.id, true)"
-                @action="(a: LanePanelAction) => applyLanePanelAction(a, laneActionCtx)"
-              />
+              <!-- lane-panel LNP3.1 (LNP-D1): меню-глаз с формой вида ушло — форма дорожки одна, в панели «Дорожки» (клик по
+                   имени). На трекбаре остаётся простая кнопка «Скрыть»; вернуть дорожку — глазом её строки в панели. Класс
+                   lane-view__eye сохранён: по нему пробы прячут дорожку. -->
+              <q-btn
+                dense flat size="xs"
+                class="tracks-panel__gtrack-header-act lane-view__eye"
+                icon="visibility"
+                :aria-label="t('audio.trackHide')"
+                @click="gtracks.setLaneHidden(block.lane.id, true)"
+              >
+                <app-tooltip>{{ t('audio.trackHide') }}</app-tooltip>
+              </q-btn>
               <!-- SI3.1 (SI-D3, owner 2026-09-04 req 3.1: «иконка "отображать в общем спектре/волне"
                    должна переехать в трекбар и располагаться левее шестерёнки настроек трека»): moved
                    here from the graph's left column (owner 2026-07-13), immediately left of the gear.
@@ -423,15 +424,8 @@
               >
                 <app-tooltip>{{ laneInMix(block.lane) ? t('audio.gtrackMixExclude') : t('audio.gtrackMixInclude') }}</app-tooltip>
               </q-btn>
-              <q-btn
-                dense flat size="xs"
-                class="tracks-panel__gtrack-header-gear"
-                icon="settings"
-                :aria-label="t('audio.gtrackSettings')"
-                @click="gtrackSettingsId = block.lane.id"
-              >
-                <app-tooltip>{{ t('audio.gtrackSettings') }}</app-tooltip>
-              </q-btn>
+              <!-- lane-panel LNP3.1 (LNP-D1): шестерёнка «Настройки дорожки» удалена — состав дорожки и её удаление живут в
+                   форме дорожки панели «Дорожки». -->
             </div>
             <!-- GT4.2 (GT-D17) → VS4.3 (VS-D5): ONE curve graph per CHECKED display mode, stacked in
                  canonical order. The inline solo underlay and the top time axis belong to the FIRST
@@ -1091,75 +1085,8 @@
           </q-card>
         </q-dialog>
 
-        <!-- GT2.2 → VS3.1 (VS-D2, variant B): the track dialog is TWO-PANE like the waveform dialog
-             (WS1.1/GT10.29, same CSS classes) — sections «График» / «Соло-звук» / «Голоса» on the
-             left. Spectrum and wave-style settings are NOT here any more: each lives behind its own
-             graph's gear (VS2.4-VS2.7). «Соло-звук» is two INDEPENDENT toggles over the persisted
-             4-state soloMode — the old 4-way toggle's «Оба» was just wave+spectrum (R5: UI-only
-             mapping, the model is unchanged). -->
-        <q-dialog v-model="gtrackSettingsOpen">
-          <q-card v-if="gtrackSettingsLane !== null" class="tracks-panel__wf-settings">
-            <q-card-section class="row items-center q-py-sm">
-              <div class="text-subtitle1">{{ t('audio.gtrackSettings') }}</div>
-              <q-space />
-              <!-- lane-solo-eye LS2.1 (LS-D1): the VS4.2/VS4.5 visibility eye moved OUT of this
-                   header into the lane's own header bar, next to the gear. -->
-              <q-btn icon="close" flat round dense v-close-popup :aria-label="t('audio.spectrogramZoomClose')" />
-            </q-card-section>
-            <q-separator />
-            <div class="tracks-panel__wf-settings-body row no-wrap">
-              <q-list class="tracks-panel__wf-settings-nav">
-                <q-item
-                  v-for="tab in gtrackSettingsTabs"
-                  :key="tab.id"
-                  clickable
-                  :active="gtrackSettingsTab === tab.id"
-                  active-class="tracks-panel__wf-settings-nav--active"
-                  @click="gtrackSettingsTab = tab.id"
-                >
-                  <q-item-section>{{ tab.label }}</q-item-section>
-                </q-item>
-              </q-list>
-              <q-separator vertical />
-              <div class="tracks-panel__wf-settings-content">
-                <!-- lane-solo-eye LS6.1 (owner 2026-08-14): the «График» section (display modes
-                     + their band toggles) moved OUT of this dialog into the eye's sub-form in the
-                     lane header bar (LaneViewDropdown.vue, block «Gnaural расписание»), simplified
-                     to one checkbox per mode with the band on the same row (LS-D15). Only «Голоса»
-                     remains here — the two-pane chrome stays as the owner asked. -->
-                <!-- lane-solo-eye LS2.1 (LS-D3): the «Соло-звук» section left this dialog earlier,
-                     into the same sub-form (block «Аудио-графики»). -->
-                <!-- «Голоса»: which voices this lane shows — the only section left. -->
-                <q-card-section>
-                  <q-list dense>
-                    <q-item v-for="v in gtracks.voices.value" :key="v.id" tag="label" clickable>
-                      <q-item-section side>
-                        <q-checkbox
-                          :model-value="gtrackSettingsLane.voiceIds.includes(v.id)"
-                          @update:model-value="() => gtracks.toggleLaneVoice(gtrackSettingsLane!.id, v.id)"
-                        />
-                      </q-item-section>
-                      <q-item-section>
-                        <q-item-label>{{ v.description.trim() !== '' ? v.description : `#${v.id}` }}</q-item-label>
-                        <q-item-label caption>{{ v.type }}</q-item-label>
-                      </q-item-section>
-                    </q-item>
-                  </q-list>
-                </q-card-section>
-              </div>
-            </div>
-            <q-separator />
-            <q-card-actions align="right">
-              <q-btn
-                flat no-caps color="negative"
-                icon="delete"
-                :label="t('audio.gtrackRemoveLane')"
-                v-close-popup
-                @click="onRemoveLane(gtrackSettingsLane.id)"
-              />
-            </q-card-actions>
-          </q-card>
-        </q-dialog>
+        <!-- lane-panel LNP3.1 (LNP-D1): q-dialog «Настройки дорожки» удалён — его последняя вкладка «Голоса» и «Удалить
+             дорожку» стали блоками формы дорожки (LaneForm, панель «Дорожки»). -->
 
         <!-- VS2.7 (VS-D3 rev 3): the solo-spectrum gear opens the standard dock/float/detach panel
              (LaneSpectrumSettingsDialog, hosted in AudioPage's dock-wrap) — no q-dialog here. -->
@@ -1364,7 +1291,6 @@ import SpectrogramMinimap from './SpectrogramMinimap.vue'
 import SpectrogramView from './SpectrogramView.vue'
 import WaveformView from './WaveformView.vue'
 import ViewModeDropdown from './ViewModeDropdown.vue'
-import LaneViewDropdown from './LaneViewDropdown.vue'
 import { AUDIO_VIEW_MODES, type AudioViewMode } from '../composables/audio-view-mode'
 import { syncChannelHeights } from '../composables/channel-heights'
 import { voiceDotColor } from '../composables/gtrack-voice-color'
@@ -1451,11 +1377,11 @@ import { selectionRevealPlan } from '../composables/selection-reveal'
 import { buildHotkeyHelp, classifyHotkeyFocus, codeKey, findHotkeyCommand, formatHotkey, letterKey, namedKey, type HotkeyCommand } from '../composables/editor-hotkeys'
 import { clampFocus, focusByDelta, focusEdge } from '../composables/lane-focus'
 import { muteSnapshot, restoreMutePatches, soloMutePatches, type VoiceMutePatch } from '../composables/lane-solo'
-import { applyLanePanelAction, type LanePanelActionContext } from '../composables/lane-panel-actions'
-import { buildLaneFormSnapshot, type LaneFormSnapshot, type LanePanelAction, type LanePanelBuildInput, type LanePanelVoiceInput } from '../composables/lane-panel-model'
+import type { LanePanelActionContext } from '../composables/lane-panel-actions'
+import type { LanePanelBuildInput, LanePanelVoiceInput } from '../composables/lane-panel-model'
 import { selectLanePanelRow, type LanePanelSelectionScope } from '../composables/lane-panel-selection'
 import { registerLanePanelHost } from '../composables/lane-panel-host'
-import { useHiddenLanesToolbarDropdown } from '../composables/lane-view-settings'
+import { useHiddenLanesToolbarDropdown, useLaneNameClickOpensPanel } from '../composables/lane-view-settings'
 import {
   LONG_JUMP_SEC,
   nextPointTime,
@@ -2804,7 +2730,6 @@ function laneSpectrogramRender(laneId: number): ReturnType<typeof toRenderOption
   return o !== null ? toRenderOptions(o) : spectrogramStore.renderOptions
 }
 
-const gtrackSettingsId = ref<number | null>(null)
 // VS2.7 (VS-D3 rev 3, owner): the solo-spectrum gear opens the standard dockable/detachable panel
 // (LaneSpectrumSettingsDialog in AudioPage), retargeted to this lane — the same singleton pattern as
 // the overall spectrum's «Параметры» gear. The panel content is the standard mono spectrum form.
@@ -2894,22 +2819,10 @@ watch(
   },
   { immediate: true },
 )
-const gtrackSettingsOpen = computed<boolean>({
-  get: () => gtrackSettingsId.value !== null,
-  set: (v) => { if (!v) gtrackSettingsId.value = null },
-})
-const gtrackSettingsLane = computed(() => gtracks.lanes.value.find((l) => l.id === gtrackSettingsId.value) ?? null)
-// VS3.1 (VS-D2, variant B): the two-pane dialog's section nav.
-// LS-D3 + LS-D15: «Соло-звук» and «График» both left for the header-bar eye's sub-form, so «Голоса»
-// is the only section here. The two-pane chrome stays (owner 2026-08-14).
-type GTrackSettingsTab = 'voices'
-const gtrackSettingsTab = ref<GTrackSettingsTab>('voices')
-const gtrackSettingsTabs = computed<{ id: GTrackSettingsTab; label: string }[]>(() => [
-  { id: 'voices', label: t('audio.gtrackSectionVoices') },
-])
+// lane-panel LNP3.1: состояние диалога «Настройки дорожки» (gtrackSettingsId / -Open / -Lane / -Tab) ушло вместе с ним.
 // lane-solo-eye LS-D5: the soloMode ↔ «Волна»/«Спектр»/«Волна+Спектр» mapping (five computeds and
 // two handlers that used to live here) moved to composables/lane-solo-audio.ts, where it is unit
-// tested; LaneViewDropdown owns the form and emits what to persist.
+// tested; the lane form (LaneForm, panel «Дорожки», lane-panel LNP3.1) owns the form and emits what to persist.
 
 // gtrack reorder: mirror the SF-D66 grip drag, but swap lanes in the composable via a hit-test.
 // SI1.1 (SI-D4): the drag now starts from the bar's colour stripe, so the BAR has to be a drop
@@ -3763,8 +3676,8 @@ async function muteVoices(aVoiceIds: readonly number[], aMuted: boolean): Promis
   emit('patch-voice-state-batch', aVoiceIds.map((voiceId) => ({ voiceId, muted: aMuted })))
 }
 
-// lane-panel LNP2.2 (LNP-D4): снимок формы дорожки для меню-глаза — тем же сборщиком, что у панели «Дорожки»
-// (buildLaneFormSnapshot). Голоса — общим списком: форма показывает каждый с галкой состава.
+// lane-panel LNP2.2/LNP3.1 (LNP-D4): голоса для формы дорожки — общим списком (форма показывает каждый с галкой состава).
+// Меню-глаза больше нет (LNP3.1): форму строит сборщик панели «Дорожки» из lanePanelInput ниже.
 const laneFormVoices = computed<LanePanelVoiceInput[]>(() => gtracks.voices.value.map((v, vi) => ({
   id: v.id,
   label: v.description.trim() !== '' ? v.description : `#${v.id}`,
@@ -3774,11 +3687,6 @@ const laneFormVoices = computed<LanePanelVoiceInput[]>(() => gtracks.voices.valu
   inMix: gtracks.isVoiceInMix(v.id),
   preparse: gtracks.isVoicePreparse(v.id),
 })))
-function laneFormOf(aLane: ResolvedGTrackLane): LaneFormSnapshot {
-  // У разрешённой дорожки нет `hidden` — он у сырой (`gtracks.lanes`); меню-глаз есть только у видимой, но снимок честный.
-  const hidden = gtracks.lanes.value.find((l) => l.id === aLane.id)?.hidden ?? false
-  return buildLaneFormSnapshot({ ...aLane, hidden }, laneFormVoices.value, panelMode.value === 'gnaural', laneRemovableVoiceName(aLane))
-}
 /** LNP2.2: контекст применителя действий формы — gtracks, общие графики и то, что умеет только эта панель. */
 const laneActionCtx: LanePanelActionContext = {
   gtracks,
@@ -3842,6 +3750,18 @@ function lanePanelInput(): Omit<LanePanelBuildInput, 'selection'> {
   }
 }
 onBeforeUnmount(registerLanePanelHost({ input: lanePanelInput, scope: lanePanelScope, ctx: laneActionCtx }, () => panelActive.value))
+// lane-panel LNP3.1 (LNP-D7): выбрать дорожку в панели «Дорожки»; открыть закрытую панель — по aOpen.
+const laneNameClickOpensPanel = useLaneNameClickOpensPanel()
+function openLaneInPanel(aLaneId: number, aOpen: boolean): void {
+  laneActionCtx.select({ kind: 'lane', laneId: aLaneId })
+  if (aOpen) tracksListPanel.open = true
+  // Открытая панель показывает форму поверх других плавающих панелей (PL4.1: иначе её закрывали бы, например,
+  // «Свойства точки»). Свёрнутую настройкой панель клик не открывает — и не трогает.
+  if (tracksListPanel.open) tracksListPanel.bringToFront()
+}
+function onLaneNameClick(aLaneId: number): void {
+  openLaneInPanel(aLaneId, laneNameClickOpensPanel.value)
+}
 
 // AH6.1 (audacity-hotkeys, AH-D4): Shift+S — solo the focused lane by muting every other one, which
 // is how the owner defined it. Since mute is the real per-voice flag, solo is a BULK MUTE, so the
@@ -4155,8 +4075,10 @@ function openFocusedRowSettings(): void {
     spectrumSettingsPanel.open = !spectrumSettingsPanel.open
     return
   }
+  // lane-panel LNP3.1: настройки дорожки — её форма в панели «Дорожки» (диалога больше нет); панель открывается всегда —
+  // это явная команда «открыть настройки», а не клик по имени.
   const lane = gtracks.focusedLane.value
-  if (lane !== null) gtrackSettingsId.value = lane.id
+  if (lane !== null) openLaneInPanel(lane.id, true)
 }
 
 // AH3.3 (AH-D10): Ctrl+Shift+C / Ctrl+Shift+X fold every row of the stack — the gtrack lanes and,
@@ -5334,6 +5256,13 @@ onBeforeUnmount(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* lane-panel LNP3.1 (LNP-D7): имя дорожки — кнопка выбора в панели «Дорожки». */
+.tracks-panel__gtrack-header-title--lane {
+  cursor: pointer;
+}
+.tracks-panel__gtrack-header-title--lane:hover {
+  text-decoration: underline;
 }
 
 .tracks-panel__gtrack-inline {
