@@ -88,7 +88,8 @@
           @keydown.enter="select(entry.row)"
         >
           <span class="lane-panel__stripe" :style="{ background: entry.row.kind === 'lane' && entry.row.accentColor !== null ? entry.row.accentColor : 'transparent' }" />
-          <span class="lane-panel__label ellipsis" :title="rowLabel(entry.row, entry.inGroup)">{{ rowLabel(entry.row, entry.inGroup) }}</span>
+          <!-- LNP3.6 (LNP-D19, п. 12): одиночная дорожка — «Голос · режим», режим приглушён; так список везде читается по голосам. -->
+          <span class="lane-panel__label ellipsis" :title="rowLabel(entry.row, entry.inGroup)">{{ rowParts(entry.row, entry.inGroup).main }}<span v-if="rowParts(entry.row, entry.inGroup).sub !== ''" class="lane-panel__label-sub"> · {{ rowParts(entry.row, entry.inGroup).sub }}</span></span>
           <q-btn
             dense flat round size="xs"
             class="lane-panel__row-eye"
@@ -183,14 +184,21 @@ const presets = computed(() => [
   },
 ])
 
-function rowLabel(aRow: LanePanelRow, aInGroup = false): string {
-  if (aRow.kind === 'overall') return t(aRow.labelKey)
-  // Как заголовок дорожки на трекбаре (gtrackLaneLabel): режимы через «+», затем голоса. В группе голоса имя голоса — в
-  // заголовке группы, у дорожки только режимы (LNP-D18).
+/**
+ * Подпись строки: главное и (приглушённое) уточнение. Голоса первыми, режимы через «+» после точки (LNP-D19 — список читается
+ * по голосам, как и заголовки групп); в группе голоса имя голоса — в заголовке группы, у дорожки только режимы (LNP-D18).
+ */
+function rowParts(aRow: LanePanelRow, aInGroup = false): { main: string; sub: string } {
+  if (aRow.kind === 'overall') return { main: t(aRow.labelKey), sub: '' }
   const modes = aRow.modes.map((aMode) => t(`audio.gtrackMode_${aMode}`)).join(' + ')
   const voices = aRow.voiceNames.length === 0 ? t('audio.gtrackNoVoices') : aRow.voiceNames.join(', ')
-  if (aInGroup && modes !== '') return modes
-  return modes === '' ? voices : `${modes} · ${voices}`
+  if (aInGroup && modes !== '') return { main: modes, sub: '' }
+  return { main: voices, sub: modes }
+}
+
+function rowLabel(aRow: LanePanelRow, aInGroup = false): string {
+  const parts = rowParts(aRow, aInGroup)
+  return parts.sub === '' ? parts.main : `${parts.main} · ${parts.sub}`
 }
 
 // ── группы голоса (LNP3.5, LNP-D18) ──
@@ -353,6 +361,9 @@ function toggleHidden(aRow: LanePanelRow): void {
   flex: 1 1 auto;
   font-size: 12px;
   min-width: 0;
+}
+.lane-panel__label-sub {
+  opacity: 0.6;
 }
 .lane-panel__group-head .lane-panel__label {
   font-weight: 500;
