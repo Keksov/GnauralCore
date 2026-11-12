@@ -129,8 +129,6 @@
     "lanePanelLayout": "Раскладка",
     "lanePanelOrphans": "Голоса без дорожки",
     "lanePanelAddLane": "Дорожка",
-    "lanePanelPick": "Выберите дорожку слева — здесь появится её форма.",
-    "lanePanelOverallHint": "Общий график: показать или скрыть — глазом в строке. Его настройки — шестерёнка на заголовке графика.",
     "undoJournalPanel": "Журнал операций",
     "undoJournalEmpty": "Операций пока нет",
     "undoJournalInitial": "Исходное состояние",

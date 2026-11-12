@@ -129,8 +129,6 @@
     "lanePanelLayout": "Layout",
     "lanePanelOrphans": "Voices without a lane",
     "lanePanelAddLane": "Lane",
-    "lanePanelPick": "Pick a lane on the left — its form shows up here.",
-    "lanePanelOverallHint": "Overall graph: show or hide it with the eye in its row. Its settings are the gear on the graph header.",
     "undoJournalPanel": "Operation log",
     "undoJournalEmpty": "No operations yet",
     "undoJournalInitial": "Initial state",

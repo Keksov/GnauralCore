@@ -3,7 +3,8 @@
        (PW-D11, LNP-D8). Рисует один снимок (lane-panel-model.ts) и шлёт по действию на жест; своего состояния gtracks у
        неё нет — в окне её кормит TrackListPanel, в отсоединённом окне TrackListRemote (снимок по мосту).
        Слева — строки по ДОРОЖКАМ в порядке стека, скрытые приглушены на своих местах, общие графики документа тоже
-       строки; внизу — голоса без дорожки с «+ дорожка». Справа — форма выбранной дорожки (LaneForm, вариант 'panel').
+       строки; внизу — голоса без дорожки с «+ дорожка». Справа — форма выбранной дорожки (LaneForm, вариант 'panel');
+       без формы правой области нет вовсе, список на всю панель (LNP-D17).
        Корень — div, контракт только объявленный (F-0039/F-0051). -->
   <div class="lane-panel" data-lane-panel>
     <div v-if="snapshot.isGnaural" class="lane-panel__head">
@@ -33,7 +34,7 @@
         </q-list>
       </q-btn-dropdown>
     </div>
-    <div class="lane-panel__body">
+    <div class="lane-panel__body" :class="{ 'lane-panel__body--list-only': snapshot.form === null }">
       <div class="lane-panel__list">
         <div
           v-for="row in snapshot.rows"
@@ -102,13 +103,11 @@
           </div>
         </template>
       </div>
-      <div class="lane-panel__detail">
-        <LaneForm v-if="snapshot.form !== null" :form="snapshot.form" variant="panel" @action="(a: LanePanelAction) => emit('action', a)" />
-        <div v-else-if="selectedOverall !== null" class="lane-panel__hint" data-lane-panel-overall-detail>
-          <div class="text-subtitle2">{{ t(selectedOverall.labelKey) }}</div>
-          <div>{{ t('audio.lanePanelOverallHint') }}</div>
-        </div>
-        <div v-else class="lane-panel__hint">{{ t('audio.lanePanelPick') }}</div>
+      <!-- LNP3.4 (LNP-D17, владелец п. 10: «по умолчанию вообще не отображать эту область. Показывать только тогда,
+           когда выбрана реальная дорожка»): заглушки «Выберите дорожку слева…» больше нет — в узкой панели «слева»
+           было неправдой. Строки общих графиков формы пока не имеют (волна/спектр получат её в LNP4.2). -->
+      <div v-if="snapshot.form !== null" class="lane-panel__detail" data-lane-panel-detail>
+        <LaneForm :form="snapshot.form" variant="panel" @action="(a: LanePanelAction) => emit('action', a)" />
       </div>
     </div>
   </div>
@@ -121,7 +120,7 @@ import AppTooltip from '@tooltip/AppTooltip.vue'
 
 import LaneForm from './LaneForm.vue'
 import { offeredModes } from '../composables/gtrack-render'
-import type { LanePanelAction, LanePanelOverallRow, LanePanelRow, LanePanelSnapshot } from '../composables/lane-panel-model'
+import type { LanePanelAction, LanePanelRow, LanePanelSnapshot } from '../composables/lane-panel-model'
 
 const props = defineProps<{ snapshot: LanePanelSnapshot }>()
 const emit = defineEmits<{ action: [action: LanePanelAction] }>()
@@ -171,11 +170,6 @@ function toggleHidden(aRow: LanePanelRow): void {
   else emit('action', { kind: 'set-overall-hidden', graphId: aRow.graphId, hidden: !aRow.hidden })
 }
 
-const selectedOverall = computed<LanePanelOverallRow | null>(() => {
-  const selection = props.snapshot.selection
-  if (selection === null || selection.kind !== 'overall') return null
-  return props.snapshot.rows.find((aRow): aRow is LanePanelOverallRow => aRow.kind === 'overall' && aRow.graphId === selection.graphId) ?? null
-})
 </script>
 
 <style scoped>
@@ -230,6 +224,11 @@ const selectedOverall = computed<LanePanelOverallRow | null>(() => {
   overflow-y: auto;
   padding: 8px;
 }
+/* LNP-D17: без формы список занимает всю панель — ни ограничения ширины колонки, ни разделителя. */
+.lane-panel__body--list-only > .lane-panel__list {
+  border-right: none;
+  max-width: none;
+}
 @container lane-panel (max-width: 560px) {
   .lane-panel__body {
     flex-direction: column;
@@ -241,6 +240,11 @@ const selectedOverall = computed<LanePanelOverallRow | null>(() => {
     max-height: 40%;
     max-width: none;
     min-width: 0;
+  }
+  .lane-panel__body--list-only > .lane-panel__list {
+    border-bottom: none;
+    flex: 1 1 auto;
+    max-height: none;
   }
   .lane-panel__detail {
     flex: 1 1 auto;
@@ -295,9 +299,5 @@ const selectedOverall = computed<LanePanelOverallRow | null>(() => {
   flex: 0 0 auto;
   height: 10px;
   width: 10px;
-}
-.lane-panel__hint {
-  font-size: 12px;
-  opacity: 0.75;
 }
 </style>
