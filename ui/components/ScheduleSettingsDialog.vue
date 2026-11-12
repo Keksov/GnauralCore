@@ -124,47 +124,72 @@
            выбранную точку» — синглтон use-follow-viewport (VF-D10; второй показ того же флага — на форме
            точки). Общие для всех проектов, в .gnaural не попадают — подпись раздела говорит это прямо.
            Вне v-else: раздел не про файл, ему не нужна модель документа. -->
+      <!-- LNP3.3 (LNP-D16, владелец п. 9: «кнопка вылезает за рамку диалога, блок редактор нужно оформить красиво,
+           добавить подсказки к кнопкам, а то не понятно что это такое»): переключатели без spread — по ширине своих
+           вариантов, переносятся, а не вылезают; у каждого варианта подсказка, под переключателем — что делает
+           выбранный. -->
       <div class="schedule-props__editor" data-schedule-props-editor>
         <q-separator class="q-my-md" />
         <div class="text-subtitle2">{{ t('audio.schedulePropsEditorTitle') }}</div>
         <div class="text-caption text-grey-7 q-mb-sm">{{ t('audio.schedulePropsEditorHint') }}</div>
-        <div class="text-caption text-grey q-mb-xs">{{ t('audio.gtrackDragMode') }}</div>
-        <q-btn-toggle
-          :model-value="gtracks.pointDragMode.value"
-          dense unelevated no-caps spread
-          toggle-color="primary"
-          data-editor-setting="point-drag-mode"
-          :options="[
-            { label: t('audio.gtrackDragMode_crossover'), value: 'crossover' },
-            { label: t('audio.gtrackDragMode_clamp'), value: 'clamp' },
-          ]"
-          @update:model-value="(m: GTrackPointDragMode) => gtracks.setPointDragMode(m)"
-        />
+        <div class="schedule-props__setting">
+          <div class="schedule-props__setting-label">{{ t('audio.gtrackDragMode') }}</div>
+          <q-btn-toggle
+            :model-value="gtracks.pointDragMode.value"
+            dense unelevated no-caps
+            class="schedule-props__toggle"
+            toggle-color="primary"
+            data-editor-setting="point-drag-mode"
+            :options="[
+              { label: t('audio.gtrackDragMode_crossover'), value: 'crossover', slot: 'drag-crossover' },
+              { label: t('audio.gtrackDragMode_clamp'), value: 'clamp', slot: 'drag-clamp' },
+            ]"
+            @update:model-value="(m: GTrackPointDragMode) => gtracks.setPointDragMode(m)"
+          >
+            <template #drag-crossover><app-tooltip>{{ t('audio.gtrackDragMode_crossoverHint') }}</app-tooltip></template>
+            <template #drag-clamp><app-tooltip>{{ t('audio.gtrackDragMode_clampHint') }}</app-tooltip></template>
+          </q-btn-toggle>
+          <div class="schedule-props__setting-hint" data-editor-setting-hint="point-drag-mode">
+            {{ gtracks.pointDragMode.value === 'clamp' ? t('audio.gtrackDragMode_clampHint') : t('audio.gtrackDragMode_crossoverHint') }}
+          </div>
+        </div>
         <!-- TS-D1 (owner 2026-07-18): global base-frequency display scale — log (classic auto) / linear.
              Only affects the base-frequency lanes. -->
-        <div class="text-caption text-grey q-mb-xs q-mt-sm">{{ t('audio.gtrackBaseScale') }}</div>
-        <q-btn-toggle
-          :model-value="gtracks.baseScaleMode.value"
-          dense unelevated no-caps spread
-          toggle-color="primary"
-          data-editor-setting="base-scale"
-          :options="[
-            { label: t('audio.gtrackBaseScale_log'), value: 'log' },
-            { label: t('audio.gtrackBaseScale_linear'), value: 'linear' },
-          ]"
-          @update:model-value="(m: GTrackBaseScale) => gtracks.setBaseScaleMode(m)"
-        />
+        <div class="schedule-props__setting">
+          <div class="schedule-props__setting-label">{{ t('audio.gtrackBaseScale') }}</div>
+          <q-btn-toggle
+            :model-value="gtracks.baseScaleMode.value"
+            dense unelevated no-caps
+            class="schedule-props__toggle"
+            toggle-color="primary"
+            data-editor-setting="base-scale"
+            :options="[
+              { label: t('audio.gtrackBaseScale_log'), value: 'log', slot: 'scale-log' },
+              { label: t('audio.gtrackBaseScale_linear'), value: 'linear', slot: 'scale-linear' },
+            ]"
+            @update:model-value="(m: GTrackBaseScale) => gtracks.setBaseScaleMode(m)"
+          >
+            <template #scale-log><app-tooltip>{{ t('audio.gtrackBaseScale_logHint') }}</app-tooltip></template>
+            <template #scale-linear><app-tooltip>{{ t('audio.gtrackBaseScale_linearHint') }}</app-tooltip></template>
+          </q-btn-toggle>
+          <div class="schedule-props__setting-hint" data-editor-setting-hint="base-scale">
+            {{ gtracks.baseScaleMode.value === 'linear' ? t('audio.gtrackBaseScale_linearHint') : t('audio.gtrackBaseScale_logHint') }}
+          </div>
+        </div>
         <!-- VF-D7: set с явным значением, не тогл. -->
-        <q-checkbox
-          :model-value="followViewport"
-          dense size="xs"
-          class="q-mt-sm text-caption"
-          :label="t('audio.gtrackFollowViewport')"
-          data-follow-viewport
-          @update:model-value="(v: boolean | null) => setFollowViewport(v === true)"
-        >
-          <app-tooltip>{{ t('audio.gtrackFollowViewportHint') }}</app-tooltip>
-        </q-checkbox>
+        <div class="schedule-props__setting">
+          <q-checkbox
+            :model-value="followViewport"
+            dense size="xs"
+            class="schedule-props__setting-label"
+            :label="t('audio.gtrackFollowViewport')"
+            data-follow-viewport
+            @update:model-value="(v: boolean | null) => setFollowViewport(v === true)"
+          >
+            <app-tooltip>{{ t('audio.gtrackFollowViewportHint') }}</app-tooltip>
+          </q-checkbox>
+          <div class="schedule-props__setting-hint">{{ t('audio.gtrackFollowViewportHint') }}</div>
+        </div>
       </div>
     </div>
   </PanelWindow>
@@ -252,8 +277,34 @@ function patch(aPatch: Partial<GTrackScheduleMeta>): void {
 </script>
 
 <style scoped lang="scss">
+/* LNP3.3 (LNP-D16): тело панели прокручивается само. Без этого форма, не влезшая по высоте, обрезалась нижней рамкой
+   панели (плавающая PanelWindow — overflow: hidden), и до раздела «Редактор» было не добраться — это и была «кнопка
+   вылезает за рамку диалога» на снимке владельца (замер T-192: по ширине варианты помещались и при 280px). */
 .schedule-props__body {
-  padding: 12px;
+  flex: 1 1 auto;
+  min-height: 0;
   min-width: 260px;
+  overflow-y: auto;
+  padding: 12px;
+}
+/* LNP3.3 (LNP-D16): настройка редактора — подпись, переключатель, строка «что делает выбранное». */
+.schedule-props__setting {
+  margin-top: 10px;
+}
+.schedule-props__setting-label {
+  font-size: 13px;
+  font-weight: 500;
+  margin-bottom: 4px;
+}
+/* Без spread: ширина — по вариантам; не влезло — варианты переносятся, рамку не пересекают. */
+.schedule-props__toggle {
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.schedule-props__setting-hint {
+  font-size: 12px;
+  margin-top: 4px;
+  opacity: 0.7;
 }
 </style>

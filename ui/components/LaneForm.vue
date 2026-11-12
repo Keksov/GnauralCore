@@ -92,51 +92,55 @@
          свойства ГОЛОСА, а не дорожки: пишутся прежними путями (mute — страницей, микс — setVoiceInMix). -->
     <div v-if="variant === 'panel'" class="lane-view__block lane-form__voices" data-lane-form-voices>
       <div class="lane-view__block-head">{{ t('audio.gtrackSectionVoices') }}</div>
-      <div
-        v-for="v in form.voices"
-        :key="v.voiceId"
-        class="lane-form__voice"
-        :data-lane-form-voice="v.voiceId"
-      >
-        <q-checkbox
-          dense size="xs"
-          class="lane-form__voice-box"
-          :model-value="v.inLane"
-          @update:model-value="(on: boolean) => emit('action', { kind: 'set-lane-voice', laneId: form.laneId, voiceId: v.voiceId, inLane: on })"
-        />
-        <span class="lane-form__voice-dot" :style="{ background: v.dotColor }" />
-        <span class="lane-form__voice-label ellipsis" :title="v.label">{{ v.label }}</span>
-        <!-- GT3.7: «зафиксировать» развёрнутый генератором голос; подтверждение — у адаптера. -->
-        <q-btn
-          v-if="v.preparse"
-          dense flat round size="xs"
-          icon="lock_open"
-          color="warning"
-          :aria-label="t('audio.gtrackFix')"
-          @click="emit('action', { kind: 'fix-preparse', voiceId: v.voiceId })"
+      <!-- LNP3.3 (LNP-D15, владелец п. 9: «Список голосов … может быть очень большим, его нужно убрать в listbox со
+           скролом»): строки голосов — в списке ограниченной высоты со своей прокруткой; блоки ниже не уезжают. -->
+      <div class="lane-form__voice-list" data-lane-form-voice-list>
+        <div
+          v-for="v in form.voices"
+          :key="v.voiceId"
+          class="lane-form__voice"
+          :data-lane-form-voice="v.voiceId"
         >
-          <app-tooltip>{{ t('audio.gtrackFixTooltip') }}</app-tooltip>
-        </q-btn>
-        <q-btn
-          dense flat round size="xs"
-          class="lane-form__voice-mute"
-          :icon="v.muted ? 'volume_off' : 'volume_up'"
-          :color="v.muted ? 'grey-7' : undefined"
-          :aria-label="v.muted ? t('audio.scheduleTrackUnmute') : t('audio.scheduleTrackMute')"
-          @click="emit('action', { kind: 'set-voice-muted', voiceId: v.voiceId, muted: !v.muted })"
-        >
-          <app-tooltip>{{ v.muted ? t('audio.scheduleTrackUnmute') : t('audio.scheduleTrackMute') }}</app-tooltip>
-        </q-btn>
-        <q-btn
-          dense flat round size="xs"
-          class="lane-form__voice-mix"
-          icon="graphic_eq"
-          :color="v.inMix ? undefined : 'grey-7'"
-          :aria-label="v.inMix ? t('audio.gtrackMixExclude') : t('audio.gtrackMixInclude')"
-          @click="emit('action', { kind: 'set-voice-in-mix', voiceId: v.voiceId, inMix: !v.inMix })"
-        >
-          <app-tooltip>{{ v.inMix ? t('audio.gtrackMixExclude') : t('audio.gtrackMixInclude') }}</app-tooltip>
-        </q-btn>
+          <q-checkbox
+            dense size="xs"
+            class="lane-form__voice-box"
+            :model-value="v.inLane"
+            @update:model-value="(on: boolean) => emit('action', { kind: 'set-lane-voice', laneId: form.laneId, voiceId: v.voiceId, inLane: on })"
+          />
+          <span class="lane-form__voice-dot" :style="{ background: v.dotColor }" />
+          <span class="lane-form__voice-label ellipsis" :title="v.label">{{ v.label }}</span>
+          <!-- GT3.7: «зафиксировать» развёрнутый генератором голос; подтверждение — у адаптера. -->
+          <q-btn
+            v-if="v.preparse"
+            dense flat round size="xs"
+            icon="lock_open"
+            color="warning"
+            :aria-label="t('audio.gtrackFix')"
+            @click="emit('action', { kind: 'fix-preparse', voiceId: v.voiceId })"
+          >
+            <app-tooltip>{{ t('audio.gtrackFixTooltip') }}</app-tooltip>
+          </q-btn>
+          <q-btn
+            dense flat round size="xs"
+            class="lane-form__voice-mute"
+            :icon="v.muted ? 'volume_off' : 'volume_up'"
+            :color="v.muted ? 'grey-7' : undefined"
+            :aria-label="v.muted ? t('audio.scheduleTrackUnmute') : t('audio.scheduleTrackMute')"
+            @click="emit('action', { kind: 'set-voice-muted', voiceId: v.voiceId, muted: !v.muted })"
+          >
+            <app-tooltip>{{ v.muted ? t('audio.scheduleTrackUnmute') : t('audio.scheduleTrackMute') }}</app-tooltip>
+          </q-btn>
+          <q-btn
+            dense flat round size="xs"
+            class="lane-form__voice-mix"
+            icon="graphic_eq"
+            :color="v.inMix ? undefined : 'grey-7'"
+            :aria-label="v.inMix ? t('audio.gtrackMixExclude') : t('audio.gtrackMixInclude')"
+            @click="emit('action', { kind: 'set-voice-in-mix', voiceId: v.voiceId, inMix: !v.inMix })"
+          >
+            <app-tooltip>{{ v.inMix ? t('audio.gtrackMixExclude') : t('audio.gtrackMixInclude') }}</app-tooltip>
+          </q-btn>
+        </div>
       </div>
     </div>
 
@@ -325,6 +329,14 @@ const placementOptions = computed(() => [
   font-size: 10.5px;
   line-height: 1.2;
   padding: 4px;
+}
+/* LNP3.3 (LNP-D15): ~9 строк по 24px, дальше — своя прокрутка. */
+.lane-form__voice-list {
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 4px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 2px 0;
 }
 .lane-form__voice {
   align-items: center;

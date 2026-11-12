@@ -1,5 +1,5 @@
 <template>
-  <!-- PW5.6c/PW5.7c → lane-panel LNP2.3: thin composition of the universal PanelWindow chrome (@panel) + the «Дорожки»
+  <!-- PW5.6c/PW5.7c → lane-panel LNP2.3: thin composition of the universal PanelWindow chrome (@panel) + the «Параметры дорожек»
        panel (was «Список треков»; the store/key names keep their track-list spelling — they name the panel slot, not the
        word the owner sees). AudioPage teleports it to <body> when floating and hosts it as a flex child when docked; it
        renders only while the panel state is open (v-if host-side).

@@ -1,5 +1,5 @@
 <template>
-  <!-- PW5.6c/PW5.7b → lane-panel LNP2.3: the in-window adapter of the «Дорожки» panel (was «Список треков»). Renders the
+  <!-- PW5.6c/PW5.7b → lane-panel LNP2.3: the in-window adapter of the «Параметры дорожек» panel (LNP-D14; was «Дорожки») (was «Список треков»). Renders the
        pure LanePanelView from the snapshot of the ACTIVE editor tab (lane-panel-host.ts — the tab's TracksPanel
        registers its build input and its action context) and applies its actions through that same context, the one
        the tab's lane eye menu uses (LNP2.2). Mute, lane removal (with its undo toast) and «Удалить голос» therefore go

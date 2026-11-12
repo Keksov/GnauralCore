@@ -1,5 +1,5 @@
 <template>
-  <!-- lane-panel LNP2.3 (LNP-D1, LNP-D2, LNP-D3, LNP-D10, LNP-D13): панель «Дорожки» — мастер-деталь, ЧИСТЫЙ вид
+  <!-- lane-panel LNP2.3 (LNP-D1, LNP-D2, LNP-D3, LNP-D10, LNP-D13): панель «Параметры дорожек» (имя — LNP-D14) — мастер-деталь, ЧИСТЫЙ вид
        (PW-D11, LNP-D8). Рисует один снимок (lane-panel-model.ts) и шлёт по действию на жест; своего состояния gtracks у
        неё нет — в окне её кормит TrackListPanel, в отсоединённом окне TrackListRemote (снимок по мосту).
        Слева — строки по ДОРОЖКАМ в порядке стека, скрытые приглушены на своих местах, общие графики документа тоже
@@ -179,7 +179,10 @@ const selectedOverall = computed<LanePanelOverallRow | null>(() => {
 </script>
 
 <style scoped>
+/* LNP3.3 (LNP-D15): порог раскладки — ширина САМОЙ панели (она бывает пристыкована сбоку), отсюда контейнер. */
 .lane-panel {
+  container-name: lane-panel;
+  container-type: inline-size;
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
@@ -196,13 +199,14 @@ const selectedOverall = computed<LanePanelOverallRow | null>(() => {
   padding-bottom: 2px;
   padding-top: 6px;
 }
-/* Две колонки; не влезает по ширине — деталь уходит под список (столбик, а не сжатая строка). */
+/* LNP3.3 (LNP-D15, владелец п. 9: «Блок управления параметрами дорожки сейчас отображается в самом низу списка. При
+   большом числе дорожек его не видно»): тело панели целиком НЕ прокручивается — у каждой колонки своя прокрутка.
+   Широкая панель — две колонки рядом; узкая — список сверху, не выше 40% высоты, форма под ним всегда на экране. */
 .lane-panel__body {
   display: flex;
   flex: 1 1 auto;
-  flex-wrap: wrap;
   min-height: 0;
-  overflow: auto;
+  overflow: hidden;
 }
 .lane-panel__list {
   border-right: 1px solid rgba(148, 163, 184, 0.2);
@@ -210,13 +214,38 @@ const selectedOverall = computed<LanePanelOverallRow | null>(() => {
   flex: 1 1 240px;
   flex-direction: column;
   gap: 1px;
+  max-width: 420px;
+  min-height: 0;
   min-width: 220px;
+  overflow-y: auto;
   padding: 6px;
+}
+.lane-panel__list > * {
+  flex-shrink: 0;
 }
 .lane-panel__detail {
   flex: 1 1 340px;
+  min-height: 0;
   min-width: 300px;
+  overflow-y: auto;
   padding: 8px;
+}
+@container lane-panel (max-width: 560px) {
+  .lane-panel__body {
+    flex-direction: column;
+  }
+  .lane-panel__list {
+    border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+    border-right: none;
+    flex: 0 1 auto;
+    max-height: 40%;
+    max-width: none;
+    min-width: 0;
+  }
+  .lane-panel__detail {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
 }
 .lane-panel__row {
   align-items: center;

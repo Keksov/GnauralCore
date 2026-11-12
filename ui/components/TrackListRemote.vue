@@ -1,5 +1,5 @@
 <template>
-  <!-- PW5.7c → lane-panel LNP2.3: the DETACHED «Дорожки» adapter — the child OS window's content, resolved from
+  <!-- PW5.7c → lane-panel LNP2.3: the DETACHED «Параметры дорожек» adapter (LNP-D14) — the child OS window's content, resolved from
        module.ts panels[] by PanelHostPage. It holds NO gtracks/store/localStorage state of its own (PW-D11: the child is
        a separate JS realm and must not clobber the shared per-file state). It renders whatever snapshot the parent
        pushes over the panel bridge (arriving as the reactive `bridgeState` prop) and forwards every gesture back as a
