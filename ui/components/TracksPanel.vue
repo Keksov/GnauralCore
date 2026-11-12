@@ -37,6 +37,19 @@
           <!-- AH7.1 follow-up: the transport buttons live in AudioPage, but the key that drives them
                is declared in THIS component's command table — hand the combo down as a slot prop so
                their tooltips cannot drift from the binding. -->
+          <!-- PW5.3: «Список треков» toggle — always visible (incl. wav/flac).
+               Owner 2026-11-05: «Она должна быть самой левой в этом ряду — перед иконкой стоп» —
+               the FIRST button of the toolbar, before the transport slot (start/stop, pause). -->
+          <q-btn
+            dense flat round size="sm"
+            icon="queue_music"
+            :color="tracksListPanel.open ? 'primary' : undefined"
+            :aria-label="t('audio.tracksListPanel')"
+            :aria-expanded="tracksListPanel.open"
+            @click="tracksListPanel.open = !tracksListPanel.open"
+          >
+            <app-tooltip>{{ t('audio.tracksListPanel') }}</app-tooltip>
+          </q-btn>
           <slot name="toolbar" :hotkeys="toolbarHotkeys" />
           <!-- Owner 2026-07-15: the zoom/fit trio had aria-labels but no visible hint. Same i18n keys
                so the two can't drift apart. Note they are :disable-gated, and a tooltip cannot show on
@@ -186,19 +199,9 @@
           >
             <app-tooltip>{{ t('audio.undoJournalPanel') }}</app-tooltip>
           </q-btn>
-          <!-- PW5.3: «Список треков» toggle — always visible (incl. wav/flac). -->
-          <q-btn
-            dense flat round size="sm"
-            icon="queue_music"
-            :color="tracksListPanel.open ? 'primary' : undefined"
-            :aria-label="t('audio.tracksListPanel')"
-            :aria-expanded="tracksListPanel.open"
-            @click="tracksListPanel.open = !tracksListPanel.open"
-          >
-            <app-tooltip>{{ t('audio.tracksListPanel') }}</app-tooltip>
-          </q-btn>
           <!-- JF6.4 (owner 2026-08-03): the document's properties — RIGHT of «Список треков», by the
-               owner's placement. Only meaningful for a gnaural schedule, like the journal toggle.
+               owner's placement (owner 2026-11-05 moved «Список треков» to the left, next to the
+               transport; this button stays on the right, so «правее» still holds). Only meaningful for a gnaural schedule, like the journal toggle.
                NP3.5 (NP-D10 «кнопка тулбара — та же команда»): the LABEL now comes from the same
                key as the menu item («Свойства проекта»), but the click stays a TOGGLE rather than
                becoming a call into the command registry. Two reasons, both load-bearing: the
