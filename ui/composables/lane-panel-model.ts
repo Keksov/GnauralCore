@@ -70,6 +70,8 @@ export interface LanePanelLaneRow {
   /** Подпись строится видом: режимы через «+», затем имена голосов (как заголовок дорожки на трекбаре). */
   readonly modes: readonly GTrackMode[]
   readonly voiceNames: readonly string[]
+  /** LNP3.5 (LNP-D18): состав дорожки — по нему соседние дорожки одного голоса собираются в группу. */
+  readonly voiceIds: readonly number[]
   /** GT-D20: дорожка одного голоса — цвет его точки; у дорожки из нескольких голосов цвета нет. */
   readonly accentColor: string | null
   readonly hidden: boolean
@@ -225,6 +227,7 @@ export function buildLanePanelSnapshot(aInput: LanePanelBuildInput): LanePanelSn
       laneId: lane.id,
       modes: lane.modes.slice(),
       voiceNames: voices.map((aVoice) => aVoice.label),
+      voiceIds: voices.map((aVoice) => aVoice.id),
       accentColor: voices.length === 1 ? voices[0]!.dotColor : null,
       hidden: lane.hidden || lane.modes.length === 0,
       folded: lane.folded,
@@ -265,6 +268,70 @@ export function buildLanePanelSnapshot(aInput: LanePanelBuildInput): LanePanelSn
     form,
     allLanesHidden: lanes.length > 0 && lanes.every((aLane) => aLane.hidden || aLane.modes.length === 0),
   }
+}
+
+// ── группы голоса (LNP3.5, LNP-D18) ─────────────────────────────────────────────────────────────────
+
+/**
+ * Группа голоса: идущие ПОДРЯД в стеке дорожки (две и больше) с одинаковым непустым составом голосов. Звук и микс —
+ * свойства голосов, у дорожек группы они общие, поэтому живут в заголовке один раз; у дорожки остаётся только глаз.
+ */
+export interface LanePanelVoiceGroup {
+  readonly kind: 'group'
+  /** Ключ свёртки: состав + номер такой группы в списке (две несоседние группы одного голоса — разные). */
+  readonly key: string
+  readonly voiceNames: readonly string[]
+  readonly accentColor: string | null
+  readonly muted: boolean
+  readonly inMix: boolean
+  readonly lanes: readonly LanePanelLaneRow[]
+}
+
+export type LanePanelListItem = { readonly kind: 'row'; readonly row: LanePanelRow } | LanePanelVoiceGroup
+
+/**
+ * Список панели по строкам снимка: порядок стека не меняется (LNP-D2) — группой становится только непрерывная серия
+ * дорожек с одним составом; дорожка без голосов, одиночная дорожка и общий график — обычные строки.
+ */
+export function groupLanePanelRows(aRows: readonly LanePanelRow[]): LanePanelListItem[] {
+  const items: LanePanelListItem[] = []
+  const seen = new Map<string, number>()
+  const voicesKey = (aRow: LanePanelLaneRow): string => [...aRow.voiceIds].sort((a, b) => a - b).join(',')
+  let i = 0
+  while (i < aRows.length) {
+    const first = aRows[i]!
+    if (first.kind !== 'lane' || first.voiceIds.length === 0) {
+      items.push({ kind: 'row', row: first })
+      i += 1
+      continue
+    }
+    const key = voicesKey(first)
+    let end = i + 1
+    while (end < aRows.length) {
+      const next = aRows[end]!
+      if (next.kind !== 'lane' || voicesKey(next) !== key) break
+      end += 1
+    }
+    if (end - i < 2) {
+      items.push({ kind: 'row', row: first })
+      i += 1
+      continue
+    }
+    const lanes = aRows.slice(i, end) as LanePanelLaneRow[]
+    const n = seen.get(key) ?? 0
+    seen.set(key, n + 1)
+    items.push({
+      kind: 'group',
+      key: `voices:${key}#${n}`,
+      voiceNames: first.voiceNames,
+      accentColor: first.accentColor,
+      muted: first.muted,
+      inMix: first.inMix,
+      lanes,
+    })
+    i = end
+  }
+  return items
 }
 
 /** Строка снимка, на которую указывает выбор. */

@@ -3,7 +3,8 @@
        (PW-D11, LNP-D8). Рисует один снимок (lane-panel-model.ts) и шлёт по действию на жест; своего состояния gtracks у
        неё нет — в окне её кормит TrackListPanel, в отсоединённом окне TrackListRemote (снимок по мосту).
        Слева — строки по ДОРОЖКАМ в порядке стека, скрытые приглушены на своих местах, общие графики документа тоже
-       строки; внизу — голоса без дорожки с «+ дорожка». Справа — форма выбранной дорожки (LaneForm, вариант 'panel');
+       строки; соседние дорожки одного голоса — группа с заголовком (звук и микс голоса — там, у дорожки только глаз;
+       LNP-D18); внизу — голоса без дорожки с «+ дорожка». Справа — форма выбранной дорожки (LaneForm, вариант 'panel');
        без формы правой области нет вовсе, список на всю панель (LNP-D17).
        Корень — div, контракт только объявленный (F-0039/F-0051). -->
   <div class="lane-panel" data-lane-panel>
@@ -36,53 +37,93 @@
     </div>
     <div class="lane-panel__body" :class="{ 'lane-panel__body--list-only': snapshot.form === null }">
       <div class="lane-panel__list">
+        <template v-for="entry in entries" :key="entry.key">
+        <!-- LNP3.5 (LNP-D18, владелец п. 11): заголовок группы голоса — имя, звук и микс ОДИН раз; клик сворачивает. -->
         <div
-          v-for="row in snapshot.rows"
-          :key="row.blockId"
-          class="lane-panel__row"
-          :class="{ 'lane-panel__row--selected': isSelected(row), 'lane-panel__row--hidden': row.hidden }"
-          :data-lane-panel-row="row.blockId"
+          v-if="entry.type === 'head'"
+          class="lane-panel__row lane-panel__group-head"
+          :class="{ 'lane-panel__row--selected': entry.collapsed && groupHoldsSelection(entry.group) }"
+          :data-lane-panel-group="entry.group.key"
           role="button"
           tabindex="0"
-          @click="select(row)"
-          @keydown.enter="select(row)"
+          :aria-expanded="!entry.collapsed"
+          @click="toggleGroup(entry.group.key)"
+          @keydown.enter="toggleGroup(entry.group.key)"
         >
-          <span class="lane-panel__stripe" :style="{ background: row.kind === 'lane' && row.accentColor !== null ? row.accentColor : 'transparent' }" />
-          <span class="lane-panel__label ellipsis" :title="rowLabel(row)">{{ rowLabel(row) }}</span>
+          <q-icon class="lane-panel__chevron" :name="entry.collapsed ? 'chevron_right' : 'expand_more'" size="16px" />
+          <span class="lane-panel__stripe" :style="{ background: entry.group.accentColor ?? 'transparent' }" />
+          <span class="lane-panel__label ellipsis" :title="entry.group.voiceNames.join(', ')">{{ entry.group.voiceNames.join(', ') }}</span>
+          <span v-if="entry.collapsed" class="lane-panel__group-summary" data-lane-panel-group-summary>
+            {{ t('audio.lanePanelGroupSummary', { n: entry.group.lanes.length, visible: entry.group.lanes.filter((aLane) => !aLane.hidden).length }) }}
+          </span>
+          <q-btn
+            dense flat round size="xs"
+            class="lane-panel__row-mute"
+            :icon="entry.group.muted ? 'volume_off' : 'volume_up'"
+            :color="entry.group.muted ? 'grey-7' : undefined"
+            :aria-label="entry.group.muted ? t('audio.scheduleTrackUnmute') : t('audio.scheduleTrackMute')"
+            @click.stop="emit('action', { kind: 'set-lane-muted', laneId: entry.group.lanes[0]!.laneId, muted: !entry.group.muted })"
+          >
+            <app-tooltip>{{ entry.group.muted ? t('audio.scheduleTrackUnmute') : t('audio.scheduleTrackMute') }}</app-tooltip>
+          </q-btn>
+          <q-btn
+            dense flat round size="xs"
+            class="lane-panel__row-mix"
+            icon="graphic_eq"
+            :color="entry.group.inMix ? undefined : 'grey-7'"
+            :aria-label="entry.group.inMix ? t('audio.gtrackMixExclude') : t('audio.gtrackMixInclude')"
+            @click.stop="emit('action', { kind: 'set-lane-in-mix', laneId: entry.group.lanes[0]!.laneId, inMix: !entry.group.inMix })"
+          >
+            <app-tooltip>{{ entry.group.inMix ? t('audio.gtrackMixExclude') : t('audio.gtrackMixInclude') }}</app-tooltip>
+          </q-btn>
+        </div>
+        <div
+          v-else
+          class="lane-panel__row"
+          :class="{ 'lane-panel__row--selected': isSelected(entry.row), 'lane-panel__row--hidden': entry.row.hidden, 'lane-panel__row--in-group': entry.inGroup }"
+          :data-lane-panel-row="entry.row.blockId"
+          role="button"
+          tabindex="0"
+          @click="select(entry.row)"
+          @keydown.enter="select(entry.row)"
+        >
+          <span class="lane-panel__stripe" :style="{ background: entry.row.kind === 'lane' && entry.row.accentColor !== null ? entry.row.accentColor : 'transparent' }" />
+          <span class="lane-panel__label ellipsis" :title="rowLabel(entry.row, entry.inGroup)">{{ rowLabel(entry.row, entry.inGroup) }}</span>
           <q-btn
             dense flat round size="xs"
             class="lane-panel__row-eye"
-            :icon="row.hidden ? 'visibility_off' : 'visibility'"
-            :color="row.hidden ? 'grey-7' : undefined"
-            :aria-label="row.hidden ? t('audio.trackShow') : t('audio.trackHide')"
-            @click.stop="toggleHidden(row)"
+            :icon="entry.row.hidden ? 'visibility_off' : 'visibility'"
+            :color="entry.row.hidden ? 'grey-7' : undefined"
+            :aria-label="entry.row.hidden ? t('audio.trackShow') : t('audio.trackHide')"
+            @click.stop="toggleHidden(entry.row)"
           >
-            <app-tooltip>{{ row.hidden ? t('audio.trackShow') : t('audio.trackHide') }}</app-tooltip>
+            <app-tooltip>{{ entry.row.hidden ? t('audio.trackShow') : t('audio.trackHide') }}</app-tooltip>
           </q-btn>
-          <template v-if="row.kind === 'lane'">
+          <template v-if="entry.row.kind === 'lane' && !entry.inGroup">
             <q-btn
               dense flat round size="xs"
               class="lane-panel__row-mute"
-              :icon="row.muted ? 'volume_off' : 'volume_up'"
-              :color="row.muted ? 'grey-7' : undefined"
-              :disable="row.voiceCount === 0"
-              :aria-label="row.muted ? t('audio.scheduleTrackUnmute') : t('audio.scheduleTrackMute')"
-              @click.stop="emit('action', { kind: 'set-lane-muted', laneId: row.laneId, muted: !row.muted })"
+              :icon="entry.row.muted ? 'volume_off' : 'volume_up'"
+              :color="entry.row.muted ? 'grey-7' : undefined"
+              :disable="entry.row.voiceCount === 0"
+              :aria-label="entry.row.muted ? t('audio.scheduleTrackUnmute') : t('audio.scheduleTrackMute')"
+              @click.stop="emit('action', { kind: 'set-lane-muted', laneId: entry.row.laneId, muted: !entry.row.muted })"
             >
-              <app-tooltip>{{ row.muted ? t('audio.scheduleTrackUnmute') : t('audio.scheduleTrackMute') }}</app-tooltip>
+              <app-tooltip>{{ entry.row.muted ? t('audio.scheduleTrackUnmute') : t('audio.scheduleTrackMute') }}</app-tooltip>
             </q-btn>
             <q-btn
               dense flat round size="xs"
               class="lane-panel__row-mix"
               icon="graphic_eq"
-              :color="row.inMix ? undefined : 'grey-7'"
-              :aria-label="row.inMix ? t('audio.gtrackMixExclude') : t('audio.gtrackMixInclude')"
-              @click.stop="emit('action', { kind: 'set-lane-in-mix', laneId: row.laneId, inMix: !row.inMix })"
+              :color="entry.row.inMix ? undefined : 'grey-7'"
+              :aria-label="entry.row.inMix ? t('audio.gtrackMixExclude') : t('audio.gtrackMixInclude')"
+              @click.stop="emit('action', { kind: 'set-lane-in-mix', laneId: entry.row.laneId, inMix: !entry.row.inMix })"
             >
-              <app-tooltip>{{ row.inMix ? t('audio.gtrackMixExclude') : t('audio.gtrackMixInclude') }}</app-tooltip>
+              <app-tooltip>{{ entry.row.inMix ? t('audio.gtrackMixExclude') : t('audio.gtrackMixInclude') }}</app-tooltip>
             </q-btn>
           </template>
         </div>
+        </template>
         <template v-if="snapshot.orphanVoices.length > 0">
           <div class="lane-panel__group">{{ t('audio.lanePanelOrphans') }}</div>
           <div
@@ -114,13 +155,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppTooltip from '@tooltip/AppTooltip.vue'
 
 import LaneForm from './LaneForm.vue'
 import { offeredModes } from '../composables/gtrack-render'
-import type { LanePanelAction, LanePanelRow, LanePanelSnapshot } from '../composables/lane-panel-model'
+import { groupLanePanelRows, type LanePanelAction, type LanePanelLaneRow, type LanePanelRow, type LanePanelSnapshot, type LanePanelVoiceGroup } from '../composables/lane-panel-model'
 
 const props = defineProps<{ snapshot: LanePanelSnapshot }>()
 const emit = defineEmits<{ action: [action: LanePanelAction] }>()
@@ -142,13 +183,47 @@ const presets = computed(() => [
   },
 ])
 
-function rowLabel(aRow: LanePanelRow): string {
+function rowLabel(aRow: LanePanelRow, aInGroup = false): string {
   if (aRow.kind === 'overall') return t(aRow.labelKey)
-  // Как заголовок дорожки на трекбаре (gtrackLaneLabel): режимы через «+», затем голоса.
+  // Как заголовок дорожки на трекбаре (gtrackLaneLabel): режимы через «+», затем голоса. В группе голоса имя голоса — в
+  // заголовке группы, у дорожки только режимы (LNP-D18).
   const modes = aRow.modes.map((aMode) => t(`audio.gtrackMode_${aMode}`)).join(' + ')
   const voices = aRow.voiceNames.length === 0 ? t('audio.gtrackNoVoices') : aRow.voiceNames.join(', ')
+  if (aInGroup && modes !== '') return modes
   return modes === '' ? voices : `${modes} · ${voices}`
 }
+
+// ── группы голоса (LNP3.5, LNP-D18) ──
+// Свёртка — состояние ВИДА (каждое окно своё, PW-D11: снимок её не несёт); по умолчанию группы развёрнуты.
+type ListEntry =
+  | { readonly type: 'head'; readonly key: string; readonly group: LanePanelVoiceGroup; readonly collapsed: boolean }
+  | { readonly type: 'row'; readonly key: string; readonly row: LanePanelRow; readonly inGroup: boolean }
+const collapsedGroups = ref<ReadonlySet<string>>(new Set())
+const groups = computed(() => groupLanePanelRows(props.snapshot.rows))
+const entries = computed<ListEntry[]>(() => groups.value.flatMap((aItem): ListEntry[] => {
+  if (aItem.kind === 'row') return [{ type: 'row', key: aItem.row.blockId, row: aItem.row, inGroup: false }]
+  const collapsed = collapsedGroups.value.has(aItem.key)
+  const head: ListEntry = { type: 'head', key: `group:${aItem.key}`, group: aItem, collapsed }
+  return collapsed ? [head] : [head, ...aItem.lanes.map((aLane: LanePanelLaneRow): ListEntry => ({ type: 'row', key: aLane.blockId, row: aLane, inGroup: true }))]
+}))
+
+function toggleGroup(aKey: string): void {
+  const next = new Set(collapsedGroups.value)
+  if (!next.delete(aKey)) next.add(aKey)
+  collapsedGroups.value = next
+}
+
+function groupHoldsSelection(aGroup: LanePanelVoiceGroup): boolean {
+  const selection = props.snapshot.selection
+  return selection !== null && selection.kind === 'lane' && aGroup.lanes.some((aLane) => aLane.laneId === selection.laneId)
+}
+
+// Выбор пришёл в свёрнутую группу (клик по имени на трекбаре, LNP3.1) — группа разворачивается, строка на виду.
+watch(() => props.snapshot.selection, (aSelection) => {
+  if (aSelection === null || aSelection.kind !== 'lane') return
+  const holder = groups.value.find((aItem): aItem is LanePanelVoiceGroup => aItem.kind === 'group' && aItem.lanes.some((aLane) => aLane.laneId === aSelection.laneId))
+  if (holder !== undefined && collapsedGroups.value.has(holder.key)) toggleGroup(holder.key)
+})
 
 function isSelected(aRow: LanePanelRow): boolean {
   const selection = props.snapshot.selection
@@ -278,6 +353,23 @@ function toggleHidden(aRow: LanePanelRow): void {
   flex: 1 1 auto;
   font-size: 12px;
   min-width: 0;
+}
+.lane-panel__group-head .lane-panel__label {
+  font-weight: 500;
+}
+.lane-panel__chevron {
+  flex: 0 0 auto;
+  margin-left: -2px;
+  opacity: 0.7;
+}
+.lane-panel__group-summary {
+  flex: 0 0 auto;
+  font-size: 11px;
+  opacity: 0.65;
+}
+/* Дорожка группы — с отступом под шеврон заголовка: видно, чья она. */
+.lane-panel__row--in-group {
+  padding-left: 18px;
 }
 .lane-panel__group {
   font-size: 11px;

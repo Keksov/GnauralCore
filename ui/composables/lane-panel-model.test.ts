@@ -9,10 +9,14 @@
 //   * переразрешение выбора (LNP-D12): тот же id — та же дорожка; пересборка с новыми id — по составу (все голоса, затем
 //     хоть один); другой файл — выбора нет; синглтон догоняет правку состава и узнаёт дорожку после пересборки по ТЕКУЩЕМУ
 //     составу.
+//   * группы голоса (LNP3.5, LNP-D18): соседние дорожки одного состава — одна группа со звуком/миксом голоса; порядок
+//     стека не меняется; одиночная дорожка, дорожка без голосов и общий график — обычные строки; несоседние серии
+//     одного голоса — две группы с разными ключами.
 import { afterEach, describe, expect, test } from 'bun:test'
 
 import {
   buildLanePanelSnapshot,
+  groupLanePanelRows,
   resolveLanePanelSelection,
   type LanePanelAction,
   type LanePanelBuildInput,
@@ -209,5 +213,42 @@ describe('LNP2.1 (LNP-D12): синглтон выбора', () => {
     expect(resolvedLanePanelSelection(scope)).toEqual({ kind: 'overall', graphId: 'wave' })
     selectLanePanelRow(null, scope)
     expect(resolvedLanePanelSelection(scope)).toBeNull()
+  })
+})
+
+describe('LNP3.5 (LNP-D18): группы голоса', () => {
+  const rowsOf = (aLanes: LanePanelLaneInput[], aOrder: string[]) =>
+    buildLanePanelSnapshot(input({ lanes: aLanes, storedBlockOrder: aOrder })).rows
+
+  test('соседние дорожки одного голоса — одна группа в порядке стека; звук и микс — голоса', () => {
+    const rows = rowsOf(
+      [lane(1, [1], { modes: ['base'] }), lane(2, [1], { modes: ['beat'], hidden: true }), lane(3, [1], { modes: ['volume'] }), lane(4, [3])],
+      ['overall-wave', 'lane:1', 'lane:2', 'lane:3', 'lane:4', 'overall-spectrum'],
+    )
+    const items = groupLanePanelRows(rows)
+    expect(items.map((aItem) => (aItem.kind === 'row' ? aItem.row.blockId : aItem.key)))
+      .toEqual(['overall-wave', 'voices:1#0', 'lane:4', 'overall-spectrum'])
+    const group = items[1]!
+    if (group.kind !== 'group') throw new Error('не группа')
+    expect(group.lanes.map((aLane) => aLane.laneId)).toEqual([1, 2, 3])
+    expect(group.voiceNames).toEqual(['V1'])
+    expect(group.accentColor).toBe('#000001')
+    expect([group.muted, group.inMix]).toEqual([false, true])
+    expect(JSON.parse(JSON.stringify(items))).toEqual(items)
+  })
+
+  test('серия, разорванная чужой строкой, — две группы с разными ключами; одиночка — строка', () => {
+    const rows = rowsOf(
+      [lane(1, [1]), lane(2, [1]), lane(3, [3]), lane(4, [1]), lane(5, [1]), lane(6, [1, 3]), lane(7, [3, 1])],
+      ['lane:1', 'lane:2', 'overall-wave', 'lane:4', 'lane:5', 'lane:3', 'lane:6', 'lane:7', 'overall-spectrum'],
+    )
+    const items = groupLanePanelRows(rows)
+    expect(items.map((aItem) => (aItem.kind === 'row' ? aItem.row.blockId : aItem.key)))
+      .toEqual(['voices:1#0', 'overall-wave', 'voices:1#1', 'lane:3', 'voices:1,3#0', 'overall-spectrum'])
+  })
+
+  test('дорожки без голосов не группируются', () => {
+    const rows = rowsOf([lane(1, []), lane(2, [])], ['lane:1', 'lane:2'])
+    expect(groupLanePanelRows(rows).every((aItem) => aItem.kind === 'row')).toBe(true)
   })
 })

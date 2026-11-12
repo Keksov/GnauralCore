@@ -128,6 +128,7 @@
     "tracksListPanel": "Параметры дорожек",
     "lanePanelLayout": "Раскладка",
     "lanePanelOrphans": "Голоса без дорожки",
+    "lanePanelGroupSummary": "{n} · видно {visible}",
     "lanePanelAddLane": "Дорожка",
     "undoJournalPanel": "Журнал операций",
     "undoJournalEmpty": "Операций пока нет",
