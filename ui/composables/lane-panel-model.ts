@@ -17,7 +17,7 @@ import { laneSoloGraphsShown, laneSoloHiddenParts, type LaneSoloGraphsInput } fr
 import type { SoloPart } from './lane-solo-audio'
 import type { GTrackMode } from './gtrack-render'
 import { laneBlockId, resolveOrder } from './graph-order'
-import { PCM_TYPE_INDEX } from './voice-types'
+import { laneAudioViewOf, laneIsAudioOnly, type LaneAudioView, type LaneAudioViewShown } from './lane-audio-view'
 import type { WaveformFormAction, WaveformFormSnapshot } from './waveform-form-model'
 import type { OverridesAction, OverridesSnapshot } from './overall-spectrum-overrides-model'
 
@@ -145,6 +145,11 @@ export interface LaneFormSnapshot {
    * графиков у аудиофайла нет (PCV-D17), клипы и уровни — по смыслу. Смешанная и пустая полоса — обычная форма.
    */
   readonly audioOnly: boolean
+  /**
+   * LNP5.3 (LNP-D24, п. 15): вид аудиополосы — один график клипов «Блоки | Капсулы | Скрыть» и баланс; то, что ВИДНО
+   * (laneAudioViewOf). Считается у любой полосы, рисуется только при `audioOnly`.
+   */
+  readonly audioView: LaneAudioViewShown
   /** NP-D13: имя голоса, который уберёт «Удалить голос»; `null` — пункта нет. */
   readonly removableVoiceName: string | null
   /** Все голоса расписания по порядку, у каждого — стоит ли он в этой дорожке. */
@@ -347,7 +352,8 @@ export function buildLaneFormSnapshot(
     clipBandAvailable: aLane.clipBandAvailable,
     clipStrip: aLane.clipStrip,
     clipStripAvailable: aLane.clipStripAvailable,
-    audioOnly: laneVoices.length > 0 && laneVoices.every((aVoice) => aVoice.typeIndex === PCM_TYPE_INDEX),
+    audioOnly: laneIsAudioOnly(laneVoices),
+    audioView: laneAudioViewOf(aLane.modes, aLane.clipBand, aLane.curvesHidden),
     removableVoiceName: aRemovableVoiceName,
     voices: aVoices.map((aVoice) => ({
       voiceId: aVoice.id,
@@ -390,6 +396,8 @@ export type LanePanelAction =
   | { readonly kind: 'set-balance-band'; readonly laneId: number; readonly value: boolean }
   | { readonly kind: 'set-clip-band'; readonly laneId: number; readonly value: boolean }
   | { readonly kind: 'set-clip-strip'; readonly laneId: number; readonly value: boolean }
+  // LNP5.3 (LNP-D24): жест аудиоформы несёт ВЕСЬ вид (VF-D7: явное значение, не тогл)
+  | { readonly kind: 'set-audio-view'; readonly laneId: number; readonly view: LaneAudioView }
   | { readonly kind: 'set-lane-voice'; readonly laneId: number; readonly voiceId: number; readonly inLane: boolean }
   | { readonly kind: 'remove-lane'; readonly laneId: number }
   | { readonly kind: 'remove-voice'; readonly laneId: number }

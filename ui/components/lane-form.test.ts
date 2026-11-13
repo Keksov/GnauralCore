@@ -138,6 +138,7 @@ const FORM: LaneFormSnapshot = {
   clipStrip: false,
   clipStripAvailable: true,
   audioOnly: false,
+  audioView: { clipView: 'capsules', balance: false, keepClipView: 'capsules' },
   removableVoiceName: 'A',
   voices: [
     { voiceId: 1, label: 'A', type: 'binaural', dotColor: '#f00', inLane: true, muted: false, inMix: true, preparse: false },
@@ -216,40 +217,65 @@ describe('LNP2.2: LaneForm, вариант panel — каждый контрол
   })
 })
 
-describe('LNP3.9 (LNP-D22): форма полосы только из аудиоголосов', () => {
-  const AUDIO: LaneFormSnapshot = { ...FORM, modes: ['clips', 'volume'], voiceNames: ['Clip'], audioOnly: true }
+// LNP5.3 (LNP-D24, владелец п. 15: «для PCM голосов настройки избыточны»): аудиоформа — один график клипов. Заменяет
+// раскладку LNP3.9 (группы «Клипы»/«Уровни», флажок блока, «Показывать клипы», «Капсулы на громкости», «Полоса клипов»).
+describe('LNP5.3 (LNP-D24): форма аудиополосы — один график клипов', () => {
+  const AUDIO: LaneFormSnapshot = {
+    ...FORM, modes: ['volume'], voiceNames: ['Clip'], audioOnly: true, balanceBand: false,
+    audioView: { clipView: 'capsules', balance: false, keepClipView: 'capsules' },
+  }
   const modeLabels = (aControls: readonly Control[]): string[] =>
     aControls.filter((c) => c.cls.includes('lane-view__mode-box')).map((c) => c.label)
+  const clipViewToggle = (aControls: readonly Control[]): Control | undefined =>
+    aControls.find((c) => c.tag === 'q-btn-toggle' && c.cls.includes('lane-form__clip-view'))
 
-  test('частотных режимов нет; группы «Клипы» и «Уровни»; «Полоса баланса» — одна', async () => {
+  test('состав: «Клипы» Блоки | Капсулы | Скрыть, «Баланс», одна «Полоса баланса»; лишнего нет', async () => {
     const { controls, html } = await renderForm(AUDIO)
-    expect(modeLabels(controls)).toEqual([ru.audio.gtrackShowClips, ru.audio.gtrackMode_volume, ru.audio.gtrackMode_balance])
-    expect(html).toContain('data-lane-form-group="clips"')
-    expect(html).toContain('data-lane-form-group="levels"')
+    const toggle = clipViewToggle(controls)
+    expect(toggle).toBeDefined()
+    expect(toggle!.options!.map((o) => [o.label, o.value])).toEqual([
+      [ru.audio.gtrackClipViewBlocks, 'blocks'],
+      [ru.audio.gtrackClipViewCapsules, 'capsules'],
+      [ru.audio.gtrackClipViewHidden, 'hidden'],
+    ])
+    expect(toggle!.modelValue).toBe('capsules')
+    expect(html).toContain(ru.audio.gtrackAudioClipsGroup)
+    expect(modeLabels(controls)).toEqual([ru.audio.gtrackMode_balance])
     expect(controls.filter((c) => c.cls.includes('lane-view__band--balance')).length).toBe(1)
-    expect(controls.filter((c) => c.cls.includes('lane-view__band--beat')).length).toBe(0)
-    expect(controls.find((c) => c.cls.includes('lane-view__band--clips'))!.label).toBe(ru.audio.gtrackClipBandOnVolume)
-    // Флажок блока — прежний: только им возвращаются спрятанные кривые.
-    expect(controls.filter((c) => c.cls.includes('lane-view__head--schedule')).length).toBe(1)
+    // Нет флажка блока «Gnaural расписание», «Показывать клипы», «Капсул на громкости», «Полосы клипов», частотных строк.
+    expect(controls.some((c) => c.cls.includes('lane-view__head--schedule'))).toBe(false)
+    expect(controls.some((c) => c.label === ru.audio.gtrackScheduleGraphs)).toBe(false)
+    expect(controls.some((c) => c.cls.includes('lane-view__band--clips'))).toBe(false)
+    expect(controls.some((c) => c.cls.includes('lane-view__clip-strip'))).toBe(false)
+    expect(controls.some((c) => c.cls.includes('lane-view__band--beat'))).toBe(false)
+    expect(html).not.toContain('data-lane-form-group="levels"')
+    // Обычная форма — прежняя: флажок блока на месте.
+    const regular = await renderForm(FORM)
+    expect(regular.controls.filter((c) => c.cls.includes('lane-view__head--schedule')).length).toBe(1)
+    expect(clipViewToggle(regular.controls)).toBeUndefined()
   })
 
-  test('каждый контрол → одно действие; полосы инертны без своих режимов', async () => {
+  test('каждый жест → одно действие set-audio-view с ПОЛНЫМ видом; «Полоса баланса» — прежнее действие', async () => {
     const { controls, actions } = await renderForm(AUDIO)
-    expect(fire(controls, actions, (c) => c.label === ru.audio.gtrackShowClips, false))
-      .toEqual({ kind: 'toggle-mode', laneId: 7, mode: 'clips', on: false })
+    expect(fire(controls, actions, (c) => c.cls.includes('lane-form__clip-view'), 'blocks'))
+      .toEqual({ kind: 'set-audio-view', laneId: 7, view: { clipView: 'blocks', balance: false } })
     expect(fire(controls, actions, (c) => c.cls.includes('lane-view__mode-box') && c.label === ru.audio.gtrackMode_balance, true))
-      .toEqual({ kind: 'toggle-mode', laneId: 7, mode: 'balance', on: true })
-    expect(fire(controls, actions, (c) => c.cls.includes('lane-view__band--clips'), false))
-      .toEqual({ kind: 'set-clip-band', laneId: 7, value: false })
-    expect(fire(controls, actions, (c) => c.cls.includes('lane-view__band--balance'), false))
-      .toEqual({ kind: 'set-balance-band', laneId: 7, value: false })
-    expect(fire(controls, actions, (c) => c.cls.includes('lane-view__clip-strip'), true))
-      .toEqual({ kind: 'set-clip-strip', laneId: 7, value: true })
-    const balanceOnly = await renderForm({ ...AUDIO, modes: ['balance'] })
-    expect(balanceOnly.controls.find((c) => c.cls.includes('lane-view__band--clips'))!.disable).toBe(true)
-    expect(balanceOnly.controls.find((c) => c.cls.includes('lane-view__band--balance'))!.disable).toBe(true)
-    const clipsOnly = await renderForm({ ...AUDIO, modes: ['clips'] })
-    expect(clipsOnly.controls.find((c) => c.cls.includes('lane-view__band--balance'))!.disable).toBe(false)
+      .toEqual({ kind: 'set-audio-view', laneId: 7, view: { clipView: 'capsules', balance: true } })
+    expect(fire(controls, actions, (c) => c.cls.includes('lane-view__band--balance'), true))
+      .toEqual({ kind: 'set-balance-band', laneId: 7, value: true })
+  })
+
+  test('«Полоса баланса» инертна при «Скрыть»; состояние не из трёх — ни одна кнопка, «Баланс» несёт ближайший вид', async () => {
+    const hidden = await renderForm({ ...AUDIO, modes: ['balance'], audioView: { clipView: 'hidden', balance: true, keepClipView: 'hidden' } })
+    expect(hidden.controls.find((c) => c.cls.includes('lane-view__band--balance'))!.disable).toBe(true)
+    expect(clipViewToggle(hidden.controls)!.modelValue).toBe('hidden')
+    const blocks = await renderForm({ ...AUDIO, modes: ['clips'], audioView: { clipView: 'blocks', balance: false, keepClipView: 'blocks' } })
+    expect(blocks.controls.find((c) => c.cls.includes('lane-view__band--balance'))!.disable).toBe(false)
+    const mixed = await renderForm({ ...AUDIO, modes: ['clips', 'volume'], audioView: { clipView: null, balance: false, keepClipView: 'blocks' } })
+    // заглушка читает `model-value ?? modelValue` — null приходит как undefined: ни одно значение кнопки не совпало
+    expect(clipViewToggle(mixed.controls)!.modelValue ?? null).toBeNull()
+    expect(fire(mixed.controls, mixed.actions, (c) => c.cls.includes('lane-view__mode-box') && c.label === ru.audio.gtrackMode_balance, true))
+      .toEqual({ kind: 'set-audio-view', laneId: 7, view: { clipView: 'blocks', balance: true } })
   })
 
   test('включённый раньше частотный режим остаётся строкой — его можно снять', async () => {

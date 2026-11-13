@@ -245,6 +245,18 @@ describe('LNP3.9 (LNP-D22): признак «полоса только из ау
     expect(formOf([3]).audioOnly).toBe(false)
     expect(formOf([]).audioOnly).toBe(false)
   })
+
+  // LNP5.3 (LNP-D24): форма показывает вид аудиополосы — то, что видно (laneAudioViewOf над разрешёнными полями).
+  test('снимок несёт вид аудиополосы: горящая кнопка, баланс, вид для жеста «Баланса»', () => {
+    const voices = [voice(1, { type: 'pcm', typeIndex: PCM_TYPE_INDEX })]
+    const formOf = (aPatch: Partial<LanePanelLaneInput>) => buildLanePanelSnapshot(input({
+      lanes: [lane(1, [1], aPatch)], voices, storedBlockOrder: undefined, selection: { kind: 'lane', laneId: 1 },
+    })).form!
+    expect(formOf({ modes: ['clips', 'balance'], clipBand: true }).audioView).toEqual({ clipView: 'blocks', balance: true, keepClipView: 'blocks' })
+    expect(formOf({ modes: ['volume'], clipBand: true }).audioView).toEqual({ clipView: 'capsules', balance: false, keepClipView: 'capsules' })
+    expect(formOf({ modes: ['volume'], clipBand: false }).audioView).toEqual({ clipView: null, balance: false, keepClipView: 'capsules' })
+    expect(formOf({ modes: ['clips', 'balance'], clipBand: true, curvesHidden: true }).audioView).toEqual({ clipView: 'hidden', balance: false, keepClipView: 'hidden' })
+  })
 })
 
 describe('LNP4.2 (LNP-D9, LNP-D17): формы общих графиков в снимке', () => {

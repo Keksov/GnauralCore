@@ -20,6 +20,7 @@ import { applyEndClickFix, applyLoopClickFix, applyLoopClickFixReverse, applyZer
 import { getClipSummaryStore } from './clip-summary-store'
 import { mergeStoredSettings, type SpectrogramSettings } from './spectrogram-settings'
 import { PCM_TYPE_INDEX } from './voice-types'
+import { applyLaneAudioView, giveClipsToNewAudioLanes, laneIsAudioOnly, laneModesShowClips, type LaneAudioView } from './lane-audio-view'
 import {
   appendProjectUndoLogNowFor,
   clearProjectUndoLogFor,
@@ -470,18 +471,25 @@ export function resolveLaneClipBand(
  *  clips — no «Клипы» mode and no «Громкость» with the capsules (`aClipBand`, already resolved). The default follows
  *  what the lane SHOWS, not how it got there: unticking the tonal voice of a «База» lane leaves a PCM-only lane in
  *  «База» (PCM is not drawn there, PCV-D17) — its strip stays. An explicit value wins, but never `true` without a
- *  PCM voice (nothing to draw). Gate every consumer through this helper. */
+ *  PCM voice (nothing to draw). Gate every consumer through this helper.
+ *  lane-panel LNP-D24 (owner п. 15, 2026-11-14: «зачем такой дорожке Полоса клипов, когда она сам и есть полоса
+ *  клипов?»): an AUDIO lane (every voice PCM) has no strip at all, whatever the field says — its clips are on its graph,
+ *  and a composition change that leaves them nowhere gives it «Клипы» instead (giveClipsToNewAudioLanes). The field is
+ *  kept: a tonal voice coming back makes it count again. So only a MIXED lane has the strip; absent there = on. */
 export function resolveLaneClipStrip(
   aClipStrip: boolean | undefined,
   aVoices: readonly Pick<GTrackVoice, 'typeIndex'>[],
-  aModes: readonly GTrackMode[],
-  aClipBand: boolean,
 ): boolean {
-  if (!laneHasPcmVoice(aVoices)) return false
-  if (aClipStrip !== undefined) return aClipStrip
-  if (aVoices.some((v) => v.typeIndex !== PCM_TYPE_INDEX)) return true
-  const clipsShown = aModes.includes('clips') || (aModes.includes('volume') && aClipBand)
-  return !clipsShown
+  if (!laneHasPcmVoice(aVoices) || laneIsAudioOnly(aVoices)) return false
+  return aClipStrip ?? true
+}
+
+/** PCV-D25 + LNP-D24: what the lanes showed BEFORE a change of their voice sets — read by clipStripsShown(). */
+interface LaneClipViewBefore {
+  /** Lanes whose «Полоса клипов» resolved ON. */
+  readonly strips: ReadonlySet<number>
+  /** Per lane: was it an audio lane (every voice PCM). */
+  readonly audioOnly: ReadonlyMap<number, boolean>
 }
 
 /**
@@ -492,6 +500,8 @@ export function resolveLaneClipStrip(
  * lane's voice set changes: every lane in `aShownBefore` (strip resolved ON before the change) whose field is still
  * absent and whose strip now resolves OFF gets an explicit `clipStrip: true`. An explicit value is never touched; a
  * lane left without a PCM voice stays as it is (nothing to draw — the resolver gates it). Pure: the caller resolves.
+ * LNP-D24: a lane that became an AUDIO lane has no strip at all (unavailable) — it is left alone here; its clips stay on
+ * its graph through giveClipsToNewAudioLanes.
  */
 export function keepShownClipStrips<TLane extends { readonly id: number; readonly clipStrip?: boolean }>(
   aAfter: readonly TLane[],
@@ -989,8 +999,9 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       balanceBand: lane.balanceBand ?? false,
       clipBandAvailable: laneHasPcmVoice(resolvedVoices),
       clipBand,
-      clipStripAvailable: laneHasPcmVoice(resolvedVoices),
-      clipStrip: resolveLaneClipStrip(lane.clipStrip, resolvedVoices, modes, clipBand),
+      // LNP-D24: only a MIXED lane has the strip (and its switch); an audio lane shows its clips on its graph.
+      clipStripAvailable: laneHasPcmVoice(resolvedVoices) && !laneIsAudioOnly(resolvedVoices),
+      clipStrip: resolveLaneClipStrip(lane.clipStrip, resolvedVoices),
       folded: lane.folded ?? false,
       soloWaveHidden: lane.soloWaveHidden ?? false,
       soloSpectrumHidden: lane.soloSpectrumHidden ?? false,
@@ -1007,20 +1018,27 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
    * resolution of the very same lane object wins over a fresh one: the journal replay (applyLifecycleLanes) runs after
    * the model already lost the disappearing voice, and only the cache still knows what the lane showed with it.
    */
-  function clipStripsShown(): Set<number> {
-    const shown = new Set<number>()
+  function clipStripsShown(): LaneClipViewBefore {
+    const strips = new Set<number>()
+    const audioOnly = new Map<number, boolean>()
     for (const lane of lanes.value) {
       const cached = laneCache.get(lane.id)
       const resolved = cached !== undefined && cached.lane === lane ? cached.resolved : resolveLane(lane)
-      if (resolved.clipStrip) shown.add(lane.id)
+      if (resolved.clipStrip) strips.add(lane.id)
+      audioOnly.set(lane.id, laneIsAudioOnly(resolved.voices)) // LNP-D24: was it an audio lane before the change
     }
-    return shown
+    return { strips, audioOnly }
   }
-  /** PCV-D25: the lanes after a voice-set change, with every strip that was shown kept shown (keepShownClipStrips). */
-  function keepStrips(aAfter: readonly GTrackLane[], aShownBefore: ReadonlySet<number>): GTrackLane[] {
-    return keepShownClipStrips(aAfter, aShownBefore, (aLane) => {
+  /** PCV-D25: the lanes after a voice-set change, with every strip that was shown kept shown (keepShownClipStrips);
+   *  LNP-D24: a lane that BECAME an audio lane with its clips shown nowhere gets «Клипы» (giveClipsToNewAudioLanes). */
+  function keepStrips(aAfter: readonly GTrackLane[], aBefore: LaneClipViewBefore): GTrackLane[] {
+    const kept = keepShownClipStrips(aAfter, aBefore.strips, (aLane) => {
       const r = resolveLane(aLane)
       return { available: r.clipStripAvailable, shown: r.clipStrip }
+    })
+    return giveClipsToNewAudioLanes(kept, aBefore.audioOnly, (aLane) => {
+      const r = resolveLane(aLane)
+      return { audioOnly: laneIsAudioOnly(r.voices), clipsShown: laneModesShowClips(r.modes, r.clipBand) }
     })
   }
 
@@ -3261,6 +3279,12 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     lanes.value = lanes.value.map((l) => (l.id === id ? { ...l, clipStrip } : l))
     persist()
   }
+  /** lane-panel LNP-D24 (п. 15): the audio form's gesture — clip view and balance — as ONE change of the lane (modes,
+   *  capsules, hidden curves; applyLaneAudioView); persists ITSELF (no watcher on lanes). */
+  function setLaneAudioView(id: number, view: LaneAudioView): void {
+    lanes.value = lanes.value.map((l) => (l.id === id ? applyLaneAudioView(l, view) : l))
+    persist()
+  }
   // GT11.5 (owner 2026-07-14): fold/unfold a track (its curve + solo sub-lanes) from the header bar.
   function toggleLaneFolded(id: number): void {
     lanes.value = lanes.value.map((l) => (l.id === id ? { ...l, folded: !(l.folded ?? false) } : l))
@@ -5300,6 +5324,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     setLaneBalanceBand,
     setLaneClipBand,
     setLaneClipStrip,
+    setLaneAudioView,
     toggleLaneFolded,
     setAllLanesFolded,
     setLaneSoloGraphHidden,

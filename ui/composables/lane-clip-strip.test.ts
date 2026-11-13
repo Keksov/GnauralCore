@@ -13,6 +13,11 @@
 // состава дорожки остаётся — keepShownClipStrips пишет явное true, если умолчание погасило бы её. Санитайз хранит только явное true/false (как clipBand, PCV-D5): паттерн
 // `=== true` из соседних флагов приводит отсутствие к false и молча выключил бы полосу у всех смешанных дорожек.
 //
+// LNP-D24 (план lane-panel, п. 15, 2026-11-14): «зачем такой дорожке Полоса клипов, когда она сам и есть полоса
+// клипов?» — у АУДИОПОЛОСЫ (все голоса PCM) полосы клипов нет при любом поле, переключатель доступен только смешанной.
+// Ответ на конфликт с п. 24 — «Клипы остаются в графике»: смена состава, после которой полоса стала аудиополосой и
+// клипы на ней не видны (нет «Клипов», нет «Громкости» с капсулами), добавляет ей режим «Клипы» вместо полосы.
+//
 // Сеттер ОБЯЗАН сам звать persist() (у раскладки нет watcher-а; PCV2.4: setLaneClipBand без persist() потерял
 // выключатель на каждом перезапуске) — замок читает записанное в хранилище.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
@@ -51,7 +56,7 @@ describe('restore (mapStoredLane) keeps the ABSENCE of clipStrip', () => {
   test('a stored lane without the field (every layout saved before PCV2.9) -> undefined, not false', () => {
     const restored = mapStoredLane(storedLane(), VALID)
     expect(restored.clipStrip).toBeUndefined()
-    expect(resolveLaneClipStrip(restored.clipStrip, [BINAURAL, PCM], restored.modes, false)).toBeTrue()
+    expect(resolveLaneClipStrip(restored.clipStrip, [BINAURAL, PCM])).toBeTrue()
   })
 
   test('explicit false and true survive the restore as given', () => {
@@ -85,48 +90,33 @@ describe('persist (storedLaneSnapshot) seeds nothing for an untouched lane', () 
   })
 })
 
-describe('resolveLaneClipStrip — the default: a mixed lane, or a PCM lane whose modes do not show the clips', () => {
-  test('mixed lane (PCM + a non-PCM voice): absent -> on, in any mode', () => {
-    for (const modes of [['base'], ['volume'], ['clips'], ['beat', 'balance']] as const) {
-      expect(resolveLaneClipStrip(undefined, [BINAURAL, PCM], modes, true)).toBeTrue()
-      expect(resolveLaneClipStrip(undefined, [PCM, NOISE], modes, false)).toBeTrue()
-    }
+describe('resolveLaneClipStrip — only a MIXED lane has the strip (LNP-D24); absent there = on', () => {
+  test('mixed lane (PCM + a non-PCM voice): absent -> on', () => {
+    expect(resolveLaneClipStrip(undefined, [BINAURAL, PCM])).toBeTrue()
+    expect(resolveLaneClipStrip(undefined, [PCM, NOISE])).toBeTrue()
   })
 
-  test('PCV-D24: PCM-only lane in a mode that does not draw clips (База, Биения, Баланс) -> on', () => {
-    expect(resolveLaneClipStrip(undefined, [PCM], ['base'], true)).toBeTrue()
-    expect(resolveLaneClipStrip(undefined, [PCM, PCM], ['beat'], true)).toBeTrue()
-    expect(resolveLaneClipStrip(undefined, [PCM], ['balance'], true)).toBeTrue()
-    expect(resolveLaneClipStrip(undefined, [PCM], [], true)).toBeTrue()
+  test('LNP-D24: an audio lane (every voice PCM) has no strip, whatever the field says', () => {
+    expect(resolveLaneClipStrip(undefined, [PCM])).toBeFalse()
+    expect(resolveLaneClipStrip(undefined, [PCM, PCM])).toBeFalse()
+    expect(resolveLaneClipStrip(true, [PCM])).toBeFalse()
+    expect(resolveLaneClipStrip(false, [PCM, PCM])).toBeFalse()
   })
 
-  test('PCM-only lane whose modes already show the clips -> off («Клипы»; «Громкость» with the capsules)', () => {
-    expect(resolveLaneClipStrip(undefined, [PCM], ['clips'], true)).toBeFalse()
-    expect(resolveLaneClipStrip(undefined, [PCM, PCM], ['base', 'clips'], false)).toBeFalse()
-    expect(resolveLaneClipStrip(undefined, [PCM], ['volume'], true)).toBeFalse()
-    expect(resolveLaneClipStrip(undefined, [PCM], ['base', 'volume'], true)).toBeFalse()
-  })
-
-  test('PCM-only lane in «Громкость» with the capsules OFF -> on (no view shows its clips)', () => {
-    expect(resolveLaneClipStrip(undefined, [PCM], ['volume'], false)).toBeTrue()
-  })
-
-  test('lane without a PCM voice: off and the row is not available', () => {
-    expect(resolveLaneClipStrip(undefined, [BINAURAL], ['base'], false)).toBeFalse()
-    expect(resolveLaneClipStrip(undefined, [], ['base'], false)).toBeFalse()
+  test('lane without a PCM voice: off', () => {
+    expect(resolveLaneClipStrip(undefined, [BINAURAL])).toBeFalse()
+    expect(resolveLaneClipStrip(undefined, [])).toBeFalse()
     expect(laneHasPcmVoice([BINAURAL, NOISE])).toBeFalse()
   })
 
-  test('the explicit value wins: false turns any lane off, true turns a PCM lane in «Клипы» on', () => {
-    expect(resolveLaneClipStrip(false, [BINAURAL, PCM], ['base'], false)).toBeFalse()
-    expect(resolveLaneClipStrip(false, [PCM], ['base'], false)).toBeFalse()
-    expect(resolveLaneClipStrip(true, [PCM], ['clips'], true)).toBeTrue()
-    expect(resolveLaneClipStrip(true, [BINAURAL, PCM], ['base'], false)).toBeTrue()
+  test('on a mixed lane the explicit value wins', () => {
+    expect(resolveLaneClipStrip(false, [BINAURAL, PCM])).toBeFalse()
+    expect(resolveLaneClipStrip(true, [BINAURAL, PCM])).toBeTrue()
   })
 
   test('but never on without a PCM voice, whatever the field says', () => {
-    expect(resolveLaneClipStrip(true, [BINAURAL], ['base'], false)).toBeFalse()
-    expect(resolveLaneClipStrip(true, [], ['base'], false)).toBeFalse()
+    expect(resolveLaneClipStrip(true, [BINAURAL])).toBeFalse()
+    expect(resolveLaneClipStrip(true, [])).toBeFalse()
   })
 })
 
@@ -241,14 +231,16 @@ const until = async (aCond: () => boolean, aWhat: string, aMs = 6000): Promise<v
   }
 }
 
-const makeHarness = async (aKinds: readonly Kind[]) => {
+// aFile: bun test shares the module singletons between the tests of a file, and the undo journal of a path outlives a
+// harness — a test that redoes a step must not meet a step of an earlier test on the same path.
+const makeHarness = async (aKinds: readonly Kind[], aFile: string = FILE) => {
   setActivePinia(createPinia())
   memory.clear()
   const scheduleRef = ref<GnauralScheduleData | null>(null)
   const pathRef = ref<string | null>(null)
   const scope = effectScope(true)
   const gtracks = scope.run(() => useGtrackLanes(scheduleRef, pathRef))!
-  pathRef.value = FILE
+  pathRef.value = aFile
   scheduleRef.value = schedule(aKinds)
   await nextTick()
   await until(() => gtracks.model.value !== null && gtracks.lanes.value.length > 0, 'модель и раскладка собраны')
@@ -256,7 +248,7 @@ const makeHarness = async (aKinds: readonly Kind[]) => {
 }
 
 describe('the resolved lane and the setter of the real composable', () => {
-  test('lanes: mixed -> strip on by default, PCM-only in «Клипы» -> off, tonal-only -> off and unavailable', async () => {
+  test('lanes: mixed -> strip on by default, audio lane -> off and unavailable (LNP-D24), tonal-only -> off and unavailable', async () => {
     const h = await makeHarness(['binaural', 'pcm'])
     const g = h.gtracks
     g.lanes.value = [
@@ -267,14 +259,15 @@ describe('the resolved lane and the setter of the real composable', () => {
     await nextTick()
     const byId = (aId: number) => g.visibleLanes.value.find((l) => l.id === aId)!
     expect([byId(1).clipStripAvailable, byId(1).clipStrip]).toEqual([true, true])
-    expect([byId(2).clipStripAvailable, byId(2).clipStrip]).toEqual([true, false])
+    expect([byId(2).clipStripAvailable, byId(2).clipStrip]).toEqual([false, false])
     expect([byId(3).clipStripAvailable, byId(3).clipStrip]).toEqual([false, false])
     h.stop()
   })
 
-  // F-0117 (PCV-D24): the owner's gesture — «Настройки дорожки» → «Голоса» → untick the tonal voice — and the
-  // other way to lose it, deleting the voice. The lane is left PCM-only in «База»; the strip must stay.
-  test('F-0117: unticking the tonal voice of a mixed «База» lane keeps the strip; no field is written', async () => {
+  // F-0117 (PCV-D24) → LNP-D24: the owner's gesture — untick the tonal voice in the lane's «Голоса» — and the other way to
+  // lose it, deleting the voice. The lane is left an audio lane in «База», where nothing draws its clips: it gets «Клипы»
+  // (the clips stay on the graph, п. 15 answer 2), and no strip.
+  test('LNP-D24: unticking the tonal voice of a mixed «База» lane gives it «Клипы», no strip; no field is written', async () => {
     const h = await makeHarness(['binaural', 'pcm'])
     const g = h.gtracks
     g.lanes.value = [{ id: 1, voiceIds: [0, 1], modes: ['base'], hidden: false }]
@@ -284,18 +277,20 @@ describe('the resolved lane and the setter of the real composable', () => {
     await nextTick()
     const lane1 = g.visibleLanes.value.find((l) => l.id === 1)!
     expect(lane1.voiceIds).toEqual([1])
-    expect([lane1.clipStripAvailable, lane1.clipStrip]).toEqual([true, true])
+    expect(lane1.modes).toEqual(['base', 'clips'])
+    expect([lane1.clipStripAvailable, lane1.clipStrip]).toEqual([false, false])
     expect(g.lanes.value.find((l) => l.id === 1)!.clipStrip).toBeUndefined()
-    // ticking it back: still the mixed default
+    // ticking it back: the mixed default strip again; «Клипы» stays (it may be the user's choice by now)
     g.toggleLaneVoice(1, 0)
     await nextTick()
-    expect(g.visibleLanes.value.find((l) => l.id === 1)!.clipStrip).toBeTrue()
+    const back = g.visibleLanes.value.find((l) => l.id === 1)!
+    expect([back.modes, back.clipStrip]).toEqual([['base', 'clips'], true])
     h.stop()
   })
 
-  // PCV-D25 (п. 24): the owner's lane — «База + Биения + Громкость»; in «Громкость» the capsules show the clips, so the
-  // default alone turns the strip off. The strip was shown — it stays, as an explicit true.
-  test('F-0117/п. 24: unticking the tonal voice of a «База + Биения + Громкость» lane keeps the strip (explicit true)', async () => {
+  // PCV-D25 (п. 24) → LNP-D24: the owner's lane — «База + Биения + Громкость». After the tonal voice is gone it is an audio
+  // lane: no strip; the clips stay on the graph as the capsules of «Громкость», so no mode is added and nothing is written.
+  test('LNP-D24/п. 24: unticking the tonal voice of a «База + Биения + Громкость» lane — capsules stay, no strip, nothing written', async () => {
     const h = await makeHarness(['binaural', 'pcm'])
     const g = h.gtracks
     g.lanes.value = [{ id: 1, voiceIds: [0, 1], modes: ['base', 'beat', 'volume'], hidden: false }]
@@ -305,20 +300,22 @@ describe('the resolved lane and the setter of the real composable', () => {
     g.toggleLaneVoice(1, 0)
     await nextTick()
     const lane1 = g.visibleLanes.value.find((l) => l.id === 1)!
-    expect([lane1.clipBand, lane1.clipStripAvailable, lane1.clipStrip]).toEqual([true, true, true])
-    expect(g.lanes.value.find((l) => l.id === 1)!.clipStrip).toBeTrue()
-    expect([...memory.values()].join('\n')).toContain('"clipStrip":true')
+    expect(lane1.modes).toEqual(['base', 'beat', 'volume'])
+    expect([lane1.clipBand, lane1.clipStripAvailable, lane1.clipStrip]).toEqual([true, false, false])
+    expect(g.lanes.value.find((l) => l.id === 1)!.clipStrip).toBeUndefined()
+    expect([...memory.values()].join('\n')).not.toContain('"clipStrip"')
     h.stop()
   })
 
-  test('PCV-D25: a strip the user turned OFF stays off when the tonal voice is unticked', async () => {
+  test('LNP-D24: a mixed lane whose strip the user turned OFF also gets «Клипы» when it becomes an audio lane', async () => {
     const h = await makeHarness(['binaural', 'pcm'])
     const g = h.gtracks
     g.lanes.value = [{ id: 1, voiceIds: [0, 1], modes: ['base'], hidden: false, clipStrip: false }]
     await nextTick()
     g.toggleLaneVoice(1, 0)
     await nextTick()
-    expect(g.visibleLanes.value.find((l) => l.id === 1)!.clipStrip).toBeFalse()
+    const lane1 = g.visibleLanes.value.find((l) => l.id === 1)!
+    expect([lane1.modes, lane1.clipStrip]).toEqual([['base', 'clips'], false])
     h.stop()
   })
 
@@ -337,7 +334,7 @@ describe('the resolved lane and the setter of the real composable', () => {
     h.stop()
   })
 
-  test('PCV-D25: deleting the tonal voice of a «Громкость» lane keeps the strip; undo and redo keep it too', async () => {
+  test('LNP-D24: deleting the tonal voice of a «Громкость» lane — capsules, no strip; undo brings the mixed strip back, redo removes it', async () => {
     const h = await makeHarness(['binaural', 'pcm'])
     const g = h.gtracks
     g.lanes.value = [{ id: 1, voiceIds: [0, 1], modes: ['base', 'volume'], hidden: false }]
@@ -345,7 +342,8 @@ describe('the resolved lane and the setter of the real composable', () => {
     expect(g.visibleLanes.value[0]!.clipStrip).toBeTrue()
     expect(g.removeVoice(0)).toBeTrue()
     await nextTick()
-    expect(g.visibleLanes.value.find((l) => l.id === 1)!.clipStrip).toBeTrue()
+    const removed = g.visibleLanes.value.find((l) => l.id === 1)!
+    expect([removed.modes, removed.clipStrip]).toEqual([['base', 'volume'], false])
     g.undoEdit()
     await nextTick()
     expect(g.visibleLanes.value.find((l) => l.id === 1)!.voiceIds).toEqual([0, 1])
@@ -353,31 +351,31 @@ describe('the resolved lane and the setter of the real composable', () => {
     g.redoEdit()
     await nextTick()
     const lane1 = g.visibleLanes.value.find((l) => l.id === 1)!
-    expect([lane1.voiceIds, lane1.clipStrip]).toEqual([[1], true])
+    expect([lane1.voiceIds, lane1.modes, lane1.clipStrip]).toEqual([[1], ['base', 'volume'], false])
     h.stop()
   })
 
-  test('PCV-D25: the journal replay alone (redo of a removal whose lane had no explicit field) keeps the strip', async () => {
-    const h = await makeHarness(['binaural', 'pcm'])
+  test('LNP-D24: the journal replay alone (redo of a removal) gives «Клипы» to a «База» lane — what it was is read from the cache', async () => {
+    const h = await makeHarness(['binaural', 'pcm'], 'C:/probe/lane-clip-strip-replay.gnaural')
     const g = h.gtracks
-    g.lanes.value = [{ id: 1, voiceIds: [0, 1], modes: ['volume'], hidden: false }]
+    g.lanes.value = [{ id: 1, voiceIds: [0, 1], modes: ['base'], hidden: false }]
     await nextTick()
     expect(g.removeVoice(0)).toBeTrue()
     await nextTick()
     g.undoEdit()
     await nextTick()
-    // clear the explicit value the live removal wrote: only the replay may keep the strip now
-    g.lanes.value = g.lanes.value.map((l) => (l.id === 1 ? { id: l.id, voiceIds: l.voiceIds, modes: l.modes, hidden: l.hidden } : l))
+    // drop the «Клипы» the live removal added: only the replay may add it now
+    g.lanes.value = g.lanes.value.map((l) => (l.id === 1 ? { ...l, modes: ['base'] } : l))
     await nextTick()
-    expect(g.visibleLanes.value.find((l) => l.id === 1)!.clipStrip).toBeTrue()
+    expect(g.visibleLanes.value.find((l) => l.id === 1)!.voiceIds).toEqual([0, 1])
     g.redoEdit()
     await nextTick()
     const lane1 = g.visibleLanes.value.find((l) => l.id === 1)!
-    expect([lane1.voiceIds, lane1.clipStrip]).toEqual([[1], true])
+    expect([lane1.voiceIds, lane1.modes, lane1.clipStrip]).toEqual([[1], ['base', 'clips'], false])
     h.stop()
   })
 
-  test('F-0117: deleting the tonal voice from the project keeps the strip of the lane it shared with a PCM voice', async () => {
+  test('LNP-D24: deleting the tonal voice from the project gives «Клипы» to the «База» lane it shared with a PCM voice', async () => {
     const h = await makeHarness(['binaural', 'pcm'])
     const g = h.gtracks
     g.lanes.value = [{ id: 1, voiceIds: [0, 1], modes: ['base'], hidden: false }]
@@ -386,7 +384,32 @@ describe('the resolved lane and the setter of the real composable', () => {
     await nextTick()
     const lane1 = g.visibleLanes.value.find((l) => l.id === 1)!
     expect(lane1.voiceIds).toEqual([1])
-    expect([lane1.clipStripAvailable, lane1.clipStrip]).toEqual([true, true])
+    expect(lane1.modes).toEqual(['base', 'clips'])
+    expect([lane1.clipStripAvailable, lane1.clipStrip]).toEqual([false, false])
+    h.stop()
+  })
+
+  test('LNP-D24: setLaneAudioView writes the view in ONE change and persists it; «Скрыть» without balance keeps the lane in the stack', async () => {
+    const h = await makeHarness(['pcm', 'pcm'])
+    const g = h.gtracks
+    g.lanes.value = [{ id: 1, voiceIds: [0, 1], modes: ['volume'], hidden: false, clipBand: false }]
+    await nextTick()
+    memory.clear()
+    g.setLaneAudioView(1, { clipView: 'capsules', balance: true })
+    await nextTick()
+    const capsules = g.visibleLanes.value.find((l) => l.id === 1)!
+    expect([capsules.modes, capsules.clipBand, capsules.curvesHidden]).toEqual([['volume', 'balance'], true, false])
+    expect([...memory.values()].join('\n')).toContain('"clipBand":true')
+    g.setLaneAudioView(1, { clipView: 'hidden', balance: false })
+    await nextTick()
+    const hidden = g.visibleLanes.value.find((l) => l.id === 1)
+    expect(hidden).toBeDefined()
+    expect([hidden!.modes, hidden!.curvesHidden]).toEqual([['volume', 'balance'], true])
+    expect([...memory.values()].join('\n')).toContain('"curvesHidden":true')
+    g.setLaneAudioView(1, { clipView: 'blocks', balance: false })
+    await nextTick()
+    const blocks = g.visibleLanes.value.find((l) => l.id === 1)!
+    expect([blocks.modes, blocks.curvesHidden]).toEqual([['clips'], false])
     h.stop()
   })
 
