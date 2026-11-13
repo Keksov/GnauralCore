@@ -59,6 +59,9 @@
            вид (`set-audio-view`), применитель пишет его одной правкой; форма показывает то, что видно (`audioView`). -->
       <template v-else>
         <div class="lane-form__subhead" data-lane-form-group="clips">{{ t('audio.gtrackAudioClipsGroup') }}</div>
+        <!-- LNP5.6 (LNP-D26, владелец п. 16.2: «короткие подсказки о том, что это такое прямо на форме настроек и хинты с
+             подсказками к каждому контролу»): пояснение блока — текстом, у каждого контрола — AppTooltip. -->
+        <div class="lane-view__hint" data-lane-form-about="clips">{{ t('audio.gtrackClipsAbout') }}</div>
         <q-btn-toggle
           :model-value="form.audioView.clipView"
           dense unelevated no-caps spread
@@ -66,7 +69,11 @@
           toggle-color="primary"
           :options="clipViewOptions"
           @update:model-value="(v: AudioClipView) => emit('action', { kind: 'set-audio-view', laneId: form.laneId, view: { clipView: v, balance: form.audioView.balance } })"
-        />
+        >
+          <template #blocks><app-tooltip>{{ t('audio.gtrackClipViewBlocksTip') }}</app-tooltip></template>
+          <template #capsules><app-tooltip>{{ t('audio.gtrackClipViewCapsulesTip') }}</app-tooltip></template>
+          <template #hidden><app-tooltip>{{ t('audio.gtrackClipViewHiddenTip') }}</app-tooltip></template>
+        </q-btn-toggle>
         <div class="lane-view__mode-row">
           <q-checkbox
             dense size="xs"
@@ -74,18 +81,23 @@
             :model-value="form.audioView.balance"
             :label="t('audio.gtrackMode_balance')"
             @update:model-value="(v: boolean) => emit('action', { kind: 'set-audio-view', laneId: form.laneId, view: { clipView: form.audioView.keepClipView, balance: v } })"
-          />
+          >
+            <app-tooltip>{{ t('audio.gtrackAudioBalanceTip') }}</app-tooltip>
+          </q-checkbox>
         </div>
-        <!-- Полоса баланса — подложка графика клипов: инертна, пока он скрыт. -->
+        <!-- Полоса баланса — подложка графика клипов: инертна, пока он скрыт (у неактивной — нативный title, исключение 2
+             AGENTS.md: Quasar гасит события на `disabled`). -->
         <q-toggle
           dense size="xs"
           class="lane-view__band lane-view__band--balance"
           :model-value="form.balanceBand"
           :label="t('audio.gtrackBalanceBand')"
           :disable="!balanceBandLive"
-          :title="balanceBandLive ? undefined : t('audio.gtrackClipViewHidden')"
+          :title="balanceBandLive ? undefined : t('audio.gtrackBalanceBandOff')"
           @update:model-value="(v: boolean) => emit('action', { kind: 'set-balance-band', laneId: form.laneId, value: v })"
-        />
+        >
+          <app-tooltip>{{ t('audio.gtrackBalanceBandTip') }}</app-tooltip>
+        </q-toggle>
         <!-- Частотный режим, включённый раньше (в т. ч. до этой формы), остаётся строкой — чтобы его можно было снять. -->
         <template v-if="staleFrequencyModes.length > 0">
           <div v-for="mode in staleFrequencyModes" :key="mode" class="lane-view__mode-row lane-form__stale-mode">
@@ -110,7 +122,11 @@
         :model-value="form.graphsShown"
         :label="t('audio.gtrackAudioGraphs')"
         @update:model-value="(v: boolean) => emit('action', { kind: 'set-graphs-shown', laneId: form.laneId, value: v })"
-      />
+      >
+        <app-tooltip>{{ t('audio.gtrackAudioGraphsTip') }}</app-tooltip>
+      </q-checkbox>
+      <!-- LNP5.6 (LNP-D26): пояснение блока — под флажком, до чипов. -->
+      <div class="lane-view__hint" data-lane-form-about="audio">{{ t('audio.gtrackSoloHint') }}</div>
       <div class="lane-view__parts">
         <q-btn
           v-for="opt in partOptions"
@@ -122,9 +138,10 @@
           :label="opt.label"
           :aria-pressed="opt.on"
           @click="emit('action', { kind: 'toggle-solo-part', laneId: form.laneId, part: opt.part, on: !opt.on })"
-        />
+        >
+          <app-tooltip>{{ t(opt.tipKey) }}</app-tooltip>
+        </q-btn>
       </div>
-      <div class="lane-view__hint">{{ t('audio.gtrackSoloHint') }}</div>
       <!-- LNP5.5 (LNP-D25, владелец п. 16.1: «Для графика волны нужен переключатель в каких единицах отображать»): шкала
            соло-волны — та же подпись и те же кнопки, что в форме общей волны (WaveformSettingsView); только когда волна
            настроена («Волна», «Волна+Спектр»). -->
@@ -137,7 +154,10 @@
           toggle-color="primary"
           :options="WAVE_SCALE_OPTIONS"
           @update:model-value="(v: WaveformScale) => emit('action', { kind: 'set-solo-wave-scale', laneId: form.laneId, value: v })"
-        />
+        >
+          <template #linear><app-tooltip>{{ t('audio.gtrackWaveScaleLinTip') }}</app-tooltip></template>
+          <template #db><app-tooltip>{{ t('audio.gtrackWaveScaleDbTip') }}</app-tooltip></template>
+        </q-btn-toggle>
       </div>
       <template v-if="audioActive">
         <div class="lane-view__label">{{ t('audio.gtrackSoloPlacement') }}</div>
@@ -148,7 +168,10 @@
           toggle-color="primary"
           :options="placementOptions"
           @update:model-value="(v: boolean) => emit('action', { kind: 'set-solo-inline', laneId: form.laneId, value: v })"
-        />
+        >
+          <template #sublane><app-tooltip>{{ t('audio.gtrackSoloSublaneTip') }}</app-tooltip></template>
+          <template #under><app-tooltip>{{ t('audio.gtrackSoloUnderTip') }}</app-tooltip></template>
+        </q-btn-toggle>
       </template>
     </div>
 
@@ -264,7 +287,11 @@ const waveConfigured = computed(() => {
   return parts.wave || parts.overlay
 })
 // Те же кнопки, что у шкалы общей волны (WaveformSettingsView.SCALE_OPTIONS).
-const WAVE_SCALE_OPTIONS: { label: string; value: WaveformScale }[] = [{ label: 'lin', value: 'linear' }, { label: 'dB', value: 'db' }]
+// LNP5.6: slot = имя слота подсказки кнопки (q-btn-toggle рисует слот опции внутри её кнопки).
+const WAVE_SCALE_OPTIONS: { label: string; value: WaveformScale; slot: string }[] = [
+  { label: 'lin', value: 'linear', slot: 'linear' },
+  { label: 'dB', value: 'db', slot: 'db' },
+]
 
 // LS-D15: по строке на режим кривых; полосы режима — на его строке (laneModeBands, PCV-D5). PCV-D15: «Клипы» —
 // строка только у дорожки с PCM-голосом (или там, где режим включён, — чтобы его можно было снять), offeredModes.
@@ -289,7 +316,7 @@ const CLIP_VIEW_LABEL_KEY: Readonly<Record<AudioClipView, string>> = {
   capsules: 'audio.gtrackClipViewCapsules',
   hidden: 'audio.gtrackClipViewHidden',
 }
-const clipViewOptions = computed(() => CLIP_VIEWS.map((aView) => ({ label: t(CLIP_VIEW_LABEL_KEY[aView]), value: aView })))
+const clipViewOptions = computed(() => CLIP_VIEWS.map((aView) => ({ label: t(CLIP_VIEW_LABEL_KEY[aView]), value: aView, slot: aView })))
 // «Полоса баланса» — подложка «Клипов» и «Громкости» (laneModeBands): инертна, пока график клипов скрыт.
 const balanceBandLive = computed(() => props.form.audioView.keepClipView !== 'hidden')
 const FREQUENCY_MODES: readonly GTrackMode[] = ['base', 'beat']
@@ -312,6 +339,12 @@ const PART_LABEL_KEY: Readonly<Record<SoloPart, string>> = {
   spectrum: 'audio.gtrackSoloSpectrum',
   overlay: 'audio.gtrackSoloOverlay',
 }
+// LNP5.6 (LNP-D26): подсказка чипа.
+const PART_TIP_KEY: Readonly<Record<SoloPart, string>> = {
+  wave: 'audio.gtrackSoloWaveTip',
+  spectrum: 'audio.gtrackSoloSpectrumTip',
+  overlay: 'audio.gtrackSoloOverlayTip',
+}
 // LS5.3: горит = режим настроен И его график не скрыт своим глазом.
 const partOptions = computed(() => {
   const parts = soloParts(props.form.soloMode)
@@ -319,12 +352,13 @@ const partOptions = computed(() => {
     part,
     on: parts[part] && !props.form.hiddenParts.includes(part),
     label: t(PART_LABEL_KEY[part]),
+    tipKey: PART_TIP_KEY[part],
   }))
 })
 
 const placementOptions = computed(() => [
-  { label: t('audio.gtrackSoloSublane'), value: false },
-  { label: t('audio.gtrackSoloUnder'), value: true },
+  { label: t('audio.gtrackSoloSublane'), value: false, slot: 'sublane' },
+  { label: t('audio.gtrackSoloUnder'), value: true, slot: 'under' },
 ])
 </script>
 

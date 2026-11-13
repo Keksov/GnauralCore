@@ -16,7 +16,7 @@ import { afterAll, describe, expect, test } from 'bun:test'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
-import { createSSRApp, defineComponent, h, type Component } from 'vue'
+import { createSSRApp, defineComponent, h, provide, type Component } from 'vue'
 import { compileScript, parse } from 'vue/compiler-sfc'
 import { renderToString } from 'vue/server-renderer'
 
@@ -44,7 +44,13 @@ async function loadLaneForm(): Promise<Component> {
   const i18nStub = join(workDir, 'vue-i18n-stub.mjs')
   writeFileSync(i18nStub, `export const useI18n = () => ({ t: globalThis.__lnp22t })\n`)
   const tooltipStub = join(workDir, 'tooltip-stub.mjs')
-  writeFileSync(tooltipStub, `import { defineComponent, h } from ${literal(Bun.resolveSync('vue', DIR))}\nexport default defineComponent({ name: 'AppTooltip', setup: (_, { slots }) => () => h('i', slots.default?.()) })\n`)
+  // LNP5.6: подсказка записывает свой текст в список подсказок контрола, внутри которого отрисована (provide заглушки).
+  writeFileSync(tooltipStub, [
+    `import { defineComponent, h, inject } from ${literal(Bun.resolveSync('vue', DIR))}`,
+    `const textOf = (aNodes) => aNodes.map((n) => (typeof n.children === 'string' ? n.children : Array.isArray(n.children) ? textOf(n.children) : '')).join('')`,
+    `export default defineComponent({ name: 'AppTooltip', setup: (_, { slots }) => { const tips = inject('lnpTips', null); return () => { const kids = slots.default?.() ?? []; if (tips) tips.push(textOf(kids).trim()); return h('i', kids) } } })`,
+    '',
+  ].join('\n'))
   const redirect: Readonly<Record<string, string>> = {
     vue: Bun.resolveSync('vue', DIR),
     'vue-i18n': i18nStub,
@@ -83,7 +89,9 @@ interface Control {
   readonly ariaLabel: string
   readonly update?: (aValue: unknown) => void
   readonly click?: () => void
-  readonly options?: readonly { label: string; value: unknown }[]
+  readonly options?: readonly { label: string; value: unknown; slot?: string }[]
+  /** LNP5.6: тексты подсказок (AppTooltip), отрисованных внутри контрола, в том числе в слотах кнопок q-btn-toggle. */
+  readonly tips: string[]
 }
 
 const QUASAR_TAGS = ['q-checkbox', 'q-toggle', 'q-btn', 'q-btn-toggle'] as const
@@ -101,7 +109,10 @@ async function renderForm(aForm: LaneFormSnapshot): Promise<{ controls: Control[
       inheritAttrs: false,
       setup(_props, { attrs, slots }) {
         const a = attrs as Record<string, unknown>
+        const tips: string[] = []
+        provide('lnpTips', tips)
         controls.push({
+          tips,
           tag,
           cls: String(a.class ?? ''),
           label: String(a.label ?? ''),
@@ -112,7 +123,8 @@ async function renderForm(aForm: LaneFormSnapshot): Promise<{ controls: Control[
           click: a.onClick as Control['click'],
           options: a.options as Control['options'],
         })
-        return () => h('span', { class: `stub-${tag} ${String(a.class ?? '')}` }, slots.default?.())
+        // Все слоты, не только default: у q-btn-toggle подсказки кнопок — в именованных слотах опций.
+        return () => h('span', { class: `stub-${tag} ${String(a.class ?? '')}` }, Object.values(slots).flatMap((aSlot) => aSlot?.() ?? []))
       },
     }))
   }
@@ -317,6 +329,64 @@ describe('LNP5.5 (LNP-D25): шкала волны в блоке «Аудио-г�
     const { controls, actions } = await renderForm({ ...FORM, soloMode: 'wave' })
     expect(fire(controls, actions, (c) => c.cls.includes('lane-form__wave-scale'), 'db'))
       .toEqual({ kind: 'set-solo-wave-scale', laneId: 7, value: 'db' })
+  })
+})
+
+// LNP5.6 (LNP-D26, владелец п. 16.2: «В блоке настроек КЛИПЫ и Аудио-графики нужны коротокие подсказки о том, что это
+// такое прямо на форме настроек и хинты с подсказками к кажому конролу в этих панелях»).
+describe('LNP5.6 (LNP-D26): пояснения на форме и подсказки к контролам «Клипов» и «Аудио-графиков»', () => {
+  // Ключи берутся строкой, в том числе новые: отсутствующий ключ — undefined, и toStrictEqual это заметит.
+  const a = ru.audio as unknown as Record<string, string>
+  const AUDIO: LaneFormSnapshot = {
+    ...FORM, modes: ['volume'], voiceNames: ['Clip'], audioOnly: true, soloMode: 'wave',
+    audioView: { clipView: 'capsules', balance: false, keepClipView: 'capsules' },
+  }
+  const one = (aControls: readonly Control[], aPick: (aC: Control) => boolean): Control => {
+    const found = aControls.filter(aPick)
+    expect(found.length).toBe(1)
+    return found[0]!
+  }
+
+  const esc = (aText: string): string => aText.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+  test('пояснение под «Клипами» аудиоформы и под «Аудио-графиками» — текстом на форме', async () => {
+    const audio = await renderForm(AUDIO)
+    expect(a.gtrackClipsAbout).toBeString()
+    expect(audio.html).toMatch(new RegExp(`data-lane-form-about="clips"[^>]*>${esc(a.gtrackClipsAbout!)}<`, 'u'))
+    expect(audio.html).toMatch(new RegExp(`data-lane-form-about="audio"[^>]*>${esc(a.gtrackSoloHint!)}<`, 'u'))
+    const regular = await renderForm({ ...FORM, soloMode: 'wave' })
+    expect(regular.html).not.toContain('data-lane-form-about="clips"')
+    expect(regular.html).toContain('data-lane-form-about="audio"')
+  })
+
+  test('«Клипы»: подсказка у каждой кнопки вида, у «Баланса» и «Полосы баланса»', async () => {
+    const { controls } = await renderForm(AUDIO)
+    expect(one(controls, (c) => c.cls.includes('lane-form__clip-view')).tips)
+      .toStrictEqual([a.gtrackClipViewBlocksTip, a.gtrackClipViewCapsulesTip, a.gtrackClipViewHiddenTip])
+    expect(one(controls, (c) => c.cls.includes('lane-view__mode-box') && c.label === a.gtrackMode_balance).tips).toStrictEqual([a.gtrackAudioBalanceTip])
+    expect(one(controls, (c) => c.cls.includes('lane-view__band--balance')).tips).toStrictEqual([a.gtrackBalanceBandTip])
+  })
+
+  test('«Аудио-графики»: подсказка у флажка, каждого чипа, кнопок шкалы и размещения (в обеих формах)', async () => {
+    for (const form of [AUDIO, { ...FORM, soloMode: 'wave' as const }]) {
+      const { controls } = await renderForm(form)
+      expect(one(controls, (c) => c.cls.includes('lane-view__head--audio')).tips).toStrictEqual([a.gtrackAudioGraphsTip])
+      expect(controls.filter((c) => c.cls.includes('lane-view__chip')).map((c) => c.tips))
+        .toStrictEqual([[a.gtrackSoloWaveTip], [a.gtrackSoloSpectrumTip], [a.gtrackSoloOverlayTip]])
+      expect(one(controls, (c) => c.cls.includes('lane-form__wave-scale')).tips).toStrictEqual([a.gtrackWaveScaleLinTip, a.gtrackWaveScaleDbTip])
+      expect(one(controls, (c) => c.cls.includes('lane-view__placement')).tips).toStrictEqual([a.gtrackSoloSublaneTip, a.gtrackSoloUnderTip])
+    }
+  })
+
+  test('тексты подсказок не пустые и есть в обеих локалях', () => {
+    const KEYS = ['gtrackClipsAbout', 'gtrackClipViewBlocksTip', 'gtrackClipViewCapsulesTip', 'gtrackClipViewHiddenTip',
+      'gtrackAudioBalanceTip', 'gtrackBalanceBandTip', 'gtrackAudioGraphsTip', 'gtrackSoloWaveTip', 'gtrackSoloSpectrumTip',
+      'gtrackSoloOverlayTip', 'gtrackWaveScaleLinTip', 'gtrackWaveScaleDbTip', 'gtrackSoloSublaneTip', 'gtrackSoloUnderTip']
+    const en = (JSON.parse(readFileSync(resolve(DIR, '..', 'i18n', 'en.json'), 'utf8')) as { audio: Record<string, string> }).audio
+    for (const key of KEYS) {
+      expect(`${key}=${typeof a[key]}`).toBe(`${key}=string`)
+      expect(a[key]!.length).toBeGreaterThan(10)
+      expect(`${key}=${typeof en[key]}`).toBe(`${key}=string`)
+    }
   })
 })
 
