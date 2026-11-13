@@ -9,14 +9,12 @@
 //   * переразрешение выбора (LNP-D12): тот же id — та же дорожка; пересборка с новыми id — по составу (все голоса, затем
 //     хоть один); другой файл — выбора нет; синглтон догоняет правку состава и узнаёт дорожку после пересборки по ТЕКУЩЕМУ
 //     составу.
-//   * группы голоса (LNP3.5, LNP-D18): соседние дорожки одного состава — одна группа со звуком/миксом голоса; порядок
-//     стека не меняется; одиночная дорожка, дорожка без голосов и общий график — обычные строки; несоседние серии
-//     одного голоса — две группы с разными ключами.
+//   * раздел «Голоса» (LNP3.7, LNP-D20 — заменил группы голоса LNP-D18): все голоса расписания по порядку модели со
+//     звуком, миксом и числом полос (скрытая полоса считается); строки полос — ровно блоки стека, без группировки.
 import { afterEach, describe, expect, test } from 'bun:test'
 
 import {
   buildLanePanelSnapshot,
-  groupLanePanelRows,
   resolveLanePanelSelection,
   type LanePanelAction,
   type LanePanelBuildInput,
@@ -92,7 +90,7 @@ describe('LNP2.1: сборщик снимка панели', () => {
     const snap = buildLanePanelSnapshot(input())
     expect(laneRow(snap.rows, 1).voiceNames).toEqual(['V1'])
     expect(laneRow(snap.rows, 3).voiceNames).toEqual(['V1', 'V3'])
-    expect(snap.orphanVoices.map((aVoice) => aVoice.voiceId)).toEqual([4])
+    expect(snap.voices.filter((aVoice) => aVoice.laneCount === 0).map((aVoice) => aVoice.voiceId)).toEqual([4])
     expect(laneRow(snap.rows, 1).accentColor).toBe('#000001')
     expect(laneRow(snap.rows, 3).accentColor).toBeNull()
   })
@@ -133,7 +131,7 @@ describe('LNP2.1: сборщик снимка панели', () => {
   test('не расписание: дорожек и сирот нет, общие графики остаются', () => {
     const snap = buildLanePanelSnapshot(input({ isGnaural: false, storedBlockOrder: undefined }))
     expect(ids(snap.rows)).toEqual(['overall-wave', 'overall-spectrum'])
-    expect(snap.orphanVoices).toEqual([])
+    expect(snap.voices).toEqual([])
     expect(snap.allLanesHidden).toBe(false)
   })
 
@@ -216,39 +214,20 @@ describe('LNP2.1 (LNP-D12): синглтон выбора', () => {
   })
 })
 
-describe('LNP3.5 (LNP-D18): группы голоса', () => {
-  const rowsOf = (aLanes: LanePanelLaneInput[], aOrder: string[]) =>
-    buildLanePanelSnapshot(input({ lanes: aLanes, storedBlockOrder: aOrder })).rows
-
-  test('соседние дорожки одного голоса — одна группа в порядке стека; звук и микс — голоса', () => {
-    const rows = rowsOf(
-      [lane(1, [1], { modes: ['base'] }), lane(2, [1], { modes: ['beat'], hidden: true }), lane(3, [1], { modes: ['volume'] }), lane(4, [3])],
-      ['overall-wave', 'lane:1', 'lane:2', 'lane:3', 'lane:4', 'overall-spectrum'],
-    )
-    const items = groupLanePanelRows(rows)
-    expect(items.map((aItem) => (aItem.kind === 'row' ? aItem.row.blockId : aItem.key)))
-      .toEqual(['overall-wave', 'voices:1#0', 'lane:4', 'overall-spectrum'])
-    const group = items[1]!
-    if (group.kind !== 'group') throw new Error('не группа')
-    expect(group.lanes.map((aLane) => aLane.laneId)).toEqual([1, 2, 3])
-    expect(group.voiceNames).toEqual(['V1'])
-    expect(group.accentColor).toBe('#000001')
-    expect([group.muted, group.inMix]).toEqual([false, true])
-    expect(JSON.parse(JSON.stringify(items))).toEqual(items)
-  })
-
-  test('серия, разорванная чужой строкой, — две группы с разными ключами; одиночка — строка', () => {
-    const rows = rowsOf(
-      [lane(1, [1]), lane(2, [1]), lane(3, [3]), lane(4, [1]), lane(5, [1]), lane(6, [1, 3]), lane(7, [3, 1])],
-      ['lane:1', 'lane:2', 'overall-wave', 'lane:4', 'lane:5', 'lane:3', 'lane:6', 'lane:7', 'overall-spectrum'],
-    )
-    const items = groupLanePanelRows(rows)
-    expect(items.map((aItem) => (aItem.kind === 'row' ? aItem.row.blockId : aItem.key)))
-      .toEqual(['voices:1#0', 'overall-wave', 'voices:1#1', 'lane:3', 'voices:1,3#0', 'overall-spectrum'])
-  })
-
-  test('дорожки без голосов не группируются', () => {
-    const rows = rowsOf([lane(1, []), lane(2, [])], ['lane:1', 'lane:2'])
-    expect(groupLanePanelRows(rows).every((aItem) => aItem.kind === 'row')).toBe(true)
+describe('LNP3.7 (LNP-D20): раздел «Голоса»', () => {
+  test('все голоса по порядку модели — звук, микс и число полос; строки полос не группируются', () => {
+    const snap = buildLanePanelSnapshot(input({
+      lanes: [lane(1, [1], { modes: ['base'] }), lane(2, [1], { modes: ['beat'], hidden: true }), lane(3, [1, 3])],
+      storedBlockOrder: ['lane:1', 'lane:2', 'lane:3'],
+    }))
+    expect(snap.voices).toEqual([
+      { voiceId: 1, label: 'V1', dotColor: '#000001', muted: false, inMix: true, laneCount: 3 },
+      { voiceId: 2, label: 'V2', dotColor: '#000002', muted: true, inMix: true, laneCount: 0 },
+      { voiceId: 3, label: 'V3', dotColor: '#000003', muted: false, inMix: false, laneCount: 1 },
+      { voiceId: 4, label: 'V4', dotColor: '#000004', muted: false, inMix: true, laneCount: 0 },
+    ])
+    // Полоса — строка, две полосы одного голоса подряд — две строки (групп больше нет).
+    expect(ids(snap.rows)).toEqual(['lane:1', 'lane:2', 'lane:3', 'overall-wave', 'overall-spectrum'])
+    expect(JSON.parse(JSON.stringify(snap.voices))).toEqual(snap.voices)
   })
 })
