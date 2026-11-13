@@ -18,6 +18,7 @@
         :label="t('audio.gtrackScheduleGraphs')"
         @update:model-value="(v: boolean) => emit('action', { kind: 'set-curves-shown', laneId: form.laneId, value: v })"
       />
+      <template v-if="!form.audioOnly">
       <div v-for="row in modeRows" :key="row.mode" class="lane-view__mode-row">
         <q-checkbox
           dense size="xs"
@@ -50,6 +51,72 @@
         :label="t('audio.gtrackClipStrip')"
         @update:model-value="(v: boolean) => emit('action', { kind: 'set-clip-strip', laneId: form.laneId, value: v })"
       />
+      </template>
+      <!-- LNP3.9 (LNP-D22, владелец п. 14: «Для аудио дорожек/клипов должен быть другой набор настроек (точно тут не нужны
+           базовая частота и частота биений)»): полоса только из аудиоголосов — своя раскладка по смыслу. Частот у
+           аудиофайла нет (PCV-D17); «Клипы» — показ клипов, капсулы на громкости и полоса клипов; «Уровни» — громкость,
+           баланс и ОДНА «Полоса баланса» (в обычной форме тот же флаг стоит под двумя режимами). Классы — прежние: на них
+           держатся сценарии. Флажок блока выше — тот же: только им возвращаются спрятанные кривые полосы. -->
+      <template v-else>
+        <div class="lane-form__subhead" data-lane-form-group="clips">{{ t('audio.gtrackAudioClipsGroup') }}</div>
+        <div class="lane-view__mode-row">
+          <q-checkbox
+            dense size="xs"
+            class="lane-view__mode-box"
+            :model-value="hasMode('clips')"
+            :label="t('audio.gtrackShowClips')"
+            @update:model-value="(v: boolean) => emit('action', { kind: 'toggle-mode', laneId: form.laneId, mode: 'clips', on: v })"
+          />
+        </div>
+        <q-toggle
+          dense size="xs"
+          class="lane-view__band lane-view__band--clips"
+          :model-value="form.clipBand"
+          :label="t('audio.gtrackClipBandOnVolume')"
+          :disable="!hasMode('volume')"
+          :title="hasMode('volume') ? undefined : t('audio.gtrackMode_volume')"
+          @update:model-value="(v: boolean) => emit('action', { kind: 'set-clip-band', laneId: form.laneId, value: v })"
+        />
+        <q-toggle
+          dense size="xs"
+          class="lane-view__clip-strip"
+          :model-value="form.clipStrip"
+          :label="t('audio.gtrackClipStrip')"
+          @update:model-value="(v: boolean) => emit('action', { kind: 'set-clip-strip', laneId: form.laneId, value: v })"
+        />
+        <div class="lane-form__subhead" data-lane-form-group="levels">{{ t('audio.gtrackAudioLevelsGroup') }}</div>
+        <div v-for="mode in AUDIO_LEVEL_MODES" :key="mode" class="lane-view__mode-row">
+          <q-checkbox
+            dense size="xs"
+            class="lane-view__mode-box"
+            :model-value="hasMode(mode)"
+            :label="t(`audio.gtrackMode_${mode}`)"
+            @update:model-value="(v: boolean) => emit('action', { kind: 'toggle-mode', laneId: form.laneId, mode, on: v })"
+          />
+        </div>
+        <q-toggle
+          dense size="xs"
+          class="lane-view__band lane-view__band--balance"
+          :model-value="form.balanceBand"
+          :label="t('audio.gtrackBalanceBand')"
+          :disable="!balanceBandLive"
+          :title="balanceBandLive ? undefined : t('audio.gtrackMode_volume')"
+          @update:model-value="(v: boolean) => emit('action', { kind: 'set-balance-band', laneId: form.laneId, value: v })"
+        />
+        <!-- Частотный режим, включённый раньше (в т. ч. до этой формы), остаётся строкой — чтобы его можно было снять. -->
+        <template v-if="staleFrequencyModes.length > 0">
+          <div v-for="mode in staleFrequencyModes" :key="mode" class="lane-view__mode-row lane-form__stale-mode">
+            <q-checkbox
+              dense size="xs"
+              class="lane-view__mode-box"
+              :model-value="true"
+              :label="t(`audio.gtrackMode_${mode}`)"
+              @update:model-value="(v: boolean) => emit('action', { kind: 'toggle-mode', laneId: form.laneId, mode, on: v })"
+            />
+          </div>
+          <div class="lane-view__hint">{{ t('audio.gtrackAudioNoFrequency') }}</div>
+        </template>
+      </template>
     </div>
 
     <!-- БЛОК 2 — соло-графики дорожки. LS5.3: чип горит = «этот график на экране». -->
@@ -185,6 +252,7 @@ import { SOLO_PARTS, soloActive, soloParts, type SoloPart } from '../composables
 import { offeredModes } from '../composables/gtrack-render'
 import { laneModeBands, type LaneBand } from '../composables/lane-view-bands'
 import type { LaneFormSnapshot, LanePanelAction } from '../composables/lane-panel-model'
+import type { GTrackMode } from '../composables/gtrack-render'
 
 const props = defineProps<{
   form: LaneFormSnapshot
@@ -217,6 +285,16 @@ const modeRows = computed(() =>
     }),
   })),
 )
+// LNP3.9 (LNP-D22): форма полосы только из аудиоголосов.
+const AUDIO_LEVEL_MODES: readonly GTrackMode[] = ['volume', 'balance']
+const FREQUENCY_MODES: readonly GTrackMode[] = ['base', 'beat']
+function hasMode(aMode: GTrackMode): boolean {
+  return props.form.modes.includes(aMode)
+}
+// «Полоса баланса» — полоса режимов «Клипы» и «Громкость» (laneModeBands): инертна, пока ни один из них не отмечен.
+const balanceBandLive = computed(() => hasMode('clips') || hasMode('volume'))
+const staleFrequencyModes = computed(() => FREQUENCY_MODES.filter((aMode) => hasMode(aMode)))
+
 function onBand(aBand: LaneBand, aOn: boolean): void {
   const laneId = props.form.laneId
   if (aBand === 'beat') emit('action', { kind: 'set-beat-band', laneId, value: aOn })
@@ -251,6 +329,15 @@ const placementOptions = computed(() => [
 </script>
 
 <style scoped>
+/* LNP3.9: подзаголовок группы аудиоформы («Клипы», «Уровни»). */
+.lane-form__subhead {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  margin-top: 4px;
+  opacity: 0.75;
+  text-transform: uppercase;
+}
 .lane-form {
   display: flex;
   flex-direction: column;

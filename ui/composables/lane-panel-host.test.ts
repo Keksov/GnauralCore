@@ -42,7 +42,7 @@ function host(aFile: string, aLaneId: number, aCalls: string[]): LanePanelHost {
     input: () => ({
       isGnaural: true,
       lanes,
-      voices: [{ id: aLaneId, label: `${aFile}-voice`, type: 't', dotColor: '#fff', muted: false, inMix: true, preparse: false }],
+      voices: [{ id: aLaneId, label: `${aFile}-voice`, type: 't', typeIndex: 0, dotColor: '#fff', muted: false, inMix: true, preparse: false }],
       overall: [],
       storedBlockOrder: undefined,
       removableVoiceName: () => null,

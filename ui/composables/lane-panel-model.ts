@@ -17,6 +17,7 @@ import { laneSoloGraphsShown, laneSoloHiddenParts, type LaneSoloGraphsInput } fr
 import type { SoloPart } from './lane-solo-audio'
 import type { GTrackMode } from './gtrack-render'
 import { laneBlockId, resolveOrder } from './graph-order'
+import { PCM_TYPE_INDEX } from './voice-types'
 
 // ── выбор строки ────────────────────────────────────────────────────────────────────────────────────
 
@@ -137,6 +138,11 @@ export interface LaneFormSnapshot {
   readonly clipBandAvailable: boolean
   readonly clipStrip: boolean
   readonly clipStripAvailable: boolean
+  /**
+   * LNP3.9 (LNP-D22, п. 14): в полосе есть голоса и ВСЕ они — аудиофайлы (PCM). У такой полосы своя форма: частотных
+   * графиков у аудиофайла нет (PCV-D17), клипы и уровни — по смыслу. Смешанная и пустая полоса — обычная форма.
+   */
+  readonly audioOnly: boolean
   /** NP-D13: имя голоса, который уберёт «Удалить голос»; `null` — пункта нет. */
   readonly removableVoiceName: string | null
   /** Все голоса расписания по порядку, у каждого — стоит ли он в этой дорожке. */
@@ -178,6 +184,8 @@ export interface LanePanelVoiceInput {
   readonly id: number
   readonly label: string
   readonly type: string
+  /** Индекс типа голоса (voice-types.ts); PCM — аудиофайл (LNP-D22). */
+  readonly typeIndex: number
   readonly dotColor: string
   readonly muted: boolean
   readonly inMix: boolean
@@ -313,6 +321,7 @@ export function buildLaneFormSnapshot(
     clipBandAvailable: aLane.clipBandAvailable,
     clipStrip: aLane.clipStrip,
     clipStripAvailable: aLane.clipStripAvailable,
+    audioOnly: laneVoices.length > 0 && laneVoices.every((aVoice) => aVoice.typeIndex === PCM_TYPE_INDEX),
     removableVoiceName: aRemovableVoiceName,
     voices: aVoices.map((aVoice) => ({
       voiceId: aVoice.id,

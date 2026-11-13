@@ -28,6 +28,7 @@ import {
   resolvedLanePanelSelection,
   selectLanePanelRow,
 } from './lane-panel-selection'
+import { PCM_TYPE_INDEX } from './voice-types'
 
 const lane = (aId: number, aVoiceIds: number[], aPatch: Partial<LanePanelLaneInput> = {}): LanePanelLaneInput => ({
   id: aId,
@@ -49,7 +50,7 @@ const lane = (aId: number, aVoiceIds: number[], aPatch: Partial<LanePanelLaneInp
   ...aPatch,
 })
 const voice = (aId: number, aPatch: Partial<LanePanelVoiceInput> = {}): LanePanelVoiceInput => ({
-  id: aId, label: `V${aId}`, type: 'binaural', dotColor: `#00000${aId}`, muted: false, inMix: true, preparse: false, ...aPatch,
+  id: aId, label: `V${aId}`, type: 'binaural', typeIndex: 0, dotColor: `#00000${aId}`, muted: false, inMix: true, preparse: false, ...aPatch,
 })
 const OVERALL = [
   { graphId: 'wave', blockId: 'overall-wave', labelKey: 'audio.wave', available: true, hidden: false, folded: false },
@@ -229,5 +230,19 @@ describe('LNP3.7 (LNP-D20): раздел «Голоса»', () => {
     // Полоса — строка, две полосы одного голоса подряд — две строки (групп больше нет).
     expect(ids(snap.rows)).toEqual(['lane:1', 'lane:2', 'lane:3', 'overall-wave', 'overall-spectrum'])
     expect(JSON.parse(JSON.stringify(snap.voices))).toEqual(snap.voices)
+  })
+})
+
+describe('LNP3.9 (LNP-D22): признак «полоса только из аудиоголосов»', () => {
+  test('все голоса полосы PCM — audioOnly; смешанная и пустая — нет', () => {
+    const voices = [voice(1, { type: 'pcm', typeIndex: PCM_TYPE_INDEX }), voice(2, { type: 'pcm', typeIndex: PCM_TYPE_INDEX }), voice(3)]
+    const formOf = (aVoiceIds: number[]) => buildLanePanelSnapshot(input({
+      lanes: [lane(1, aVoiceIds)], voices, storedBlockOrder: undefined, selection: { kind: 'lane', laneId: 1 },
+    })).form!
+    expect(PCM_TYPE_INDEX).not.toBe(0)
+    expect(formOf([1, 2]).audioOnly).toBe(true)
+    expect(formOf([1, 3]).audioOnly).toBe(false)
+    expect(formOf([3]).audioOnly).toBe(false)
+    expect(formOf([]).audioOnly).toBe(false)
   })
 })

@@ -137,6 +137,7 @@ const FORM: LaneFormSnapshot = {
   clipBandAvailable: true,
   clipStrip: false,
   clipStripAvailable: true,
+  audioOnly: false,
   removableVoiceName: 'A',
   voices: [
     { voiceId: 1, label: 'A', type: 'binaural', dotColor: '#f00', inLane: true, muted: false, inMix: true, preparse: false },
@@ -212,6 +213,52 @@ describe('LNP2.2: LaneForm, вариант panel — каждый контрол
     const { controls, actions } = await renderForm(FORM, 'panel')
     expect(fire(controls, actions, (c) => c.cls.includes('lane-view__remove-voice'))).toEqual({ kind: 'remove-voice', laneId: 7 })
     expect(fire(controls, actions, (c) => c.cls.includes('lane-form__remove-lane'))).toEqual({ kind: 'remove-lane', laneId: 7 })
+  })
+})
+
+describe('LNP3.9 (LNP-D22): форма полосы только из аудиоголосов', () => {
+  const AUDIO: LaneFormSnapshot = { ...FORM, modes: ['clips', 'volume'], voiceNames: ['Clip'], audioOnly: true }
+  const modeLabels = (aControls: readonly Control[]): string[] =>
+    aControls.filter((c) => c.cls.includes('lane-view__mode-box')).map((c) => c.label)
+
+  test('частотных режимов нет; группы «Клипы» и «Уровни»; «Полоса баланса» — одна', async () => {
+    const { controls, html } = await renderForm(AUDIO, 'panel')
+    expect(modeLabels(controls)).toEqual([ru.audio.gtrackShowClips, ru.audio.gtrackMode_volume, ru.audio.gtrackMode_balance])
+    expect(html).toContain('data-lane-form-group="clips"')
+    expect(html).toContain('data-lane-form-group="levels"')
+    expect(controls.filter((c) => c.cls.includes('lane-view__band--balance')).length).toBe(1)
+    expect(controls.filter((c) => c.cls.includes('lane-view__band--beat')).length).toBe(0)
+    expect(controls.find((c) => c.cls.includes('lane-view__band--clips'))!.label).toBe(ru.audio.gtrackClipBandOnVolume)
+    // Флажок блока — прежний: только им возвращаются спрятанные кривые.
+    expect(controls.filter((c) => c.cls.includes('lane-view__head--schedule')).length).toBe(1)
+  })
+
+  test('каждый контрол → одно действие; полосы инертны без своих режимов', async () => {
+    const { controls, actions } = await renderForm(AUDIO, 'panel')
+    expect(fire(controls, actions, (c) => c.label === ru.audio.gtrackShowClips, false))
+      .toEqual({ kind: 'toggle-mode', laneId: 7, mode: 'clips', on: false })
+    expect(fire(controls, actions, (c) => c.cls.includes('lane-view__mode-box') && c.label === ru.audio.gtrackMode_balance, true))
+      .toEqual({ kind: 'toggle-mode', laneId: 7, mode: 'balance', on: true })
+    expect(fire(controls, actions, (c) => c.cls.includes('lane-view__band--clips'), false))
+      .toEqual({ kind: 'set-clip-band', laneId: 7, value: false })
+    expect(fire(controls, actions, (c) => c.cls.includes('lane-view__band--balance'), false))
+      .toEqual({ kind: 'set-balance-band', laneId: 7, value: false })
+    expect(fire(controls, actions, (c) => c.cls.includes('lane-view__clip-strip'), true))
+      .toEqual({ kind: 'set-clip-strip', laneId: 7, value: true })
+    const balanceOnly = await renderForm({ ...AUDIO, modes: ['balance'] }, 'panel')
+    expect(balanceOnly.controls.find((c) => c.cls.includes('lane-view__band--clips'))!.disable).toBe(true)
+    expect(balanceOnly.controls.find((c) => c.cls.includes('lane-view__band--balance'))!.disable).toBe(true)
+    const clipsOnly = await renderForm({ ...AUDIO, modes: ['clips'] }, 'panel')
+    expect(clipsOnly.controls.find((c) => c.cls.includes('lane-view__band--balance'))!.disable).toBe(false)
+  })
+
+  test('включённый раньше частотный режим остаётся строкой — его можно снять', async () => {
+    const { controls, actions, html } = await renderForm({ ...AUDIO, modes: ['base', 'volume'] }, 'panel')
+    expect(modeLabels(controls)).toContain(ru.audio.gtrackMode_base)
+    expect(modeLabels(controls)).not.toContain(ru.audio.gtrackMode_beat)
+    expect(html).toContain(ru.audio.gtrackAudioNoFrequency)
+    expect(fire(controls, actions, (c) => c.cls.includes('lane-view__mode-box') && c.label === ru.audio.gtrackMode_base, false))
+      .toEqual({ kind: 'toggle-mode', laneId: 7, mode: 'base', on: false })
   })
 })
 

@@ -3685,6 +3685,7 @@ const laneFormVoices = computed<LanePanelVoiceInput[]>(() => gtracks.voices.valu
   id: v.id,
   label: v.description.trim() !== '' ? v.description : `#${v.id}`,
   type: v.type,
+  typeIndex: v.typeIndex,
   dotColor: voiceDotColor(v, vi),
   muted: isVoiceMuted(v.id),
   inMix: gtracks.isVoiceInMix(v.id),
