@@ -160,6 +160,57 @@ const tileVerdicts = async (aSession: SpectrogramSession, aIds: readonly string[
   return verdicts
 }
 
+// F-0118 (analysis-count-shown ACS1.1, ACS-D1): the count cap (six per file, ET-D24) chose its victim among the analyses
+// of the SAME file, shown or not — on the owner's ForestMeditation the seventh spectrogram graph (overall spectrum per
+// channel + the lanes' solo spectra) evicted the overall spectrum L, still on screen. A schedule: every solo set is its
+// own analysis.
+const scheduleSession = (): SpectrogramSession =>
+  new SpectrogramSession({
+    resolveSource: async (aMessage) => ({ filePath: fileFor(aMessage.filePath ?? ""), fileKind: "gnaural" }),
+    audioSource: {
+      acquire: async (aFilePath: string): Promise<SpectrogramWavHandle> => ({
+        wavPath: `${aFilePath}.wav`, fileKind: "wav", rendered: false, mtimeMs: statSync(aFilePath).mtimeMs,
+        contentHash: `hash:${aFilePath}`, release: async () => undefined,
+      }),
+      dispose: async () => undefined,
+    } as unknown as SpectrogramAudioSource,
+    workerManager: sharingWorker(),
+    ownsDependencies: false,
+  })
+/** The owner's screen: the mix (overall spectrum) first, then six lanes' solo spectra. */
+const SEVEN_GRAPHS: readonly (readonly number[] | undefined)[] = [undefined, [15, 27, 29, 30], [15, 29, 30], [1], [2], [3], [4]]
+const openSolo = async (aSession: SpectrogramSession, aFile: string, aSolo: readonly number[] | undefined): Promise<string> =>
+  analysisIdOf(await aSession.handle({
+    type: "spectrogram:open", requestId: `open-${(requestSeq += 1)}`, filePath: aFile, window: 2048, hop: 512,
+    ...(aSolo === undefined ? {} : { soloVoiceIds: [...aSolo] }),
+  }))
+
+describe("the count cap spares the shown file (F-0118)", () => {
+  test("seven spectrogram graphs of the shown file: every analysis stays alive", async () => {
+    const session = scheduleSession()
+    try {
+      const ids: string[] = []
+      for (const solo of SEVEN_GRAPHS) ids.push(await openSolo(session, "short-forest.gnaural", solo))
+      expect(await tileVerdicts(session, ids)).toEqual(Array(SEVEN_GRAPHS.length).fill("alive"))
+    } finally {
+      await session.dispose()
+    }
+  })
+
+  test("once the file goes to the background, the cap holds again: its oldest analysis yields", async () => {
+    const session = scheduleSession()
+    try {
+      const ids: string[] = []
+      for (const solo of SEVEN_GRAPHS) ids.push(await openSolo(session, "short-left.gnaural", solo))
+      // Another file is opened: the first one is background now, seven analyses over a cap of six.
+      await openSolo(session, "short-next.gnaural", undefined)
+      expect(await tileVerdicts(session, ids)).toEqual(["no active analysis; send spectrogram:open first", ...Array(6).fill("alive")])
+    } finally {
+      await session.dispose()
+    }
+  })
+})
+
 describe("the session keeps the analyses a graph on screen asks for (F-0107)", () => {
   test("four graphs of one 73-minute file all stay alive: their samples are counted once", async () => {
     const { session, renders } = newSession()

@@ -421,6 +421,8 @@ export class SpectrogramSession {
   // мониторинга). Освобождение файла (`release-file`) снимает его отсюда. Анализы показанного файла бюджетом не
   // вытесняются никогда (F-0107); жертва сверх бюджета — давний анализ фонового файла.
   private readonly shownFiles = new Map<string, string>()
+  /** F-0118 (ACS-D2): показанные файлы, о превышении предела числа у которых след уже сказал. */
+  private readonly shownOverCount = new Set<string>()
   private useSeq = 0
   private queue: Promise<unknown> = Promise.resolve()
   // SWR1.2: per revision key, the end of the last open of that key still in flight — the next open of
@@ -702,13 +704,29 @@ export class SpectrogramSession {
       return total
     }
     // ET4.4 (ET-D24): предел числа — по файлу: лишний анализ ФАЙЛА уступает давнейший анализ ТОГО ЖЕ файла.
+    // F-0118 (analysis-count-shown ACS-D1): только у ФОНОВОГО файла. Показанный держит столько анализов, сколько у него
+    // графиков на экране (общий спектр по каналам + соло-спектры полос — у ForestMeditation владельца их семь, и седьмой
+    // вытеснял общий спектр L); его память сторожит предел байт, который показанный файл не трогает (F-0107).
     const overCountFile = (): string | null => {
       const counts = new Map<string, number>()
       for (const entry of this.analyses.values()) {
         const key = projectIdentityKey(entry.filePath)
         counts.set(key, (counts.get(key) ?? 0) + 1)
       }
-      for (const [key, count] of counts) if (count > ANALYSIS_CACHE_MAX) return key
+      for (const [key, count] of counts) {
+        const over = count > ANALYSIS_CACHE_MAX
+        if (!this.shownFiles.has(key)) {
+          if (over) return key
+          continue
+        }
+        // ACS-D2: показанный файл сверх предела — строка следа один раз на превышение.
+        if (over && !this.shownOverCount.has(key)) {
+          this.shownOverCount.add(key)
+          this.diag(`analysis count over cap, shown file kept file=${(this.shownFiles.get(key) ?? key).split(/[\\/]/).pop()} analyses=${count}`)
+        } else if (!over) {
+          this.shownOverCount.delete(key)
+        }
+      }
       return null
     }
     for (;;) {

@@ -138,13 +138,21 @@ describe("ET4.4: предел числа анализов — на файл", ()
     }
   })
 
-  test("седьмой анализ файла вытесняет давнейший анализ ТОГО ЖЕ файла, соседний файл не тронут", async () => {
+  // analysis-count-shown ACS-D1 (F-0118, владелец «Чинить сейчас»): у ПОКАЗАННОГО файла предел числа не вытесняет —
+  // седьмой график спектра выбрасывал общий спектр L на экране. Предел действует на файл, ушедший в фон.
+  test("седьмой анализ показанного файла никого не вытесняет; ушедший в фон файл отдаёт давнейший свой, соседний не тронут", async () => {
     const h = newSession()
     try {
       const other = await openGraphs(h.session, "short-other")
       const own = await openGraphs(h.session, "short-own", [512, 1024, 2048, 4096, 8192, 16384, 32768])
       expect(await alive(h.session, other)).toEqual([true, true, true, true])
+      expect(await alive(h.session, own)).toEqual(Array(7).fill(true))
+      expect(evictedFiles(h.diag)).toEqual([])
+      expect(h.diag.some((aLine) => aLine.includes("analysis count over cap, shown file kept file=short-own analyses=7"))).toBe(true)
+      // Третий файл открыт — «short-own» в фоне: семь анализов при пределе шесть, уступает давнейший его же.
+      await openGraphs(h.session, "short-next", [2048])
       expect(await alive(h.session, own)).toEqual([false, true, true, true, true, true, true])
+      expect(await alive(h.session, other)).toEqual([true, true, true, true])
       expect(evictedFiles(h.diag)).toEqual(["short-own"])
     } finally {
       await h.session.dispose()
