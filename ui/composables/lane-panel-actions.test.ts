@@ -63,12 +63,17 @@ function harness(aNewLaneId = 42): { ctx: LanePanelActionContext; calls: unknown
     seedLaneAutoWindow: rec('seedLaneAutoWindow'),
     select: rec('select'),
     onFixed: rec('onFixed'),
+    applyWaveformForm: rec('applyWaveformForm'),
+    applySpectrumForm: rec('applySpectrumForm'),
   }
   return { ctx, calls }
 }
 
 // [действие, ожидаемые вызовы]. Каждый вид действия — хотя бы одна строка (проверка полноты ниже).
 const CASES: ReadonlyArray<readonly [LanePanelAction, unknown[][]]> = [
+  // LNP4.2: жесты встроенных форм общих графиков уходят хозяину как есть.
+  [{ kind: 'waveform-form', action: { kind: 'set-scale', scope: 'both', value: 'db' } }, [['applyWaveformForm', { kind: 'set-scale', scope: 'both', value: 'db' }]]],
+  [{ kind: 'spectrum-form', action: { kind: 'set-link', value: false } }, [['applySpectrumForm', { kind: 'set-link', value: false }]]],
   [{ kind: 'select', selection: { kind: 'lane', laneId: 2 } }, [['select', { kind: 'lane', laneId: 2 }]]],
   [{ kind: 'set-lane-hidden', laneId: 1, hidden: true }, [['setLaneHidden', 1, true]]],
   [{ kind: 'set-lane-folded', laneId: 1, folded: true }, [['toggleLaneFolded', 1]]],
@@ -132,6 +137,7 @@ describe('LNP2.1: applyLanePanelAction', () => {
       'set-balance-band': true, 'set-clip-band': true, 'set-clip-strip': true, 'set-lane-voice': true, 'remove-lane': true,
       'remove-voice': true, 'set-voice-muted': true, 'set-voice-in-mix': true, 'fix-preparse': true, 'merge-all': true,
       'spread-all': true, 'show-all-modes': true, 'show-all-modes-stacked': true, 'set-all-mode': true, 'set-all-hidden': true,
+      'waveform-form': true, 'spectrum-form': true,
     }
     expect(new Set<string>(CASES.map(([aAction]) => aAction.kind))).toEqual(new Set<string>(Object.keys(KINDS)))
   })

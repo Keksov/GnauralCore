@@ -246,3 +246,28 @@ describe('LNP3.9 (LNP-D22): признак «полоса только из ау
     expect(formOf([]).audioOnly).toBe(false)
   })
 })
+
+describe('LNP4.2 (LNP-D9, LNP-D17): формы общих графиков в снимке', () => {
+  const WAVE = {
+    stereo: true, linkChannels: true, opacityShown: false,
+    both: { scale: 'db' as const, color: '#aaaaaa', opacity: 0.5 },
+    channel0: { scale: 'linear' as const, color: '#000000', opacity: 0.55 },
+    channel1: { scale: 'linear' as const, color: '#111111', opacity: 0.55 },
+  }
+  const SPECTRUM = { program: { window: 2048 } as never, channel0: null, channel1: null, both: null, presets: [], linkChannels: true }
+  const overallForms = { wave: WAVE, spectrum: SPECTRUM }
+
+  test('форма — только у выбранной строки волны или спектра; у дорожки, другого графика и без выбора — нет', () => {
+    const wave = buildLanePanelSnapshot(input({ overallForms, selection: { kind: 'overall', graphId: 'wave' } }))
+    expect(wave.overallForm).toEqual({ kind: 'wave', snapshot: WAVE })
+    expect(wave.form).toBeNull()
+    const spectrum = buildLanePanelSnapshot(input({ overallForms, selection: { kind: 'overall', graphId: 'spectrum' } }))
+    expect(spectrum.overallForm).toEqual({ kind: 'spectrum', snapshot: SPECTRUM })
+    expect(buildLanePanelSnapshot(input({ overallForms, selection: { kind: 'lane', laneId: 1 } })).overallForm).toBeNull()
+    expect(buildLanePanelSnapshot(input({ overallForms })).overallForm).toBeNull()
+    // Хозяин без формы (поля нет или null) — формы нет.
+    expect(buildLanePanelSnapshot(input({ selection: { kind: 'overall', graphId: 'wave' } })).overallForm).toBeNull()
+    expect(buildLanePanelSnapshot(input({ overallForms: { wave: null, spectrum: null }, selection: { kind: 'overall', graphId: 'spectrum' } })).overallForm).toBeNull()
+    expect(JSON.parse(JSON.stringify(wave))).toEqual(wave)
+  })
+})

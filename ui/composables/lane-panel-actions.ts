@@ -9,6 +9,8 @@
 // крючками контекста.
 import { planLaneSoloGraphsShown, planLaneSoloPart, type LaneSoloGraphsInput, type LaneSoloOp } from './lane-solo-graphs'
 import type { LanePanelAction, LanePanelSelection } from './lane-panel-model'
+import type { WaveformFormAction } from './waveform-form-model'
+import type { OverridesAction } from './overall-spectrum-overrides-model'
 import type { GTrackMode } from './gtrack-render'
 import type { GTrackSoloMode } from './use-gtrack-lanes'
 
@@ -65,6 +67,10 @@ export interface LanePanelActionContext {
   readonly select: (selection: LanePanelSelection | null) => void
   /** После удачного fixPreparseVoice — уведомлять ли, решает вызывающий. */
   readonly onFixed?: () => void
+  /** LNP4.2: применить жест формы общей волны (значения — у вкладки, LNP-D23). Нет — у хозяина формы нет. */
+  readonly applyWaveformForm?: (action: WaveformFormAction) => void
+  /** LNP4.2: применить жест формы общего спектра (сторы «Параметров» спектра). */
+  readonly applySpectrumForm?: (action: OverridesAction) => void
 }
 
 function runSoloOps(aCtx: LanePanelActionContext, aLaneId: number, aOps: readonly LaneSoloOp[]): void {
@@ -181,6 +187,12 @@ export function applyLanePanelAction(aAction: LanePanelAction, aCtx: LanePanelAc
       return
     case 'set-all-hidden':
       g.setAllLanesHidden(aAction.hidden)
+      return
+    case 'waveform-form':
+      aCtx.applyWaveformForm?.(aAction.action)
+      return
+    case 'spectrum-form':
+      aCtx.applySpectrumForm?.(aAction.action)
       return
   }
 }

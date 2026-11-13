@@ -23,7 +23,7 @@ const $q = useQuasar()
 // Until the first snapshot arrives (child-ready triggers the parent's immediate push), render an empty panel.
 // isGnaural=false also keeps the gnaural-only controls hidden during that brief gap.
 const EMPTY_SNAPSHOT: LanePanelSnapshot = {
-  isGnaural: false, rows: [], voices: [], selection: null, form: null, allLanesHidden: false,
+  isGnaural: false, rows: [], voices: [], selection: null, form: null, overallForm: null, allLanesHidden: false,
 }
 const snapshot = computed<LanePanelSnapshot>(() => (props.bridgeState as LanePanelSnapshot | undefined) ?? EMPTY_SNAPSHOT)
 

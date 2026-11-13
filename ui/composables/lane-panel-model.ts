@@ -18,6 +18,8 @@ import type { SoloPart } from './lane-solo-audio'
 import type { GTrackMode } from './gtrack-render'
 import { laneBlockId, resolveOrder } from './graph-order'
 import { PCM_TYPE_INDEX } from './voice-types'
+import type { WaveformFormAction, WaveformFormSnapshot } from './waveform-form-model'
+import type { OverridesAction, OverridesSnapshot } from './overall-spectrum-overrides-model'
 
 // ── выбор строки ────────────────────────────────────────────────────────────────────────────────────
 
@@ -149,6 +151,14 @@ export interface LaneFormSnapshot {
   readonly voices: readonly LaneFormVoice[]
 }
 
+/**
+ * LNP4.2 (LNP-D9, LNP-D17): форма выбранной строки общего графика — существующие формы волны и спектра. У остальных
+ * общих графиков формы нет (LNP-D13).
+ */
+export type LanePanelOverallForm =
+  | { readonly kind: 'wave'; readonly snapshot: WaveformFormSnapshot }
+  | { readonly kind: 'spectrum'; readonly snapshot: OverridesSnapshot }
+
 export interface LanePanelSnapshot {
   /** Не расписание (wav/flac) — у панели нет дорожек; показываются только общие графики. */
   readonly isGnaural: boolean
@@ -158,6 +168,8 @@ export interface LanePanelSnapshot {
   readonly selection: LanePanelSelection | null
   /** Форма выбранной дорожки; у выбранного общего графика и без выбора — `null`. */
   readonly form: LaneFormSnapshot | null
+  /** LNP4.2: форма выбранной строки «Общая волна» / «Общий спектр»; иначе — `null`. */
+  readonly overallForm: LanePanelOverallForm | null
   /** «Скрыть все» / «Показать все» в меню «Раскладка»: true, когда скрыты все дорожки. */
   readonly allLanesHidden: boolean
 }
@@ -215,6 +227,11 @@ export interface LanePanelBuildInput {
   readonly selection: LanePanelSelection | null
   /** NP-D13: правило «какой голос уберёт «Удалить голос»» — у хозяина (оно читает выбор точки). */
   readonly removableVoiceName: (aLaneId: number) => string | null
+  /**
+   * LNP4.2: снимки форм общей волны и общего спектра вкладки (чистые данные). Нет поля или `null` — у строки формы
+   * нет. Попадает в снимок панели только форма ВЫБРАННОЙ строки (снимок отсоединённого окна не растёт, риск плана).
+   */
+  readonly overallForms?: { readonly wave: WaveformFormSnapshot | null; readonly spectrum: OverridesSnapshot | null }
 }
 
 /**
@@ -273,12 +290,21 @@ export function buildLanePanelSnapshot(aInput: LanePanelBuildInput): LanePanelSn
     ? null
     : buildLaneFormSnapshot(selectedLane, aInput.voices, aInput.isGnaural, aInput.removableVoiceName(selectedLane.id))
 
+  const overallForm: LanePanelOverallForm | null = selection?.kind !== 'overall'
+    ? null
+    : selection.graphId === 'wave' && aInput.overallForms?.wave != null
+      ? { kind: 'wave', snapshot: aInput.overallForms.wave }
+      : selection.graphId === 'spectrum' && aInput.overallForms?.spectrum != null
+        ? { kind: 'spectrum', snapshot: aInput.overallForms.spectrum }
+        : null
+
   return {
     isGnaural: aInput.isGnaural,
     rows,
     voices,
     selection,
     form,
+    overallForm,
     allLanesHidden: lanes.length > 0 && lanes.every((aLane) => aLane.hidden || aLane.modes.length === 0),
   }
 }
@@ -378,3 +404,6 @@ export type LanePanelAction =
   | { readonly kind: 'show-all-modes-stacked' }
   | { readonly kind: 'set-all-mode'; readonly mode: GTrackMode }
   | { readonly kind: 'set-all-hidden'; readonly hidden: boolean }
+  // LNP4.2: жест встроенной формы общего графика — действие самой формы, обёрнутое; применяет хозяин вкладки.
+  | { readonly kind: 'waveform-form'; readonly action: WaveformFormAction }
+  | { readonly kind: 'spectrum-form'; readonly action: OverridesAction }

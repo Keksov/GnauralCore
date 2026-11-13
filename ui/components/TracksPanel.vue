@@ -742,8 +742,9 @@
               dense flat size="xs"
               class="tracks-panel__gtrack-header-gear"
               icon="settings"
+              :color="overallOpenInPanel('wave') ? 'primary' : undefined"
               :aria-label="t('audio.waveformSettingsTitle')"
-              @click="openWaveformSettingsGroup"
+              @click="toggleOverallInPanel('wave')"
             >
               <app-tooltip>{{ t('audio.waveformSettingsTitle') }}</app-tooltip>
             </q-btn>
@@ -890,9 +891,9 @@
               dense flat size="xs"
               class="tracks-panel__gtrack-header-gear"
               icon="settings"
-              :color="spectrumSettingsPanel.open ? 'primary' : undefined"
+              :color="overallOpenInPanel('spectrum') ? 'primary' : undefined"
               :aria-label="t('audio.spectrogramSettingsTitle')"
-              @click="spectrumSettingsPanel.open = !spectrumSettingsPanel.open"
+              @click="toggleOverallInPanel('spectrum')"
             >
               <app-tooltip>{{ t('audio.spectrogramSettingsTitle') }}</app-tooltip>
             </q-btn>
@@ -1246,7 +1247,6 @@ import { useLintProblemsPanelState } from '../stores/lint-problems-panel'
 import { useOverallSpectrumOverridesStore } from '../stores/overall-spectrum-overrides'
 import { OVERALL_GRAPHS, OVERALL_SCORE_GRAPH, OVERALL_SPECTRUM_GRAPH, OVERALL_STEREO_MAP_GRAPH, OVERALL_VOICE_LEVELS_GRAPH, OVERALL_WAVE_GRAPH, overallGraphByBlock } from '../composables/overall-graph-registry'
 import { voiceLevelMaster } from '../composables/pcm-voice-levels'
-import { useSpectrumSettingsPanelState } from '../stores/spectrum-settings-panel'
 import { useOverallGraphs } from '../composables/use-overall-graphs'
 // VS2.7 (VS-D3 rev 3): the lane solo-spectrum gear opens the standard dock/detach panel hosted in
 // AudioPage — this file only sets the target lane and flips the shared panel state open.
@@ -1314,7 +1314,8 @@ import { clampFocus, focusByDelta, focusEdge } from '../composables/lane-focus'
 import { muteSnapshot, restoreMutePatches, soloMutePatches, type VoiceMutePatch } from '../composables/lane-solo'
 import type { LanePanelActionContext } from '../composables/lane-panel-actions'
 import type { LanePanelBuildInput, LanePanelVoiceInput } from '../composables/lane-panel-model'
-import { selectLanePanelRow, type LanePanelSelectionScope } from '../composables/lane-panel-selection'
+import { resolvedLanePanelSelection, selectLanePanelRow, type LanePanelSelectionScope } from '../composables/lane-panel-selection'
+import { useApplyOverridesAction, useOverridesSnapshot } from '../composables/use-overrides-snapshot'
 import { registerLanePanelHost } from '../composables/lane-panel-host'
 import { registerWaveformFormHost } from '../composables/waveform-form-host'
 import {
@@ -1560,8 +1561,6 @@ watch(() => audio.transportState, (st) => { if (st === 'playing' && transportIsO
 const spectrogramStore = useSpectrogramStore()
 // SG3.1 (SG-D7): per-channel individual overrides for the overall spectrogram (else the program level).
 const spectrumOverrides = useOverallSpectrumOverridesStore()
-// SG3.2 (SG-D7): the overall spectrogram group-header gear toggles the «Параметры» @panel.
-const spectrumSettingsPanel = useSpectrumSettingsPanelState()
 // SA3.1 (F-0032): тихий индикатор «готовлю звук N из M» в шапке общей волны — пока он горит,
 // выход из программы теряет подготовку звука, и следующее открытие платит полным синтезом.
 const soundPrep = useSoundPrep()
@@ -2350,14 +2349,6 @@ function openWaveformSettings(ch: number): void {
   waveformSettingsLaneId.value = null
   waveformSettingsTab.value =
     waveformLinkChannels.value || !isSpectrogramStereo.value ? 'both' : ch === 1 ? 1 : 0
-  waveformSettingsOpen.value = true
-}
-// WS1.2 (WS-D1): the title-bar gear covers the whole group, not one channel, so it always opens the
-// shared scope (owner req 1). This is now the only entry point while the wave stack is visible; the
-// per-channel one above survives for the overlay mode, where this title bar does not exist (WS-D5).
-function openWaveformSettingsGroup(): void {
-  waveformSettingsLaneId.value = null
-  waveformSettingsTab.value = 'both'
   waveformSettingsOpen.value = true
 }
 // lane-panel LNP4.1 (LNP-D8): правила формы (пункты области, запертые каналы, инертное «Оба» при выключенной связи,
@@ -3617,6 +3608,9 @@ const laneFormVoices = computed<LanePanelVoiceInput[]>(() => gtracks.voices.valu
   preparse: gtracks.isVoicePreparse(v.id),
 })))
 /** LNP2.2: контекст применителя действий формы — gtracks, общие графики и то, что умеет только эта панель. */
+// lane-panel LNP4.2 (LNP-D9): форма общего спектра в панели — те же снимок и применитель, что у «Параметров» спектра.
+const overallSpectrumFormSnapshot = useOverridesSnapshot()
+const applyOverallSpectrumFormAction = useApplyOverridesAction()
 const laneActionCtx: LanePanelActionContext = {
   gtracks,
   overall: overallGraphs,
@@ -3640,6 +3634,8 @@ const laneActionCtx: LanePanelActionContext = {
   },
   seedLaneAutoWindow: (aLaneId) => maybeSeedLaneAutoWindow(aLaneId),
   select: (aSelection) => selectLanePanelRow(aSelection, lanePanelScope()),
+  applyWaveformForm: (aAction) => applyWaveformFormAction(aAction, overallWaveformCtx()),
+  applySpectrumForm: (aAction) => applyOverallSpectrumFormAction(aAction),
 }
 // lane-panel LNP2.3 (LNP-D8): панель «Дорожки» (одна на страницу) берёт снимок и отдаёт действия ПАНЕЛИ АКТИВНОЙ
 // вкладки — этой, пока она показана (lane-panel-host.ts). Вход сборщика — то же, что видит этот трекбар: слой gtracks
@@ -3676,6 +3672,7 @@ function lanePanelInput(): Omit<LanePanelBuildInput, 'selection'> {
       const lane = resolved.get(aLaneId)
       return lane === undefined ? null : laneRemovableVoiceName(lane)
     },
+    overallForms: { wave: overallWaveformFormSnapshot.value, spectrum: overallSpectrumFormSnapshot.value },
   }
 }
 onBeforeUnmount(registerLanePanelHost({ input: lanePanelInput, scope: lanePanelScope, ctx: laneActionCtx }, () => panelActive.value))
@@ -3689,6 +3686,23 @@ function openLaneInPanel(aLaneId: number, aOpen: boolean): void {
   // Открытая панель показывает форму поверх других плавающих панелей (PL4.1: иначе её закрывали бы, например,
   // «Свойства точки»). Свёрнутую настройкой панель клик не открывает — и не трогает.
   if (tracksListPanel.open) tracksListPanel.bringToFront()
+}
+// lane-panel LNP4.2 (LNP-D9): шестерёнка заголовка общей волны / общего спектра (и Shift+M) открывает панель на своей
+// строке; повторное нажатие, когда панель уже показывает эту строку, панель закрывает — как раньше закрывала окно
+// «Параметры» спектра та же шестерёнка.
+function overallOpenInPanel(aGraphId: 'wave' | 'spectrum'): boolean {
+  if (!tracksListPanel.open) return false
+  const selection = resolvedLanePanelSelection(lanePanelScope())
+  return selection !== null && selection.kind === 'overall' && selection.graphId === aGraphId
+}
+function toggleOverallInPanel(aGraphId: 'wave' | 'spectrum'): void {
+  if (overallOpenInPanel(aGraphId)) {
+    tracksListPanel.open = false
+    return
+  }
+  laneActionCtx.select({ kind: 'overall', graphId: aGraphId })
+  tracksListPanel.open = true
+  tracksListPanel.bringToFront()
 }
 function onLaneNameClick(aLaneId: number): void {
   openLaneInPanel(aLaneId, laneNameClickOpensPanel.value)
@@ -3998,12 +4012,13 @@ const hasFocusableLanes = (): boolean => focusStops.value.length > 0
 // that means something on an overall row, since every row has a gear.
 function openFocusedRowSettings(): void {
   const stop = focusedStop.value
+  // lane-panel LNP4.2 (LNP-D9): общая волна и общий спектр — их формы в панели «Параметры полос», на своей строке.
   if (stop === OVERALL_WAVE_STOP) {
-    openWaveformSettingsGroup()
+    toggleOverallInPanel('wave')
     return
   }
   if (stop === OVERALL_SPECTRUM_STOP) {
-    spectrumSettingsPanel.open = !spectrumSettingsPanel.open
+    toggleOverallInPanel('spectrum')
     return
   }
   // lane-panel LNP3.1: настройки дорожки — её форма в панели «Дорожки» (диалога больше нет); панель открывается всегда —

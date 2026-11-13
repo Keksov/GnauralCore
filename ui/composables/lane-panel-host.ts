@@ -50,7 +50,7 @@ export const activeLanePanelHost: ComputedRef<LanePanelHost | null> = computed(
 )
 
 const EMPTY_SNAPSHOT: LanePanelSnapshot = {
-  isGnaural: false, rows: [], voices: [], selection: null, form: null, allLanesHidden: false,
+  isGnaural: false, rows: [], voices: [], selection: null, form: null, overallForm: null, allLanesHidden: false,
 }
 
 let refreshWatcherStarted = false

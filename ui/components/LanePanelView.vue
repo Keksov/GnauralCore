@@ -35,7 +35,7 @@
         </q-list>
       </q-btn-dropdown>
     </div>
-    <div class="lane-panel__body" :class="{ 'lane-panel__body--list-only': snapshot.form === null }">
+    <div class="lane-panel__body" :class="{ 'lane-panel__body--list-only': !hasDetail }">
       <div class="lane-panel__list">
         <div v-if="snapshot.isGnaural" class="lane-panel__group" data-lane-panel-section="strips">{{ t('audio.lanePanelStrips') }}</div>
         <!-- LNP3.7 (LNP-D20, владелец п. 13): строка = ровно одна полоса трекбара; совмещённые на ней режимы видны в подписи.
@@ -109,20 +109,37 @@
       </div>
       <!-- LNP3.4 (LNP-D17, владелец п. 10: «по умолчанию вообще не отображать эту область. Показывать только тогда,
            когда выбрана реальная дорожка»): заглушки «Выберите дорожку слева…» больше нет — в узкой панели «слева»
-           было неправдой. Строки общих графиков формы пока не имеют (волна/спектр получат её в LNP4.2). -->
-      <div v-if="snapshot.form !== null" class="lane-panel__detail" data-lane-panel-detail>
-        <LaneForm :form="snapshot.form" variant="panel" @action="(a: LanePanelAction) => emit('action', a)" />
+           было неправдой. У общих графиков форма — только у волны и спектра (LNP4.2). -->
+      <!-- LNP4.2 (LNP-D9, LNP-D17): у строк «Общая волна» / «Общий спектр» справа их СУЩЕСТВУЮЩИЕ формы — те же чистые
+           виды, что в диалоге волны и в «Параметрах» спектра; жест формы уходит обёрнутым действием панели. -->
+      <div v-if="hasDetail" class="lane-panel__detail" data-lane-panel-detail>
+        <LaneForm v-if="snapshot.form !== null" :form="snapshot.form" variant="panel" @action="(a: LanePanelAction) => emit('action', a)" />
+        <div v-else-if="snapshot.overallForm?.kind === 'wave'" data-lane-panel-overall-form="wave">
+          <WaveformSettingsView
+            :snapshot="snapshot.overallForm.snapshot"
+            @action="(a: WaveformFormAction) => emit('action', { kind: 'waveform-form', action: a })"
+          />
+        </div>
+        <div v-else-if="snapshot.overallForm?.kind === 'spectrum'" data-lane-panel-overall-form="spectrum">
+          <SpectrogramOverridesView
+            :snapshot="snapshot.overallForm.snapshot"
+            @action="(a: OverridesAction) => emit('action', { kind: 'spectrum-form', action: a })"
+          />
+        </div>
       </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, defineAsyncComponent } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppTooltip from '@tooltip/AppTooltip.vue'
 
 import LaneForm from './LaneForm.vue'
+import WaveformSettingsView from './WaveformSettingsView.vue'
+import type { WaveformFormAction } from '../composables/waveform-form-model'
+import type { OverridesAction } from '../composables/overall-spectrum-overrides-model'
 import { offeredModes } from '../composables/gtrack-render'
 import type { LanePanelAction, LanePanelRow, LanePanelSnapshot } from '../composables/lane-panel-model'
 
@@ -130,6 +147,12 @@ const props = defineProps<{ snapshot: LanePanelSnapshot }>()
 const emit = defineEmits<{ action: [action: LanePanelAction] }>()
 
 const { t } = useI18n()
+
+// Форма спектра тянет весь набор полей спектрограммы — лениво, как её держит SpectrumSettingsDialog.
+const SpectrogramOverridesView = defineAsyncComponent(() => import('./SpectrogramOverridesView.vue'))
+
+/** LNP-D17 + LNP4.2: правая область — только когда у выбранной строки есть форма. */
+const hasDetail = computed(() => props.snapshot.form !== null || props.snapshot.overallForm !== null)
 
 // PCV-D15: «Клипы» — режим только PCM-дорожки, в «Все в типе…» его нет (превратил бы тональные дорожки в пустые графики).
 const allModes = computed(() => offeredModes(false))
