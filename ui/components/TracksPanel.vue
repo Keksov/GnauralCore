@@ -1107,82 +1107,13 @@
               <q-btn icon="close" flat round dense v-close-popup :aria-label="t('audio.close')" />
             </q-card-section>
             <q-separator />
-            <div class="tracks-panel__wf-settings-body row no-wrap">
-              <q-list class="tracks-panel__wf-settings-nav">
-                <q-item
-                  v-for="tab in waveformSettingsTabs"
-                  :key="String(tab.id)"
-                  clickable
-                  :disable="tab.disable"
-                  :active="waveformSettingsTab === tab.id"
-                  active-class="tracks-panel__wf-settings-nav--active"
-                  @click="selectWaveformSettingsTab(tab)"
-                >
-                  <q-item-section>{{ tab.label }}</q-item-section>
-                </q-item>
-              </q-list>
-              <q-separator vertical />
-              <div class="tracks-panel__wf-settings-content">
-                <q-card-section class="q-gutter-md">
-                  <!-- owner req 6: the link toggle lives ON the «Оба канала» form; while it is ON
-                       the per-channel items are locked (waveformSettingsTabs) so the channels
-                       cannot diverge. Hidden for mono — one channel, nothing to apply to (WS-D4). -->
-                  <q-toggle
-                    v-if="wfDlgLane === null && waveformSettingsTab === 'both' && isSpectrogramStereo"
-                    v-model="waveformLinkChannels"
-                    dense
-                    :label="t('audio.waveformApplyBoth')"
-                  />
-                  <div class="row items-center justify-between no-wrap">
-                    <span class="text-body2">{{ t('audio.waveformColor') }}</span>
-                    <!-- WS1.4 (owner req 10): the app's OWN picker, not <input type="color"> — that
-                         one opens the browser's picker, which is chrome we cannot put a Close icon
-                         on. Same swatch + q-color + X pattern the owner specified for the lane
-                         colours in GT10.20 (see the gtrack settings dialog above). -->
-                    <div
-                      class="tracks-panel__color-swatch"
-                      :class="{ disabled: wfDlgControlsDisabled }"
-                      :style="{ background: wfDlgColor }"
-                      role="button"
-                      :tabindex="wfDlgControlsDisabled ? -1 : 0"
-                      :aria-label="t('audio.waveformColor')"
-                    >
-                      <q-popup-proxy
-                        v-if="!wfDlgControlsDisabled"
-                        anchor="top right" self="top left" :offset="[8, 0]"
-                        transition-show="scale" transition-hide="scale"
-                      >
-                        <div class="tracks-panel__color-popup">
-                          <div class="row justify-end">
-                            <q-btn flat round dense icon="close" v-close-popup :aria-label="t('audio.close')" />
-                          </div>
-                          <q-color
-                            :model-value="wfDlgColor"
-                            format-model="hex" no-header-tabs default-view="palette"
-                            @update:model-value="(v) => (wfDlgColor = String(v ?? wfDlgColor))"
-                          />
-                        </div>
-                      </q-popup-proxy>
-                    </div>
-                  </div>
-                  <div class="row items-center justify-between no-wrap">
-                    <span class="text-body2">{{ t('audio.waveformScale') }}</span>
-                    <q-btn-toggle
-                      v-model="wfDlgScale"
-                      dense unelevated no-caps
-                      :disable="wfDlgControlsDisabled"
-                      toggle-color="primary"
-                      :options="[{ label: 'lin', value: 'linear' }, { label: 'dB', value: 'db' }]"
-                    />
-                  </div>
-                  <!-- VS2.5: a lane's opacity always matters — it drives the inline («Под кривыми») underlay. -->
-                  <div v-if="viewMode === 'overlay' || wfDlgLane !== null">
-                    <div class="text-body2 q-mb-xs">{{ t('audio.waveformOpacity') }}: {{ Math.round(wfDlgOpacity * 100) }}%</div>
-                    <q-slider v-model="wfDlgOpacity" :min="0.1" :max="1" :step="0.05" dense :disable="wfDlgControlsDisabled" />
-                  </div>
-                </q-card-section>
-              </div>
-            </div>
+            <!-- lane-panel LNP4.1 (LNP-D8): тело — чистый вид WaveformSettingsView; область — та, что задала
+                 шестерёнка (openWaveformSettings*), значения пишет onWaveformFormAction. -->
+            <waveform-settings-view
+              v-model:scope="waveformSettingsTab"
+              :snapshot="waveformDialogSnapshot"
+              @action="onWaveformFormAction"
+            />
             <q-separator />
             <q-card-actions align="right">
               <q-btn flat no-caps :label="t('audio.close')" v-close-popup />
@@ -1293,6 +1224,7 @@ import type { GnauralScheduleData, SpectrogramAnalysisParams } from '../protocol
 import SpectrogramMinimap from './SpectrogramMinimap.vue'
 import SpectrogramView from './SpectrogramView.vue'
 import WaveformView from './WaveformView.vue'
+import WaveformSettingsView from './WaveformSettingsView.vue'
 import ViewModeDropdown from './ViewModeDropdown.vue'
 import { AUDIO_VIEW_MODES, type AudioViewMode } from '../composables/audio-view-mode'
 import { syncChannelHeights } from '../composables/channel-heights'
@@ -1384,6 +1316,15 @@ import type { LanePanelActionContext } from '../composables/lane-panel-actions'
 import type { LanePanelBuildInput, LanePanelVoiceInput } from '../composables/lane-panel-model'
 import { selectLanePanelRow, type LanePanelSelectionScope } from '../composables/lane-panel-selection'
 import { registerLanePanelHost } from '../composables/lane-panel-host'
+import { registerWaveformFormHost } from '../composables/waveform-form-host'
+import {
+  applyWaveformFormAction,
+  type WaveformFormAction,
+  type WaveformFormContext,
+  type WaveformFormSnapshot,
+  type WaveformScope,
+  type WaveformStyle,
+} from '../composables/waveform-form-model'
 import { useHiddenLanesToolbarDropdown, useLaneNameClickOpensPanel } from '../composables/lane-view-settings'
 import {
   LONG_JUMP_SEC,
@@ -2419,93 +2360,77 @@ function openWaveformSettingsGroup(): void {
   waveformSettingsTab.value = 'both'
   waveformSettingsOpen.value = true
 }
-interface WaveformSettingsTabItem { readonly id: WaveformSettingsTab; readonly label: string; readonly disable: boolean }
-const waveformSettingsTabs = computed<WaveformSettingsTabItem[]>(() => {
-  // VS2.5: a lane's solo wave is always mono — same single «Моно» item as a mono file (WS-D4).
-  if (wfDlgLane.value !== null) return [{ id: 'both', label: t('audio.waveformChannelMono'), disable: false }]
-  // WS-D4 (owner req 7): mono has ONE channel — a single «Моно» item, no L/R, no link toggle.
-  if (!isSpectrogramStereo.value) return [{ id: 'both', label: t('audio.waveformChannelMono'), disable: false }]
-  const locked = waveformLinkChannels.value // owner req 6: linked -> «Левый»/«Правый» unavailable
-  return [
-    { id: 'both', label: t('audio.waveformChannelsBoth'), disable: false },
-    { id: 0, label: t('audio.waveformChannelsLeft'), disable: locked },
-    { id: 1, label: t('audio.waveformChannelsRight'), disable: locked },
-  ]
-})
-// The guard must be OURS: QItem's :disable drops its own click handling, but it does not set
-// inheritAttrs:false, so a fallthrough @click still lands on the root element and Vue runs it
-// alongside QItem's — and Quasar's `.disabled` rule (visibility.sass) only sets opacity/cursor, not
-// pointer-events. Without this, a locked tab would still open on click (owner req 6).
-function selectWaveformSettingsTab(aTab: WaveformSettingsTabItem): void {
-  if (aTab.disable) return
-  waveformSettingsTab.value = aTab.id
+// lane-panel LNP4.1 (LNP-D8): правила формы (пункты области, запертые каналы, инертное «Оба» при выключенной связи,
+// какая группа пишется) — в waveform-form-model.ts, форма — WaveformSettingsView. Здесь — только значения этой вкладки:
+// снимок и контекст применителя. ГЕТТЕРЫ — прежние геттеры диалога: форма показывает СВОЁ значение группы, не то, что
+// рисует график при связи (wfScale/wfColor/wfOpacity).
+function overallWaveformStyle(aCh: number): WaveformStyle {
+  return {
+    scale: waveformScales.value[aCh] ?? waveformScales.value[0] ?? 'linear',
+    color: waveformColors.value[aCh] ?? WAVEFORM_DEFAULT_COLORS[aCh] ?? WAVEFORM_DEFAULT_COLORS[0]!,
+    opacity: waveformOpacities.value[aCh] ?? waveformOpacities.value[0] ?? 0.55,
+  }
 }
-// WS-D3: with the toggle OFF the «Оба канала» form has no scope of its own — the per-channel tabs
-// own the values — so its controls go inert; only the toggle itself stays live. Mono never gets
-// here: there is no toggle to turn off (WS-D4).
-const wfDlgControlsDisabled = computed(
-  () => wfDlgLane.value === null && waveformSettingsTab.value === 'both' && isSpectrogramStereo.value && !waveformLinkChannels.value,
-)
-// R4: a file switch can turn stereo into mono under an open dialog — coerce the scope back rather
-// than leave it on a channel that no longer exists (or on a tab the toggle has since locked).
-watch([isSpectrogramStereo, waveformLinkChannels], ([stereo, link]) => {
-  if (waveformSettingsTab.value !== 'both' && (!stereo || link)) waveformSettingsTab.value = 'both'
-})
-const wfDlgChannel = computed(() => (waveformSettingsTab.value === 'both' ? 0 : waveformSettingsTab.value))
-// WS1.4 (owner req 12): the dialog edits the group its ACTIVE TAB names, and only that one. In mono
-// the «Моно» tab is channel 0's group, not a «both» group (WS-D4).
-const wfDlgOnBothGroup = computed(() => wfDlgLane.value === null && waveformSettingsTab.value === 'both' && isSpectrogramStereo.value)
-// Reads the RAW per-channel value, never wfScale/wfColor/wfOpacity: those answer «what does this
-// track DRAW», which while linked is the «Оба канала» group — a per-channel tab must show its own
-// stored setting, or the three groups would stop being independent on screen.
-function wfDlgWriteChannel<T>(aList: Ref<T[]>, aValue: T): void {
-  const next = aList.value.slice()
-  next[wfDlgChannel.value] = aValue
-  aList.value = next
+/** Снимок формы ОБЩЕЙ волны этой вкладки (диалог и регистратор для панели). */
+const overallWaveformFormSnapshot = computed<WaveformFormSnapshot>(() => ({
+  stereo: isSpectrogramStereo.value,
+  linkChannels: waveformLinkChannels.value,
+  both: { scale: waveformBothScale.value, color: waveformBothColor.value, opacity: waveformBothOpacity.value },
+  channel0: overallWaveformStyle(0),
+  channel1: overallWaveformStyle(1),
+  opacityShown: viewMode.value === 'overlay',
+}))
+// WS1.4 (WS-D9): «Оба канала» — своя группа; канал пишется копией массива (реактивная замена, как раньше).
+function writeOverallWaveformGroup(aGroup: WaveformScope, aPatch: Partial<WaveformStyle>): void {
+  if (aGroup === 'both') {
+    if (aPatch.scale !== undefined) waveformBothScale.value = aPatch.scale
+    if (aPatch.color !== undefined) waveformBothColor.value = aPatch.color
+    if (aPatch.opacity !== undefined) waveformBothOpacity.value = aPatch.opacity
+    return
+  }
+  const write = <T>(aList: Ref<T[]>, aValue: T | undefined): void => {
+    if (aValue === undefined) return
+    const next = aList.value.slice()
+    next[aGroup] = aValue
+    aList.value = next
+  }
+  write(waveformScales, aPatch.scale)
+  write(waveformColors, aPatch.color)
+  write(waveformOpacities, aPatch.opacity)
 }
-// VS2.5: with a lane target the three controls read/write THAT LANE's solo-wave style (persisted
-// with the lane config), leaving every overall-channel group untouched.
-const wfDlgScale = computed<WaveformScale>({
-  get: () => {
-    if (wfDlgLane.value !== null) return wfDlgLane.value.soloWaveScale ?? 'linear'
-    return wfDlgOnBothGroup.value
-      ? waveformBothScale.value
-      : (waveformScales.value[wfDlgChannel.value] ?? waveformScales.value[0] ?? 'linear')
-  },
-  set: (v) => {
-    if (wfDlgLane.value !== null) gtracks.setLaneSoloWaveScale(wfDlgLane.value.id, v)
-    else if (wfDlgOnBothGroup.value) waveformBothScale.value = v
-    else wfDlgWriteChannel(waveformScales, v)
-  },
+const overallWaveformCtx = (): WaveformFormContext => ({
+  stereo: isSpectrogramStereo.value,
+  writeGroup: writeOverallWaveformGroup,
+  setLinkChannels: (aValue) => { waveformLinkChannels.value = aValue },
 })
-const wfDlgColor = computed<string>({
-  get: () => {
-    if (wfDlgLane.value !== null) return wfDlgLane.value.soloWaveColor ?? '#f59e0b'
-    return wfDlgOnBothGroup.value
-      ? waveformBothColor.value
-      : (waveformColors.value[wfDlgChannel.value] ?? WAVEFORM_DEFAULT_COLORS[wfDlgChannel.value] ?? WAVEFORM_DEFAULT_COLORS[0]!)
-  },
-  set: (v) => {
-    const lane = wfDlgLane.value
-    if (lane !== null) gtracks.setLaneSoloWaveStyle(lane.id, v, lane.soloWaveOpacity ?? 0.6)
-    else if (wfDlgOnBothGroup.value) waveformBothColor.value = v
-    else wfDlgWriteChannel(waveformColors, v)
-  },
+// VS2.5: соло-волна полосы — та же форма в моно-режиме; все три поля — стиль ЭТОЙ полосы (в конфиге полосы),
+// общие группы не трогаются.
+function laneWaveformStyle(aLane: { soloWaveScale?: WaveformScale; soloWaveColor?: string; soloWaveOpacity?: number }): WaveformStyle {
+  return { scale: aLane.soloWaveScale ?? 'linear', color: aLane.soloWaveColor ?? '#f59e0b', opacity: aLane.soloWaveOpacity ?? 0.6 }
+}
+const waveformDialogSnapshot = computed<WaveformFormSnapshot>(() => {
+  const lane = wfDlgLane.value
+  if (lane === null) return overallWaveformFormSnapshot.value
+  const style = laneWaveformStyle(lane)
+  return { stereo: false, linkChannels: false, both: style, channel0: style, channel1: style, opacityShown: true }
 })
-const wfDlgOpacity = computed<number>({
-  get: () => {
-    if (wfDlgLane.value !== null) return wfDlgLane.value.soloWaveOpacity ?? 0.6
-    return wfDlgOnBothGroup.value
-      ? waveformBothOpacity.value
-      : (waveformOpacities.value[wfDlgChannel.value] ?? waveformOpacities.value[0] ?? 0.55)
-  },
-  set: (v) => {
-    const lane = wfDlgLane.value
-    if (lane !== null) gtracks.setLaneSoloWaveStyle(lane.id, lane.soloWaveColor ?? '#f59e0b', v)
-    else if (wfDlgOnBothGroup.value) waveformBothOpacity.value = v
-    else wfDlgWriteChannel(waveformOpacities, v)
-  },
-})
+function onWaveformFormAction(aAction: WaveformFormAction): void {
+  const lane = wfDlgLane.value
+  if (lane === null) {
+    applyWaveformFormAction(aAction, overallWaveformCtx())
+    return
+  }
+  applyWaveformFormAction(aAction, {
+    stereo: false,
+    writeGroup: (_aGroup, aPatch) => {
+      const current = laneWaveformStyle(lane)
+      if (aPatch.scale !== undefined) gtracks.setLaneSoloWaveScale(lane.id, aPatch.scale)
+      if (aPatch.color !== undefined || aPatch.opacity !== undefined) {
+        gtracks.setLaneSoloWaveStyle(lane.id, aPatch.color ?? current.color, aPatch.opacity ?? current.opacity)
+      }
+    },
+  })
+}
 const minimapMode = ref<MinimapMode>(
   MINIMAP_MODES.includes(wfPrefs.minimap as MinimapMode) ? (wfPrefs.minimap as MinimapMode) : 'spectrogram',
 )
@@ -3754,6 +3679,8 @@ function lanePanelInput(): Omit<LanePanelBuildInput, 'selection'> {
   }
 }
 onBeforeUnmount(registerLanePanelHost({ input: lanePanelInput, scope: lanePanelScope, ctx: laneActionCtx }, () => panelActive.value))
+// lane-panel LNP4.1 (LNP-D8): форма общей волны этой вкладки — для панели «Параметры полос» (LNP4.2) и отсоединённого окна.
+onBeforeUnmount(registerWaveformFormHost({ snapshot: () => overallWaveformFormSnapshot.value, ctx: overallWaveformCtx }, () => panelActive.value))
 // lane-panel LNP3.1 (LNP-D7): выбрать дорожку в панели «Дорожки»; открыть закрытую панель — по aOpen.
 const laneNameClickOpensPanel = useLaneNameClickOpensPanel()
 function openLaneInPanel(aLaneId: number, aOpen: boolean): void {
@@ -4986,25 +4913,6 @@ onBeforeUnmount(() => {
   max-width: 560px;
   width: 92vw;
 }
-.tracks-panel__wf-settings-body {
-  min-height: 220px;
-  overflow: hidden;
-}
-.tracks-panel__wf-settings-nav {
-  flex: 0 0 160px;
-  overflow: auto;
-  padding: 4px 0;
-}
-.tracks-panel__wf-settings-nav--active {
-  background: rgba(25, 118, 210, 0.12);
-  color: var(--q-primary);
-  font-weight: 600;
-}
-.tracks-panel__wf-settings-content {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: auto;
-}
 /* VS4.2: one always-visible block per display mode in the track dialog's «График» section. */
 .tracks-panel__mode-block {
   border: 1px solid rgba(148, 163, 184, 0.24);
@@ -5393,24 +5301,6 @@ onBeforeUnmount(() => {
 
 .tracks-panel__voice-mode {
   min-width: 96px;
-}
-
-/* GT10.20 (owner req. 69): clickable colour circle that opens the colour picker. */
-.tracks-panel__color-swatch {
-  border: 2px solid rgba(255, 255, 255, 0.5);
-  border-radius: 50%;
-  box-shadow: 0 1px 3px rgba(2, 6, 23, 0.5);
-  cursor: pointer;
-  height: 28px;
-  width: 28px;
-}
-.tracks-panel__color-swatch:hover {
-  border-color: rgba(255, 255, 255, 0.85);
-}
-.tracks-panel__color-popup {
-  background: #1e293b;
-  border-radius: 6px;
-  padding: 2px;
 }
 
 </style>
