@@ -139,6 +139,7 @@ const FORM: LaneFormSnapshot = {
   clipStripAvailable: true,
   audioOnly: false,
   audioView: { clipView: 'capsules', balance: false, keepClipView: 'capsules' },
+  soloWaveScale: 'linear',
   removableVoiceName: 'A',
   voices: [
     { voiceId: 1, label: 'A', type: 'binaural', dotColor: '#f00', inLane: true, muted: false, inMix: true, preparse: false },
@@ -285,6 +286,37 @@ describe('LNP5.3 (LNP-D24): форма аудиополосы — один гр�
     expect(html).toContain(ru.audio.gtrackAudioNoFrequency)
     expect(fire(controls, actions, (c) => c.cls.includes('lane-view__mode-box') && c.label === ru.audio.gtrackMode_base, false))
       .toEqual({ kind: 'toggle-mode', laneId: 7, mode: 'base', on: false })
+  })
+})
+
+// LNP5.5 (LNP-D25, владелец п. 16.1: «Для графика волны нужен переключатель в каких единицах отображать»).
+describe('LNP5.5 (LNP-D25): шкала волны в блоке «Аудио-графики»', () => {
+  const scaleToggle = (aControls: readonly Control[]): Control | undefined =>
+    aControls.find((c) => c.tag === 'q-btn-toggle' && c.cls.includes('lane-form__wave-scale'))
+
+  test('строка есть, когда настроена волна («Волна», «Волна+Спектр»), в обеих формах; подпись и кнопки — как у общей волны', async () => {
+    for (const soloMode of ['wave', 'both', 'overlay'] as const) {
+      const { controls, html } = await renderForm({ ...FORM, soloMode })
+      const toggle = scaleToggle(controls)
+      expect(toggle).toBeDefined()
+      expect(toggle!.options!.map((o) => [o.label, o.value])).toEqual([['lin', 'linear'], ['dB', 'db']])
+      expect(toggle!.modelValue).toBe('linear')
+      expect(html).toContain(ru.audio.waveformScale)
+    }
+    const audio = await renderForm({ ...FORM, soloMode: 'wave', audioOnly: true, soloWaveScale: 'db' })
+    expect(scaleToggle(audio.controls)!.modelValue).toBe('db')
+  })
+
+  test('без волны («Спектр», выкл) строки нет', async () => {
+    for (const soloMode of ['spectrum', 'off'] as const) {
+      expect(scaleToggle((await renderForm({ ...FORM, soloMode })).controls)).toBeUndefined()
+    }
+  })
+
+  test('жест → одно действие set-solo-wave-scale с явным значением', async () => {
+    const { controls, actions } = await renderForm({ ...FORM, soloMode: 'wave' })
+    expect(fire(controls, actions, (c) => c.cls.includes('lane-form__wave-scale'), 'db'))
+      .toEqual({ kind: 'set-solo-wave-scale', laneId: 7, value: 'db' })
   })
 })
 

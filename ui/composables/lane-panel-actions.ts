@@ -9,7 +9,7 @@
 // крючками контекста.
 import { planLaneSoloGraphsShown, planLaneSoloPart, type LaneSoloGraphsInput, type LaneSoloOp } from './lane-solo-graphs'
 import type { LanePanelAction, LanePanelSelection } from './lane-panel-model'
-import type { WaveformFormAction } from './waveform-form-model'
+import type { WaveformFormAction, WaveformScale } from './waveform-form-model'
 import type { OverridesAction } from './overall-spectrum-overrides-model'
 import type { GTrackMode } from './gtrack-render'
 import type { GTrackSoloMode } from './use-gtrack-lanes'
@@ -38,6 +38,8 @@ export interface LanePanelGtracksApi {
   readonly setLaneClipStrip: (laneId: number, on: boolean) => void
   /** LNP-D24: вид аудиополосы — режимы, капсулы и кривые одной правкой. */
   readonly setLaneAudioView: (laneId: number, view: LaneAudioView) => void
+  /** LNP-D25: шкала соло-волны полосы — тот же сеттер, что у диалога соло-волны. */
+  readonly setLaneSoloWaveScale: (laneId: number, scale: WaveformScale) => void
   readonly fixPreparseVoice: (voiceId: number) => boolean
   readonly mergeAllIntoOneLane: () => void
   readonly spreadPerVoiceLanes: () => void
@@ -155,6 +157,9 @@ export function applyLanePanelAction(aAction: LanePanelAction, aCtx: LanePanelAc
       return
     case 'set-audio-view':
       g.setLaneAudioView(aAction.laneId, aAction.view)
+      return
+    case 'set-solo-wave-scale':
+      g.setLaneSoloWaveScale(aAction.laneId, aAction.value)
       return
     case 'set-lane-voice': {
       const lane = aCtx.laneState(aAction.laneId)

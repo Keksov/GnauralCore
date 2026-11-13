@@ -125,6 +125,20 @@
         />
       </div>
       <div class="lane-view__hint">{{ t('audio.gtrackSoloHint') }}</div>
+      <!-- LNP5.5 (LNP-D25, владелец п. 16.1: «Для графика волны нужен переключатель в каких единицах отображать»): шкала
+           соло-волны — та же подпись и те же кнопки, что в форме общей волны (WaveformSettingsView); только когда волна
+           настроена («Волна», «Волна+Спектр»). -->
+      <div v-if="waveConfigured" class="row items-center justify-between no-wrap lane-form__wave-scale-row">
+        <span class="lane-view__label">{{ t('audio.waveformScale') }}</span>
+        <q-btn-toggle
+          :model-value="form.soloWaveScale"
+          dense unelevated no-caps
+          class="lane-form__wave-scale"
+          toggle-color="primary"
+          :options="WAVE_SCALE_OPTIONS"
+          @update:model-value="(v: WaveformScale) => emit('action', { kind: 'set-solo-wave-scale', laneId: form.laneId, value: v })"
+        />
+      </div>
       <template v-if="audioActive">
         <div class="lane-view__label">{{ t('audio.gtrackSoloPlacement') }}</div>
         <q-btn-toggle
@@ -234,6 +248,7 @@ import { laneModeBands, type LaneBand } from '../composables/lane-view-bands'
 import type { LaneFormSnapshot, LanePanelAction } from '../composables/lane-panel-model'
 import type { GTrackMode } from '../composables/gtrack-render'
 import type { AudioClipView } from '../composables/lane-audio-view'
+import type { WaveformScale } from '../composables/waveform-form-model'
 
 const props = defineProps<{
   form: LaneFormSnapshot
@@ -243,6 +258,13 @@ const emit = defineEmits<{ action: [action: LanePanelAction] }>()
 const { t } = useI18n()
 
 const audioActive = computed(() => soloActive(props.form.soloMode))
+// LNP5.5 (LNP-D25): волна настроена — «Волна» (в т. ч. «Волна + Спектр» обоими чипами) или «Волна+Спектр» (overlay).
+const waveConfigured = computed(() => {
+  const parts = soloParts(props.form.soloMode)
+  return parts.wave || parts.overlay
+})
+// Те же кнопки, что у шкалы общей волны (WaveformSettingsView.SCALE_OPTIONS).
+const WAVE_SCALE_OPTIONS: { label: string; value: WaveformScale }[] = [{ label: 'lin', value: 'linear' }, { label: 'dB', value: 'db' }]
 
 // LS-D15: по строке на режим кривых; полосы режима — на его строке (laneModeBands, PCV-D5). PCV-D15: «Клипы» —
 // строка только у дорожки с PCM-голосом (или там, где режим включён, — чтобы его можно было снять), offeredModes.

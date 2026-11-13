@@ -18,7 +18,7 @@ import type { SoloPart } from './lane-solo-audio'
 import type { GTrackMode } from './gtrack-render'
 import { laneBlockId, resolveOrder } from './graph-order'
 import { laneAudioViewOf, laneIsAudioOnly, type LaneAudioView, type LaneAudioViewShown } from './lane-audio-view'
-import type { WaveformFormAction, WaveformFormSnapshot } from './waveform-form-model'
+import type { WaveformFormAction, WaveformFormSnapshot, WaveformScale } from './waveform-form-model'
 import type { OverridesAction, OverridesSnapshot } from './overall-spectrum-overrides-model'
 
 // ── выбор строки ────────────────────────────────────────────────────────────────────────────────────
@@ -150,6 +150,8 @@ export interface LaneFormSnapshot {
    * (laneAudioViewOf). Считается у любой полосы, рисуется только при `audioOnly`.
    */
   readonly audioView: LaneAudioViewShown
+  /** LNP5.5 (LNP-D25, п. 16.1): шкала соло-волны полосы (lin | dB) — строка блока «Аудио-графики». */
+  readonly soloWaveScale: WaveformScale
   /** NP-D13: имя голоса, который уберёт «Удалить голос»; `null` — пункта нет. */
   readonly removableVoiceName: string | null
   /** Все голоса расписания по порядку, у каждого — стоит ли он в этой дорожке. */
@@ -195,6 +197,8 @@ export interface LanePanelLaneInput extends LaneSoloGraphsInput {
   readonly clipBandAvailable: boolean
   readonly clipStrip: boolean
   readonly clipStripAvailable: boolean
+  /** LNP-D25: шкала соло-волны (разрешённая — умолчание 'linear' уже подставлено). */
+  readonly soloWaveScale: WaveformScale
 }
 
 export interface LanePanelVoiceInput {
@@ -354,6 +358,7 @@ export function buildLaneFormSnapshot(
     clipStripAvailable: aLane.clipStripAvailable,
     audioOnly: laneIsAudioOnly(laneVoices),
     audioView: laneAudioViewOf(aLane.modes, aLane.clipBand, aLane.curvesHidden),
+    soloWaveScale: aLane.soloWaveScale,
     removableVoiceName: aRemovableVoiceName,
     voices: aVoices.map((aVoice) => ({
       voiceId: aVoice.id,
@@ -398,6 +403,8 @@ export type LanePanelAction =
   | { readonly kind: 'set-clip-strip'; readonly laneId: number; readonly value: boolean }
   // LNP5.3 (LNP-D24): жест аудиоформы несёт ВЕСЬ вид (VF-D7: явное значение, не тогл)
   | { readonly kind: 'set-audio-view'; readonly laneId: number; readonly view: LaneAudioView }
+  // LNP5.5 (LNP-D25): шкала соло-волны полосы
+  | { readonly kind: 'set-solo-wave-scale'; readonly laneId: number; readonly value: WaveformScale }
   | { readonly kind: 'set-lane-voice'; readonly laneId: number; readonly voiceId: number; readonly inLane: boolean }
   | { readonly kind: 'remove-lane'; readonly laneId: number }
   | { readonly kind: 'remove-voice'; readonly laneId: number }

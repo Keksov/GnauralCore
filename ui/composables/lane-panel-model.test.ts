@@ -47,6 +47,7 @@ const lane = (aId: number, aVoiceIds: number[], aPatch: Partial<LanePanelLaneInp
   clipBandAvailable: false,
   clipStrip: false,
   clipStripAvailable: false,
+  soloWaveScale: 'linear',
   ...aPatch,
 })
 const voice = (aId: number, aPatch: Partial<LanePanelVoiceInput> = {}): LanePanelVoiceInput => ({
@@ -256,6 +257,16 @@ describe('LNP3.9 (LNP-D22): признак «полоса только из ау
     expect(formOf({ modes: ['volume'], clipBand: true }).audioView).toEqual({ clipView: 'capsules', balance: false, keepClipView: 'capsules' })
     expect(formOf({ modes: ['volume'], clipBand: false }).audioView).toEqual({ clipView: null, balance: false, keepClipView: 'capsules' })
     expect(formOf({ modes: ['clips', 'balance'], clipBand: true, curvesHidden: true }).audioView).toEqual({ clipView: 'hidden', balance: false, keepClipView: 'hidden' })
+  })
+
+  // LNP5.5 (LNP-D25, п. 16.1): шкала волны полосы — в снимке формы, как её получает канва.
+  test('снимок несёт шкалу волны полосы', () => {
+    const voices = [voice(1)]
+    const formOf = (aPatch: Partial<LanePanelLaneInput>) => buildLanePanelSnapshot(input({
+      lanes: [lane(1, [1], aPatch)], voices, storedBlockOrder: undefined, selection: { kind: 'lane', laneId: 1 },
+    })).form!
+    expect(formOf({ soloWaveScale: 'db' }).soloWaveScale).toBe('db')
+    expect(formOf({}).soloWaveScale).toBe('linear')
   })
 })
 
