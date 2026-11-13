@@ -113,7 +113,7 @@
       <!-- LNP4.2 (LNP-D9, LNP-D17): у строк «Общая волна» / «Общий спектр» справа их СУЩЕСТВУЮЩИЕ формы — те же чистые
            виды, что в диалоге волны и в «Параметрах» спектра; жест формы уходит обёрнутым действием панели. -->
       <div v-if="hasDetail" class="lane-panel__detail" data-lane-panel-detail>
-        <LaneForm v-if="snapshot.form !== null" :form="snapshot.form" variant="panel" @action="(a: LanePanelAction) => emit('action', a)" />
+        <LaneForm v-if="snapshot.form !== null" :form="snapshot.form" @action="(a: LanePanelAction) => emit('action', a)" />
         <div v-else-if="snapshot.overallForm?.kind === 'wave'" data-lane-panel-overall-form="wave">
           <WaveformSettingsView
             :snapshot="snapshot.overallForm.snapshot"

@@ -248,7 +248,6 @@
     <TrackListDialog v-if="tracksListPanel.open" />
     <ScheduleSettingsDialog v-if="schedulePropsPanel.open" />
     <PointInspectorDialog v-if="pointInspectorPanel.open" />
-    <SpectrumSettingsDialog v-if="spectrumSettingsPanel.open" />
     <LaneSpectrumSettingsDialog v-if="laneSpectrumPanel.open" />
     <TrackEditorDialog
       v-if="trackEditorPanel.open"
@@ -374,9 +373,7 @@ import TrackListDialog from '../components/TrackListDialog.vue'
 import ScheduleSettingsDialog from '../components/ScheduleSettingsDialog.vue'
 import { usePointInspectorPanelState } from '../stores/point-inspector-panel'
 import PointInspectorDialog from '../components/PointInspectorDialog.vue'
-import { useSpectrumSettingsPanelState } from '../stores/spectrum-settings-panel'
 import { useLaneSpectrumPanelState } from '../stores/lane-spectrum-panel'
-import SpectrumSettingsDialog from '../components/SpectrumSettingsDialog.vue'
 import LaneSpectrumSettingsDialog from '../components/LaneSpectrumSettingsDialog.vue'
 import TrackEditorDialog from '../components/TrackEditorDialog.vue'
 import { useTrackEditorPanelState, useTrackEditorTarget } from '../stores/track-editor-panel'
@@ -900,8 +897,6 @@ const schedulePropsPanel = useSchedulePropsPanelState()
 // PI2.3 (point-inspector-panel): «Параметры точки» joins the same dock (survives tab switches —
 // TracksPanel, where its toggle lives, is destroyed per switch).
 const pointInspectorPanel = usePointInspectorPanelState()
-// SS1.1 (SS-D1): «Параметры» joins the same dock for the same reasons.
-const spectrumSettingsPanel = useSpectrumSettingsPanelState()
 // VS2.7 (VS-D3 rev 3): the per-lane solo-spectrum panel joins the same dock.
 const laneSpectrumPanel = useLaneSpectrumPanelState()
 // TE2.1 (track-editor): «Редактор трека» joins the same dock.
@@ -932,7 +927,6 @@ layout.init([
   { panelId: 'track-list' },
   { panelId: 'schedule-props' },
   { panelId: 'point-inspector' },
-  { panelId: 'spectrum-settings' },
   { panelId: 'lane-spectrum-settings' },
   { panelId: 'track-editor', defaultMode: 'right', defaultDockSize: 460 },
   { panelId: 'track-history', defaultMode: 'right', defaultDockSize: 360 },
@@ -951,9 +945,12 @@ layout.init([
   // без ячейки сбрасывалась бы в floating каждый раз.
   { panelId: 'voice-create' },
 ])
+// lane-panel LNP5.1 (LNP-D9): окна «Параметры» общего спектра больше нет (форма — в панели «Параметры полос»). Его
+// ячейку из сохранённой раскладки убрать: иначе док держал бы пустое место под панель, которую никто не рисует.
+if (layout.isDocked('spectrum-settings')) layout.undockPanel('spectrum-settings')
 
 const allDockablePanels = [
-  filePanel, tracksListPanel, schedulePropsPanel, pointInspectorPanel, spectrumSettingsPanel,
+  filePanel, tracksListPanel, schedulePropsPanel, pointInspectorPanel,
   laneSpectrumPanel, trackEditorPanel, trackHistoryPanel, undoJournalPanel, lintProblemsPanel,
   projectNamePanel, projectNewPanel, voiceCreatePanel,
 ]

@@ -4,7 +4,7 @@
 //   * каждый контрол формы выпускает ровно одно действие панели с правильным адресом и ЯВНЫМ значением (VF-D7):
 //     кривые, режимы, полосы режимов, «Полоса клипов», «Отображать графики», чипы соло, размещение, состав голосов,
 //     mute и микс голоса, «зафиксировать» preparse, «Удалить голос», «Удалить дорожку»;
-//   * вариант 'menu' (меню-глаз до LNP3.1) — прежний состав: два блока отображения и «Удалить голос» только при
+//   * (LNP5.1: вариант 'menu' удалён вместе с меню-глазом LaneViewDropdown) прежний состав меню-глаза: два блока отображения и «Удалить голос» только при
 //     адресате; ни «Голосов», ни «Удалить дорожку» (их держит диалог «Настройки дорожки» до LNP3.1); вариант 'panel' —
 //     полная форма.
 //
@@ -88,13 +88,13 @@ interface Control {
 
 const QUASAR_TAGS = ['q-checkbox', 'q-toggle', 'q-btn', 'q-btn-toggle'] as const
 
-async function renderForm(aForm: LaneFormSnapshot, aVariant: 'menu' | 'panel'): Promise<{ controls: Control[]; actions: LanePanelAction[]; html: string }> {
+async function renderForm(aForm: LaneFormSnapshot): Promise<{ controls: Control[]; actions: LanePanelAction[]; html: string }> {
   const LaneForm = await loadLaneForm()
   ;(globalThis as Record<string, unknown>).__lnp22t = translate
   const controls: Control[] = []
   const actions: LanePanelAction[] = []
   const app = createSSRApp(defineComponent({
-    setup: () => () => h(LaneForm, { form: aForm, variant: aVariant, onAction: (a: LanePanelAction) => actions.push(a) }),
+    setup: () => () => h(LaneForm, { form: aForm, onAction: (a: LanePanelAction) => actions.push(a) }),
   }))
   for (const tag of QUASAR_TAGS) {
     app.component(tag, defineComponent({
@@ -160,7 +160,7 @@ function fire(aControls: readonly Control[], aActions: LanePanelAction[], aPick:
 
 describe('LNP2.2: LaneForm, вариант panel — каждый контрол → одно действие', () => {
   test('блок «Gnaural расписание»: кривые, режимы, полосы, «Полоса клипов»', async () => {
-    const { controls, actions } = await renderForm(FORM, 'panel')
+    const { controls, actions } = await renderForm(FORM)
     expect(fire(controls, actions, (c) => c.cls.includes('lane-view__head--schedule'), false))
       .toEqual({ kind: 'set-curves-shown', laneId: 7, value: false })
     expect(fire(controls, actions, (c) => c.cls.includes('lane-view__mode-box') && c.label === ru.audio.gtrackMode_beat, true))
@@ -170,7 +170,7 @@ describe('LNP2.2: LaneForm, вариант panel — каждый контрол
     // Полоса биений — на строке «Базы» (режим включён — активна); у «Громкости» — баланс и «Клипы».
     expect(controls.find((c) => c.cls.includes('lane-view__band--beat'))!.disable).toBe(false)
     // Режим снят — его полоса инертна.
-    const noBase = await renderForm({ ...FORM, modes: ['volume'] }, 'panel')
+    const noBase = await renderForm({ ...FORM, modes: ['volume'] })
     expect(noBase.controls.find((c) => c.cls.includes('lane-view__band--beat'))!.disable).toBe(true)
     expect(fire(controls, actions, (c) => c.cls.includes('lane-view__band--balance'), false))
       .toEqual({ kind: 'set-balance-band', laneId: 7, value: false })
@@ -183,7 +183,7 @@ describe('LNP2.2: LaneForm, вариант panel — каждый контрол
   })
 
   test('блок «Аудио-графики»: флажок, чипы, размещение', async () => {
-    const { controls, actions } = await renderForm(FORM, 'panel')
+    const { controls, actions } = await renderForm(FORM)
     expect(fire(controls, actions, (c) => c.cls.includes('lane-view__head--audio'), false))
       .toEqual({ kind: 'set-graphs-shown', laneId: 7, value: false })
     const chips = controls.filter((c) => c.cls.includes('lane-view__chip'))
@@ -195,7 +195,7 @@ describe('LNP2.2: LaneForm, вариант panel — каждый контрол
   })
 
   test('блок «Голоса»: состав, mute, микс, preparse — свойства голоса с явным значением', async () => {
-    const { controls, actions, html } = await renderForm(FORM, 'panel')
+    const { controls, actions, html } = await renderForm(FORM)
     expect(html).toContain('data-lane-form-voices')
     const boxes = controls.filter((c) => c.cls.includes('lane-form__voice-box'))
     expect(boxes.map((c) => c.modelValue)).toEqual([true, true, false])
@@ -210,7 +210,7 @@ describe('LNP2.2: LaneForm, вариант panel — каждый контрол
   })
 
   test('разрушающий блок: «Удалить голос» и «Удалить дорожку»', async () => {
-    const { controls, actions } = await renderForm(FORM, 'panel')
+    const { controls, actions } = await renderForm(FORM)
     expect(fire(controls, actions, (c) => c.cls.includes('lane-view__remove-voice'))).toEqual({ kind: 'remove-voice', laneId: 7 })
     expect(fire(controls, actions, (c) => c.cls.includes('lane-form__remove-lane'))).toEqual({ kind: 'remove-lane', laneId: 7 })
   })
@@ -222,7 +222,7 @@ describe('LNP3.9 (LNP-D22): форма полосы только из аудио
     aControls.filter((c) => c.cls.includes('lane-view__mode-box')).map((c) => c.label)
 
   test('частотных режимов нет; группы «Клипы» и «Уровни»; «Полоса баланса» — одна', async () => {
-    const { controls, html } = await renderForm(AUDIO, 'panel')
+    const { controls, html } = await renderForm(AUDIO)
     expect(modeLabels(controls)).toEqual([ru.audio.gtrackShowClips, ru.audio.gtrackMode_volume, ru.audio.gtrackMode_balance])
     expect(html).toContain('data-lane-form-group="clips"')
     expect(html).toContain('data-lane-form-group="levels"')
@@ -234,7 +234,7 @@ describe('LNP3.9 (LNP-D22): форма полосы только из аудио
   })
 
   test('каждый контрол → одно действие; полосы инертны без своих режимов', async () => {
-    const { controls, actions } = await renderForm(AUDIO, 'panel')
+    const { controls, actions } = await renderForm(AUDIO)
     expect(fire(controls, actions, (c) => c.label === ru.audio.gtrackShowClips, false))
       .toEqual({ kind: 'toggle-mode', laneId: 7, mode: 'clips', on: false })
     expect(fire(controls, actions, (c) => c.cls.includes('lane-view__mode-box') && c.label === ru.audio.gtrackMode_balance, true))
@@ -245,15 +245,15 @@ describe('LNP3.9 (LNP-D22): форма полосы только из аудио
       .toEqual({ kind: 'set-balance-band', laneId: 7, value: false })
     expect(fire(controls, actions, (c) => c.cls.includes('lane-view__clip-strip'), true))
       .toEqual({ kind: 'set-clip-strip', laneId: 7, value: true })
-    const balanceOnly = await renderForm({ ...AUDIO, modes: ['balance'] }, 'panel')
+    const balanceOnly = await renderForm({ ...AUDIO, modes: ['balance'] })
     expect(balanceOnly.controls.find((c) => c.cls.includes('lane-view__band--clips'))!.disable).toBe(true)
     expect(balanceOnly.controls.find((c) => c.cls.includes('lane-view__band--balance'))!.disable).toBe(true)
-    const clipsOnly = await renderForm({ ...AUDIO, modes: ['clips'] }, 'panel')
+    const clipsOnly = await renderForm({ ...AUDIO, modes: ['clips'] })
     expect(clipsOnly.controls.find((c) => c.cls.includes('lane-view__band--balance'))!.disable).toBe(false)
   })
 
   test('включённый раньше частотный режим остаётся строкой — его можно снять', async () => {
-    const { controls, actions, html } = await renderForm({ ...AUDIO, modes: ['base', 'volume'] }, 'panel')
+    const { controls, actions, html } = await renderForm({ ...AUDIO, modes: ['base', 'volume'] })
     expect(modeLabels(controls)).toContain(ru.audio.gtrackMode_base)
     expect(modeLabels(controls)).not.toContain(ru.audio.gtrackMode_beat)
     expect(html).toContain(ru.audio.gtrackAudioNoFrequency)
@@ -262,17 +262,11 @@ describe('LNP3.9 (LNP-D22): форма полосы только из аудио
   })
 })
 
-describe('LNP2.2: LaneForm, вариант menu — прежний состав меню-глаза', () => {
-  test('без «Голосов» и «Удалить дорожку»; «Удалить голос» только при адресате', async () => {
-    const withVoice = await renderForm(FORM, 'menu')
-    expect(withVoice.html).not.toContain('data-lane-form-voices')
-    expect(withVoice.controls.some((c) => c.cls.includes('lane-form__remove-lane'))).toBe(false)
-    expect(withVoice.controls.filter((c) => c.cls.includes('lane-view__remove-voice')).length).toBe(1)
-    const noVoice = await renderForm({ ...FORM, removableVoiceName: null }, 'menu')
-    expect(noVoice.html).not.toContain('lane-view__block--voice')
-    // А в панели разрушающий блок есть и без адресата — в нём «Удалить дорожку».
-    const panelNoVoice = await renderForm({ ...FORM, removableVoiceName: null }, 'panel')
-    expect(panelNoVoice.html).toContain('lane-view__block--voice')
-    expect(panelNoVoice.controls.some((c) => c.cls.includes('lane-view__remove-voice'))).toBe(false)
+describe('LNP2.2: LaneForm — разрушающий блок', () => {
+  test('«Удалить дорожку» есть и без адресата «Удалить голос»', async () => {
+    const noVoice = await renderForm({ ...FORM, removableVoiceName: null })
+    expect(noVoice.html).toContain('lane-view__block--voice')
+    expect(noVoice.controls.some((c) => c.cls.includes('lane-view__remove-voice'))).toBe(false)
+    expect(noVoice.controls.some((c) => c.cls.includes('lane-form__remove-lane'))).toBe(true)
   })
 })

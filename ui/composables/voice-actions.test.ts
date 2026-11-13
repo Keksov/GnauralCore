@@ -241,7 +241,7 @@ describe('NP5.2: подписи и единственность вопроса (
     const sources = uiSources()
     expect(sources.length).toBeGreaterThan(100)
     expect(sources.some((aPath) => aPath.endsWith('AudioPage.vue'))).toBe(true)
-    expect(sources.some((aPath) => aPath.endsWith('LaneViewDropdown.vue'))).toBe(true)
+    expect(sources.some((aPath) => aPath.endsWith('LaneForm.vue'))).toBe(true)
   })
 })
 

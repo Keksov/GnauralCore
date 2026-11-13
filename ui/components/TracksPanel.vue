@@ -932,7 +932,7 @@
             :class="{ 'audio-page__track--dragging': channelDragging === trackKey('spectrogram', track.channel) }"
             @pointerdown.capture="setFocusedStop(OVERALL_SPECTRUM_STOP)"
             @seek="handleSeek"
-            @open-settings="openWaveformSettings(track.channel)"
+            @open-settings="toggleOverallInPanel('wave')"
             @hide="onOverallChannelHide('spectrogram', track.channel, $event)"
           />
           <graph-drag-bar
@@ -1109,7 +1109,7 @@
             </q-card-section>
             <q-separator />
             <!-- lane-panel LNP4.1 (LNP-D8): тело — чистый вид WaveformSettingsView; область — та, что задала
-                 шестерёнка (openWaveformSettings*), значения пишет onWaveformFormAction. -->
+                 шестерёнка соло-волны полосы (openLaneWaveSettings), значения пишет onWaveformFormAction. -->
             <waveform-settings-view
               v-model:scope="waveformSettingsTab"
               :snapshot="waveformDialogSnapshot"
@@ -2342,15 +2342,8 @@ function laneVoiceNamesById(voiceIds: readonly number[]): string {
   })
   return names.length === 0 ? t('audio.gtrackNoVoices') : names.join(', ')
 }
-// WS-D5: a per-channel entry point (the overlay spectrogram gear; the per-track gears until WS1.2
-// retires them) must never land on a tab the link toggle has locked -> fall back to «Оба канала»,
-// which is where a linked edit belongs anyway.
-function openWaveformSettings(ch: number): void {
-  waveformSettingsLaneId.value = null
-  waveformSettingsTab.value =
-    waveformLinkChannels.value || !isSpectrogramStereo.value ? 'both' : ch === 1 ? 1 : 0
-  waveformSettingsOpen.value = true
-}
+// lane-panel LNP5.1 (LNP-D9): шестерёнка канала в режиме наложения (WS-D5) ведёт, как и шестерёнка заголовка, в панель
+// «Параметры полос» на строку «Общая волна»; диалог ниже — только для соло-волны полосы (LNP-D11).
 // lane-panel LNP4.1 (LNP-D8): правила формы (пункты области, запертые каналы, инертное «Оба» при выключенной связи,
 // какая группа пишется) — в waveform-form-model.ts, форма — WaveformSettingsView. Здесь — только значения этой вкладки:
 // снимок и контекст применителя. ГЕТТЕРЫ — прежние геттеры диалога: форма показывает СВОЁ значение группы, не то, что

@@ -13,7 +13,6 @@ import { nextTick, watch } from 'vue'
 
 import { FOLLOW_VIEWPORT_DEFAULT, setFollowViewport, useFollowViewport } from './use-follow-viewport'
 import { usePointInspectorSnapshot } from './use-point-inspector-snapshot'
-import { useTrackListSnapshot } from './use-track-list-snapshot'
 
 beforeAll(() => {
   setActivePinia(createPinia())
@@ -83,10 +82,6 @@ describe('два показа одного флага (VF1.1b / VF-D10; мест
     expect(inspectorSnapshot.value.followViewport).toBe(true)
     expect(dialogShown.value).toBe(true)
 
-    // Третьей копии нет: снимок «Списка треков» настроек редактора не содержит.
-    const trackListSnapshot = useTrackListSnapshot().value as unknown as Record<string, unknown>
-    expect('followViewport' in trackListSnapshot).toBe(false)
-    expect('pointDragMode' in trackListSnapshot).toBe(false)
-    expect('baseScaleMode' in trackListSnapshot).toBe(false)
+    // LNP5.1: «Список треков» (третья копия, которой здесь проверялось отсутствие настроек) удалён вместе со снимком.
   })
 })

@@ -157,7 +157,7 @@
 
     <!-- БЛОК 3 — «Голоса» (LNP-D3, LNP-D4): галка = голос в этой дорожке (голос может стоять и в других). Mute и микс —
          свойства ГОЛОСА, а не дорожки: пишутся прежними путями (mute — страницей, микс — setVoiceInMix). -->
-    <div v-if="variant === 'panel'" class="lane-view__block lane-form__voices" data-lane-form-voices>
+    <div class="lane-view__block lane-form__voices" data-lane-form-voices>
       <div class="lane-view__block-head">{{ t('audio.gtrackSectionVoices') }}</div>
       <!-- LNP3.3 (LNP-D15, владелец п. 9: «Список голосов … может быть очень большим, его нужно убрать в listbox со
            скролом»): строки голосов — в списке ограниченной высоты со своей прокруткой; блоки ниже не уезжают. -->
@@ -215,10 +215,9 @@
          расписания и всех дорожек — кого, решает хозяин и называет именем; `null` — пункта нет. «Удалить дорожку»
          (GT10.44) убирает только вид; голос цел, отмена — тостом у хозяина. v-close-popup закрывает меню-глаз и
          безвреден в панели. -->
-    <div v-if="variant === 'panel' || form.removableVoiceName !== null" class="lane-view__block lane-view__block--voice">
+    <div class="lane-view__block lane-view__block--voice">
       <q-btn
         v-if="form.removableVoiceName !== null"
-        v-close-popup
         dense flat no-caps size="sm"
         class="lane-view__remove-voice"
         color="negative"
@@ -230,8 +229,6 @@
         <app-tooltip>{{ form.removableVoiceName }}</app-tooltip>
       </q-btn>
       <q-btn
-        v-if="variant === 'panel'"
-        v-close-popup
         dense flat no-caps size="sm"
         class="lane-form__remove-lane"
         color="negative"
@@ -256,13 +253,6 @@ import type { GTrackMode } from '../composables/gtrack-render'
 
 const props = defineProps<{
   form: LaneFormSnapshot
-  /**
-   * Где нарисована форма. 'menu' — меню-глаз трекбара до LNP3.1: прежний состав (два блока отображения и «Удалить
-   * голос», если есть кого), его держат probe-lane-solo-eye и сценарии; состав и удаление дорожки там ещё в диалоге
-   * «Настройки дорожки». 'panel' — панель «Дорожки»: полная форма с «Голосами» и «Удалить дорожку». Обязательный:
-   * у отсутствующего пропа нет безопасного умолчания.
-   */
-  variant: 'menu' | 'panel'
 }>()
 const emit = defineEmits<{ action: [action: LanePanelAction] }>()
 

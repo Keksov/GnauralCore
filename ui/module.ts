@@ -38,16 +38,6 @@ export const gnauralModule = {
       component: () => import('./components/TrackListRemote.vue'),
       events: ['action'],
     },
-    // SG3.2b (SG-D6/SS-D3): «Параметры» detached content is the PER-GRAPH remote adapter — it renders
-    // the parent-pushed OverridesSnapshot and bridges each gesture back as one scope-qualified 'action'
-    // (no child-side override store, SS-D3). SpectrumSettingsDialog applies the action to the stores.
-    {
-      id: 'spectrum-settings',
-      titleKey: 'audio.spectrogramSettingsTitle',
-      icon: 'tune',
-      component: () => import('./components/SpectrogramOverridesRemote.vue'),
-      events: ['action'],
-    },
     // VS2.7 (VS-D3 rev 3): the per-LANE solo-spectrum panel detaches the same way — its child content
     // is the mono twin of the remote above; LaneSpectrumSettingsDialog applies the bridged actions.
     {
