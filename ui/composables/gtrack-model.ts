@@ -16,6 +16,7 @@
 
 import type { GnauralScheduleData, GnauralScheduleEntry, GnauralScheduleVoice } from '../protocol'
 import { perfLogVerbose, perfNow, scheduleSize } from './perf-log'
+import { voicePaletteColor } from './gtrack-voice-color'
 // NP5.5: ТОЛЬКО ТИП записи секции `voiceState` — её форму возит lifecycle-дельта (см.
 // GTrackVoiceLifecycleDelta). Импорт типовой, то есть стирается ещё до сборки: во время выполнения
 // зависимость идёт СТРОГО В ОБРАТНУЮ СТОРОНУ (voice-state-model -> voice-lifecycle-lanes -> сюда),
@@ -2083,7 +2084,10 @@ export class GTrackModel {
       typeIndex: spec.typeIndex,
       description: spec.description,
       mono: spec.mono,
-      color: spec.color,
+      // LCL-D5 (план lane-color): «по палитре» (null) у НОВОГО голоса — цвет палитры по индексу вставки, закреплённый
+      // как свой: удаление соседа выше не сдвигает его цвет. Здесь индекс известен (диалогу — нет). Существующие голоса с
+      // null сюда не попадают — это путь только нового голоса (создание и дубль).
+      color: spec.color ?? voicePaletteColor(index),
       audioFilePath: spec.audioFilePath,
       // BM-D2/P1: fresh identities — a voice built from a COPY of another one must not share point
       // ids with it, or one voice's delta would address the other's points. Serials are left to

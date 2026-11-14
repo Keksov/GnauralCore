@@ -35,6 +35,7 @@ import {
 } from './gtrack-model'
 // NP1.1: the table ops are the other half of `delete-rows` / `append-point`; see the describe below.
 import { addPointAfter, deletePoints } from './point-table-ops'
+import { voicePaletteColor } from './gtrack-voice-color'
 
 function entry(startSec: number, endSec: number, over: Partial<GnauralScheduleEntry> = {}): GnauralScheduleEntry {
   return {
@@ -1626,6 +1627,52 @@ function voiceSpec(description: string, times: number[], over: Partial<GTrackVoi
 
 const voiceIds = (m: GTrackModel): number[] => m.schedule.voices.map((v) => v.id)
 
+// LCL1.4 (план lane-color, LCL-D5; владелец: «Новый голос сразу получает цвет из палитры как свой, записанный в проект;
+// удаление соседей его не меняет. Существующие «по палитре» голоса не трогаем.»).
+describe('LCL-D5: новый голос закрепляет цвет палитры', () => {
+  const colorOf = (m: GTrackModel, aId: number): string | null => m.schedule.voices.find((v) => v.id === aId)!.color
+
+  test('без своего цвета — цвет палитры по индексу ВСТАВКИ: в конец и в начало', () => {
+    const m = new GTrackModel(multiVoiceData(voiceData(0, 'первый'), voiceData(1, 'второй')), [], createGTrackHistory())
+    let last = -1
+    let first = -1
+    m.edit(() => { last = m.addVoice(voiceSpec('в конец', [0, 10])) }, 'voice-add')
+    m.edit(() => { first = m.addVoice(voiceSpec('в начало', [0, 10]), 0) }, 'voice-add')
+    expect(colorOf(m, last)).toBe(voicePaletteColor(2))
+    expect(colorOf(m, first)).toBe(voicePaletteColor(0))
+  })
+
+  test('свой цвет спецификации — как есть', () => {
+    const m = new GTrackModel(multiVoiceData(voiceData(0, 'первый')), [], createGTrackHistory())
+    let id = -1
+    m.edit(() => { id = m.addVoice(voiceSpec('свой', [0, 10], { color: '#AbCdEf' })) }, 'voice-add')
+    expect(colorOf(m, id)).toBe('#AbCdEf')
+  })
+
+  test('удаление голоса выше не меняет цвет нового; существующие «по палитре» остаются null', () => {
+    const m = new GTrackModel(multiVoiceData(voiceData(0, 'первый'), voiceData(1, 'второй')), [], createGTrackHistory())
+    let id = -1
+    m.edit(() => { id = m.addVoice(voiceSpec('новый', [0, 10])) }, 'voice-add')
+    expect([colorOf(m, 0), colorOf(m, 1)]).toStrictEqual([null, null])
+    const pinned = colorOf(m, id)
+    expect(pinned).toBe(voicePaletteColor(2))
+    m.edit(() => m.removeVoice(0), 'voice-remove')
+    // Новый стоит теперь вторым (индекс 1), но его цвет — свой, а не «палитра по индексу 1».
+    expect(voiceIds(m)).toStrictEqual([1, id])
+    expect(colorOf(m, id)).toBe(pinned)
+    expect(colorOf(m, 1)).toBeNull()
+  })
+
+  test('отмена и повтор добавления сохраняют закреплённый цвет', () => {
+    const m = new GTrackModel(multiVoiceData(voiceData(0, 'первый')), [], createGTrackHistory())
+    let id = -1
+    m.edit(() => { id = m.addVoice(voiceSpec('новый', [0, 10])) }, 'voice-add')
+    expect(m.undo()).toBe(true)
+    expect(m.redo()).toBe(true)
+    expect(colorOf(m, id)).toBe(voicePaletteColor(1))
+  })
+})
+
 describe('addVoice / removeVoice / duplicateVoice (NP-D6)', () => {
   test('РИСК ПЛАНА: отмена voice-add возвращает и число голосов, и подпись расписания', () => {
     // Добавляемый голос КОРОЧЕ существующего (10 < 20): подпись обязана вернуться и в этом случае,
@@ -1798,12 +1845,14 @@ describe('addVoice / removeVoice / duplicateVoice (NP-D6)', () => {
 
   test('NP7.10: `color: null` — ВЫБОР «по палитре», а не «как у оригинала»', () => {
     // Ловушка `??`: он превратил бы null в цвет оригинала, и «По палитре» в диалоге молча не работало.
+    // LCL-D5 (план lane-color): «по палитре» у НОВОГО голоса — цвет палитры по индексу вставки, закреплённый как свой
+    // (копия встаёт за оригиналом, индекс 1), — а не null и не цвет оригинала.
     const src = { ...voiceData(0, 'первый'), color: '#112233', mono: true }
     const m = new GTrackModel(multiVoiceData(src), [], createGTrackHistory())
     let copyId = -1
     m.edit(() => { copyId = m.duplicateVoice(0, { color: null }) }, 'voice-add')
     const copy = m.schedule.voices.find((v) => v.id === copyId)!
-    expect(copy.color).toBeNull()
+    expect(copy.color).toBe(voicePaletteColor(1))
     // Поле, которого нет в overrides, — оригинала.
     expect([copy.description, copy.mono]).toEqual(['первый', true])
   })

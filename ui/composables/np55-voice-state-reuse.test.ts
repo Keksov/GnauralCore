@@ -32,6 +32,7 @@ import { effectScope, nextTick, ref } from 'vue'
 import type { GnauralScheduleData } from '../protocol'
 import type { GTrackVoiceSpec } from './gtrack-model'
 import { isLifecycleDelta } from './gtrack-model'
+import { voicePaletteColor } from './gtrack-voice-color'
 import { flushPendingProjectWritesAwaited } from './use-project'
 import { useGtrackLanes } from './use-gtrack-lanes'
 import { VOICE_STATE_SECTION, type VoiceStateSection } from './voice-state-model'
@@ -281,9 +282,12 @@ describe('NP5.5: секция voiceState следует за ЖИЗНЬЮ гол
     await until(() => !hasState(1), 'запись про переиспользованный id вычищена из секции')
     expect(stateOf(0)).toEqual(VOICE0_STATE) // соседа не задело
 
-    // Чистое состояние читается ровно так: цвет решает голос (у нового он `null` -> палитра),
-    // приглушение — файл (новый голос не замьючен). Секция больше не говорит за него ничего.
-    expect(g.voices.value.find((v) => v.id === 1)!.color).toBeNull()
+    // Чистое состояние читается ровно так: цвет решает голос, приглушение — файл (новый голос не замьючен). Секция
+    // больше не говорит за него ничего. LCL-D5 (план lane-color): «по палитре» у нового голоса — цвет палитры по
+    // индексу вставки, закреплённый как свой (индекс 1 — '#fbbf24'), и это НЕ красный удалённого голоса с тем же id.
+    const reused = g.voices.value.find((v) => v.id === 1)!
+    expect(reused.color).toBe(voicePaletteColor(1))
+    expect(reused.color).not.toBe(RED_MUTED.color)
   })
 
   test('САМАЯ ОПАСНАЯ: удалил, добавил новый, отменил добавление, отменил удаление', async () => {
