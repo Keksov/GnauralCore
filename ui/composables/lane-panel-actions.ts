@@ -64,6 +64,8 @@ export interface LanePanelActionContext {
   readonly laneState: (laneId: number) => LanePanelLaneState | null
   /** Mute — свойство голоса: через страницу, одной пачкой (BK8a; страница сначала пишет хвост правок, PW5.6b). */
   readonly setVoicesMuted: (voiceIds: readonly number[], muted: boolean) => void
+  /** LCL-D4: цвет голоса — свойство голоса, тем же путём через страницу, что mute (патч voiceState). */
+  readonly setVoiceColor: (voiceId: number, color: string) => void
   /** GT10.44: полное удаление дорожки — с тостом «Отменить» у хозяина. */
   readonly removeLane: (laneId: number) => void
   /** NP-D13: «Удалить голос» дорожки — кого удалять и вопрос ведёт хозяин. */
@@ -179,6 +181,9 @@ export function applyLanePanelAction(aAction: LanePanelAction, aCtx: LanePanelAc
       return
     case 'set-voice-muted':
       aCtx.setVoicesMuted([aAction.voiceId], aAction.muted)
+      return
+    case 'set-voice-color':
+      aCtx.setVoiceColor(aAction.voiceId, aAction.color)
       return
     case 'set-voice-in-mix':
       g.setVoiceInMix(aAction.voiceId, aAction.inMix)

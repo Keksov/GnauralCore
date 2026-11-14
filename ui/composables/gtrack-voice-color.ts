@@ -19,9 +19,18 @@ const VOICE_FALLBACK_COLORS = ['#67e8f9', '#fbbf24', '#a3be8c', '#f472b6', '#c08
 const VOICE_HEX = /^#[0-9a-fA-F]{6}$/
 
 export function voiceDotColor(voice: GTrackVoice, index: number): string {
-  return voice.color !== null && VOICE_HEX.test(voice.color)
-    ? voice.color
-    : VOICE_FALLBACK_COLORS[index % VOICE_FALLBACK_COLORS.length]!
+  return voiceOwnColor(voice.color) ?? voicePaletteColor(index)
+}
+
+/** LCL1.3: свой цвет голоса, если он по форме, иначе `null` (до экрана может доехать любая строка секции). */
+export function voiceOwnColor(raw: unknown): string | null {
+  return typeof raw === 'string' && VOICE_HEX.test(raw) ? raw : null
+}
+
+/** LCL-D5/LCL-D6: цвет палитры для голоса с индексом `index` — его закрепляют при создании голоса и пишет «сбросить» у
+ *  точки голоса в форме полосы. */
+export function voicePaletteColor(index: number): string {
+  return VOICE_FALLBACK_COLORS[index % VOICE_FALLBACK_COLORS.length]!
 }
 
 // LCL-D1/LCL-D2 (план lane-color): цвет ПОЛОСЫ — тоже здесь и только здесь. До LCL1.1 своего цвета у полосы не было, а
@@ -34,7 +43,7 @@ export const LANE_NEUTRAL_STRIPE = '#64748b'
 
 /** Свой цвет полосы, если он по форме (`#RRGGBB`), иначе `null` — «не задан». Раскладка — пользовательский JSON. */
 export function laneOwnColor(raw: unknown): string | null {
-  return typeof raw === 'string' && VOICE_HEX.test(raw) ? raw : null
+  return voiceOwnColor(raw)
 }
 
 /** Акцент полосы (подпись, строка панели): свой цвет; не задан — цвет единственного голоса; иначе `null`.

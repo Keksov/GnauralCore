@@ -1229,7 +1229,7 @@ import WaveformSettingsView from './WaveformSettingsView.vue'
 import ViewModeDropdown from './ViewModeDropdown.vue'
 import { AUDIO_VIEW_MODES, type AudioViewMode } from '../composables/audio-view-mode'
 import { syncChannelHeights } from '../composables/channel-heights'
-import { LANE_NEUTRAL_STRIPE, laneAccentColor as laneAccentRule, laneStripeColor as laneStripeRule, voiceDotColor } from '../composables/gtrack-voice-color'
+import { LANE_NEUTRAL_STRIPE, laneAccentColor as laneAccentRule, laneStripeColor as laneStripeRule, voiceDotColor, voiceOwnColor, voicePaletteColor } from '../composables/gtrack-voice-color'
 import GTrackView from './GTrackView.vue'
 import ClipStripView from './ClipStripView.vue'
 import OverallScoreView from './OverallScoreView.vue'
@@ -3588,6 +3588,18 @@ async function muteVoices(aVoiceIds: readonly number[], aMuted: boolean): Promis
   emit('patch-voice-state-batch', aVoiceIds.map((voiceId) => ({ voiceId, muted: aMuted })))
 }
 
+// LCL1.3 (LCL-D4): цвет голоса из формы полосы — тем же путём, что mute: хвост правок сначала, затем патч voiceState
+// страницей (секция проекта; журнал правок его не ведёт — как и mute, LCL-D7).
+async function colorVoice(aVoiceId: number, aColor: string): Promise<void> {
+  if (gtracks.dirty.value) {
+    await gtracks.saveEdits().catch((error: unknown) => {
+      $q.notify({ type: 'negative', message: error instanceof Error ? error.message : t('audio.gtrackSaveFailed') })
+    })
+    if (gtracks.dirty.value) return
+  }
+  emit('patch-voice-state', { voiceId: aVoiceId, color: aColor })
+}
+
 // lane-panel LNP2.2/LNP3.1 (LNP-D4): голоса для формы дорожки — общим списком (форма показывает каждый с галкой состава).
 // Меню-глаза больше нет (LNP3.1): форму строит сборщик панели «Дорожки» из lanePanelInput ниже.
 const laneFormVoices = computed<LanePanelVoiceInput[]>(() => gtracks.voices.value.map((v, vi) => ({
@@ -3596,6 +3608,8 @@ const laneFormVoices = computed<LanePanelVoiceInput[]>(() => gtracks.voices.valu
   type: v.type,
   typeIndex: v.typeIndex,
   dotColor: voiceDotColor(v, vi),
+  ownColor: voiceOwnColor(v.color),
+  paletteColor: voicePaletteColor(vi),
   muted: isVoiceMuted(v.id),
   inMix: gtracks.isVoiceInMix(v.id),
   preparse: gtracks.isVoicePreparse(v.id),
@@ -3620,6 +3634,7 @@ const laneActionCtx: LanePanelActionContext = {
     }
   },
   setVoicesMuted: (aVoiceIds, aMuted) => { void muteVoices(aVoiceIds, aMuted) },
+  setVoiceColor: (aVoiceId, aColor) => { void colorVoice(aVoiceId, aColor) },
   removeLane: (aLaneId) => onRemoveLane(aLaneId),
   removeVoiceOfLane: (aLaneId) => {
     const lane = [...gtracks.visibleLanes.value, ...gtracks.hiddenLanes.value].find((l) => l.id === aLaneId)

@@ -13,7 +13,7 @@ import { describe, expect, test } from 'bun:test'
 import { Glob } from 'bun'
 import { join, resolve } from 'node:path'
 
-import { voiceDotColor } from './gtrack-voice-color'
+import { voiceDotColor, voiceOwnColor, voicePaletteColor } from './gtrack-voice-color'
 import type { GTrackVoice } from './gtrack-model'
 
 /** Корень исходников модуля: .../GnauralCore/ui (этот файл лежит в .../GnauralCore/ui/composables). */
@@ -44,6 +44,20 @@ describe('voiceDotColor (VSF4.1)', () => {
     for (const bad of ['', 'red', '#abc', '#12345', '#1234567', '#GGGGGG', ' #abcdef']) {
       expect(voiceDotColor(voice(bad), 1)).toBe(PALETTE[1]!)
     }
+  })
+})
+
+// LCL1.3/LCL1.4 (план lane-color): точка голоса в форме полосы — пикер; «сбросить» пишет цвет палитры по ТЕКУЩЕМУ индексу
+// (LCL-D6), новый голос закрепляет цвет палитры по индексу вставки (LCL-D5). Обоим нужны части правила по отдельности.
+describe('LCL1.3: свой цвет голоса и цвет палитры по индексу', () => {
+  test('voicePaletteColor — тот же цвет, что voiceDotColor дал бы голосу без своего цвета', () => {
+    for (let index = 0; index < PALETTE.length * 2 + 1; index += 1) {
+      expect(voicePaletteColor(index)).toBe(voiceDotColor(voice(null), index))
+    }
+  })
+  test('voiceOwnColor — свой по форме, иначе null', () => {
+    expect(voiceOwnColor('#AbCdEf')).toBe('#AbCdEf')
+    for (const bad of [null, undefined, '', 'red', '#abc', '#GGGGGG', 7]) expect(voiceOwnColor(bad)).toBeNull()
   })
 })
 

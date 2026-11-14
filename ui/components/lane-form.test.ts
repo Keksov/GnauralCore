@@ -179,9 +179,9 @@ const FORM: LaneFormSnapshot = {
   color: { own: null, shown: '#64748b' },
   removableVoiceName: 'A',
   voices: [
-    { voiceId: 1, label: 'A', type: 'binaural', dotColor: '#f00', inLane: true, muted: false, inMix: true, preparse: false },
-    { voiceId: 2, label: 'Clip', type: 'pcm', dotColor: '#0f0', inLane: true, muted: true, inMix: false, preparse: false },
-    { voiceId: 3, label: 'Gen', type: 'binaural', dotColor: '#00f', inLane: false, muted: false, inMix: true, preparse: true },
+    { voiceId: 1, label: 'A', type: 'binaural', dotColor: '#f00', ownColor: '#f00', paletteColor: '#67e8f9', inLane: true, muted: false, inMix: true, preparse: false },
+    { voiceId: 2, label: 'Clip', type: 'pcm', dotColor: '#0f0', ownColor: null, paletteColor: '#0f0', inLane: true, muted: true, inMix: false, preparse: false },
+    { voiceId: 3, label: 'Gen', type: 'binaural', dotColor: '#00f', ownColor: null, paletteColor: '#00f', inLane: false, muted: false, inMix: true, preparse: true },
   ],
 }
 
@@ -444,6 +444,32 @@ describe('LCL1.2 (LCL-D3): строка «Цвет полосы»', () => {
       .toStrictEqual({ kind: 'set-lane-color', laneId: 7, color: '#abcdef' })
     expect(fire(controls, actions, (c) => c.cls.includes('lane-form__color-picker'), null))
       .toStrictEqual({ kind: 'set-lane-color', laneId: 7, color: null })
+  })
+})
+
+// LCL1.3 (LCL-D4, LCL-D6; владелец: «Цветная точка у голоса в форме полосы становится кнопкой — тот же пикер, что в диалоге
+// создания голоса»).
+describe('LCL1.3 (LCL-D4, LCL-D6): точка голоса — пикер', () => {
+  const a = ru.audio as unknown as Record<string, string>
+  const dots = (aControls: readonly Control[]): Control[] =>
+    aControls.filter((c) => c.tag === 'color-swatch-picker' && c.cls.includes('lane-form__voice-color'))
+
+  test('у каждой строки голоса — пикер: значение — свой цвет голоса, свотч без него — цвет точки; подпись и подсказка', async () => {
+    const { controls } = await renderForm(FORM)
+    const found = dots(controls)
+    expect(found.map((c) => [c.modelValue, c.shown])).toStrictEqual([['#f00', '#f00'], [null, '#0f0'], [null, '#00f']])
+    for (const c of found) {
+      expect(c.ariaLabel).toBe(String(a.gtrackVoiceColor))
+      expect(c.tips).toStrictEqual([a.gtrackVoiceColorTip])
+      expect(c.resetLabel).toBe(String(a.gtrackVoiceColorReset))
+    }
+  })
+
+  test('выбор → одно set-voice-color с цветом; сброс → цвет палитры по индексу голоса, не null (LCL-D6)', async () => {
+    const { controls, actions } = await renderForm(FORM)
+    const at = (aIndex: number) => (c: Control) => c === dots(controls)[aIndex]
+    expect(fire(controls, actions, at(1), '#abcdef')).toStrictEqual({ kind: 'set-voice-color', voiceId: 2, color: '#abcdef' })
+    expect(fire(controls, actions, at(0), null)).toStrictEqual({ kind: 'set-voice-color', voiceId: 1, color: '#67e8f9' })
   })
 })
 

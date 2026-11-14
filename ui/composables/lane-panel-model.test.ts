@@ -53,7 +53,7 @@ const lane = (aId: number, aVoiceIds: number[], aPatch: Partial<LanePanelLaneInp
   ...aPatch,
 })
 const voice = (aId: number, aPatch: Partial<LanePanelVoiceInput> = {}): LanePanelVoiceInput => ({
-  id: aId, label: `V${aId}`, type: 'binaural', typeIndex: 0, dotColor: `#00000${aId}`, muted: false, inMix: true, preparse: false, ...aPatch,
+  id: aId, label: `V${aId}`, type: 'binaural', typeIndex: 0, dotColor: `#00000${aId}`, ownColor: null, paletteColor: `#a0000${aId}`, muted: false, inMix: true, preparse: false, ...aPatch,
 })
 const OVERALL = [
   { graphId: 'wave', blockId: 'overall-wave', labelKey: 'audio.wave', available: true, hidden: false, folded: false },
@@ -242,6 +242,14 @@ describe('LNP3.7 (LNP-D20): раздел «Голоса»', () => {
     // Полоса — строка, две полосы одного голоса подряд — две строки (групп больше нет).
     expect(ids(snap.rows)).toEqual(['lane:1', 'lane:2', 'lane:3', 'overall-wave', 'overall-spectrum'])
     expect(JSON.parse(JSON.stringify(snap.voices))).toEqual(snap.voices)
+  })
+})
+
+describe('LCL1.3 (LCL-D4, LCL-D6): цвет голоса в снимке формы', () => {
+  test('у каждого голоса формы — свой цвет (или null) и цвет палитры по его индексу; переживает JSON', () => {
+    const form = buildLaneFormSnapshot(lane(1, [1]), [voice(1, { ownColor: '#123456', dotColor: '#123456' }), voice(2)], true, null)
+    expect(form.voices.map((aVoice) => [aVoice.voiceId, aVoice.ownColor, aVoice.paletteColor])).toStrictEqual([[1, '#123456', '#a00001'], [2, null, '#a00002']])
+    expect(JSON.parse(JSON.stringify(form)).voices).toStrictEqual(form.voices)
   })
 })
 

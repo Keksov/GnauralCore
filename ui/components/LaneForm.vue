@@ -209,7 +209,20 @@
             :model-value="v.inLane"
             @update:model-value="(on: boolean) => emit('action', { kind: 'set-lane-voice', laneId: form.laneId, voiceId: v.voiceId, inLane: on })"
           />
-          <span class="lane-form__voice-dot" :style="{ background: v.dotColor }" />
+          <!-- LCL1.3 (LCL-D4; владелец: «Цветная точка у голоса в форме полосы становится кнопкой — тот же пикер, что в
+               диалоге создания голоса»): цвет ГОЛОСА — один на весь проект, виден на всех полосах и общих графиках.
+               «Сбросить» пишет цвет палитры по текущему индексу голоса, а не null (LCL-D6): null вернул бы сдвиг цвета при
+               удалении соседа. -->
+          <color-swatch-picker
+            size="sm"
+            class="lane-form__voice-color"
+            :model-value="v.ownColor"
+            :shown-color="v.dotColor"
+            :label="t('audio.gtrackVoiceColor')"
+            :reset-label="t('audio.gtrackVoiceColorReset')"
+            :tip="t('audio.gtrackVoiceColorTip')"
+            @update:model-value="(c: string | null) => emit('action', { kind: 'set-voice-color', voiceId: v.voiceId, color: c ?? v.paletteColor })"
+          />
           <span class="lane-form__voice-label ellipsis" :title="v.label">{{ v.label }}</span>
           <!-- GT3.7: «зафиксировать» развёрнутый генератором голос; подтверждение — у адаптера. -->
           <q-btn
@@ -482,12 +495,8 @@ const placementOptions = computed(() => [
   min-width: 0;
   padding-left: 6px;
 }
-.lane-form__voice-dot {
-  border-radius: 50%;
-  display: inline-block;
+.lane-form__voice-color {
   flex: 0 0 auto;
-  height: 10px;
-  width: 10px;
 }
 .lane-form__voice-label {
   flex: 1 1 auto;

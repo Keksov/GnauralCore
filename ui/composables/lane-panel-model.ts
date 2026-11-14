@@ -117,6 +117,10 @@ export interface LaneFormVoice {
   readonly label: string
   readonly type: string
   readonly dotColor: string
+  /** LCL-D4: свой цвет голоса (по форме) или null — по палитре; значение пикера на точке. */
+  readonly ownColor: string | null
+  /** LCL-D6: цвет палитры по ТЕКУЩЕМУ индексу голоса — его пишет «сбросить» у точки. */
+  readonly paletteColor: string
   readonly inLane: boolean
   readonly muted: boolean
   readonly inMix: boolean
@@ -213,6 +217,10 @@ export interface LanePanelVoiceInput {
   /** Индекс типа голоса (voice-types.ts); PCM — аудиофайл (LNP-D22). */
   readonly typeIndex: number
   readonly dotColor: string
+  /** LCL-D4: свой цвет голоса по форме (voiceOwnColor) или null. */
+  readonly ownColor: string | null
+  /** LCL-D6: цвет палитры по индексу голоса в модели (voicePaletteColor). */
+  readonly paletteColor: string
   readonly muted: boolean
   readonly inMix: boolean
   readonly preparse: boolean
@@ -371,6 +379,8 @@ export function buildLaneFormSnapshot(
       label: aVoice.label,
       type: aVoice.type,
       dotColor: aVoice.dotColor,
+      ownColor: aVoice.ownColor,
+      paletteColor: aVoice.paletteColor,
       inLane: aLane.voiceIds.includes(aVoice.id),
       muted: aVoice.muted,
       inMix: aVoice.inMix,
@@ -411,6 +421,8 @@ export type LanePanelAction =
   | { readonly kind: 'set-audio-view'; readonly laneId: number; readonly view: LaneAudioView }
   // LNP5.5 (LNP-D25): шкала соло-волны полосы
   | { readonly kind: 'set-solo-wave-scale'; readonly laneId: number; readonly value: WaveformScale }
+  /** LCL-D4/LCL-D6: цвет голоса — всегда цвет (сброс у точки уже стал цветом палитры по индексу). */
+  | { readonly kind: 'set-voice-color'; readonly voiceId: number; readonly color: string }
   /** LCL-D3: свой цвет полосы; null — «не задан» (правило по голосам). */
   | { readonly kind: 'set-lane-color'; readonly laneId: number; readonly color: string | null }
   | { readonly kind: 'set-lane-voice'; readonly laneId: number; readonly voiceId: number; readonly inLane: boolean }
