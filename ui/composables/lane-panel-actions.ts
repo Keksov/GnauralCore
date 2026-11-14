@@ -66,8 +66,6 @@ export interface LanePanelActionContext {
   readonly setVoicesMuted: (voiceIds: readonly number[], muted: boolean) => void
   /** LCL-D4: цвет голоса — свойство голоса, тем же путём через страницу, что mute (патч voiceState). */
   readonly setVoiceColor: (voiceId: number, color: string) => void
-  /** LCL-D9: закрыть панель «Параметры полос» — то же состояние, что у кнопки тулбара (отсоединённое окно — вместе с ней). */
-  readonly closePanel: () => void
   /** GT10.44: полное удаление дорожки — с тостом «Отменить» у хозяина. */
   readonly removeLane: (laneId: number) => void
   /** NP-D13: «Удалить голос» дорожки — кого удалять и вопрос ведёт хозяин. */
@@ -186,9 +184,6 @@ export function applyLanePanelAction(aAction: LanePanelAction, aCtx: LanePanelAc
       return
     case 'set-voice-color':
       aCtx.setVoiceColor(aAction.voiceId, aAction.color)
-      return
-    case 'close-panel':
-      aCtx.closePanel()
       return
     case 'set-voice-in-mix':
       g.setVoiceInMix(aAction.voiceId, aAction.inMix)

@@ -62,7 +62,6 @@ function harness(aNewLaneId = 42): { ctx: LanePanelActionContext; calls: unknown
     laneState: (aId) => LANES[aId] ?? null,
     setVoicesMuted: rec('setVoicesMuted'),
     setVoiceColor: rec('setVoiceColor'),
-    closePanel: rec('closePanel'),
     removeLane: rec('removeLane'),
     removeVoiceOfLane: rec('removeVoiceOfLane'),
     seedLaneAutoWindow: rec('seedLaneAutoWindow'),
@@ -122,8 +121,8 @@ const CASES: ReadonlyArray<readonly [LanePanelAction, unknown[][]]> = [
   [{ kind: 'set-voice-muted', voiceId: 3, muted: false }, [['setVoicesMuted', [3], false]]],
   // LCL1.3 (LCL-D4): цвет голоса — патч voiceState у хозяина, как mute; значение всегда цвет (сброс уже стал цветом палитры).
   [{ kind: 'set-voice-color', voiceId: 3, color: '#123456' }, [['setVoiceColor', 3, '#123456']]],
-  // LCL1.7 (LCL-D9): крестик формы закрывает панель — тем же состоянием, что кнопка тулбара.
-  [{ kind: 'close-panel' }, [['closePanel']]],
+  // LCL1.9 (LCL-D10): крестик формы снимает выбор — действие select с null, панель остаётся.
+  [{ kind: 'select', selection: null }, [['select', null]]],
   [{ kind: 'set-voice-in-mix', voiceId: 3, inMix: true }, [['setVoiceInMix', 3, true]]],
   [{ kind: 'fix-preparse', voiceId: 5 }, [['fixPreparseVoice', 5], ['onFixed']]],
   [{ kind: 'fix-preparse', voiceId: 0 }, [['fixPreparseVoice', 0]]], // не зафиксировалось — без уведомления
@@ -151,7 +150,7 @@ describe('LNP2.1: applyLanePanelAction', () => {
       'set-overall-hidden': true, 'set-overall-folded': true, 'add-lane-for-voice': true, 'toggle-solo-part': true,
       'set-solo-inline': true, 'set-graphs-shown': true, 'set-curves-shown': true, 'toggle-mode': true, 'set-beat-band': true,
       'set-balance-band': true, 'set-clip-band': true, 'set-clip-strip': true, 'set-audio-view': true, 'set-solo-wave-scale': true, 'set-lane-color': true, 'set-lane-voice': true, 'remove-lane': true,
-      'remove-voice': true, 'set-voice-muted': true, 'set-voice-color': true, 'close-panel': true, 'set-voice-in-mix': true, 'fix-preparse': true, 'merge-all': true,
+      'remove-voice': true, 'set-voice-muted': true, 'set-voice-color': true, 'set-voice-in-mix': true, 'fix-preparse': true, 'merge-all': true,
       'spread-all': true, 'show-all-modes': true, 'show-all-modes-stacked': true, 'set-all-mode': true, 'set-all-hidden': true,
       'waveform-form': true, 'spectrum-form': true,
     }

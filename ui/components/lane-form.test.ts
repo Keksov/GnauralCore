@@ -466,13 +466,15 @@ describe('LCL1.7 (LCL-D9): строка цвета — кружок слева, 
     }
   })
 
-  test('крестик: подпись и подсказка «Закрыть панель», нажатие → одно действие close-panel', async () => {
+  // LCL1.9 (LCL-D10; владелец, п. 4: «Крестик должен закрывать только панель натроек полосы/голоса, а не всю большую
+  // панель"Параметры полос"»): крестик снимает выбор строки — форма уходит, панель остаётся.
+  test('крестик: подпись и подсказка «Закрыть настройки полосы», нажатие → одно действие select с null (не закрытие панели)', async () => {
     const { controls, actions } = await renderForm(FORM)
     const close = controls.filter((c) => c.tag === 'q-btn' && c.cls.includes('lane-form__close'))
     expect(close.length).toBe(1)
-    expect(close[0]!.ariaLabel).toBe(String(a.gtrackClosePanel))
-    expect(close[0]!.tips).toStrictEqual([a.gtrackClosePanel])
-    expect(fire(controls, actions, (c) => c === close[0])).toStrictEqual({ kind: 'close-panel' })
+    expect(close[0]!.ariaLabel).toBe(String(a.gtrackCloseLaneForm))
+    expect(close[0]!.tips).toStrictEqual([a.gtrackCloseLaneForm])
+    expect(fire(controls, actions, (c) => c === close[0])).toStrictEqual({ kind: 'select', selection: null })
   })
 })
 

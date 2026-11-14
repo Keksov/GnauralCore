@@ -3635,9 +3635,6 @@ const laneActionCtx: LanePanelActionContext = {
   },
   setVoicesMuted: (aVoiceIds, aMuted) => { void muteVoices(aVoiceIds, aMuted) },
   setVoiceColor: (aVoiceId, aColor) => { void colorVoice(aVoiceId, aColor) },
-  // LCL-D9: крестик формы — то же состояние панели, что кнопка тулбара «Параметры полос»; отсоединённое окно PanelWindow
-  // закрывает само, увидев open = false (PW-D6).
-  closePanel: () => { tracksListPanel.open = false },
   removeLane: (aLaneId) => onRemoveLane(aLaneId),
   removeVoiceOfLane: (aLaneId) => {
     const lane = [...gtracks.visibleLanes.value, ...gtracks.hiddenLanes.value].find((l) => l.id === aLaneId)
