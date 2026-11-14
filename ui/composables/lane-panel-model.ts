@@ -17,7 +17,7 @@ import { laneSoloGraphsShown, laneSoloHiddenParts, type LaneSoloGraphsInput } fr
 import type { SoloPart } from './lane-solo-audio'
 import type { GTrackMode } from './gtrack-render'
 import { laneBlockId, resolveOrder } from './graph-order'
-import { laneAccentColor } from './gtrack-voice-color'
+import { laneAccentColor, laneOwnColor, laneStripeColor } from './gtrack-voice-color'
 import { laneAudioViewOf, laneIsAudioOnly, type LaneAudioView, type LaneAudioViewShown } from './lane-audio-view'
 import type { WaveformFormAction, WaveformFormSnapshot, WaveformScale } from './waveform-form-model'
 import type { OverridesAction, OverridesSnapshot } from './overall-spectrum-overrides-model'
@@ -153,6 +153,8 @@ export interface LaneFormSnapshot {
   readonly audioView: LaneAudioViewShown
   /** LNP5.5 (LNP-D25, п. 16.1): шкала соло-волны полосы (lin | dB) — строка блока «Аудио-графики». */
   readonly soloWaveScale: WaveformScale
+  /** LCL-D3: свой цвет полосы (по форме, null — не задан) и цвет её полоски, каким он виден (laneStripeColor). */
+  readonly color: { readonly own: string | null; readonly shown: string }
   /** NP-D13: имя голоса, который уберёт «Удалить голос»; `null` — пункта нет. */
   readonly removableVoiceName: string | null
   /** Все голоса расписания по порядку, у каждого — стоит ли он в этой дорожке. */
@@ -362,6 +364,7 @@ export function buildLaneFormSnapshot(
     audioOnly: laneIsAudioOnly(laneVoices),
     audioView: laneAudioViewOf(aLane.modes, aLane.clipBand, aLane.curvesHidden),
     soloWaveScale: aLane.soloWaveScale,
+    color: { own: laneOwnColor(aLane.color), shown: laneStripeColor(aLane.color, laneVoices.map((aVoice) => aVoice.dotColor)) },
     removableVoiceName: aRemovableVoiceName,
     voices: aVoices.map((aVoice) => ({
       voiceId: aVoice.id,
@@ -408,6 +411,8 @@ export type LanePanelAction =
   | { readonly kind: 'set-audio-view'; readonly laneId: number; readonly view: LaneAudioView }
   // LNP5.5 (LNP-D25): шкала соло-волны полосы
   | { readonly kind: 'set-solo-wave-scale'; readonly laneId: number; readonly value: WaveformScale }
+  /** LCL-D3: свой цвет полосы; null — «не задан» (правило по голосам). */
+  | { readonly kind: 'set-lane-color'; readonly laneId: number; readonly color: string | null }
   | { readonly kind: 'set-lane-voice'; readonly laneId: number; readonly voiceId: number; readonly inLane: boolean }
   | { readonly kind: 'remove-lane'; readonly laneId: number }
   | { readonly kind: 'remove-voice'; readonly laneId: number }

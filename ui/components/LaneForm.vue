@@ -8,6 +8,21 @@
        сценарии uitest. Новое — блок «Голоса» (состав дорожки и свойства голоса; был вкладкой диалога «Настройки
        дорожки») и «Удалить дорожку» — в варианте 'panel'; меню-глаз ('menu') до LNP3.1 рисует прежний состав. -->
   <div class="lane-form">
+    <!-- LCL1.2 (план lane-color, LCL-D1/LCL-D3; владелец: «Нужно добавить возможность изменить цвет в панель настроек
+         полосы»): свой цвет полосы — полоска, подпись, ручки, строка панели; кривые остаются цвета голосов. Свотч без
+         своего цвета — пунктиром и цветом «по правилу» (голос у одноголосой, серый у многоголосой); сброс — к нему. -->
+    <div class="row items-center justify-between no-wrap lane-form__color" data-lane-form-color>
+      <span class="lane-view__label">{{ t('audio.gtrackLaneColor') }}</span>
+      <color-swatch-picker
+        class="lane-form__color-picker"
+        :model-value="form.color.own"
+        :shown-color="form.color.shown"
+        :label="t('audio.gtrackLaneColor')"
+        :reset-label="t('audio.gtrackLaneColorReset')"
+        :tip="t('audio.gtrackLaneColorTip')"
+        @update:model-value="(v: string | null) => emit('action', { kind: 'set-lane-color', laneId: form.laneId, color: v })"
+      />
+    </div>
     <!-- БЛОК 1 — кривые расписания (LS-D14): флажок прячет их, дорожка остаётся на экране; ниже — режимы, у режима
          со своей полосой она стоит под ним (LS6.5). -->
     <div class="lane-view__block lane-view__block--schedule">
@@ -264,6 +279,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppTooltip from '@tooltip/AppTooltip.vue'
+import ColorSwatchPicker from './ColorSwatchPicker.vue'
 
 import { SOLO_PARTS, soloActive, soloParts, type SoloPart } from '../composables/lane-solo-audio'
 import { offeredModes } from '../composables/gtrack-render'

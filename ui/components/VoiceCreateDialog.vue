@@ -90,50 +90,20 @@
 
         <q-space />
 
-        <!-- ЦВЕТ. Свой пикер приложения (свотч + q-color + X), а НЕ <input type="color">: владелец
-             потребовал этого прямо (WS1.4, req 10) — браузерный пикер рисует хром, на который нельзя
-             повесить закрытие. Умолчание — `null`, «по палитре»: цвет тогда назначит voiceDotColor
-             по порядковому номеру голоса, как у всех остальных. Именно `null`, а не подобранный
-             здесь hex: индекс будущего голоса диалогу неизвестен, и выдуманный цвет разошёлся бы
-             с кривой его дорожки. У дубля (NP7.10) начальное значение — поле оригинала как есть,
-             `null` включительно; довод — у `createVoiceDuplicateState`. -->
+        <!-- ЦВЕТ. Общий пикер приложения (LCL-D3, ColorSwatchPicker.vue: свотч + q-color + сброс; почему не
+             <input type="color"> — там же, WS1.4 req 10). Умолчание — `null`, «по палитре»: цвет тогда назначит
+             voiceDotColor по порядковому номеру голоса, как у всех остальных. Именно `null`, а не подобранный здесь
+             hex: индекс будущего голоса диалогу неизвестен, и выдуманный цвет разошёлся бы с кривой его дорожки. У дубля
+             (NP7.10) начальное значение — поле оригинала как есть, `null` включительно; довод — у
+             `createVoiceDuplicateState`. -->
         <span class="text-body2">{{ t('audio.voiceCreateColor') }}</span>
-        <div
-          class="voice-create__swatch"
-          :class="{ 'voice-create__swatch--auto': state.color === null }"
-          :style="state.color === null ? undefined : { background: state.color }"
-          role="button"
-          tabindex="0"
-          data-testid="voice-create-color"
-          :aria-label="t('audio.voiceCreateColor')"
-        >
-          <q-icon v-if="state.color === null" name="palette" size="16px" />
-          <q-popup-proxy
-            anchor="top right" self="top left" :offset="[8, 0]"
-            transition-show="scale" transition-hide="scale"
-          >
-            <div class="voice-create__color-popup">
-              <div class="row justify-end">
-                <q-btn v-close-popup flat round dense icon="close" :aria-label="t('audio.close')" />
-              </div>
-              <q-color
-                :model-value="state.color"
-                format-model="hex" no-header-tabs default-view="palette"
-                @update:model-value="onPickColor"
-              />
-            </div>
-          </q-popup-proxy>
-          <app-tooltip>{{ state.color === null ? t('audio.voiceCreateColorAuto') : state.color }}</app-tooltip>
-        </div>
-        <q-btn
-          v-if="state.color !== null"
-          flat dense round
-          icon="format_color_reset"
-          :aria-label="t('audio.voiceCreateColorAuto')"
-          @click="state.color = null"
-        >
-          <app-tooltip>{{ t('audio.voiceCreateColorAuto') }}</app-tooltip>
-        </q-btn>
+        <color-swatch-picker
+          :model-value="state.color"
+          :label="t('audio.voiceCreateColor')"
+          :reset-label="t('audio.voiceCreateColorAuto')"
+          testid="voice-create-color"
+          @update:model-value="onPickColor"
+        />
       </div>
 
       <!-- СТАРТОВЫЕ ТОЧКИ — сам вопрос владельца, «две/одну/ноль». Порядок в переключателе прямой
@@ -219,7 +189,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import AppTooltip from '@tooltip/AppTooltip.vue'
+import ColorSwatchPicker from './ColorSwatchPicker.vue'
 import PanelWindow from '@panel/PanelWindow.vue'
 
 import PointInspectorView from './PointInspectorView.vue'
@@ -412,33 +382,6 @@ watch(editorsEl, (aEl) => { if (aEl !== null) measureEditors() }, { flush: 'post
   display: flex;
   flex: 1 1 var(--vc-editor-min, 0px);
   min-width: 0;
-}
-
-.voice-create__swatch {
-  align-items: center;
-  border: 2px solid rgba(255, 255, 255, 0.5);
-  border-radius: 50%;
-  box-shadow: 0 1px 3px rgba(2, 6, 23, 0.5);
-  cursor: pointer;
-  display: flex;
-  height: 28px;
-  justify-content: center;
-  width: 28px;
-}
-
-.voice-create__swatch:hover {
-  border-color: rgba(255, 255, 255, 0.85);
-}
-
-/* «По палитре» — свотч без цвета: он ещё не выбран, и показывать вместо него выдуманный нельзя. */
-.voice-create__swatch--auto {
-  background: rgba(148, 163, 184, 0.25);
-}
-
-.voice-create__color-popup {
-  background: #1e293b;
-  border-radius: 6px;
-  padding: 2px;
 }
 
 .voice-create__actions {

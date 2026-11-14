@@ -46,6 +46,7 @@ function harness(aNewLaneId = 42): { ctx: LanePanelActionContext; calls: unknown
     setLaneClipStrip: rec('setLaneClipStrip'),
     setLaneAudioView: rec('setLaneAudioView'),
     setLaneSoloWaveScale: rec('setLaneSoloWaveScale'),
+    setLaneColor: rec('setLaneColor'),
     fixPreparseVoice: (aVoiceId: number): boolean => { calls.push(['fixPreparseVoice', aVoiceId]); return aVoiceId !== 0 },
     mergeAllIntoOneLane: rec('mergeAllIntoOneLane'),
     spreadPerVoiceLanes: rec('spreadPerVoiceLanes'),
@@ -108,6 +109,9 @@ const CASES: ReadonlyArray<readonly [LanePanelAction, unknown[][]]> = [
   [{ kind: 'set-audio-view', laneId: 2, view: { clipView: 'blocks', balance: true } }, [['setLaneAudioView', 2, { clipView: 'blocks', balance: true }]]],
   // LNP5.5 (LNP-D25): шкала волны полосы — тем же сеттером, что диалог соло-волны.
   [{ kind: 'set-solo-wave-scale', laneId: 2, value: 'db' }, [['setLaneSoloWaveScale', 2, 'db']]],
+  // LCL1.2 (LCL-D3): свой цвет полосы — значение и сброс одним сеттером.
+  [{ kind: 'set-lane-color', laneId: 2, color: '#123456' }, [['setLaneColor', 2, '#123456']]],
+  [{ kind: 'set-lane-color', laneId: 1, color: null }, [['setLaneColor', 1, null]]],
   [{ kind: 'set-lane-voice', laneId: 1, voiceId: 3, inLane: true }, [['toggleLaneVoice', 1, 3]]],
   [{ kind: 'set-lane-voice', laneId: 1, voiceId: 2, inLane: true }, []], // уже в дорожке
   [{ kind: 'set-lane-voice', laneId: 1, voiceId: 2, inLane: false }, [['toggleLaneVoice', 1, 2]]],
@@ -140,7 +144,7 @@ describe('LNP2.1: applyLanePanelAction', () => {
       'select': true, 'set-lane-hidden': true, 'set-lane-folded': true, 'set-lane-muted': true, 'set-lane-in-mix': true,
       'set-overall-hidden': true, 'set-overall-folded': true, 'add-lane-for-voice': true, 'toggle-solo-part': true,
       'set-solo-inline': true, 'set-graphs-shown': true, 'set-curves-shown': true, 'toggle-mode': true, 'set-beat-band': true,
-      'set-balance-band': true, 'set-clip-band': true, 'set-clip-strip': true, 'set-audio-view': true, 'set-solo-wave-scale': true, 'set-lane-voice': true, 'remove-lane': true,
+      'set-balance-band': true, 'set-clip-band': true, 'set-clip-strip': true, 'set-audio-view': true, 'set-solo-wave-scale': true, 'set-lane-color': true, 'set-lane-voice': true, 'remove-lane': true,
       'remove-voice': true, 'set-voice-muted': true, 'set-voice-in-mix': true, 'fix-preparse': true, 'merge-all': true,
       'spread-all': true, 'show-all-modes': true, 'show-all-modes-stacked': true, 'set-all-mode': true, 'set-all-hidden': true,
       'waveform-form': true, 'spectrum-form': true,

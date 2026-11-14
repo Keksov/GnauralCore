@@ -14,6 +14,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 
 import {
+  buildLaneFormSnapshot,
   buildLanePanelSnapshot,
   resolveLanePanelSelection,
   type LanePanelAction,
@@ -241,6 +242,20 @@ describe('LNP3.7 (LNP-D20): раздел «Голоса»', () => {
     // Полоса — строка, две полосы одного голоса подряд — две строки (групп больше нет).
     expect(ids(snap.rows)).toEqual(['lane:1', 'lane:2', 'lane:3', 'overall-wave', 'overall-spectrum'])
     expect(JSON.parse(JSON.stringify(snap.voices))).toEqual(snap.voices)
+  })
+})
+
+describe('LCL1.2 (LCL-D3): цвет полосы в снимке формы', () => {
+  const VOICES = [voice(1), voice(2), voice(3)]
+  test('свой цвет по форме — и значение, и показ; не задан — показ по правилу (голос / нейтральная); не по форме — не задан', () => {
+    expect(buildLaneFormSnapshot(lane(1, [1, 2], { color: '#abcdef' }), VOICES, true, null).color).toStrictEqual({ own: '#abcdef', shown: '#abcdef' })
+    expect(buildLaneFormSnapshot(lane(1, [2]), VOICES, true, null).color).toStrictEqual({ own: null, shown: '#000002' })
+    expect(buildLaneFormSnapshot(lane(1, [1, 3]), VOICES, true, null).color).toStrictEqual({ own: null, shown: '#64748b' })
+    expect(buildLaneFormSnapshot(lane(1, [1], { color: 'red' }), VOICES, true, null).color).toStrictEqual({ own: null, shown: '#000001' })
+  })
+  test('снимок с цветом переживает JSON (BroadcastChannel, PW-D11)', () => {
+    const form = buildLaneFormSnapshot(lane(1, [1, 2], { color: '#abcdef' }), VOICES, true, null)
+    expect(JSON.parse(JSON.stringify(form)).color).toStrictEqual(form.color)
   })
 })
 

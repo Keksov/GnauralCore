@@ -40,6 +40,8 @@ export interface LanePanelGtracksApi {
   readonly setLaneAudioView: (laneId: number, view: LaneAudioView) => void
   /** LNP-D25: шкала соло-волны полосы — тот же сеттер, что у диалога соло-волны. */
   readonly setLaneSoloWaveScale: (laneId: number, scale: WaveformScale) => void
+  /** LCL-D3: свой цвет полосы; null — не задан. */
+  readonly setLaneColor: (laneId: number, color: string | null) => void
   readonly fixPreparseVoice: (voiceId: number) => boolean
   readonly mergeAllIntoOneLane: () => void
   readonly spreadPerVoiceLanes: () => void
@@ -160,6 +162,9 @@ export function applyLanePanelAction(aAction: LanePanelAction, aCtx: LanePanelAc
       return
     case 'set-solo-wave-scale':
       g.setLaneSoloWaveScale(aAction.laneId, aAction.value)
+      return
+    case 'set-lane-color':
+      g.setLaneColor(aAction.laneId, aAction.color)
       return
     case 'set-lane-voice': {
       const lane = aCtx.laneState(aAction.laneId)

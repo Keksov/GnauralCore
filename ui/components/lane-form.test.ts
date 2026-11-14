@@ -51,10 +51,18 @@ async function loadLaneForm(): Promise<Component> {
     `export default defineComponent({ name: 'AppTooltip', setup: (_, { slots }) => { const tips = inject('lnpTips', null); return () => { const kids = slots.default?.() ?? []; if (tips) tips.push(textOf(kids).trim()); return h('i', kids) } } })`,
     '',
   ].join('\n'))
+  const pickerStub = join(workDir, 'color-picker-stub.mjs')
+  // LCL1.2: общий пикер цвета — свой компонент, а не Quasar-тег: заглушка отдаёт свои атрибуты реестру контролов формы.
+  writeFileSync(pickerStub, [
+    `import { defineComponent, h } from ${literal(Bun.resolveSync('vue', DIR))}`,
+    `export default defineComponent({ name: 'ColorSwatchPicker', inheritAttrs: false, setup: (_, { attrs }) => { globalThis.__lnpPicker?.(attrs); return () => h('span', { class: 'stub-color-swatch-picker ' + String(attrs.class ?? '') }) } })`,
+    '',
+  ].join('\n'))
   const redirect: Readonly<Record<string, string>> = {
     vue: Bun.resolveSync('vue', DIR),
     'vue-i18n': i18nStub,
     '@tooltip/AppTooltip.vue': tooltipStub,
+    './ColorSwatchPicker.vue': pickerStub,
     '../composables/lane-solo-audio': Bun.resolveSync('../composables/lane-solo-audio', DIR),
     '../composables/gtrack-render': Bun.resolveSync('../composables/gtrack-render', DIR),
     '../composables/lane-view-bands': Bun.resolveSync('../composables/lane-view-bands', DIR),
@@ -92,6 +100,9 @@ interface Control {
   readonly options?: readonly { label: string; value: unknown; slot?: string }[]
   /** LNP5.6: тексты подсказок (AppTooltip), отрисованных внутри контрола, в том числе в слотах кнопок q-btn-toggle. */
   readonly tips: string[]
+  /** LCL1.2: пикер цвета — цвет, которым свотч закрашен без своего значения, и подпись сброса. */
+  readonly shown?: unknown
+  readonly resetLabel?: string
 }
 
 const QUASAR_TAGS = ['q-checkbox', 'q-toggle', 'q-btn', 'q-btn-toggle'] as const
@@ -101,6 +112,19 @@ async function renderForm(aForm: LaneFormSnapshot): Promise<{ controls: Control[
   ;(globalThis as Record<string, unknown>).__lnp22t = translate
   const controls: Control[] = []
   const actions: LanePanelAction[] = []
+  ;(globalThis as Record<string, unknown>).__lnpPicker = (a: Record<string, unknown>) => controls.push({
+    tag: 'color-swatch-picker',
+    cls: String(a.class ?? ''),
+    label: '',
+    // По ключу, а не `??`: `null` — значение («своего цвета нет»), и `null ?? undefined` его бы потерял.
+    modelValue: 'model-value' in a ? a['model-value'] : a.modelValue,
+    disable: false,
+    ariaLabel: String(a.label ?? ''),
+    update: a['onUpdate:modelValue'] as Control['update'],
+    tips: [a.tip].filter((aTip): aTip is string => typeof aTip === 'string'),
+    shown: a['shown-color'] ?? a.shownColor,
+    resetLabel: String(a['reset-label'] ?? a.resetLabel ?? ''),
+  })
   const app = createSSRApp(defineComponent({
     setup: () => () => h(LaneForm, { form: aForm, onAction: (a: LanePanelAction) => actions.push(a) }),
   }))
@@ -152,6 +176,7 @@ const FORM: LaneFormSnapshot = {
   audioOnly: false,
   audioView: { clipView: 'capsules', balance: false, keepClipView: 'capsules' },
   soloWaveScale: 'linear',
+  color: { own: null, shown: '#64748b' },
   removableVoiceName: 'A',
   voices: [
     { voiceId: 1, label: 'A', type: 'binaural', dotColor: '#f00', inLane: true, muted: false, inMix: true, preparse: false },
@@ -387,6 +412,38 @@ describe('LNP5.6 (LNP-D26): пояснения на форме и подсказ
       expect(a[key]!.length).toBeGreaterThan(10)
       expect(`${key}=${typeof en[key]}`).toBe(`${key}=string`)
     }
+  })
+})
+
+// LCL1.2 (план lane-color, LCL-D3; владелец: «Нужно добавить возможность изменить цвет в панель настроек полосы»).
+describe('LCL1.2 (LCL-D3): строка «Цвет полосы»', () => {
+  const a = ru.audio as unknown as Record<string, string>
+  const AUDIO: LaneFormSnapshot = { ...FORM, modes: ['volume'], voiceNames: ['Clip'], audioOnly: true }
+  const pickers = (aControls: readonly Control[]): Control[] =>
+    aControls.filter((c) => c.tag === 'color-swatch-picker' && c.cls.includes('lane-form__color-picker'))
+
+  test('в обычной и в аудиоформе — один пикер: значение — свой цвет, свотч без него — цвет полоски; подпись, подсказка, сброс', async () => {
+    for (const form of [FORM, AUDIO]) {
+      const { controls, html } = await renderForm(form)
+      const found = pickers(controls)
+      expect(found.length).toBe(1)
+      expect(found[0]!.modelValue).toBeNull()
+      expect(found[0]!.shown).toBe('#64748b')
+      expect(found[0]!.ariaLabel).toBe(String(a.gtrackLaneColor))
+      expect(found[0]!.tips).toStrictEqual([a.gtrackLaneColorTip])
+      expect(found[0]!.resetLabel).toBe(String(a.gtrackLaneColorReset))
+      expect(html).toContain(String(a.gtrackLaneColor))
+    }
+    const own = pickers((await renderForm({ ...FORM, color: { own: '#123456', shown: '#123456' } })).controls)[0]!
+    expect([own.modelValue, own.shown]).toStrictEqual(['#123456', '#123456'])
+  })
+
+  test('выбор → одно действие set-lane-color с явным значением; сброс → color: null', async () => {
+    const { controls, actions } = await renderForm(FORM)
+    expect(fire(controls, actions, (c) => c.cls.includes('lane-form__color-picker'), '#abcdef'))
+      .toStrictEqual({ kind: 'set-lane-color', laneId: 7, color: '#abcdef' })
+    expect(fire(controls, actions, (c) => c.cls.includes('lane-form__color-picker'), null))
+      .toStrictEqual({ kind: 'set-lane-color', laneId: 7, color: null })
   })
 })
 
