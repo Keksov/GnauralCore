@@ -10,9 +10,11 @@
   <div class="lane-form">
     <!-- LCL1.2 (план lane-color, LCL-D1/LCL-D3; владелец: «Нужно добавить возможность изменить цвет в панель настроек
          полосы»): свой цвет полосы — полоска, подпись, ручки, строка панели; кривые остаются цвета голосов. Свотч без
-         своего цвета — пунктиром и цветом «по правилу» (голос у одноголосой, серый у многоголосой); сброс — к нему. -->
-    <div class="row items-center justify-between no-wrap lane-form__color" data-lane-form-color>
-      <span class="lane-view__label">{{ t('audio.gtrackLaneColor') }}</span>
+         своего цвета — пунктиром и цветом «по правилу» (голос у одноголосой, серый у многоголосой); сброс — к нему.
+         LCL1.7 (LCL-D9; владелец, п. 3: «Кружок с выбором цвета перенеси влево, а на его месте сделай кнопку-крестик для
+         закрыти япанели настроек»): кружок — слева, перед подписью; справа — крестик, закрывающий панель (действие
+         close-panel: то же состояние панели, что у кнопки тулбара; отсоединённое окно закрывается вместе с ней). -->
+    <div class="row items-center no-wrap lane-form__color" data-lane-form-color>
       <color-swatch-picker
         class="lane-form__color-picker"
         :model-value="form.color.own"
@@ -22,6 +24,16 @@
         :tip="t('audio.gtrackLaneColorTip')"
         @update:model-value="(v: string | null) => emit('action', { kind: 'set-lane-color', laneId: form.laneId, color: v })"
       />
+      <span class="lane-view__label lane-form__color-label">{{ t('audio.gtrackLaneColor') }}</span>
+      <q-btn
+        dense flat round size="sm"
+        class="lane-form__close"
+        icon="close"
+        :aria-label="t('audio.gtrackClosePanel')"
+        @click="emit('action', { kind: 'close-panel' })"
+      >
+        <app-tooltip>{{ t('audio.gtrackClosePanel') }}</app-tooltip>
+      </q-btn>
     </div>
     <!-- БЛОК 1 — кривые расписания (LS-D14): флажок прячет их, дорожка остаётся на экране; ниже — режимы, у режима
          со своей полосой она стоит под ним (LS6.5). -->
@@ -406,11 +418,32 @@ const placementOptions = computed(() => [
   flex-direction: column;
   gap: 8px;
 }
-/* Каждый блок — своя карточка, чтобы половины формы не сливались. */
+/* Каждый блок — своя карточка, чтобы половины формы не сливались.
+   LCL-D8 (план lane-color, п. 3 владельца: «Слишком плотная форма получилась, текст идёт пости с наложением»): элементы
+   блока — колонкой с зазором 4px; галки и тумблеры — по своей ширине, не во всю строку. Мера — T-194 [5]: соседи блока не
+   ближе 4px, межстрочный интервал пояснений не меньше 1.4 кегля. */
 .lane-view__block {
   border: 1px solid rgba(148, 163, 184, 0.28);
   border-radius: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   padding: 6px 8px 8px;
+}
+.lane-view__block > .q-checkbox,
+.lane-view__block > .q-toggle {
+  align-self: flex-start;
+}
+/* LCL-D9: строка цвета — кружок, подпись (занимает остаток), крестик у правого края. */
+.lane-form__color-label {
+  flex: 1 1 auto;
+  margin-top: 0;
+  padding-left: 8px;
+}
+/* LCL-D8: кнопки вида клипов — отдельной строкой в рамке, как переключатель размещения. */
+.lane-form__clip-view {
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  margin: 2px 0;
 }
 .lane-view__block-head {
   font-size: 13px;
@@ -420,6 +453,7 @@ const placementOptions = computed(() => [
 .lane-view__mode-row {
   display: flex;
   flex-direction: column;
+  gap: 4px;
   padding-left: 14px;
 }
 .lane-view__mode-box {
@@ -429,7 +463,6 @@ const placementOptions = computed(() => [
 .lane-view__band {
   align-self: flex-start;
   font-size: 11px;
-  margin-bottom: 2px;
   margin-left: 24px;
   opacity: 0.9;
 }
@@ -437,14 +470,14 @@ const placementOptions = computed(() => [
 .lane-view__clip-strip {
   align-self: flex-start;
   font-size: 11px;
-  margin-top: 6px;
+  margin-top: 2px;
   margin-left: 14px;
   opacity: 0.9;
 }
 .lane-view__parts {
   display: flex;
   gap: 4px;
-  margin-top: 6px;
+  margin-top: 2px;
   padding-left: 14px;
 }
 .lane-view__chip {
@@ -455,8 +488,8 @@ const placementOptions = computed(() => [
 }
 .lane-view__hint {
   font-size: 10.5px;
-  line-height: 1.3;
-  margin-top: 6px;
+  line-height: 1.45;
+  margin: 2px 0;
   opacity: 0.65;
   padding-left: 14px;
 }
@@ -464,7 +497,7 @@ const placementOptions = computed(() => [
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.04em;
-  margin-top: 8px;
+  margin-top: 4px;
   opacity: 0.75;
   padding-left: 14px;
   text-transform: uppercase;
@@ -506,9 +539,6 @@ const placementOptions = computed(() => [
 /* NP5.2: разрушающий блок — красной рамкой, чтобы его не приняли за очередную галочку видимости. */
 .lane-view__block--voice {
   border-color: rgba(244, 114, 114, 0.45);
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
 }
 .lane-view__remove-voice,
 .lane-form__remove-lane {

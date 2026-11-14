@@ -449,6 +449,33 @@ describe('LCL1.2 (LCL-D3): строка «Цвет полосы»', () => {
 
 // LCL1.3 (LCL-D4, LCL-D6; владелец: «Цветная точка у голоса в форме полосы становится кнопкой — тот же пикер, что в диалоге
 // создания голоса»).
+// LCL1.7 (LCL-D9; владелец, п. 3: «Кружок с выбором цвета перенеси влево, а на его месте сделай кнопку-крестик для закрыти
+// япанели настроек»).
+describe('LCL1.7 (LCL-D9): строка цвета — кружок слева, крестик закрытия панели справа', () => {
+  const a = ru.audio as unknown as Record<string, string>
+  const AUDIO: LaneFormSnapshot = { ...FORM, modes: ['volume'], voiceNames: ['Clip'], audioOnly: true }
+
+  test('в обеих формах порядок строки: кружок → подпись «Цвет полосы» → крестик', async () => {
+    for (const form of [FORM, AUDIO]) {
+      const { html } = await renderForm(form)
+      const row = html.slice(html.indexOf('data-lane-form-color'))
+      const swatch = row.indexOf('lane-form__color-picker')
+      const label = row.indexOf(String(a.gtrackLaneColor))
+      const close = row.indexOf('lane-form__close')
+      expect([swatch >= 0, label > swatch, close > label]).toStrictEqual([true, true, true])
+    }
+  })
+
+  test('крестик: подпись и подсказка «Закрыть панель», нажатие → одно действие close-panel', async () => {
+    const { controls, actions } = await renderForm(FORM)
+    const close = controls.filter((c) => c.tag === 'q-btn' && c.cls.includes('lane-form__close'))
+    expect(close.length).toBe(1)
+    expect(close[0]!.ariaLabel).toBe(String(a.gtrackClosePanel))
+    expect(close[0]!.tips).toStrictEqual([a.gtrackClosePanel])
+    expect(fire(controls, actions, (c) => c === close[0])).toStrictEqual({ kind: 'close-panel' })
+  })
+})
+
 describe('LCL1.3 (LCL-D4, LCL-D6): точка голоса — пикер', () => {
   const a = ru.audio as unknown as Record<string, string>
   const dots = (aControls: readonly Control[]): Control[] =>

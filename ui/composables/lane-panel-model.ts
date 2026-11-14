@@ -423,6 +423,8 @@ export type LanePanelAction =
   | { readonly kind: 'set-solo-wave-scale'; readonly laneId: number; readonly value: WaveformScale }
   /** LCL-D4/LCL-D6: цвет голоса — всегда цвет (сброс у точки уже стал цветом палитры по индексу). */
   | { readonly kind: 'set-voice-color'; readonly voiceId: number; readonly color: string }
+  /** LCL-D9: крестик в строке цвета формы — закрыть панель (в окне и отсоединённую). */
+  | { readonly kind: 'close-panel' }
   /** LCL-D3: свой цвет полосы; null — «не задан» (правило по голосам). */
   | { readonly kind: 'set-lane-color'; readonly laneId: number; readonly color: string | null }
   | { readonly kind: 'set-lane-voice'; readonly laneId: number; readonly voiceId: number; readonly inLane: boolean }
