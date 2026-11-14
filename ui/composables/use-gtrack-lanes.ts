@@ -118,6 +118,7 @@ import {
   GTRACK_MIX_EXCLUDED_KEY_NAME,
 } from './gtrack-storage-keys'
 import { viewKey } from '../view-keys'
+import { laneOwnColor } from './gtrack-voice-color'
 
 // AH2.4 (AH-D14): focus-stop keys. A stop is either a lane or one of the two overall graphs, so the
 // stack's focus order can mix them; TracksPanel builds the full ordered list.
@@ -175,6 +176,9 @@ export interface GTrackLane {
   /** VS2.5 (VS-D4 rev 2): solo-wave amplitude scale — the lane reuses the overall waveform settings
    *  dialog (mono), whose form has lin/dB, so the lane stores it too. */
   soloWaveScale?: 'linear' | 'db'
+  /** LCL-D1 (план lane-color): свой цвет полосы (#RRGGBB) — полоска, подпись, ручки, строка панели; кривые остаются
+   *  цвета голосов. Нет поля — «не задан» (правило laneStripeColor, gtrack-voice-color.ts). */
+  color?: string
   /** owner 2026-07-14: on a Base-freq lane, shade the binaural beat band (base ± beat/2), like the
    *  Schedule tab. Only rendered in 'base' mode. */
   beatBand?: boolean
@@ -317,6 +321,8 @@ export interface ResolvedGTrackLane {
   readonly soloWaveColor: string
   readonly soloWaveOpacity: number
   readonly soloWaveScale: 'linear' | 'db'
+  /** LCL-D1: свой цвет полосы по форме, null — не задан. */
+  readonly color: string | null
   readonly beatBand: boolean
   readonly balanceBand: boolean
   /** PCV-D5: the lane holds a PCM voice — only then does the «Клипы» row exist in its view menu. */
@@ -351,6 +357,8 @@ export interface StoredLane {
   soloWaveColor?: string
   soloWaveOpacity?: number
   soloWaveScale?: string
+  /** LCL-D1: written ONLY when set (an untouched lane seeds nothing, PR-D13). */
+  color?: string
   beatBand?: boolean
   balanceBand?: boolean
   /** PCV-D5: tri-state mirror of GTrackLane.clipBand — written ONLY when set (absent = «on for PCM»). */
@@ -615,6 +623,7 @@ export function storedLaneSnapshot(l: GTrackLane): StoredLane {
     soloWaveColor: l.soloWaveColor,
     soloWaveOpacity: l.soloWaveOpacity,
     soloWaveScale: l.soloWaveScale,
+    color: l.color,
     beatBand: l.beatBand ?? false,
     balanceBand: l.balanceBand ?? false,
     clipBand: l.clipBand,
@@ -645,6 +654,7 @@ export function mapStoredLane(s: StoredLane, validIds: ReadonlySet<number>): GTr
     soloInline: s.soloInline === true,
     soloWaveColor: typeof s.soloWaveColor === 'string' ? s.soloWaveColor : undefined,
     soloWaveOpacity: typeof s.soloWaveOpacity === 'number' ? s.soloWaveOpacity : undefined,
+    color: laneOwnColor(s.color) ?? undefined,
     soloWaveScale: (s.soloWaveScale === 'db' || s.soloWaveScale === 'linear' ? s.soloWaveScale : undefined) as 'linear' | 'db' | undefined,
     beatBand: s.beatBand === true,
     balanceBand: s.balanceBand === true,
@@ -995,6 +1005,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       soloWaveColor: lane.soloWaveColor ?? '#f59e0b',
       soloWaveOpacity: lane.soloWaveOpacity ?? 0.6,
       soloWaveScale: lane.soloWaveScale ?? 'linear',
+      color: laneOwnColor(lane.color),
       beatBand: lane.beatBand ?? false,
       balanceBand: lane.balanceBand ?? false,
       clipBandAvailable: laneHasPcmVoice(resolvedVoices),
@@ -3356,6 +3367,16 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     lanes.value = lanes.value.map((l) => (l.id === id ? { ...l, soloWaveColor: color, soloWaveOpacity: opacity } : l))
     persist()
   }
+  // LCL-D1: the lane's own colour; null or a value not in form = «не задан» (the field is dropped, not stored as junk).
+  function setLaneColor(id: number, color: string | null): void {
+    const own = laneOwnColor(color)
+    lanes.value = lanes.value.map((l) => {
+      if (l.id !== id) return l
+      const { color: _old, ...rest } = l
+      return own === null ? rest : { ...rest, color: own }
+    })
+    persist()
+  }
   // VS2.5 (VS-D4 rev 2): lin/dB for the lane's solo wave (edited from the shared waveform dialog).
   function setLaneSoloWaveScale(id: number, scale: 'linear' | 'db'): void {
     lanes.value = lanes.value.map((l) => (l.id === id ? { ...l, soloWaveScale: scale } : l))
@@ -5334,6 +5355,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     setAllLanesGraphsHeight,
     setLaneSoloWaveStyle,
     setLaneSoloWaveScale,
+    setLaneColor,
     laneSpectrum,
     getLaneSpectrum,
     ensureLaneSpectrum,

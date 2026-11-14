@@ -1229,7 +1229,7 @@ import WaveformSettingsView from './WaveformSettingsView.vue'
 import ViewModeDropdown from './ViewModeDropdown.vue'
 import { AUDIO_VIEW_MODES, type AudioViewMode } from '../composables/audio-view-mode'
 import { syncChannelHeights } from '../composables/channel-heights'
-import { voiceDotColor } from '../composables/gtrack-voice-color'
+import { LANE_NEUTRAL_STRIPE, laneAccentColor as laneAccentRule, laneStripeColor as laneStripeRule, voiceDotColor } from '../composables/gtrack-voice-color'
 import GTrackView from './GTrackView.vue'
 import ClipStripView from './ClipStripView.vue'
 import OverallScoreView from './OverallScoreView.vue'
@@ -2560,28 +2560,28 @@ function gtrackLaneLabel(lane: { modes: readonly GTrackMode[]; voices: readonly 
   const modePart = lane.modes.map((m) => gtrackModeLabel(m)).join(' + ')
   return `${modePart} · ${voicePart}`
 }
-// GT3.18 (GT-D20): a single-voice lane takes its voice's accent colour (left stripe + tinted title)
-// so all of a voice's lanes read as a group. Multi-voice lanes have no accent (colour is ambiguous).
-// The colour matches the voices-panel dot (voice identity), so grouping is consistent across the UI.
-function laneAccentColor(lane: { voices: readonly { id: number }[] }): string | null {
-  if (lane.voices.length !== 1) return null
-  const id = lane.voices[0]!.id
-  const vi = gtracks.voices.value.findIndex((x) => x.id === id)
-  const v = gtracks.voices.value[vi]
-  return v === undefined ? null : voiceDotColor(v, vi)
+// LCL-D1/LCL-D2 (план lane-color; было GT3.18/GT11.5): цвет полосы — её СВОЙ цвет, а не заданный — заимствованный:
+// одноголосая берёт цвет голоса (полоска + подпись), многоголосая — без акцента, нейтральная полоска. Правило одно —
+// gtrack-voice-color.ts (его же зовёт строка панели «Параметры дорожек»); здесь только цвета голосов полосы по индексу
+// в модели, как их красит voiceDotColor. Кривые голосов правило не трогает.
+type LaneColorSource = { readonly color: string | null; readonly voices: readonly { id: number }[] }
+function laneVoiceColors(lane: LaneColorSource): string[] {
+  return lane.voices.flatMap((aVoice) => {
+    const vi = gtracks.voices.value.findIndex((x) => x.id === aVoice.id)
+    const v = gtracks.voices.value[vi]
+    return v === undefined ? [] : [voiceDotColor(v, vi)]
+  })
 }
-
-// GT11.5 (owner 2026-07-14): colour of the per-track header stripe. Single-voice lanes reuse the
-// accent (voice) colour; a combined (multi-voice) lane gets a neutral stripe (colour is ambiguous).
-/** The stripe of a bar whose colour is ambiguous: a multi-voice lane, and the overall spectrum
- *  stack. GD-D5 gave it a second job — the drag bars of those blocks' graphs take the same colour —
- *  so it stopped being a literal repeated at each site. */
-const NEUTRAL_STRIPE = '#64748b'
-function laneHeaderColor(lane: { voices: readonly { id: number }[] }): string {
-  return laneAccentColor(lane) ?? NEUTRAL_STRIPE
+function laneAccentColor(lane: LaneColorSource): string | null {
+  return laneAccentRule(lane.color, laneVoiceColors(lane))
 }
-// GT11.5: tint the header title with the voice colour for single-voice lanes only (combined = default).
-function laneTitleStyle(lane: { voices: readonly { id: number }[] }): { color: string } | undefined {
+/** The stripe of a bar whose colour is ambiguous: a multi-voice lane without its own colour, and the overall spectrum
+ *  stack. GD-D5 gave it a second job — the drag bars of those blocks' graphs take the same colour. */
+const NEUTRAL_STRIPE = LANE_NEUTRAL_STRIPE
+function laneHeaderColor(lane: LaneColorSource): string {
+  return laneStripeRule(lane.color, laneVoiceColors(lane))
+}
+function laneTitleStyle(lane: LaneColorSource): { color: string } | undefined {
   const c = laneAccentColor(lane)
   return c === null ? undefined : { color: c }
 }

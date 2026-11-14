@@ -27,6 +27,7 @@ const lane = (aId: number, aVoiceIds: number[]): LanePanelLaneInput => ({
   id: aId, voiceIds: aVoiceIds, modes: ['base'], hidden: false, folded: false, soloMode: 'off', soloInline: false,
   soloWaveHidden: false, soloSpectrumHidden: false, curvesHidden: false, beatBand: false, balanceBand: false,
   clipBand: false, clipBandAvailable: false, clipStrip: false, clipStripAvailable: false, soloWaveScale: 'linear',
+  color: null,
 })
 
 function host(aFile: string, aLaneId: number, aCalls: string[]): LanePanelHost {

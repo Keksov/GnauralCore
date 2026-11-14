@@ -48,6 +48,7 @@ const lane = (aId: number, aVoiceIds: number[], aPatch: Partial<LanePanelLaneInp
   clipStrip: false,
   clipStripAvailable: false,
   soloWaveScale: 'linear',
+  color: null,
   ...aPatch,
 })
 const voice = (aId: number, aPatch: Partial<LanePanelVoiceInput> = {}): LanePanelVoiceInput => ({
@@ -95,6 +96,15 @@ describe('LNP2.1: сборщик снимка панели', () => {
     expect(snap.voices.filter((aVoice) => aVoice.laneCount === 0).map((aVoice) => aVoice.voiceId)).toEqual([4])
     expect(laneRow(snap.rows, 1).accentColor).toBe('#000001')
     expect(laneRow(snap.rows, 3).accentColor).toBeNull()
+  })
+
+  test('LCL-D1: свой цвет полосы — полоска строки и у многоголосой, и у одноголосой; не по форме — как не задан', () => {
+    const snap = buildLanePanelSnapshot(input({
+      lanes: [lane(1, [1], { color: '#abcdef' }), lane(2, [2], { hidden: true, color: 'red' }), lane(3, [1, 3], { color: '#123456' })],
+    }))
+    expect(laneRow(snap.rows, 1).accentColor).toBe('#abcdef')
+    expect(laneRow(snap.rows, 2).accentColor).toBe('#000002')
+    expect(laneRow(snap.rows, 3).accentColor).toBe('#123456')
   })
 
   test('mute и микс дорожки — по всем её голосам; пустая дорожка не заглушена и в миксе', () => {

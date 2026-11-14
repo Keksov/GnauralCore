@@ -23,3 +23,27 @@ export function voiceDotColor(voice: GTrackVoice, index: number): string {
     ? voice.color
     : VOICE_FALLBACK_COLORS[index % VOICE_FALLBACK_COLORS.length]!
 }
+
+// LCL-D1/LCL-D2 (план lane-color): цвет ПОЛОСЫ — тоже здесь и только здесь. До LCL1.1 своего цвета у полосы не было, а
+// заимствованный жил в двух копиях (TracksPanel — полоска, подпись, ручки; lane-panel-model — строка панели). Теперь у
+// полосы есть необязательный свой цвет, и правило одно: свой по форме — он; иначе одноголосая — цвет голоса, многоголосая
+// — без акцента (полоска нейтральная). Кривые, точки и клипы голосов этим правилом не красятся — они цвета голосов.
+
+/** Нейтральная полоска: многоголосая полоса без своего цвета и стек общего спектра (GD-D5). */
+export const LANE_NEUTRAL_STRIPE = '#64748b'
+
+/** Свой цвет полосы, если он по форме (`#RRGGBB`), иначе `null` — «не задан». Раскладка — пользовательский JSON. */
+export function laneOwnColor(raw: unknown): string | null {
+  return typeof raw === 'string' && VOICE_HEX.test(raw) ? raw : null
+}
+
+/** Акцент полосы (подпись, строка панели): свой цвет; не задан — цвет единственного голоса; иначе `null`.
+ *  `voiceColors` — уже разрешённые цвета её голосов (`voiceDotColor`), по порядку. */
+export function laneAccentColor(own: string | null | undefined, voiceColors: readonly string[]): string | null {
+  return laneOwnColor(own) ?? (voiceColors.length === 1 ? voiceColors[0]! : null)
+}
+
+/** Полоска полосы и ручки её графиков: акцент, а без него — нейтральная. */
+export function laneStripeColor(own: string | null | undefined, voiceColors: readonly string[]): string {
+  return laneAccentColor(own, voiceColors) ?? LANE_NEUTRAL_STRIPE
+}

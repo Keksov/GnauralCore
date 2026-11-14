@@ -17,6 +17,7 @@ import { laneSoloGraphsShown, laneSoloHiddenParts, type LaneSoloGraphsInput } fr
 import type { SoloPart } from './lane-solo-audio'
 import type { GTrackMode } from './gtrack-render'
 import { laneBlockId, resolveOrder } from './graph-order'
+import { laneAccentColor } from './gtrack-voice-color'
 import { laneAudioViewOf, laneIsAudioOnly, type LaneAudioView, type LaneAudioViewShown } from './lane-audio-view'
 import type { WaveformFormAction, WaveformFormSnapshot, WaveformScale } from './waveform-form-model'
 import type { OverridesAction, OverridesSnapshot } from './overall-spectrum-overrides-model'
@@ -75,7 +76,7 @@ export interface LanePanelLaneRow {
   readonly voiceNames: readonly string[]
   /** Состав дорожки (ид голосов). */
   readonly voiceIds: readonly number[]
-  /** GT-D20: дорожка одного голоса — цвет его точки; у дорожки из нескольких голосов цвета нет. */
+  /** LCL-D1 (было GT-D20): свой цвет полосы; не задан — у одноголосой цвет её голоса, у многоголосой цвета нет. */
   readonly accentColor: string | null
   readonly hidden: boolean
   readonly folded: boolean
@@ -199,6 +200,8 @@ export interface LanePanelLaneInput extends LaneSoloGraphsInput {
   readonly clipStripAvailable: boolean
   /** LNP-D25: шкала соло-волны (разрешённая — умолчание 'linear' уже подставлено). */
   readonly soloWaveScale: WaveformScale
+  /** LCL-D1: свой цвет полосы как записан (по форме или нет — разбирает правило, LCL-D2); null — не задан. */
+  readonly color: string | null
 }
 
 export interface LanePanelVoiceInput {
@@ -267,7 +270,7 @@ export function buildLanePanelSnapshot(aInput: LanePanelBuildInput): LanePanelSn
       modes: lane.modes.slice(),
       voiceNames: voices.map((aVoice) => aVoice.label),
       voiceIds: voices.map((aVoice) => aVoice.id),
-      accentColor: voices.length === 1 ? voices[0]!.dotColor : null,
+      accentColor: laneAccentColor(lane.color, voices.map((aVoice) => aVoice.dotColor)),
       hidden: lane.hidden || lane.modes.length === 0,
       folded: lane.folded,
       muted: voices.length > 0 && voices.every((aVoice) => aVoice.muted),
