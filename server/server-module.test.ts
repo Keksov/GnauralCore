@@ -428,9 +428,17 @@ describe("L-W3: ws модуля и подписка на команды тран
     await waitFor(() => engine!.commands().includes("stop"), "движок получил stop")
 
     // Вызовы публичного API — не команды транспорта: подписчик их не слышит.
-    const loadsBefore = engine.commands().filter((aCommand) => aCommand === "load").length
+    // Запуск от API доходит до движка `load`-ом ИЛИ одним `start`: если ack на первый `load` успел раньше
+    // ws-стопа, файл у движка уже загружен и сессия идёт быстрой веткой `canStartLoadedFileDirectly`, где
+    // `load` слать нельзя. Какая ветка — решает момент доставки ack-а, а не проверяемое правило (F-0119:
+    // под Bun 1.4.5 ack приходит раньше, и ожидание именно `load` краснело 3/3). Считаются только команды
+    // после снимка — до вызова API их там нет, проверка сама собой не проходит.
+    const commandsBefore = engine.commands().length
     await gnaural.api.start(FIXTURE, [filesDir])
-    await waitFor(() => engine!.commands().filter((aCommand) => aCommand === "load").length > loadsBefore, "движок получил load от API")
+    await waitFor(
+      () => engine!.commands().slice(commandsBefore).some((aCommand) => aCommand === "load" || aCommand === "start"),
+      "движок получил запуск от API (load или start быстрой ветки)",
+    )
     gnaural.api.stop()
     expect(heard.length).toBe(2)
 
