@@ -462,3 +462,37 @@ describe("L-W3: ws модуля и подписка на команды тран
     )
   })
 })
+
+// analysis-memory AMS1.2 (F-0131, AMS-D2, AMS-D4): ручка настройки памяти анализов спектра — модуль её отвечает,
+// проверка формы строгая (400 со словами), ответ — из хранилища, запись — в файл настроек компонента.
+describe("AMS1.2: /api/analysis-memory", () => {
+  test("GET — умолчания; PUT вне границ — 400; PUT годного — 200 и файл; GET — записанное; прочие методы — 405", async () => {
+    expect(await answer("GET", "/api/analysis-memory")).toBe(
+      "GET /api/analysis-memory → 200 {\"analysisMemory\":{\"keepClosedShown\":false,\"budgetGb\":3}}",
+    )
+    const refusal = "400 {\"error\":\"analysis memory: budgetGb must be an integer from 1 to 64\"}"
+    for (const budgetGb of [0, 65, 2.5, "10"]) {
+      expect(await answer("PUT", "/api/analysis-memory", { analysisMemory: { keepClosedShown: false, budgetGb } })).toBe(
+        `PUT /api/analysis-memory → ${refusal}`,
+      )
+    }
+    expect(await answer("PUT", "/api/analysis-memory", { analysisMemory: { budgetGb: 4 } })).toBe(
+      "PUT /api/analysis-memory → 400 {\"error\":\"analysis memory: keepClosedShown must be a boolean\"}",
+    )
+    expect(await answer("PUT", "/api/analysis-memory", {})).toBe(
+      "PUT /api/analysis-memory → 400 {\"error\":\"analysis memory: settings must be an object\"}",
+    )
+    expect(await answer("PUT", "/api/analysis-memory", { analysisMemory: { keepClosedShown: true, budgetGb: 10 } })).toBe(
+      "PUT /api/analysis-memory → 200 {\"analysisMemory\":{\"keepClosedShown\":true,\"budgetGb\":10}}",
+    )
+    const file = JSON.parse(readFileSync(join(runtimeDir, "var", "gnaural-settings.json"), "utf8")) as Record<string, unknown>
+    expect(file.analysisMemory).toEqual({ keepClosedShown: true, budgetGb: 10 })
+    expect(file.userDataRoot).toBe(userDataRoot) // корень не тронут
+    expect(await answer("GET", "/api/analysis-memory")).toBe(
+      "GET /api/analysis-memory → 200 {\"analysisMemory\":{\"keepClosedShown\":true,\"budgetGb\":10}}",
+    )
+    expect(await answer("POST", "/api/analysis-memory", {})).toBe("POST /api/analysis-memory → 405 {\"error\":\"Method not allowed\"}")
+    // Вернуть умолчание: прочие тесты файла читают тот же стор.
+    expect((await call("PUT", "/api/analysis-memory", { analysisMemory: { keepClosedShown: false, budgetGb: 3 } }))?.status).toBe(200)
+  })
+})

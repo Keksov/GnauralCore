@@ -25,6 +25,7 @@ import type { SoloLevelsService } from "./solo-levels"
 import { isGnauralEditorStoreError, type GnauralEditorStore } from "./gnaural-editor-store"
 import type { GnauralSession } from "./gnaural-session"
 import { isGnauralSettingsError, type GnauralSettingsStore } from "./gnaural-settings"
+import { checkAnalysisMemory, type AnalysisMemorySettings } from "../ui/settings/analysis-memory"
 import type { checkNewProjectDefaults, NewProjectDefaults } from "./noname-template"
 import { copyProjectsTree, defaultUserDataRoot, isProjectStoreError, type ProjectStore, type ProjectsMigrationSummary } from "./project-store"
 import { resolveVoiceMuteTargets } from "./project-voice-state"
@@ -393,6 +394,37 @@ export const createGnauralApiHandler = (aDeps: GnauralApiHandlerDeps): ((aReques
         }
         const message = error instanceof Error ? error.message : "Invalid new-project defaults payload"
         return errorResponse(400, message)
+      }
+    }
+
+    // analysis-memory AMS1.2 (F-0131, AMS-D2): настройка памяти анализов спектра — «не освобождать закрытые
+    // анализы показанного трека» и порог в ГБ. GET — действующее значение (нет в файле — умолчания); PUT
+    // `{analysisMemory}` — строгая проверка формы (AMS-D4: целое 1..64, иначе 400 со словами), запись, ответ из
+    // ХРАНИЛИЩА. Сессии спектрограммы читают стор в момент вытеснения — перезапуск не нужен.
+    if (segments.length === 2 && segments[1] === "analysis-memory") {
+      try {
+        if (aRequest.method === "GET") {
+          const payload: { analysisMemory: AnalysisMemorySettings } = { analysisMemory: gnauralSettings.getAnalysisMemory() }
+          return jsonResponse(payload)
+        }
+        if (aRequest.method !== "PUT") {
+          return errorResponse(405, "Method not allowed")
+        }
+        const body = await parseJsonBody(aRequest)
+        const checked = checkAnalysisMemory(isRecord(body) ? body.analysisMemory : undefined)
+        if (!checked.ok) {
+          return errorResponse(400, checked.message)
+        }
+        const payload: { analysisMemory: AnalysisMemorySettings } = {
+          analysisMemory: gnauralSettings.updateAnalysisMemory(checked.settings),
+        }
+        return jsonResponse(payload)
+      } catch (error) {
+        const settingsFailure = gnauralSettingsFailure(error)
+        if (settingsFailure !== null) {
+          return settingsFailure
+        }
+        return errorResponse(400, error instanceof Error ? error.message : "Invalid analysis-memory payload")
       }
     }
 

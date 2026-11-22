@@ -44,7 +44,8 @@ import { startFsBrowserServer, type FsBrowserServer } from "./fs-browser-server"
 import { createGnauralEditorStore } from "./gnaural-editor-store"
 import { resolveGnauralExecutablePath } from "./gnaural-path"
 import { createGnauralSession, type GnauralSession } from "./gnaural-session"
-import { createGnauralSettingsStore, type GnauralSettingsStore } from "./gnaural-settings"
+import { createGnauralSettingsStore, readAnalysisMemoryLimits, type GnauralSettingsStore } from "./gnaural-settings"
+import type { AnalysisMemoryLimits } from "./spectrogram-session"
 import { checkNewProjectDefaults } from "./noname-template"
 import { currentProcessTag, reapDeadProcessDirs } from "./process-identity"
 import { createProjectStore, defaultUserDataRoot, projectIdentityKey, resolveProjectLogDir } from "./project-store"
@@ -160,6 +161,11 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
   // кэш в памяти был бы вторым источником правды, который обязан помнить про каждую ручку записи.
   // Ровно то расхождение, из-за которого NP-D16 и написано.
   const fallbackDurationSec = (): number | null => gnauralSettings.getNewProjectDefaults()?.durationSec ?? null
+
+  // analysis-memory AMS1.2 (F-0131, AMS-D2): пределы памяти анализов спектра — тоже из файла настроек и тоже на
+  // каждый вызов (сессия спрашивает в момент вытеснения): смена в Настройках действует без перезапуска. Битый
+  // файл здесь бросает — сессия тогда берёт свои умолчания (memoryLimits), вытеснение не останавливается.
+  const analysisMemory = (): AnalysisMemoryLimits => readAnalysisMemoryLimits(gnauralSettings)
 
   // GCY3.6 (6a): хвост argv `-o` (renderFallbackDurationArgs, NP-D19) — внутри конвейера рендера,
   // GnauralCore/server/audio-render.ts; длительность он берёт отсюда, зависимостью fallbackDurationSec.
@@ -602,6 +608,7 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
     projectVoiceMuteMap,
     projectTempDir,
     fallbackDurationSec,
+    analysisMemory,
     emitTransportCommand: transportCommands.emit,
   })
 

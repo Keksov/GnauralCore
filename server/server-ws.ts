@@ -26,7 +26,7 @@ import { isSpectrogramClientMessage, isValidAudioBrowserMessage } from "./protoc
 import { projectIdentityKey } from "./project-store"
 import type { RenderDemandControl } from "./render-pass"
 import { SpectrogramAudioSource, type SpectrogramWavCacheFn } from "./spectrogram-audio-source"
-import { SpectrogramSession, type SpectrogramSourceResolver } from "./spectrogram-session"
+import { SpectrogramSession, type AnalysisMemoryLimits, type SpectrogramSourceResolver } from "./spectrogram-session"
 import { uiDiagAppend } from "./ui-diag-log"
 
 /**
@@ -101,6 +101,9 @@ export interface GnauralWsContext {
    *  `--fallback-duration`. Хранится сервером (умолчания клиентских Настроек, NP-D16); null — их
    *  ещё не присылали, и тогда движок откажет явной ошибкой вместо пустого wav. */
   readonly fallbackDurationSec: () => number | null
+  /** analysis-memory AMS1.2 (AMS-D2): пределы памяти анализов из настроек компонента — сессия спрашивает их в
+   *  момент вытеснения, без перезапуска. Нет — умолчания сессии (контексты, собранные вручную в тестах хоста). */
+  readonly analysisMemory?: () => AnalysisMemoryLimits
   /** GCY3.7 (GCY-D25): сообщить подписчикам о команде транспорта — на месте прежнего `releaseTempFile()`. */
   readonly emitTransportCommand: (aCommand: GnauralTransportCommand) => void
 }
@@ -198,6 +201,7 @@ export const createGnauralWsHandler = (aContext: GnauralWsContext): GnauralWsHan
         chunkCacheDir: aContext.spectrogramChunkCacheDir,
         chunkTempDir: aContext.spectrogramChunkTempDir,
         diag,
+        ...(aContext.analysisMemory === undefined ? {} : { analysisMemory: aContext.analysisMemory }),
         // SA3.1 (F-0032): состояние подготовки звука едет ЭТОМУ сокету — оно пер-сессионное, как и
         // сама подготовка. Сокет мог закрыться раньше сессии; отказ отправки глотается — состояние
         // остаётся в следе, как раньше.

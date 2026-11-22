@@ -24,6 +24,7 @@ import {
   GNAURAL_SETTINGS_SCHEMA_VERSION,
   createGnauralSettingsStore,
   isGnauralSettingsError,
+  readAnalysisMemoryLimits,
   type GnauralSettingsStore,
   type NewProjectDefaultsValidator,
 } from "./gnaural-settings"
@@ -235,5 +236,70 @@ describe("GCY3.4: битый или чужой файл — громкий от�
     } finally {
       chmodSync(path, 0o666)
     }
+  })
+})
+
+// analysis-memory AMS1.2 (F-0131, AMS-D2, AMS-D4): настройка памяти анализов спектра в том же файле.
+describe("AMS1.2: поле analysisMemory — необязательное, мягкое при чтении, строгое при записи", () => {
+  const MEMORY_DEFAULT = { keepClosedShown: false, budgetGb: 3 }
+
+  test("файла нет и файл без поля (все файлы до AMS1.2): умолчания — выключено, 3 ГБ; пределы сессии — 3e9 байт", () => {
+    const empty = openStore(nextRuntimeDir())
+    expect(empty.getAnalysisMemory()).toEqual(MEMORY_DEFAULT)
+    expect(readAnalysisMemoryLimits(empty)).toEqual({ keepClosedShown: false, budgetBytes: 3_000_000_000 })
+
+    const runtimeDir = nextRuntimeDir()
+    plantFile(runtimeDir, validFileText("J:\Old", DEFAULTS))
+    const old = openStore(runtimeDir)
+    expect(old.read()).toEqual({ userDataRoot: "J:\Old", newProjectDefaults: DEFAULTS })
+    expect(old.getAnalysisMemory()).toEqual(MEMORY_DEFAULT)
+  })
+
+  test("запись поля не трогает корень и умолчания; смена корня и умолчаний не теряет поле; переживает новый стор", () => {
+    const runtimeDir = nextRuntimeDir()
+    const store = openStore(runtimeDir)
+    store.write({ userDataRoot: "K:\Root", newProjectDefaults: DEFAULTS })
+    expect(store.updateAnalysisMemory({ keepClosedShown: true, budgetGb: 10 })).toEqual({ keepClosedShown: true, budgetGb: 10 })
+    expect(JSON.parse(readFileSync(settingsPath(runtimeDir), "utf8"))).toEqual({
+      schemaVersion: 1,
+      userDataRoot: "K:\Root",
+      newProjectDefaults: DEFAULTS,
+      analysisMemory: { keepClosedShown: true, budgetGb: 10 },
+    })
+    store.updateUserDataRoot("K:\Moved")
+    store.updateNewProjectDefaults({ ...DEFAULTS, baseFreq: 300 })
+    const reopened = openStore(runtimeDir)
+    expect(reopened.getAnalysisMemory()).toEqual({ keepClosedShown: true, budgetGb: 10 })
+    expect(readAnalysisMemoryLimits(reopened)).toEqual({ keepClosedShown: true, budgetBytes: 10_000_000_000 })
+  })
+
+  test("AMS-D4: негодное значение в файле — умолчание ПО ПОЛЮ, без отказа; корень и умолчания читаются как есть", () => {
+    const cases: ReadonlyArray<readonly [unknown, { keepClosedShown: boolean; budgetGb: number }]> = [
+      [{ keepClosedShown: true, budgetGb: 0 }, { keepClosedShown: true, budgetGb: 3 }],
+      [{ keepClosedShown: true, budgetGb: 65 }, { keepClosedShown: true, budgetGb: 3 }],
+      [{ keepClosedShown: false, budgetGb: 2.5 }, { keepClosedShown: false, budgetGb: 3 }],
+      [{ keepClosedShown: "yes", budgetGb: 64 }, { keepClosedShown: false, budgetGb: 64 }],
+      [{ budgetGb: "10" }, MEMORY_DEFAULT],
+      ["много", MEMORY_DEFAULT],
+      [null, MEMORY_DEFAULT],
+    ]
+    for (const [value, expected] of cases) {
+      const runtimeDir = nextRuntimeDir()
+      plantFile(runtimeDir, JSON.stringify({ schemaVersion: 1, userDataRoot: "L:\Keep", newProjectDefaults: null, analysisMemory: value }))
+      const store = openStore(runtimeDir)
+      expect(store.getAnalysisMemory()).toEqual(expected)
+      expect(store.getProjectSettings()).toEqual({ userDataRoot: "L:\Keep" })
+    }
+  })
+
+  test("запись негодного значения — отказ стора, файл прежний", () => {
+    const runtimeDir = nextRuntimeDir()
+    const store = openStore(runtimeDir)
+    store.updateAnalysisMemory({ keepClosedShown: false, budgetGb: 5 })
+    const before = readFileSync(store.filePath, "utf8")
+    for (const bad of [{ keepClosedShown: false, budgetGb: 0 }, { keepClosedShown: false, budgetGb: 65 }, { keepClosedShown: false, budgetGb: 1.5 }]) {
+      expectRefusal(() => store.updateAnalysisMemory(bad), store.filePath, /budgetGb must be an integer from 1 to 64/)
+    }
+    expect(readFileSync(store.filePath, "utf8")).toBe(before)
   })
 })

@@ -20,7 +20,9 @@ import { afterAll, describe, expect, test } from "bun:test"
 
 import type { SpectrogramAudioSource, SpectrogramWavHandle } from "./spectrogram-audio-source"
 import type { SpectrogramWorkerManager, WorkerResponse } from "./spectrogram-bridge"
-import { SpectrogramSession } from "./spectrogram-session"
+import { createGnauralSettingsStore, readAnalysisMemoryLimits } from "./gnaural-settings"
+import { checkNewProjectDefaults } from "./noname-template"
+import { SpectrogramSession, type AnalysisMemoryLimits } from "./spectrogram-session"
 import type { SpectrogramServerMessage } from "./protocol"
 
 const RATE = 44100
@@ -74,7 +76,7 @@ interface Harness {
   dispose(): Promise<void>
 }
 
-const harness = (aMemory?: { readonly keepClosedShown: boolean; readonly budgetBytes: number }): Harness => {
+const harness = (aMemory?: AnalysisMemoryLimits | (() => AnalysisMemoryLimits)): Harness => {
   const dir = mkdtempSync(join(tmpdir(), "ams11-memory-"))
   dirs.push(dir)
   const filePath = join(dir, "forest.gnaural")
@@ -129,7 +131,7 @@ const harness = (aMemory?: { readonly keepClosedShown: boolean; readonly budgetB
     ownsDependencies: false,
     chunkTempDir: join(dir, "chunk-temp"),
     diag: (aLine) => diag.push(aLine),
-    ...(aMemory === undefined ? {} : { analysisMemory: () => aMemory }),
+    ...(aMemory === undefined ? {} : { analysisMemory: typeof aMemory === "function" ? aMemory : () => aMemory }),
   })
 
   let seq = 0
@@ -300,6 +302,31 @@ describe("F-0131: настройка — режим «не освобождат�
       // При вытеснении на экране три графика (общий, прежний соло, новый): закрытых осталось copiesIn − 3. Прежний
       // соло закрыт ПОСЛЕ вытеснения и ещё жив — среди solos живых copiesIn − 3 + 1.
       expect(countTrue(await h.alive(solos))).toBe(copiesIn(3 * GB) - 3 + 1)
+    } finally {
+      await h.dispose()
+    }
+  })
+})
+
+// AMS1.2 (AMS-D2): проводка модуля — сессия спрашивает пределы у стора настроек компонента (readAnalysisMemoryLimits —
+// та же функция, что отдаёт server-module.ts контексту ws) в момент вытеснения: смена в файле действует на
+// следующем открытии без перезапуска.
+describe("AMS1.2: сессия поверх настоящего стора настроек", () => {
+  test("«не освобождать» в сторе держит всё; выключили и опустили порог до 2 ГБ — следующее открытие освобождает", async () => {
+    const runtimeDir = mkdtempSync(join(tmpdir(), "ams12-store-"))
+    dirs.push(runtimeDir)
+    const store = createGnauralSettingsStore({ runtimeDir, checkNewProjectDefaults })
+    store.updateAnalysisMemory({ keepClosedShown: true, budgetGb: 3 })
+    const h = harness(() => readAnalysisMemoryLimits(store))
+    try {
+      const { mix, solos } = await soloSwaps(h)
+      expect(countTrue(await h.alive(solos))).toBe(SWAPS)
+      store.updateAnalysisMemory({ keepClosedShown: false, budgetGb: 2 })
+      const next = (await h.open([SWAPS + 1])).analysis.analysisId
+      expect(await h.alive([mix, solos.at(-1)!, next])).toEqual([true, true, true])
+      // На экране три графика при вытеснении — закрытых живо copiesIn(2 ГБ) − 3.
+      expect(countTrue(await h.alive(solos.slice(0, -1)))).toBe(copiesIn(2 * GB) - 3)
+      expect(h.diag.some((aLine) => aLine.includes("budgetMB=2000"))).toBe(true)
     } finally {
       await h.dispose()
     }

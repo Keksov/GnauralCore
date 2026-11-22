@@ -6,6 +6,11 @@
 //     «не задан»: действует корень по умолчанию, который знает хост (PR-D6);
 //   * `newProjectDefaults` — умолчания нового проекта, присланные клиентом (NP-D16, NP-D20). `null` —
 //     «не присылали»: своих сервер не придумывает, и `--fallback-duration` тогда не подставляется.
+// И третья, своя с рождения (analysis-memory AMS1.2, F-0131, AMS-D2):
+//   * `analysisMemory` — память анализов спектра: «не освобождать закрытые анализы показанного трека» и порог
+//     в ГБ (правило — `GnauralCore/ui/settings/analysis-memory.ts`). Поле НЕОБЯЗАТЕЛЬНО: файл без него (все
+//     файлы до AMS1.2) — умолчания; негодное значение в файле — умолчание по полю, не отказ (AMS-D4: ошибка этой
+//     настройки ничего у пользователя не прячет). Пишется только когда его задали.
 //
 // ГДЕ ФАЙЛ. `<каталог рантайма хоста>/var/gnaural-settings.json`. Каталог рантайма — параметр хоста
 // (GCY-D26: модуль не строит путей от `import.meta.dir`); у MindWave это `server/` или `HK_RUNTIME_DIR`
@@ -16,6 +21,7 @@
 //
 // ФОРМАТ. JSON с версией схемы:
 //   { "schemaVersion": 1, "userDataRoot": "", "newProjectDefaults": null }
+//   (+ необязательное "analysisMemory": { "keepClosedShown": false, "budgetGb": 3 })
 // Набор полей точный. Чужое или битое содержимое — ГРОМКИЙ отказ (GnauralSettingsError с путём и
 // причиной), а не тихое «умолчание»: умолчание для этого файла значит «корень данных по умолчанию»,
 // и владелец молча «терял» бы свои проекты. Отсутствующий файл — другое дело: это первый запуск (или
@@ -48,6 +54,14 @@ import { randomUUID } from 'node:crypto'
 import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from 'node:fs'
 import { join } from 'node:path'
 import type { NewProjectDefaults } from '../ui/composables/noname-template'
+import {
+  analysisMemoryBudgetBytes,
+  checkAnalysisMemory,
+  DEFAULT_ANALYSIS_MEMORY_SETTINGS,
+  normalizeAnalysisMemory,
+  type AnalysisMemorySettings,
+} from '../ui/settings/analysis-memory'
+import type { AnalysisMemoryLimits } from './spectrogram-session'
 import type { ProjectSettings } from './protocol'
 
 /** Имя файла в `<каталог рантайма>/var/`. */
@@ -56,7 +70,7 @@ export const GNAURAL_SETTINGS_FILE_NAME = 'gnaural-settings.json'
 export const GNAURAL_SETTINGS_SCHEMA_VERSION = 1
 
 const RUNTIME_VAR_DIR_NAME = 'var'
-const KNOWN_FIELDS: ReadonlySet<string> = new Set(['schemaVersion', 'userDataRoot', 'newProjectDefaults'])
+const KNOWN_FIELDS: ReadonlySet<string> = new Set(['schemaVersion', 'userDataRoot', 'newProjectDefaults', 'analysisMemory'])
 
 /** Паузы повтора rename поверх занятого файла — те же, что `PROJECT_FILE_RENAME_RETRY_DELAYS_MS`
  *  в project-store (QF8, F-0073): восемь попыток, 635 мс в сумме. */
@@ -68,6 +82,8 @@ export interface GnauralSettings {
   readonly userDataRoot: string
   /** Умолчания нового проекта; `null` — клиент их ещё не присылал (NP-D16). */
   readonly newProjectDefaults: NewProjectDefaults | null
+  /** AMS-D2: память анализов спектра; нет поля — умолчания (`DEFAULT_ANALYSIS_MEMORY_SETTINGS`). */
+  readonly analysisMemory?: AnalysisMemorySettings
 }
 
 /** Что действует без файла: первый запуск. */
@@ -118,6 +134,10 @@ export interface GnauralSettingsStore {
   getNewProjectDefaults(): NewProjectDefaults | null
   /** Запомнить умолчания нового проекта, не трогая корень данных. Ответ — прочитанное с диска. */
   updateNewProjectDefaults(aDefaults: NewProjectDefaults): NewProjectDefaults | null
+  /** AMS-D2: действующая настройка памяти анализов (нет в файле — умолчания). */
+  getAnalysisMemory(): AnalysisMemorySettings
+  /** AMS-D2: записать настройку памяти анализов, не трогая прочие поля. Ответ — прочитанное с диска. */
+  updateAnalysisMemory(aSettings: AnalysisMemorySettings): AnalysisMemorySettings
 }
 
 const isRecordValue = (aValue: unknown): aValue is Record<string, unknown> => {
@@ -179,7 +199,11 @@ const parseSettingsText = (aText: string, aFilePath: string, aCheck: NewProjectD
     newProjectDefaults = checked.defaults
   }
 
-  return { userDataRoot: parsed.userDataRoot.trim(), newProjectDefaults }
+  return {
+    userDataRoot: parsed.userDataRoot.trim(),
+    newProjectDefaults,
+    ...('analysisMemory' in parsed ? { analysisMemory: normalizeAnalysisMemory(parsed.analysisMemory) } : {}),
+  }
 }
 
 /** rename временного файла поверх цели: ограниченный повтор занятости, «только для чтения» — сразу. */
@@ -266,10 +290,21 @@ class GnauralSettingsStoreImpl implements GnauralSettingsStore {
       newProjectDefaults = checked.defaults
     }
 
+    let analysisMemory: AnalysisMemorySettings | undefined
+    if (aSettings.analysisMemory !== undefined) {
+      const checked = checkAnalysisMemory(aSettings.analysisMemory)
+      if (!checked.ok) {
+        // Как и с умолчаниями: ручка отвечает 400 сама, сюда негодное доходит только ошибкой в коде.
+        throw new GnauralSettingsError(this.filePath, `Refusing to write invalid analysisMemory to ${this.filePath}: ${checked.message}`)
+      }
+      analysisMemory = checked.settings
+    }
+
     const content = {
       schemaVersion: GNAURAL_SETTINGS_SCHEMA_VERSION,
       userDataRoot: aSettings.userDataRoot.trim(),
       newProjectDefaults,
+      ...(analysisMemory === undefined ? {} : { analysisMemory }),
     }
     this.writeFileAtomic(`${JSON.stringify(content, null, 2)}\n`)
     return this.read()
@@ -290,6 +325,14 @@ class GnauralSettingsStoreImpl implements GnauralSettingsStore {
 
   public updateNewProjectDefaults(aDefaults: NewProjectDefaults): NewProjectDefaults | null {
     return this.write({ ...this.read(), newProjectDefaults: aDefaults }).newProjectDefaults
+  }
+
+  public getAnalysisMemory(): AnalysisMemorySettings {
+    return this.read().analysisMemory ?? DEFAULT_ANALYSIS_MEMORY_SETTINGS
+  }
+
+  public updateAnalysisMemory(aSettings: AnalysisMemorySettings): AnalysisMemorySettings {
+    return this.write({ ...this.read(), analysisMemory: aSettings }).analysisMemory ?? DEFAULT_ANALYSIS_MEMORY_SETTINGS
   }
 
   private writeFileAtomic(aText: string): void {
@@ -316,6 +359,12 @@ class GnauralSettingsStoreImpl implements GnauralSettingsStore {
       }
     }
   }
+}
+
+/** AMS-D2: пределы сессии спектрограммы из стора — ровно то, что сессия спросит в момент вытеснения. */
+export const readAnalysisMemoryLimits = (aStore: Pick<GnauralSettingsStore, 'getAnalysisMemory'>): AnalysisMemoryLimits => {
+  const settings = aStore.getAnalysisMemory()
+  return { keepClosedShown: settings.keepClosedShown, budgetBytes: analysisMemoryBudgetBytes(settings) }
 }
 
 /** Хранилище настроек компонента в `<aOptions.runtimeDir>/var/gnaural-settings.json`. Файл при
