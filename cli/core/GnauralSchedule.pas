@@ -10,6 +10,21 @@ uses
 const
     GNAURAL_SAMPLE_RATE    = 44100.0;
 
+    { point-time-bound PTB-D1 (F-0121, владелец 2026-11-22: «27 ч, как в движке»): движок считает
+      время голоса в сэмплах типа Cardinal — absoluteStart/absoluteEnd ниже, FcurrentSampleCount,
+      FloopEndFrame и csc в GnauralSynth. За High(Cardinal) сэмплов время МОЛЧА заворачивается
+      (голос 97392 с кончался на 0,451 с), а ещё дальше Round в calibrateVoice падает EInvalidOp.
+      Предел — не подобранное число, а ёмкость счётчика: High(Cardinal) / 44100 ≈ 97391,5486 с
+      (27 ч 03 мин). Запас на Round не нужен и равен нулю: Round(x) <= High(Cardinal) при любом
+      x < High(Cardinal) + 0,5, а ошибка (N / 44100) * 44100 в double — около 1 ulp (5e-7).
+      Та же формула в TS: GnauralCore/ui/composables/voice-duration-limit.ts (замок согласия).
+
+      Приведения к Double НЕ декоративные: нетипизированное выражение FPC считает в наименьшей
+      точности, точно хранящей операнды, — 44100.0 влезает в Single, и без приведений предел
+      выходил 97391,54688 (замер PTB1.1: файл на 97391,548 с отклонялся). }
+    GNAURAL_MAX_VOICE_SAMPLES      = High(Cardinal);
+    GNAURAL_MAX_VOICE_DURATION_SEC = Double(GNAURAL_MAX_VOICE_SAMPLES) / Double(GNAURAL_SAMPLE_RATE);
+
 type
     TVoiceType = (
         vtBinaural    = 0,
@@ -742,6 +757,7 @@ procedure TGnauralSchedule.calibrateVoice(aVoice: TVoice);
 var
     e, j, n: Integer;
     totalDur: Double;
+    dotFmt: TFormatSettings;
 begin
     n := aVoice.EntryCount;
     if n = 0 then
@@ -751,6 +767,18 @@ begin
     for j := 0 to n - 1 do
     begin
         totalDur := totalDur + aVoice.Fentries[j].duration;
+        // PTB-D2: проверка ДО умножения — иначе сумма за пределом счётчика либо молча завернётся,
+        // либо уронит Round с «Invalid floating point operation». `not (<=)` отказывает и на NaN.
+        if not (totalDur <= GNAURAL_MAX_VOICE_DURATION_SEC) then
+        begin
+            dotFmt := DefaultFormatSettings;
+            dotFmt.DecimalSeparator := '.';
+            raise Exception.CreateFmt(
+                'Voice %d is longer than the engine limit: %s s at entry %d, limit %s s ' +
+                '(2^32-1 samples at 44100 Hz, about 27 h)',
+                [aVoice.Id, FloatToStrF(totalDur, ffGeneral, 15, 0, dotFmt),
+                 j, FloatToStrF(GNAURAL_MAX_VOICE_DURATION_SEC, ffFixed, 15, 3, dotFmt)]);
+        end;
         aVoice.Fentries[j].absoluteEnd := Round(totalDur * GNAURAL_SAMPLE_RATE);
     end;
     aVoice.FtotalDuration := totalDur;

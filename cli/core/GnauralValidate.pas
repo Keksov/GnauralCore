@@ -38,6 +38,9 @@ function validateGnauralFileToJson(const aFilePath: string): string;
 
 implementation
 
+uses
+    Math, GnauralSchedule;
+
 const
     { The value rules are the editor's own, applied to the same fields its point
       table applies them to (volumes clamp to 0..1 there, frequencies to >= 0). }
@@ -184,9 +187,16 @@ var
     entry, lastEntry: TDOMElement;
     entryIndex: Integer;
     fmt: TFormatSettings;
-    durationValue: Double;
+    durationValue, voiceTotal: Double;
+    voiceTooLongReported: Boolean;
+    rawDuration, actualJson: string;
 begin
     lastEntry := nil;
+    voiceTotal := 0.0;
+    voiceTooLongReported := False;
+    fmt := DefaultFormatSettings;
+    fmt.DecimalSeparator := '.';
+    fmt.ThousandSeparator := #0;
     voiceId := StrToIntDef(getChildText(aVoiceNode, 'id'), aVoiceIndex);
 
     entriesNode := findChildElement(aVoiceNode, 'entries');
@@ -220,6 +230,28 @@ begin
                     VOLUME_MIN, VOLUME_MAX, True);
                 checkEntryAttribute(aIssues, entry, voiceId, entryIndex, 'volume_right',
                     VOLUME_MIN, VOLUME_MAX, True);
+
+                // point-time-bound PTB-D2 (F-0121): the voice's running length against the engine's
+                // limit — the same constant calibrateVoice enforces (GnauralSchedule, PTB-D1). Reported
+                // once, at the entry where the sum crosses it, so the editor can mark that line. A
+                // value already reported above (not a number, negative) adds nothing here.
+                rawDuration := Trim(string(entry.GetAttribute('duration')));
+                if (not voiceTooLongReported) and TryStrToFloat(rawDuration, durationValue, fmt) and
+                   (durationValue >= 0.0) then
+                begin
+                    voiceTotal := voiceTotal + durationValue;
+                    if not (voiceTotal <= GNAURAL_MAX_VOICE_DURATION_SEC) then
+                    begin
+                        voiceTooLongReported := True;
+                        if IsNan(voiceTotal) or IsInfinite(voiceTotal) then
+                            actualJson := ''
+                        else
+                            actualJson := '"actual":' + FloatToStr(voiceTotal, fmt) + ',';
+                        aIssues.AddIssue(issueJson(voiceId, entryIndex, 'voice-too-long',
+                            '"attr":"duration","value":"' + jsonEscape(rawDuration) + '",' +
+                            actualJson + '"max":' + FloatToStr(GNAURAL_MAX_VOICE_DURATION_SEC, fmt)));
+                    end;
+                end;
             end;
 
             Inc(entryIndex);
@@ -241,9 +273,6 @@ begin
     // no terminal entry at all, so the rule does not apply.
     if (not aCyclic) and (lastEntry <> nil) then
     begin
-        fmt := DefaultFormatSettings;
-        fmt.DecimalSeparator := '.';
-        fmt.ThousandSeparator := #0;
         lastDuration := Trim(string(lastEntry.GetAttribute('duration')));
         if TryStrToFloat(lastDuration, durationValue, fmt) and (durationValue <> 0.0) then
             aIssues.AddIssue(issueJson(voiceId, entryIndex - 1, 'noncyclic-tail-not-terminal',
