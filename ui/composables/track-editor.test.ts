@@ -13,6 +13,7 @@ import { nextTick } from 'vue'
 import { useAudioStore } from '../stores/audio'
 import { useSharedGtrackLanes } from './use-gtrack-lanes'
 import { useTrackEditor } from './use-track-editor'
+import { GNAURAL_MAX_POINT_TIME_SEC } from './voice-duration-limit'
 
 const FILE = 'C:/probe/track-editor-staging.gnaural'
 
@@ -138,5 +139,64 @@ describe('track editor on the live model (JF3.1 smoke — the singletons must BO
     await nextTick()
     expect(gtracks.voices.value.find((v) => v.id === voiceId)!.description).toBe('alpha renamed')
     expect(staging.voices.value.find((row) => row.id === voiceId)!.description).toBe('alpha renamed')
+  })
+})
+
+// point-time-bound PTB-D3 (F-0121): the editor's point table is the SAME cell as the group table's, so it
+// refuses a time past the engine's limit the same way — not live, not on commit, not in «Apply all». T-05
+// 2026-11-22 found this branch open: «1492» typed on to «149226» went live through applyFieldEdit, the
+// cell's commit refused it and sent live-end, and settleLiveEdit committed the refused value as a step.
+// Runs on the singletons the test above booted (same file — bun shares modules between files, so a second
+// file would have to rebuild them).
+describe('track editor point table: time past the engine limit (PTB-D3)', () => {
+  test('live typing on to the limit and past it, live-end, commit, «Apply all» — nothing lands', async () => {
+    const gtracks = useSharedGtrackLanes()
+    const staging = useTrackEditor()
+    const voiceId = gtracks.lanes.value[0]!.voiceIds[0]!
+    const times = (): number[] => gtracks.voices.value.find((v) => v.id === voiceId)!.points.map((p) => p.timeSec)
+    const before = times()
+    const last = before.length - 1
+    const steps = gtracks.undoSteps.value.length
+
+    // The fuzz gesture: a legal time typed on to an illegal one — the refusal takes the model back to
+    // where the typing began, and the cell's end settles nothing.
+    staging.applyTableAction({ kind: 'apply-row-time', voiceId, pointIndex: last, timeSec: 14922, live: true })
+    await nextTick()
+    expect(times()[last]).toBe(14922)
+    staging.applyTableAction({ kind: 'apply-row-time', voiceId, pointIndex: last, timeSec: 149226, live: true })
+    await nextTick()
+    expect(times()).toEqual(before)
+    staging.applyTableAction({ kind: 'live-end' })
+    await nextTick()
+    expect(times()).toEqual(before)
+    expect(gtracks.undoSteps.value.length).toBe(steps)
+
+    // Straight to the refused value, and its commit.
+    staging.applyTableAction({ kind: 'apply-row-time', voiceId, pointIndex: last, timeSec: 1.5e31, live: true })
+    staging.applyTableAction({ kind: 'apply-row-time', voiceId, pointIndex: last, timeSec: 1.5e31 })
+    staging.applyTableAction({ kind: 'live-end' })
+    await nextTick()
+    expect(times()).toEqual(before)
+    expect(gtracks.undoSteps.value.length).toBe(steps)
+
+    // «Apply all» with one row past the limit: the whole batch is refused, the legal row's value too.
+    const values = { baseFreq: 333, beatFreq: 12, volL: 0.9, volR: 0.9 }
+    staging.applyTableAction({
+      kind: 'apply-all-rows',
+      rows: [
+        { voiceId, pointIndex: 0, values, timeSec: 0 },
+        { voiceId, pointIndex: last, values, timeSec: 1e12 },
+      ],
+    })
+    await nextTick()
+    expect(times()).toEqual(before)
+    expect(gtracks.voices.value.find((v) => v.id === voiceId)!.points[0]!.baseFreq).not.toBe(333)
+    expect(gtracks.undoSteps.value.length).toBe(steps)
+
+    // At the limit the cell works as before: one step.
+    staging.applyTableAction({ kind: 'apply-row-time', voiceId, pointIndex: last, timeSec: GNAURAL_MAX_POINT_TIME_SEC })
+    await nextTick()
+    expect(times()[last]).toBe(GNAURAL_MAX_POINT_TIME_SEC)
+    expect(gtracks.undoSteps.value.length).toBe(steps + 1)
   })
 })

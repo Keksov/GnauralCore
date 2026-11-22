@@ -5297,6 +5297,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     unignoreDiagnostic,
     applyPointEdit,
     applyFieldEdit,
+    refuseFieldEdit,
     settleLiveEdit,
     insertPointAt,
     addPointAfter,

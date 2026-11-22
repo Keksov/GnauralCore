@@ -48,6 +48,7 @@ import {
   pasteAt,
 } from './point-table-ops'
 import { useSharedGtrackLanes } from './use-gtrack-lanes'
+import { pointTimeWithinEngineLimit } from './voice-duration-limit'
 import { PCM_TYPE_INDEX } from './voice-types'
 import { useAudioStore } from '../stores/audio'
 
@@ -231,15 +232,31 @@ function buildTrackEditor(): TrackEditor {
         editField(action.kind, `row:${action.voiceId}:${action.pointIndex}`, action.live === true, (m) =>
           m.setPointFields(action.voiceId, action.pointIndex, tableValuesToPointPatch(action.values)))
         break
-      case 'apply-row-time':
-        editField(action.kind, `row-time:${action.voiceId}:${action.pointIndex}`, action.live === true, (m) =>
+      case 'apply-row-time': {
+        const key = `row-time:${action.voiceId}:${action.pointIndex}`
+        // point-time-bound PTB-D3 (F-0121): the same cell as the group table's, so the same refusal as
+        // setPointTime — the typed value is judged before the clamp, and a refused one undoes the open
+        // live edit, so the cell's own end (live-end) settles nothing. T-05 2026-11-22 found this path
+        // open: «1492» typed on to «149226» went live, and live-end committed it as a step.
+        if (!pointTimeWithinEngineLimit(action.timeSec)) {
+          gtracks.refuseFieldEdit(key, JOURNAL_KIND[action.kind]!)
+          break
+        }
+        editField(action.kind, key, action.live === true, (m) =>
           m.movePoint(action.voiceId, action.pointIndex, Math.max(0, action.timeSec)))
         break
+      }
       case 'live-end':
         gtracks.settleLiveEdit()
         break
-      case 'apply-all-rows':
-        editField(action.kind, `rows:${action.rows.map((r) => `${r.voiceId}:${r.pointIndex}`).join(',')}`, action.live === true, (m) => {
+      case 'apply-all-rows': {
+        const key = `rows:${action.rows.map((r) => `${r.voiceId}:${r.pointIndex}`).join(',')}`
+        // PTB-D3: one row past the engine's limit refuses the whole batch, as setMultiplePointValues does.
+        if (action.rows.some((r) => r.timeSec !== undefined && Number.isFinite(r.timeSec) && !pointTimeWithinEngineLimit(r.timeSec))) {
+          gtracks.refuseFieldEdit(key, JOURNAL_KIND[action.kind]!)
+          break
+        }
+        editField(action.kind, key, action.live === true, (m) => {
           for (const row of action.rows) {
             if (row.timeSec !== undefined && Number.isFinite(row.timeSec)) {
               m.movePoint(row.voiceId, row.pointIndex, Math.max(0, row.timeSec))
@@ -248,6 +265,7 @@ function buildTrackEditor(): TrackEditor {
           }
         })
         break
+      }
       // TE3.4: the Excel operations run through the SAME pure transforms as the live surface; only the
       // model they are applied to differs. NP-D7: neither side floors at two points any more — the
       // table may empty a voice, and replaceVoicePoints takes whatever is left. A transform still
