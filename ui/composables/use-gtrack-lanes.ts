@@ -20,6 +20,7 @@ import { applyEndClickFix, applyLoopClickFix, applyLoopClickFixReverse, applyZer
 import { getClipSummaryStore } from './clip-summary-store'
 import { mergeStoredSettings, type SpectrogramSettings } from './spectrogram-settings'
 import { PCM_TYPE_INDEX } from './voice-types'
+import { pointTimeWithinEngineLimit } from './voice-duration-limit'
 import { applyLaneAudioView, giveClipsToNewAudioLanes, laneIsAudioOnly, laneModesShowClips, type LaneAudioView } from './lane-audio-view'
 import {
   appendProjectUndoLogNowFor,
@@ -3954,9 +3955,12 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     const m = model.value
     if (m === null || !m.isVoiceEditable(ref_.voiceId)) return false
     if (!Number.isFinite(timeSec)) return false
+    const liveKey = `row-time:${ref_.voiceId}:${ref_.pointIndex}`
+    // PTB-D3: the TYPED value is judged, before the neighbours' clamp — the cell refuses what was typed.
+    if (!pointTimeWithinEngineLimit(timeSec)) return refuseFieldEdit(liveKey, 'point-move')
     const perfStart = perfNow()
     // PCV-D18: a time typed into the row lands at once — the clamp keeps the order, so the key holds.
-    const ok = applyFieldEdit(`row-time:${ref_.voiceId}:${ref_.pointIndex}`, 'point-move', ref_, (lm, aRef) =>
+    const ok = applyFieldEdit(liveKey, 'point-move', ref_, (lm, aRef) =>
       lm.movePoint(aRef.voiceId, aRef.pointIndex, Math.max(0, timeSec)), aLive)
     if (ok && !aLive) perfLog('setPointTime', perfStart, scheduleSize(m.schedule))
     return ok
@@ -3976,6 +3980,10 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     const perfStart = perfNow()
     // The key names the rows, so a live edit of the same rows needs no anchor: the values are this call's.
     const key = `rows:${edits.map((e) => `${e.ref.voiceId}:${e.ref.pointIndex}`).join(',')}`
+    // PTB-D3: one row past the engine's limit refuses the whole batch — it is ONE undo unit (GT3.16).
+    if (edits.some((e) => e.timeSec !== undefined && Number.isFinite(e.timeSec) && !pointTimeWithinEngineLimit(e.timeSec))) {
+      return refuseFieldEdit(key, 'point-edit')
+    }
     const ok = applyFieldEdit(key, 'point-edit', null, (lm) => {
       for (const { ref: ref_, patch, timeSec } of edits) {
         if (!lm.isVoiceEditable(ref_.voiceId)) continue
@@ -4565,6 +4573,21 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     return true
   }
   /**
+   * point-time-bound PTB-D3 (F-0121): a typed time the engine cannot count (voice-duration-limit.ts) is
+   * refused — it reaches neither the model nor the journal nor the file. When the field already has a
+   * live edit open (a legal «1.5e3» on the way to «1.5e31»), the refusal re-applies NOTHING to the state
+   * before the edit — the same rule PCV-D18 uses for every value: the model depends only on the last
+   * value, and a refused value means «no change». The field's end then settles a no-op (no step).
+   */
+  function refuseFieldEdit(aKey: string, aKind: string): false {
+    const m = model.value
+    if (m !== null && m.liveEditKey === aKey) {
+      m.liveEdit(aKey, aKind, () => { /* PTB-D3: back to the state before the edit */ })
+      syncSchedule()
+    }
+    return false
+  }
+  /**
    * PCV-D18: close the open live field edit as one journal step. Called by the field's own end
    * (blur/Enter) and FIRST by every path that would otherwise refuse or throw inside an open
    * transaction — undo/redo, journal checkout and rollback, saving, a drag. The model also settles it
@@ -4593,6 +4616,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   ): boolean {
     const m = model.value
     if (m === null || !m.isVoiceEditable(ref_.voiceId)) return false
+    // PTB-D3: the form's time past the engine's limit — refused whole, with the values typed beside it.
+    if (!pointTimeWithinEngineLimit(patch.timeSec)) return refuseFieldEdit('point-form', 'point-edit')
     const perfStart = perfNow()
     const ok = applyFieldEdit('point-form', 'point-edit', ref_, (lm, aRef) => {
       const ni = lm.movePointCrossing(aRef.voiceId, aRef.pointIndex, patch.timeSec)

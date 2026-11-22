@@ -225,6 +225,7 @@ import {
 } from '../composables/track-editor-model'
 import type { PointTableAction } from '../composables/point-inspector-model'
 import type { VoiceXmlIssue } from '../composables/voice-xml-edit'
+import { GNAURAL_MAX_POINT_TIME_SEC } from '../composables/voice-duration-limit'
 
 const props = defineProps<{
   readonly snapshot: TrackEditorSnapshot
@@ -470,6 +471,10 @@ function voiceXmlIssueText(issue: VoiceXmlIssue): string {
       return t('audio.trackEditorVoiceXmlAboveMax', { attr: p.attr ?? '', value: p.value ?? '', max: p.max ?? 0 })
     case 'below-minimum':
       return t('audio.trackEditorVoiceXmlBelowMin', { attr: p.attr ?? '', value: p.value ?? '', min: p.min ?? 0 })
+    case 'voice-too-long':
+      // PTB-D2: the engine's `max` is the raw capacity (97391.5486…); the words show the same number the
+      // point form refuses past, so one limit reads the same everywhere.
+      return t('audio.trackEditorVoiceXmlVoiceTooLong', { actual: p.actual ?? p.value ?? '', max: GNAURAL_MAX_POINT_TIME_SEC })
     case 'attr-missing':
       return t('audio.trackEditorVoiceXmlAttrMissing', { attr: p.attr ?? '' })
     case 'no-entries':

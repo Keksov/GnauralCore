@@ -39,7 +39,9 @@ export interface AudioEditorValidateRequest {
  * TE5.5: one finding of `gnaural --validate-strict`. It names the voice and the entry INDEX, never a
  * line: the DOM reader carries no line numbers, and the editor — which has the text — maps index to
  * line itself. Codes: `entrycount-mismatch`, `attr-missing`, `attr-not-a-number`, `below-minimum`,
- * `above-maximum`, `no-entries`, `no-entry`.
+ * `above-maximum`, `no-entries`, `no-entry`, `voice-too-long` (point-time-bound PTB-D2: the voice's running
+ * length crossed the engine's limit at this entry — `value` is that entry's duration, `actual` the sum,
+ * `max` the limit in seconds, ui/composables/voice-duration-limit.ts).
  */
 export interface AudioEditorValidateIssue {
   readonly voiceId: number

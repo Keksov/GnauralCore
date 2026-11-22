@@ -100,6 +100,8 @@
             @update:model-value="(v) => liveField('timeSec', v)"
             dense outlined type="number" :step="fieldStep('0.01')" min="0"
             :label="t('audio.gtrackPointTime')" @blur="commitForm" @keyup.enter="commitForm"
+            :error="timeOverLimit" hide-bottom-space data-point-time-field
+            :error-message="t('audio.gtrackPointTimeOverLimit', { max: GNAURAL_MAX_POINT_TIME_SEC })"
           />
         </span>
         <!-- Owner 2026-08-14: биения — СПРАВА от базовой частоты, парой.
@@ -210,6 +212,7 @@ import { formBufIsPristine } from '../composables/point-inspector-model'
 import { formatClipSec } from '../composables/pcm-clip-capsules'
 import type { PointFormValues, PointInspectorAction, PointInspectorSnapshot } from '../composables/point-inspector-model'
 import { useFieldBigStep } from '../composables/use-field-big-step'
+import { GNAURAL_MAX_POINT_TIME_SEC, pointTimeOverEngineLimit } from '../composables/voice-duration-limit'
 
 const props = defineProps<{ snapshot: PointInspectorSnapshot }>()
 const emit = defineEmits<{ action: [action: PointInspectorAction] }>()
@@ -426,6 +429,10 @@ watch(() => [props.snapshot.mode, props.snapshot.mono], () => void nextTick(meas
 
 // ---- single-point input buffer (PI-D8) ---------------------------------------------------------
 const form = reactive({ timeSec: 0, baseFreq: 0, beatFreq: 0, volL: 0, volR: 0 })
+// point-time-bound PTB-D3 (F-0121): a typed time the engine cannot count. The field says so in words and
+// the form applies nothing while it stands; the lanes layer refuses it too (the authority for every caller,
+// the detached window included) and takes an open live edit back to where the typing began.
+const timeOverLimit = computed<boolean>(() => pointTimeOverEngineLimit(form.timeSec))
 // PCV-D18: has this form sent a live value since its last commit (see emitLive)? Declared before the
 // immediate re-seed watch below reads it.
 let liveSent = false
@@ -495,12 +502,15 @@ function formValues(): PointFormValues {
 function commitForm(): void {
   const wasLive = liveSent
   liveSent = false
-  if (!formBufIsPristine(form, props.snapshot.form)) emit('action', { kind: 'apply', values: formValues() })
+  // PTB-D3: a refused time commits nothing, and the field keeps what was typed with its error — re-seeding
+  // would put the model's value back silently, and the refusal would vanish before it was read.
+  const refused = timeOverLimit.value
+  if (!refused && !formBufIsPristine(form, props.snapshot.form)) emit('action', { kind: 'apply', values: formValues() })
   if (!wasLive) return
   // PCV-D18: what was typed is already in the model — the commit above had nothing new to send, so
   // the live edit is closed explicitly; then the form shows what the model kept (a clamp, a rounding).
   emit('action', { kind: 'live-end' })
-  reseedForm()
+  if (!refused) reseedForm()
 }
 
 // ---- live edit (pcm-viz PCV-D18, владелец п. 15) ------------------------------------------------

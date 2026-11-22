@@ -127,6 +127,8 @@
                     v-model.number="row.timeSec" dense borderless type="number" input-class="text-right" :step="fieldStep('0.01')" min="0"
                     @update:model-value="(v) => liveRowField(row.voiceId, row.pointIndex, 'timeSec', v)"
                     @blur="commitRowTimeNow(row.voiceId, row.pointIndex)" @keyup.enter="commitRowTimeNow(row.voiceId, row.pointIndex)"
+                    :error="pointTimeOverEngineLimit(row.timeSec)" hide-bottom-space data-point-row-time
+                    :error-message="t('audio.gtrackPointTimeOverLimit', { max: GNAURAL_MAX_POINT_TIME_SEC })"
                   />
                 </td>
                 <td class="point-table__col-num" data-step-field="baseFreq" :data-step-row="`${row.voiceId}:${row.pointIndex}`">
@@ -207,6 +209,7 @@ import type { PointTableAction, PointTableGroup, PointRowValues, TableRowBuf } f
 import { markRowBufCommitted, reconcileTableRows, rowBufIsPristine, tableValuesToPointPatch } from '../composables/point-inspector-model'
 import { useFieldBigStep } from '../composables/use-field-big-step'
 import { usePointTableClipboard, usePointTableTailPrefs } from '../composables/use-point-table-prefs'
+import { GNAURAL_MAX_POINT_TIME_SEC, pointTimeOverEngineLimit } from '../composables/voice-duration-limit'
 
 const props = defineProps<{
   readonly groups: readonly PointTableGroup[]
@@ -300,6 +303,13 @@ function commitRowNow(voiceId: number, pointIndex: number): void {
 function commitRowTimeNow(voiceId: number, pointIndex: number): void {
   const wasLive = endRowLive(voiceId, pointIndex, 'time')
   const row = currentRow(voiceId, pointIndex)
+  // point-time-bound PTB-D3 (F-0121): a time the engine cannot count commits nothing, and the cell keeps
+  // it with its error (re-seeding would hide the refusal). The lanes layer already took an open live
+  // edit back to where the typing began, so closing it gives no step.
+  if (row !== undefined && pointTimeOverEngineLimit(row.timeSec)) {
+    if (wasLive) emit('action', { kind: 'live-end' })
+    return
+  }
   if (row !== undefined && !rowBufIsPristine(row)) {
     emit('action', { kind: 'apply-row-time', voiceId, pointIndex, timeSec: Number(row.timeSec) || 0 })
     markRowBufCommitted(row)
@@ -349,6 +359,9 @@ function applyAllRows(): void {
   // PGS6.1: flush any value still sitting in a bulk-SET cell into the buffer, so «Применить» — not
   // just Enter — applies it.
   for (const col of valueColumns) writeBulkToBuffer(col.field)
+  // PTB-D3: a row whose time is past the engine's limit (its cell already says so) refuses the batch —
+  // the lanes layer would refuse it anyway, as ONE undo unit.
+  if (rows.value.some((r) => pointTimeOverEngineLimit(r.timeSec))) return
   // TE3.2: the batch carries each row's time too, applied inside the SAME transaction, so a mixed
   // value+time «Применить» is still exactly one undo step.
   emit('action', {
