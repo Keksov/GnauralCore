@@ -167,9 +167,11 @@
       <!-- analysis-memory AMS1.3 (F-0131, AMS-D2, владелец п. 3): память анализов спектра — переключатель «не
            освобождать» (сохраняется сразу) и порог в ГБ (поле + «Сохранить», отказ вне 1..64 на месте). Логика —
            settings/analysis-memory-form.ts; стоит над списком кэша, потому что список забирает остаток высоты. -->
+      <!-- Владелец 2026-11-23 (PAUSE AMS1.5): заголовки раздела — баром, как группы «Параметров спектра»
+           (общий класс gnaural-band-header, styles/band-header.css). -->
       <div data-analysis-memory>
-        <div class="text-h6">{{ $t('settings.analysisMemoryTitle') }}</div>
-        <div class="text-caption text-grey-7">{{ $t('settings.analysisMemorySubtitle') }}</div>
+        <div class="gnaural-band-header gnaural-band-header--static" data-settings-band="analysis-memory">{{ $t('settings.analysisMemoryTitle') }}</div>
+        <div class="text-caption text-grey-7 gnaural-settings-tab__band-caption">{{ $t('settings.analysisMemorySubtitle') }}</div>
       </div>
       <q-banner v-if="memoryFailure !== null" dense rounded class="bg-red-1 text-red-10" data-analysis-memory-failure>
         {{ $t(memoryFailure.key, memoryFailure.params ?? {}) }}
@@ -195,7 +197,7 @@
           class="gnaural-settings-tab__memory-budget"
           data-analysis-memory-budget
           :label="$t('settings.analysisMemoryBudget')"
-          :hint="$t('settings.analysisMemoryBudgetHint', memoryBounds)"
+          hide-bottom-space
           :error="memoryBudgetError !== null"
           :error-message="memoryBudgetError === null ? undefined : $t(memoryBudgetError.key, memoryBudgetError.params ?? {})"
           :loading="memoryBusy"
@@ -206,16 +208,20 @@
             <q-btn flat dense :label="$t('settings.analysisMemorySave')" :disable="!memoryCanSave" @click="saveMemoryBudget" />
           </template>
         </q-input>
+        <!-- Подсказка порога — строкой под полем, а не hint-слотом q-input: слот держит одну строку, а три строки
+             узкого поля наезжали на бар «Аудио-кэш» (снимок 2026-11-23). -->
+        <div class="text-caption text-grey-7" data-analysis-memory-budget-hint>{{ $t('settings.analysisMemoryBudgetHint', memoryBounds) }}</div>
       </div>
 
-      <!-- GT6.2 (owner req. 13, GT-D11): audio cache management. -->
-      <div class="row items-center no-wrap">
-        <div>
-          <div class="text-h6">{{ $t('settings.cacheTitle') }}</div>
-          <div class="text-caption text-grey-7">{{ $t('settings.cacheSubtitle') }}</div>
+      <!-- GT6.2 (owner req. 13, GT-D11): audio cache management. Заголовок — баром (владелец 2026-11-23), кнопка
+           «Обновить» — в его правом краю. -->
+      <div>
+        <div class="gnaural-band-header gnaural-settings-tab__band-row row items-center no-wrap" data-settings-band="cache">
+          <span>{{ $t('settings.cacheTitle') }}</span>
+          <q-space />
+          <q-btn flat dense round size="sm" icon="refresh" :loading="cacheLoading" :aria-label="$t('settings.cacheRefresh')" @click="loadCache" />
         </div>
-        <q-space />
-        <q-btn flat dense round icon="refresh" :loading="cacheLoading" :aria-label="$t('settings.cacheRefresh')" @click="loadCache" />
+        <div class="text-caption text-grey-7 gnaural-settings-tab__band-caption">{{ $t('settings.cacheSubtitle') }}</div>
       </div>
 
       <q-banner v-if="cacheError !== null" dense rounded class="bg-red-1 text-red-10">{{ cacheError }}</q-banner>
@@ -815,8 +821,22 @@ onMounted(() => {
   margin-left: 28px;
 }
 
+/* Бар с кнопкой справа: высота как у простого бара (7px сверху и снизу), кнопке — меньше отступа. */
+.gnaural-settings-tab__band-row {
+  padding: 2px 4px 2px 12px;
+  min-height: 32px;
+}
+
+/* Пояснение под баром — с отступом от его левого края, как текст внутри. */
+.gnaural-settings-tab__band-caption {
+  margin-top: 4px;
+  padding-left: 15px;
+}
+
 /* AMS1.3: поле порога — по ширине числа и кнопки, а не на всю панель. */
 .gnaural-settings-tab__memory-budget {
   max-width: 360px;
 }
 </style>
+
+<style src="../styles/band-header.css"></style>

@@ -13,8 +13,8 @@
         :label="block.title"
         dense
         :header-class="openSet.has(block.key)
-          ? 'spectrogram-settings__block-header spectrogram-settings__block-header--ruled'
-          : 'spectrogram-settings__block-header'"
+          ? 'gnaural-band-header spectrogram-settings__block-header--ruled'
+          : 'gnaural-band-header'"
         class="spectrogram-settings__card"
         @update:model-value="(v: boolean) => setOpen(block.key, v)"
       >
@@ -25,7 +25,7 @@
 
       <!-- Tiles (window mode): the SAME card, static — a ruled header, no chevron (SS2.8). -->
       <section v-else class="spectrogram-settings__card">
-        <div class="spectrogram-settings__block-header spectrogram-settings__block-header--ruled spectrogram-settings__block-header--static">
+        <div class="gnaural-band-header gnaural-band-header--static spectrogram-settings__block-header--ruled">
           {{ block.title }}
         </div>
         <div class="spectrogram-settings__card-body">
@@ -244,36 +244,13 @@ watch(openSet, (v) => {
   border: 1px solid rgba(148, 163, 184, 0.18);
 }
 
-/* Owner pick: a filled «band» header — a full-width tint, full-brightness text, heavier weight and
-   letter-spacing so the groups read as sections rather than faint labels — plus an accent bar on the
-   left edge for extra emphasis. */
-.spectrogram-settings__block-header {
-  background: rgba(148, 163, 184, 0.12);
-  border-left: 3px solid var(--q-primary);
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-}
-
-.spectrogram-settings__block-header--static {
-  padding: 7px 12px;
-}
-
+/* Owner pick: a filled «band» header — now the shared `gnaural-band-header` (styles/band-header.css, below),
+   so the Settings sections use the very same bar. Only the rule under an open card stays local. */
 .spectrogram-settings__block-header--ruled {
   border-bottom: 1px solid rgba(148, 163, 184, 0.18);
 }
 
 /* The accordion header is rendered by q-expansion-item, so reach it through :deep. */
-.spectrogram-settings__card :deep(.spectrogram-settings__block-header) {
-  background: rgba(148, 163, 184, 0.12);
-  border-left: 3px solid var(--q-primary);
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-}
-
 .spectrogram-settings__card :deep(.spectrogram-settings__block-header--ruled) {
   border-bottom: 1px solid rgba(148, 163, 184, 0.18);
 }
@@ -282,3 +259,5 @@ watch(openSet, (v) => {
   padding: 8px 12px 10px;
 }
 </style>
+
+<style src="../styles/band-header.css"></style>
