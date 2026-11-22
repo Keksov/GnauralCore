@@ -993,7 +993,18 @@
     "cacheConfirmAll": "Delete the entire audio cache? Files will be re-rendered on demand.",
     "cacheLoadFailed": "The audio cache could not be read: {reason}",
     "cacheDeleteFailed": "The cache was not deleted: {reason}",
-    "cacheNotAllDeleted": "{failed} of {total} cache files were not deleted — {reason}"
+    "cacheNotAllDeleted": "{failed} of {total} cache files were not deleted — {reason}",
+    "analysisMemoryTitle": "Spectrum analysis memory",
+    "analysisMemorySubtitle": "The decoded audio the server builds spectrum and waveform graphs from. The analysis of a graph on screen is never released.",
+    "analysisMemoryKeepClosed": "Keep closed analyses of the shown track",
+    "analysisMemoryKeepClosedHint": "Analyses a graph has already closed (a previous solo set, a previous analysis window) stay in memory while the track is on screen: going back to them is instant, but memory grows without limit. For machines with plenty of memory.",
+    "analysisMemoryBudget": "Analysis memory threshold, GB",
+    "analysisMemoryBudgetHint": "Above the threshold closed analyses are released, oldest first. From {min} to {max} GB, default {def}.",
+    "analysisMemoryBudgetInvalid": "A whole number from {min} to {max} is required",
+    "analysisMemorySave": "Save",
+    "analysisMemorySaved": "Analysis memory setting saved",
+    "analysisMemoryLoadFailed": "Could not read the analysis memory setting — showing the defaults",
+    "analysisMemorySaveFailed": "The analysis memory setting was not saved"
   },
   "fsBrowser": {
     "title": "Open file",

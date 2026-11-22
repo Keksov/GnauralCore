@@ -123,6 +123,8 @@ async function loadTab(): Promise<void> {
     '../audio-api': Bun.resolveSync('../audio-api', SETTINGS_DIR),
     '../project-api': compiledProjectApiPath,
     './project-settings-failure': Bun.resolveSync('./project-settings-failure', SETTINGS_DIR),
+    // AMS1.3: форма памяти анализов — настоящая (её запросы идут через настоящий audioApi в подменённый fetch).
+    './analysis-memory-form': Bun.resolveSync('./analysis-memory-form', SETTINGS_DIR),
     '../composables/use-undo-journal-settings': stub(
       'undo-settings.mjs',
       `import { ref } from ${literal(vuePath)}\n`
@@ -215,7 +217,7 @@ const QUASAR_TAGS = [
  * Настоящий шаблон вкладки, отрисованный в строку при состоянии, которое задаёт `aPrepare` (он
  * получает привязки setup() до отрисовки). Незнакомый компонент или предупреждение Vue — отказ.
  */
-async function renderTab(aLocale: Locale, aPrepare: (aBindings: Record<string, any>) => void): Promise<string> {
+async function renderTab(aLocale: Locale, aPrepare: (aBindings: Record<string, any>) => void, aSection: 'projects' | 'cache' = 'projects'): Promise<string> {
   harness.t = T[aLocale]
   harness.openPath = OPEN
   const wrapper = {
@@ -228,7 +230,7 @@ async function renderTab(aLocale: Locale, aPrepare: (aBindings: Record<string, a
   }
   // Раздел «Проекты» (владелец 2026-10-22: вкладка показывает один раздел диалога): шаблонный замок
   // ниже — про список проектов.
-  const app = createSSRApp(wrapper as unknown as Component, { section: 'projects' })
+  const app = createSSRApp(wrapper as unknown as Component, { section: aSection })
   ;(app.config.globalProperties as Record<string, unknown>).$t = (aKey: string, aParams?: Record<string, unknown>): string => T[aLocale](aKey, aParams)
   for (const tag of QUASAR_TAGS) {
     app.component(tag, defineComponent({
@@ -782,5 +784,73 @@ describe('QF11 (F-0078): удаление не глотает отказ, жур
     const texts = [...harness.notes.map((aNote) => aNote.message), tab.projectsListError.value as string, tab.cacheError.value as string]
     expect(texts.filter(latinOutsideNames)).toEqual([])
     expect(texts.length).toBe(4)
+  })
+})
+
+// analysis-memory AMS1.3 (F-0131, AMS-D2): раздел «Аудио-кэш» — форма памяти анализов на настоящей вкладке, настоящем
+// audioApi и настоящем шаблоне. Сама логика формы (границы, откат переключателя, тело запроса) — в
+// analysis-memory-form.test.ts.
+describe('AMS1.3: память анализов спектра в разделе «Аудио-кэш»', () => {
+  test('загрузка показывает сохранённое; порог сохраняется ручкой, тост об успехе; свидетель молчит', async () => {
+    const tab = freshTab('ru')
+    requests.length = 0
+    heard.length = 0
+    let stored = { keepClosedShown: true, budgetGb: 10 }
+    route = (aUrl, aMethod) => {
+      if (aUrl.pathname !== '/api/analysis-memory') return json({ error: 'unexpected' }, 500)
+      if (aMethod === 'PUT') stored = { ...stored, budgetGb: 12 }
+      return json({ analysisMemory: stored })
+    }
+    await act(() => tab.memoryForm.load())
+    expect(tab.memoryKeepClosed.value).toBe(true)
+    expect(tab.memoryBudgetText.value).toBe('10')
+    expect(tab.memoryCanSave.value).toBe(false) // ничего не изменено — сохранять нечего
+    tab.memoryBudgetText.value = '12'
+    expect(tab.memoryCanSave.value).toBe(true)
+    await act(() => tab.saveMemoryBudget())
+    expect(requests).toEqual(['GET /api/analysis-memory', 'PUT /api/analysis-memory'])
+    expect(tab.memoryForm.saved.value).toEqual({ keepClosedShown: true, budgetGb: 12 })
+    expect(messages()).toEqual(['positive: Настройка памяти анализов сохранена'])
+    expect(witness()).toEqual([])
+  })
+
+  test('сервер отказал при загрузке: строка на месте словами интерфейса, без тоста; показаны умолчания', async () => {
+    const tab = freshTab('ru')
+    heard.length = 0
+    route = () => json({ error: EBUSY }, 500)
+    await act(() => tab.memoryForm.load())
+    expect(tab.memoryFailure.value).toEqual({ key: 'settings.analysisMemoryLoadFailed' })
+    expect(tab.memoryBudgetText.value).toBe('3')
+    expect(messages()).toEqual([])
+    expect(witness()).toEqual([])
+  })
+
+  test('шаблон раздела: заголовок, пояснения и подсказка порога на обоих языках, ключей наружу нет; отказ — баннером', async () => {
+    const ru = await renderTab('ru', () => undefined, 'cache')
+    expect(ru).toContain('Память анализов спектра')
+    expect(ru).toContain('Анализ графика на экране не освобождается никогда.')
+    expect(ru).toContain('Для машин с большим запасом памяти.')
+    expect(ru).not.toContain('settings.analysisMemory')
+    const en = await renderTab('en', () => undefined, 'cache')
+    expect(en).toContain('Spectrum analysis memory')
+    expect(en).not.toContain('settings.analysisMemory')
+    const failed = await renderTab('ru', (aBindings) => {
+      aBindings.memoryFailure.value = { key: 'settings.analysisMemorySaveFailed' }
+    }, 'cache')
+    expect(bannersOf(failed)).toContain('Настройка памяти анализов не сохранена')
+  })
+})
+
+describe('AMS1.3: отказ записи памяти анализов', () => {
+  test('память анализов: отказ записи — строкой на месте, без тоста; переключатель возвращается', async () => {
+    const tab = freshTab('ru')
+    heard.length = 0
+    route = (_aUrl, aMethod) => (aMethod === 'PUT' ? json({ error: EBUSY }, 500) : json({ analysisMemory: { keepClosedShown: false, budgetGb: 3 } }))
+    await act(() => tab.memoryForm.load())
+    expect(await act(() => tab.memoryForm.setKeepClosedShown(true))).toBe(false)
+    expect(tab.memoryKeepClosed.value).toBe(false)
+    expect(tab.memoryFailure.value).toEqual({ key: 'settings.analysisMemorySaveFailed' })
+    expect(messages()).toEqual([])
+    expect(witness()).toEqual([])
   })
 })

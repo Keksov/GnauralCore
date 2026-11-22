@@ -67,6 +67,7 @@ interface AudioFileRequestOptions {
 }
 
 import { API_ROUTE_NOT_FOUND_MESSAGE } from './project-api'
+import type { AnalysisMemorySettings } from './settings/analysis-memory'
 import { CALLER_TELLS, idempotent, longWork, NO_EDIT, resilientFetch, type ResilientRequestOptions } from './resilient-request'
 
 /**
@@ -201,6 +202,18 @@ export const audioApi = {
   // удаление — сообщением) — свидетель молчит, сообщение одно.
   fetchAudioCacheSummary(signal?: AbortSignal): Promise<AudioCacheSummary> {
     return requestJson<AudioCacheSummary>('/api/audio/cache', { method: 'GET', cache: 'no-store', signal }, idempotent(CALLER_TELLS))
+  },
+  // analysis-memory AMS1.3 (F-0131, AMS-D2): настройка памяти анализов спектра (ручка AMS1.2). Об отказе говорит
+  // форма раздела «Аудио-кэш» на месте (CALLER_TELLS); повтор безопасен — значение ставится, а не прибавляется.
+  fetchAnalysisMemory(signal?: AbortSignal): Promise<{ readonly analysisMemory: AnalysisMemorySettings }> {
+    return requestJson<{ readonly analysisMemory: AnalysisMemorySettings }>('/api/analysis-memory', { method: 'GET', cache: 'no-store', signal }, idempotent(CALLER_TELLS))
+  },
+  putAnalysisMemory(analysisMemory: AnalysisMemorySettings, signal?: AbortSignal): Promise<{ readonly analysisMemory: AnalysisMemorySettings }> {
+    return requestJson<{ readonly analysisMemory: AnalysisMemorySettings }>('/api/analysis-memory', {
+      method: 'PUT',
+      body: JSON.stringify({ analysisMemory }),
+      signal,
+    }, idempotent(CALLER_TELLS))
   },
   // QF11 (F-0078): ответ — что удаление СДЕЛАЛО на самом деле (MindWaveCore/server/audio-cache-manifest.ts,
   // `CacheDeleteResult`): файлы, которые держит другая программа, перечислены в `failed` с кодом fs.

@@ -993,7 +993,18 @@
     "cacheConfirmAll": "Удалить весь аудио-кэш? Файлы будут перерендерены по требованию.",
     "cacheLoadFailed": "Не удалось прочитать аудио-кэш: {reason}",
     "cacheDeleteFailed": "Кэш не удалён: {reason}",
-    "cacheNotAllDeleted": "Не удалено файлов кэша: {failed} из {total} — {reason}"
+    "cacheNotAllDeleted": "Не удалено файлов кэша: {failed} из {total} — {reason}",
+    "analysisMemoryTitle": "Память анализов спектра",
+    "analysisMemorySubtitle": "Расшифрованный звук, на котором сервер строит графики спектра и волны. Анализ графика на экране не освобождается никогда.",
+    "analysisMemoryKeepClosed": "Не освобождать закрытые анализы показанного трека",
+    "analysisMemoryKeepClosedHint": "Анализы, которые график уже закрыл (прежний набор соло, прежнее окно анализа), остаются в памяти, пока трек на экране: возврат к ним мгновенный, но память растёт без предела. Для машин с большим запасом памяти.",
+    "analysisMemoryBudget": "Порог памяти анализов, ГБ",
+    "analysisMemoryBudgetHint": "Сверх порога закрытые анализы освобождаются, давнейшие первыми. От {min} до {max} ГБ, по умолчанию {def}.",
+    "analysisMemoryBudgetInvalid": "Нужно целое число от {min} до {max}",
+    "analysisMemorySave": "Сохранить",
+    "analysisMemorySaved": "Настройка памяти анализов сохранена",
+    "analysisMemoryLoadFailed": "Не удалось прочитать настройку памяти анализов — показаны умолчания",
+    "analysisMemorySaveFailed": "Настройка памяти анализов не сохранена"
   },
   "fsBrowser": {
     "title": "Открыть файл",

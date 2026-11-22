@@ -92,6 +92,9 @@ const AUDIO_CASES: Readonly<Record<Exclude<keyof AudioApi, 'getFileUrl'>, readon
   fetchSoloLevels: ['silent', (a) => a.fetchSoloLevels('C:\\qf9\\a.gnaural', [1])],
   // QF11 (F-0077, F-0078): аудио-кэш — вкладка Настроек говорит сама (сводка на месте, удаление сообщением).
   fetchAudioCacheSummary: ['silent', (a) => a.fetchAudioCacheSummary()],
+  // AMS1.3 (F-0131): память анализов — отказ называет форма раздела «Аудио-кэш» строкой на месте.
+  fetchAnalysisMemory: ['silent', (a) => a.fetchAnalysisMemory()],
+  putAnalysisMemory: ['silent', (a) => a.putAnalysisMemory({ keepClosedShown: false, budgetGb: 3 })],
   deleteAudioCache: ['silent', (a) => a.deleteAudioCache({ cacheFile: 'qf9.wav' })],
   fetchEditorDocument: ['request', (a) => a.fetchEditorDocument('C:\\qf9\\a.gnaural')],
   saveEditorDocument: ['edit', (a) => a.saveEditorDocument({ path: 'C:\\qf9\\a.gnaural', content: '' } as never)],
@@ -335,6 +338,17 @@ const CALLER_SITES: readonly CallerSite[] = [
     site: 'composables/solo-levels-store.ts:fetchSoloLevels',
     voice: 'запись failed / флаг routeMissing + одна подсказка audio.soloLevelsRouteMissing (PCV-D21)',
     guard: ['composables/solo-levels-store.test.ts', 'старый сервер — признак, одна весть, дальше запросов нет'],
+  },
+  // analysis-memory AMS1.3 (F-0131): форма памяти анализов — отказ строкой на месте (memoryFailure), без тоста.
+  {
+    site: 'settings/GnauralSettingsTab.vue:fetchAnalysisMemory',
+    voice: 'баннер формы памяти анализов (memoryFailure), settings.analysisMemoryLoadFailed',
+    guard: ['settings/settings-tab-actions.test.ts', 'сервер отказал при загрузке: строка на месте словами интерфейса'],
+  },
+  {
+    site: 'settings/GnauralSettingsTab.vue:putAnalysisMemory',
+    voice: 'баннер формы памяти анализов (memoryFailure), settings.analysisMemorySaveFailed; переключатель — откат',
+    guard: ['settings/settings-tab-actions.test.ts', 'память анализов: отказ записи — строкой на месте, без тоста'],
   },
   {
     site: 'settings/GnauralSettingsTab.vue:deleteAudioCache',

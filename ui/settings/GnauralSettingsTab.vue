@@ -164,6 +164,50 @@
     </template>
 
     <template v-else-if="section === 'cache'">
+      <!-- analysis-memory AMS1.3 (F-0131, AMS-D2, владелец п. 3): память анализов спектра — переключатель «не
+           освобождать» (сохраняется сразу) и порог в ГБ (поле + «Сохранить», отказ вне 1..64 на месте). Логика —
+           settings/analysis-memory-form.ts; стоит над списком кэша, потому что список забирает остаток высоты. -->
+      <div data-analysis-memory>
+        <div class="text-h6">{{ $t('settings.analysisMemoryTitle') }}</div>
+        <div class="text-caption text-grey-7">{{ $t('settings.analysisMemorySubtitle') }}</div>
+      </div>
+      <q-banner v-if="memoryFailure !== null" dense rounded class="bg-red-1 text-red-10" data-analysis-memory-failure>
+        {{ $t(memoryFailure.key, memoryFailure.params ?? {}) }}
+      </q-banner>
+      <div class="gnaural-settings-tab__lane-flags">
+        <div data-analysis-memory-keep-closed>
+          <q-toggle
+            :model-value="memoryKeepClosed"
+            dense
+            :disable="memoryBusy"
+            :label="$t('settings.analysisMemoryKeepClosed')"
+            @update:model-value="(v) => void memoryForm.setKeepClosedShown(v === true)"
+          />
+          <div class="text-caption text-grey-7 gnaural-settings-tab__background-mode-hint">{{ $t('settings.analysisMemoryKeepClosedHint') }}</div>
+        </div>
+        <q-input
+          :model-value="memoryBudgetText"
+          dense
+          outlined
+          type="number"
+          :min="memoryBounds.min"
+          :max="memoryBounds.max"
+          class="gnaural-settings-tab__memory-budget"
+          data-analysis-memory-budget
+          :label="$t('settings.analysisMemoryBudget')"
+          :hint="$t('settings.analysisMemoryBudgetHint', memoryBounds)"
+          :error="memoryBudgetError !== null"
+          :error-message="memoryBudgetError === null ? undefined : $t(memoryBudgetError.key, memoryBudgetError.params ?? {})"
+          :loading="memoryBusy"
+          @update:model-value="(v) => (memoryBudgetText = String(v ?? ''))"
+          @keyup.enter="saveMemoryBudget"
+        >
+          <template #after>
+            <q-btn flat dense :label="$t('settings.analysisMemorySave')" :disable="!memoryCanSave" @click="saveMemoryBudget" />
+          </template>
+        </q-input>
+      </div>
+
       <!-- GT6.2 (owner req. 13, GT-D11): audio cache management. -->
       <div class="row items-center no-wrap">
         <div>
@@ -235,6 +279,7 @@ import {
   settingsFailure,
   settingsFailureDetail,
 } from './project-settings-failure'
+import { ANALYSIS_MEMORY_BOUNDS, useAnalysisMemoryForm } from './analysis-memory-form'
 import { useUndoJournalSettings, type UndoJournalSettings } from '../composables/use-undo-journal-settings'
 import { gtrackLanesForTab } from '../composables/use-gtrack-lanes'
 import { useBackgroundTabMode, type BackgroundTabMode } from '../composables/background-tab-mode'
@@ -344,6 +389,30 @@ async function doSaveProjectSettings(migrate: boolean): Promise<void> {
   } finally {
     projectsSaving.value = false
   }
+}
+
+// analysis-memory AMS1.3 (F-0131, AMS-D2): память анализов спектра — форма (settings/analysis-memory-form.ts) над
+// ручкой AMS1.2. Сырой текст отказа — в консоль (`info`, как у прочих отказов вкладки), на месте — слова интерфейса.
+// Вызовы — на объекте API, а не переданным объектом: опись мест вызова CALLER_TELLS (request-failure-voice.test.ts)
+// находит их по тексту.
+const memoryForm = useAnalysisMemoryForm({
+  fetchAnalysisMemory: () => audioApi.fetchAnalysisMemory(),
+  putAnalysisMemory: (aSettings) => audioApi.putAnalysisMemory(aSettings),
+}, (aError) => {
+  console.info('[settings] отказ (память анализов):', settingsFailureDetail(aError))
+})
+const {
+  keepClosedShown: memoryKeepClosed,
+  budgetText: memoryBudgetText,
+  budgetError: memoryBudgetError,
+  canSaveBudget: memoryCanSave,
+  failure: memoryFailure,
+  busy: memoryBusy,
+} = memoryForm
+const memoryBounds = { ...ANALYSIS_MEMORY_BOUNDS }
+async function saveMemoryBudget(): Promise<void> {
+  if (!memoryCanSave.value) return
+  if (await memoryForm.saveBudget()) $q.notify({ type: 'positive', message: t('settings.analysisMemorySaved') })
 }
 
 // GT6.2: audio cache summary + management.
@@ -685,6 +754,7 @@ async function onImportFilePicked(event: Event): Promise<void> {
 // строке считается вместе с кэшем того же файла (PTF3.1, `projectTotalBytes`).
 onMounted(() => {
   if (props.section !== 'undo') void loadCache()
+  if (props.section === 'cache') void memoryForm.load() // AMS1.3: отказ — строкой на месте, mounted не рвётся
   if (props.section === 'projects') {
     void loadProjectSettings()
     void loadProjects()
@@ -743,5 +813,10 @@ onMounted(() => {
 
 .gnaural-settings-tab__background-mode-hint {
   margin-left: 28px;
+}
+
+/* AMS1.3: поле порога — по ширине числа и кнопки, а не на всю панель. */
+.gnaural-settings-tab__memory-budget {
+  max-width: 360px;
 }
 </style>
