@@ -100,7 +100,7 @@
             @update:model-value="(v) => liveField('timeSec', v)"
             dense outlined type="number" :step="fieldStep('0.01')" min="0"
             :label="t('audio.gtrackPointTime')" @blur="commitForm" @keyup.enter="commitForm"
-            :error="timeOverLimit" hide-bottom-space data-point-time-field
+            :error="timeOverLimit" hide-bottom-space
             :error-message="t('audio.gtrackPointTimeOverLimit', { max: GNAURAL_MAX_POINT_TIME_SEC })"
           />
         </span>

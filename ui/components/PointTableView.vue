@@ -127,7 +127,7 @@
                     v-model.number="row.timeSec" dense borderless type="number" input-class="text-right" :step="fieldStep('0.01')" min="0"
                     @update:model-value="(v) => liveRowField(row.voiceId, row.pointIndex, 'timeSec', v)"
                     @blur="commitRowTimeNow(row.voiceId, row.pointIndex)" @keyup.enter="commitRowTimeNow(row.voiceId, row.pointIndex)"
-                    :error="pointTimeOverEngineLimit(row.timeSec)" hide-bottom-space data-point-row-time
+                    :error="pointTimeOverEngineLimit(row.timeSec)" hide-bottom-space
                     :error-message="t('audio.gtrackPointTimeOverLimit', { max: GNAURAL_MAX_POINT_TIME_SEC })"
                   />
                 </td>
