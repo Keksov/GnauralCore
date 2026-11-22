@@ -220,6 +220,13 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
   let debounceTimer: ReturnType<typeof setTimeout> | null = null
   const pendingTiles = new Map<string, PendingTile>()
   const controlWaiters = new Map<string, (aMessage: SpectrogramServerMessage) => void>()
+  // analysis-memory AMS-D3 (F-0131): сервер считает графики, держащие анализ (open +1, close −1), и щадит от
+  // бюджета только анализ со счётом больше нуля. Каждый ответ `opened` — это +1 на сервере, поэтому ответ,
+  // который экземпляр не взял себе (открытие перебито закрытием или новым открытием, экземпляр размонтирован
+  // с открытием в полёте), обязан вернуть свой +1 закрытием — иначе анализ стал бы невытесняемым навсегда.
+  const openRequests = new Set<string>()
+  let disposed = false
+  let listening = true
 
   function updateLoading(): void {
     let active = 0
@@ -316,7 +323,28 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
     return opening || closedAnalysisId !== null || pendingTiles.size > 0
   }
 
+  /** AMS-D3: вернуть серверу +1 ответа `opened`, который этому экземпляру больше не нужен. */
+  function releaseOrphanOpen(aAnalysisId: string): void {
+    resynthDiag(diagId, 'orphan open -> close', { analysisId: aAnalysisId })
+    // Без ожидания ответа: `closed` никто не ждёт, а у размонтированного экземпляра ждать некому.
+    ws.sendSpectrogram({ type: 'spectrogram:close', requestId: nextRequestId(), analysisId: aAnalysisId })
+  }
+
+  function stopListening(): void {
+    if (!listening) return
+    listening = false
+    unsubscribe()
+  }
+
   function handleServerMessage(aMessage: SpectrogramServerMessage): void {
+    if (disposed) {
+      // AMS-D3: размонтирован с открытием в полёте — дослушать только эти ответы и закрыть то, что они открыли.
+      if (openRequests.delete(aMessage.requestId) && aMessage.type === 'spectrogram:opened') {
+        releaseOrphanOpen(aMessage.analysis.analysisId)
+      }
+      if (openRequests.size === 0) stopListening()
+      return
+    }
     const waiter = controlWaiters.get(aMessage.requestId)
     if (waiter !== undefined) {
       controlWaiters.delete(aMessage.requestId)
@@ -467,9 +495,12 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
     updateLoading()
     const requestId = nextRequestId()
     let resp: SpectrogramServerMessage
+    openRequests.add(requestId) // AMS-D3: до ответа — на случай размонтирования (см. handleServerMessage)
     try {
       resp = await sendControl({ type: 'spectrogram:open', requestId, ...aParams }, requestId)
+      openRequests.delete(requestId)
     } catch (aError) {
+      openRequests.delete(requestId)
       opening = false
       // Only the newest open owns the frame; a superseded one must not blank what its successor is
       // still working on.
@@ -481,10 +512,16 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
       // Superseded while in flight. Return the info to the caller (it is a truthful answer for the
       // request that was made) but leave every piece of shared state to the newer open.
       resynthDiag(diagId, 'opened SUPERSEDED (ignored)', { ms: Date.now() - openStartMs })
+      // AMS-D3: этот ответ никто не закроет — закрытие, перебившее его, ушло раньше, чем пришёл id (или не ушло
+      // вовсе: analysisId был null). Вернуть его +1 сейчас; если новое открытие вернуло тот же id, у него свой +1.
+      if (resp.type === 'spectrogram:opened') releaseOrphanOpen(resp.analysis.analysisId)
       return resp.type === 'spectrogram:opened' ? resp.analysis : Promise.reject(new Error('spectrogram: open superseded'))
     }
     if (resp.type === 'spectrogram:opened') {
       const previousAnalysis = analysis.value // F-0016 round 2: for the same-geometry check below
+      // AMS-D3: every caller closes before it opens, so nothing is held here. Should one ever open over a held
+      // analysis, that hold would be overwritten unclosed — return it (the new reply carries its own +1).
+      if (analysisId !== null) releaseOrphanOpen(analysisId)
       analysis.value = resp.analysis
       analysisId = resp.analysis.analysisId
       // IR4.2: a Save re-opens the SAME analysis id when the backend could prove the edit was
@@ -803,7 +840,9 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
       clearTimeout(debounceTimer)
       debounceTimer = null
     }
-    unsubscribe()
+    disposed = true
+    // AMS-D3: открытие в полёте — подписка живёт до его ответа (handleServerMessage закроет открытое).
+    if (openRequests.size === 0) stopListening()
     controlWaiters.clear()
     pendingTiles.clear()
     tileClearInstance(instanceId)

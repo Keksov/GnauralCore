@@ -97,6 +97,19 @@ export interface SpectrogramSessionOptions {
    * (тесты, безголовые вызыватели).
    */
   readonly onSoundPrep?: (aMessage: SpectrogramSoundPrepMessage) => void
+  /**
+   * analysis-memory AMS1.1 (F-0131, AMS-D2): пределы памяти анализов — настройка программы. Читается в МОМЕНТ
+   * вытеснения (смена настройки действует без перезапуска). `keepClosedShown` — не освобождать закрытые анализы
+   * показанного файла (прежнее поведение F-0107/F-0118); `budgetBytes` — бюджет байт расшифрованных копий звука.
+   * Нет инъекции (или она бросила, или вернула негодное) — умолчания: выключено, 3 ГБ.
+   */
+  readonly analysisMemory?: () => AnalysisMemoryLimits
+}
+
+/** AMS-D2: что сессия спрашивает у настроек при каждом вытеснении. */
+export interface AnalysisMemoryLimits {
+  readonly keepClosedShown: boolean
+  readonly budgetBytes: number
 }
 
 const numberOf = (aValue: unknown): number => (typeof aValue === "number" ? aValue : Number.NaN)
@@ -266,7 +279,9 @@ const GET_TILE_TIMEOUT_MS = 60_000
 // один файл (мета, волна и спектр по каналам, минимап, дорожки соло) и в «Держит всё» держал бы примерно один
 // файл. Общим сторожем памяти остаётся предел байт по различным копиям звука (SWR-D14).
 const ANALYSIS_CACHE_MAX = 6
-const ANALYSIS_CACHE_BUDGET_BYTES = 3_000_000_000
+// analysis-memory AMS-D2: умолчание бюджета; действующее значение — из настройки (`analysisMemory`).
+export const ANALYSIS_CACHE_BUDGET_BYTES = 3_000_000_000
+const DEFAULT_ANALYSIS_MEMORY: AnalysisMemoryLimits = { keepClosedShown: false, budgetBytes: ANALYSIS_CACHE_BUDGET_BYTES }
 
 // SF11.2: cache computed tiles per warm analysis so re-fetching an already-seen view
 // (returning to a file, or re-panning) skips the worker's on-demand STFT recompute
@@ -297,6 +312,13 @@ interface CachedAnalysis {
    */
   contentHash: string
   lastUse: number
+  /**
+   * analysis-memory AMS-D3 (F-0131): сколько графиков клиента держат этот анализ открытым. `spectrogram:open`
+   * (новый, тёплое попадание, заплатка — всё, что вернуло этот id) +1, `spectrogram:close` −1, не ниже нуля.
+   * У показанного файла анализ со счётом больше нуля не вытесняется ни одним пределом; со счётом ноль — «закрыт
+   * клиентом» и уходит по бюджету, давнейший первым (если не включено «не освобождать»).
+   */
+  openCount: number
   /** SF11.2: per-analysis computed-tile cache (insertion-order LRU). */
   tiles: Map<string, SpectrogramTile>
   /**
@@ -382,6 +404,7 @@ export class SpectrogramSession {
   private readonly chunkTempDir: string
   private readonly diag: (aLine: string) => void
   private readonly onSoundPrep: (aMessage: SpectrogramSoundPrepMessage) => void
+  private readonly analysisMemory: () => AnalysisMemoryLimits
   // Multiple concurrent analyses per session (e.g. stereo L/R = one analysis per
   // channel), keyed by the worker analysisId, kept warm as an LRU cache (SF7.3):
   // spectrogram:close keeps the entry alive; eviction happens on open past the caps.
@@ -418,8 +441,9 @@ export class SpectrogramSession {
   // editor-tabs ET4.4 (ET-D4, ET-D24): файлы, которые вкладки этого сокета ПОКАЗЫВАЮТ сейчас (ключ —
   // projectIdentityKey, значение — путь). Показ выводится из открытий: открытие файла делает его показанным,
   // а прочие показанные — фоновыми (вкладка одна активная; так и для клиента без вкладок, например
-  // мониторинга). Освобождение файла (`release-file`) снимает его отсюда. Анализы показанного файла бюджетом не
-  // вытесняются никогда (F-0107); жертва сверх бюджета — давний анализ фонового файла.
+  // мониторинга). Освобождение файла (`release-file`) снимает его отсюда. Анализ показанного файла с открытым
+  // графиком бюджетом не вытесняется никогда (F-0107); закрытый клиентом — вытесняется, как фоновый (AMS-D1, F-0131),
+  // если в настройке не включено «не освобождать».
   private readonly shownFiles = new Map<string, string>()
   /** F-0118 (ACS-D2): показанные файлы, о превышении предела числа у которых след уже сказал. */
   private readonly shownOverCount = new Set<string>()
@@ -440,6 +464,19 @@ export class SpectrogramSession {
     this.chunkTempDir = aOptions.chunkTempDir || tmpdir()
     this.diag = aOptions.diag ?? ((): void => undefined)
     this.onSoundPrep = aOptions.onSoundPrep ?? ((): void => undefined)
+    this.analysisMemory = aOptions.analysisMemory ?? ((): AnalysisMemoryLimits => DEFAULT_ANALYSIS_MEMORY)
+  }
+
+  /** AMS-D2: пределы в момент вытеснения; сбой или негодное значение настройки — умолчания, вытеснение идёт. */
+  private memoryLimits(): AnalysisMemoryLimits {
+    try {
+      const limits = this.analysisMemory()
+      const budgetBytes =
+        Number.isFinite(limits.budgetBytes) && limits.budgetBytes > 0 ? limits.budgetBytes : DEFAULT_ANALYSIS_MEMORY.budgetBytes
+      return { keepClosedShown: limits.keepClosedShown === true, budgetBytes }
+    } catch {
+      return DEFAULT_ANALYSIS_MEMORY
+    }
   }
 
   /**
@@ -692,6 +729,10 @@ export class SpectrogramSession {
    * F-0107 (SWR-D14): the bytes are the worker's decoded copies, and analyses of one content share
    * one copy (`samplesKey`) — counted per analysis, a 73-minute file's four graphs (778 MB each) did
    * not fit 3 GB and the fourth open evicted one of the file's own graphs, still on screen.
+   *
+   * analysis-memory AMS1.1 (F-0131): the shown file is spared only for the analyses a graph holds open
+   * (`openCount`); the ones its client closed — the previous solo set, the previous window — go by the budget,
+   * oldest first. Measured before: 40 solo swaps on a 25-minute track kept 41 analyses, ≈10 GB.
    */
   private async evictLru(aKeepId: string): Promise<void> {
     const decodedBytes = (): number => {
@@ -729,28 +770,47 @@ export class SpectrogramSession {
       }
       return null
     }
+    // analysis-memory AMS-D1/AMS-D2 (F-0131): пределы — в момент вытеснения, из настройки.
+    const { keepClosedShown, budgetBytes } = this.memoryLimits()
+    // AMS-D1, AMS-D3: у показанного файла бюджет щадит анализы с открытым графиком; закрытые клиентом (счёт ноль)
+    // уходят, давнейший первым, — если не включено «не освобождать» (тогда показанный не вытесняется никогда, как
+    // после F-0107). Фоновые файлы — как сегодня (ET-D24): их анализы уходят по возрасту, открыт график или нет.
+    const sparedByBudget = (aEntry: CachedAnalysis): boolean =>
+      aEntry.analysisId === aKeepId ||
+      (this.shownFiles.has(projectIdentityKey(aEntry.filePath)) && (keepClosedShown || aEntry.openCount > 0))
     for (;;) {
       const countFile = overCountFile()
-      const reason = countFile !== null ? "count" : decodedBytes() > ANALYSIS_CACHE_BUDGET_BYTES ? "budget" : null
+      const reason = countFile !== null ? "count" : decodedBytes() > budgetBytes ? "budget" : null
       if (reason === null || this.analyses.size <= 1) break
+      // budget: вытеснение анализа, чью копию звука держит пощажённый, ни байта не освобождает — такой не трогаем.
+      const sparedCopies = new Set<string>()
+      if (reason === "budget") {
+        for (const entry of this.analyses.values()) if (sparedByBudget(entry)) sparedCopies.add(entry.samplesKey)
+      }
       let victim: CachedAnalysis | undefined
       for (const entry of this.analyses.values()) {
         if (entry.analysisId === aKeepId) {
           continue
         }
-        const key = projectIdentityKey(entry.filePath)
-        // count: только анализы перебравшего файла; budget: только фоновые — показанный не вытесняется никогда
-        // (F-0107), жертва — давнейший анализ фонового файла (возраст — приход открытия, SWR-D14).
-        if (countFile !== null ? key !== countFile : this.shownFiles.has(key)) continue
+        // count: только анализы перебравшего (фонового) файла; budget: все, кого не щадит sparedByBudget, —
+        // давнейший первым (возраст — приход открытия, SWR-D14; у закрытого — его close).
+        if (countFile !== null) {
+          if (projectIdentityKey(entry.filePath) !== countFile) continue
+        } else if (sparedByBudget(entry) || sparedCopies.has(entry.samplesKey)) {
+          continue
+        }
         if (victim === undefined || entry.lastUse < victim.lastUse) {
           victim = entry
         }
       }
       if (victim === undefined) {
         if (reason === "budget") {
+          let open = 0
+          for (const entry of this.analyses.values()) if (entry.openCount > 0) open += 1
           this.diag(
             `analysis budget exceeded, only shown files left — nothing evicted ` +
-              `analyses=${this.analyses.size} decodedMB=${Math.round(decodedBytes() / 1e6)}`,
+              `analyses=${this.analyses.size} open=${open} decodedMB=${Math.round(decodedBytes() / 1e6)} ` +
+              `budgetMB=${Math.round(budgetBytes / 1e6)} keepClosedShown=${keepClosedShown ? 1 : 0}`,
           )
         }
         break
@@ -759,8 +819,9 @@ export class SpectrogramSession {
       this.diag(
         `analysis evicted reason=${reason} file=${victim.filePath.split(/[\\/]/).pop()} ` +
           `solo=${victim.soloVoiceIds.join(",") || "mix"} window=${victim.info.windowSize} ` +
+          `open=${victim.openCount} shown=${this.shownFiles.has(projectIdentityKey(victim.filePath)) ? 1 : 0} ` +
           `analyses=${this.analyses.size} decodedMB=${Math.round(decodedBytes() / 1e6)} ` +
-          `samplesKey=${victim.samplesKey}`,
+          `budgetMB=${Math.round(budgetBytes / 1e6)} samplesKey=${victim.samplesKey}`,
       )
       await this.closeAnalysis(victim.analysisId)
     }
@@ -889,6 +950,7 @@ export class SpectrogramSession {
         contentHash,
       )
       live.lastUse = Math.max(live.lastUse, aArrivalUse) // SWR-D14: as old as the open
+      live.openCount += 1 // AMS-D3: this open hands the same id to its graph again
       const windows = changed.graphIntervals.map((interval) => ({
         startSec: frameToSec(interval.startFrame),
         endSec: frameToSec(interval.endFrame),
@@ -1550,6 +1612,7 @@ export class SpectrogramSession {
       // and lands here only after the render; refreshed to "now", the abandoned analysis outlived the
       // shown file's (measured: scenario-analysis-eviction, 2026-10-27).
       warm.lastUse = Math.max(warm.lastUse, aArrivalUse)
+      warm.openCount += 1 // AMS-D3: one more graph holds this analysis
       this.diag(`open solo=${solo.join(",") || "mix"} analysis=warm total=0 (no acquire)`)
       return {
         reply: {
@@ -1594,6 +1657,7 @@ export class SpectrogramSession {
     if (cached !== undefined) {
       // SWR-D14: no younger than the open — an abandoned one must not refresh a warm entry.
       cached.lastUse = Math.max(cached.lastUse, aArrivalUse)
+      cached.openCount += 1 // AMS-D3: one more graph holds this analysis
       this.diag(`open solo=${solote} acquireMs=${acquireMs} analysis=warm total=${acquireMs}`)
       await wavHandle.release().catch(() => undefined)
       return {
@@ -1617,6 +1681,8 @@ export class SpectrogramSession {
     // Concurrent analyses allowed (e.g. stereo L/R). Each open holds its own source
     // handle so per-analysis close/release is independent.
     const analysisId = patchedWindows === null ? randomUUID() : superseded!.analysisId
+    // AMS-D3: the id is reused — so are the graphs that hold it (their close will come to this id).
+    const carriedOpenCount = patchedWindows === null ? 0 : (this.analyses.get(analysisId)?.openCount ?? 0)
     if (patchedWindows !== null) {
       // Free the worker's old analysis (and its render) before reusing the id for the new one.
       await this.closeAnalysis(analysisId)
@@ -1667,6 +1733,7 @@ export class SpectrogramSession {
         contentHash: wavHandle.contentHash,
         // SWR-D14: as old as the open that asked for it, not as the moment its render ended.
         lastUse: aArrivalUse,
+        openCount: carriedOpenCount + 1, // AMS-D3: this open's graph
         tiles: new Map(),
         assemblyChunks: [],
         ...(reported === undefined ? {} : { patchedWindows: reported }),
@@ -1825,6 +1892,9 @@ export class SpectrogramSession {
       samplesKey: stringOf(response.samplesKey) || analysisId,
       contentHash,
       lastUse: ++this.useSeq,
+      // AMS-D3: the reconfiguring graph moves its hold to the new id. Other graphs on the old id (a warm sibling)
+      // lose it with the old analysis, as before — their close then names a dead id, so they carry nothing over.
+      openCount: 1,
       tiles: new Map(),
       assemblyChunks,
     })
@@ -1971,9 +2041,13 @@ export class SpectrogramSession {
   ): Promise<SpectrogramServerMessage> {
     // SF7.3: keep the analysis WARM (LRU) instead of freeing, so returning to this
     // file reuses it. Eviction happens on later opens past the caps; dispose frees all.
+    // AMS-D3 (F-0131): one graph fewer holds it; at zero it is «closed by the client» and the budget may take it
+    // (on the next registration — not here: a Save closes and re-opens, and the patch path needs it alive).
+    // Its age is the close, so of the closed ones it goes last.
     const entry = this.analyses.get(aMessage.analysisId)
     if (entry !== undefined) {
       entry.lastUse = ++this.useSeq
+      entry.openCount = Math.max(0, entry.openCount - 1)
     }
     return { type: "spectrogram:closed", requestId: aMessage.requestId, analysisId: aMessage.analysisId }
   }
