@@ -225,6 +225,10 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
   // который экземпляр не взял себе (открытие перебито закрытием или новым открытием, экземпляр размонтирован
   // с открытием в полёте), обязан вернуть свой +1 закрытием — иначе анализ стал бы невытесняемым навсегда.
   const openRequests = new Set<string>()
+  // solo-render-demand SRD-D5 (F-0130): открытия из openRequests, которым уже ушла `spectrogram:cancel-open` — по
+  // одной отмене на открытие. Пока рендер идёт, анализа нет и закрывать нечего, а спрос перебитого открытия держал
+  // бы его рендер «живым» (обычный приоритет, без потолка) до закрытия вкладки — в T-05 до 19 полных рендеров.
+  const cancelledOpens = new Set<string>()
   let disposed = false
   let listening = true
 
@@ -323,6 +327,27 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
     return opening || closedAnalysisId !== null || pendingTiles.size > 0
   }
 
+  /**
+   * SRD-D5 (F-0130): все открытия в полёте перебиты (новое открытие, закрытие, размонтирование) — сказать серверу,
+   * что их ответ не нужен: он отзовёт их спрос на рендер. Ответ, который всё же придёт (`opened` — гонка с
+   * регистрацией, `spectrogram:error` «отменено»), обрабатывается как прежде: `opened` закрывается (AMS-D3).
+   * Старый сервер отмену не знает (MindWave ответит `invalid-message`, Gnauralcity отбросит) — молча (SRD-D6).
+   */
+  function cancelOpensInFlight(aWhy: string): void {
+    for (const requestId of openRequests) {
+      if (cancelledOpens.has(requestId)) continue
+      cancelledOpens.add(requestId)
+      resynthDiag(diagId, 'open superseded -> cancel-open', { why: aWhy })
+      ws.sendSpectrogram({ type: 'spectrogram:cancel-open', requestId })
+    }
+  }
+
+  /** Открытие отвечено (или отказано) — учёт в полёте и отмен снят. */
+  function forgetOpen(aRequestId: string): void {
+    openRequests.delete(aRequestId)
+    cancelledOpens.delete(aRequestId)
+  }
+
   /** AMS-D3: вернуть серверу +1 ответа `opened`, который этому экземпляру больше не нужен. */
   function releaseOrphanOpen(aAnalysisId: string): void {
     resynthDiag(diagId, 'orphan open -> close', { analysisId: aAnalysisId })
@@ -339,7 +364,9 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
   function handleServerMessage(aMessage: SpectrogramServerMessage): void {
     if (disposed) {
       // AMS-D3: размонтирован с открытием в полёте — дослушать только эти ответы и закрыть то, что они открыли.
-      if (openRequests.delete(aMessage.requestId) && aMessage.type === 'spectrogram:opened') {
+      const wasOpen = openRequests.has(aMessage.requestId)
+      forgetOpen(aMessage.requestId)
+      if (wasOpen && aMessage.type === 'spectrogram:opened') {
         releaseOrphanOpen(aMessage.analysis.analysisId)
       }
       if (openRequests.size === 0) stopListening()
@@ -495,12 +522,14 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
     updateLoading()
     const requestId = nextRequestId()
     let resp: SpectrogramServerMessage
+    // SRD-D5: это открытие перебивает все прежние, ещё не отвеченные (смена набора соло у графика полосы).
+    cancelOpensInFlight('new open')
     openRequests.add(requestId) // AMS-D3: до ответа — на случай размонтирования (см. handleServerMessage)
     try {
       resp = await sendControl({ type: 'spectrogram:open', requestId, ...aParams }, requestId)
-      openRequests.delete(requestId)
+      forgetOpen(requestId)
     } catch (aError) {
-      openRequests.delete(requestId)
+      forgetOpen(requestId)
       opening = false
       // Only the newest open owns the frame; a superseded one must not blank what its successor is
       // still working on.
@@ -799,6 +828,8 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
     // IR8.5: a close supersedes any open still in flight — its response must not resurrect state on
     // an instance the caller has just torn down (or is about to re-open from scratch).
     openSeq += 1
+    // SRD-D5: и серверу — рендер перебитого открытия больше никто здесь не ждёт.
+    cancelOpensInFlight('close')
     // IR8.5: blank BEFORE the "nothing open" early return. With an open in flight analysisId is
     // already null, and a real close (a file switch, an unmount) still has to clear the frame — the
     // early return used to skip that and leave the previous file's picture up.
@@ -841,6 +872,8 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
       debounceTimer = null
     }
     disposed = true
+    // SRD-D5: размонтирован с открытием в полёте — его рендер больше не нужен этому графику.
+    cancelOpensInFlight('unmount')
     // AMS-D3: открытие в полёте — подписка живёт до его ответа (handleServerMessage закроет открытое).
     if (openRequests.size === 0) stopListening()
     controlWaiters.clear()
