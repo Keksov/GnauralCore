@@ -19,6 +19,13 @@
 // Рендер с живым спросом потолком не ограничен и не обрывается никогда. Возврат к оборванному файлу
 // рендерит его заново (запись из карты убрана в момент обрыва).
 //
+// solo-render-demand SRD1.1 (F-0130, SRD-D2/D3): спрос — у ОТКРЫТИЯ, а не у файла. Вкладка показывает файл
+// целиком, а каждый набор соло — свой рендер; ждущий, которого отозвали (`RenderRequest.signal`: открытие
+// перебито новым набором соло, график закрыт), из набора ждущих убирается, уровень пересчитывается, потолок
+// применяется, а обещание ИМЕННО ЭТОГО ждущего сразу отвергается `RenderWithdrawnError`. Рендер, который после
+// отзыва не ждёт никто, — брошенный (idle, потолок); другой ждущий того же рендера свой спрос сохраняет. До SRD1.1
+// пять смен соло при открытой вкладке давали пять «живых» рендеров без потолка (в T-05 — до 19 одновременно).
+//
 // Без побочных эффектов при импорте. Всё, что трогает ОС (`os.setPriority`, `taskkill`), приходит
 // зависимостями с умолчаниями — тесты подставляют свои.
 
@@ -43,6 +50,14 @@ export class RenderAbortedError extends Error {
   constructor(aLabel: string) {
     super(`render aborted: abandoned (${aLabel})`)
     this.name = "RenderAbortedError"
+  }
+}
+
+/** Отказ ОТОЗВАННОМУ ждущему (SRD-D3): открытие больше не нужно клиенту; не ошибка рендера, рендер идёт для других. */
+export class RenderWithdrawnError extends Error {
+  constructor(aLabel: string) {
+    super(`render wait withdrawn (${aLabel})`)
+    this.name = "RenderWithdrawnError"
   }
 }
 
@@ -82,6 +97,11 @@ export interface RenderRequest {
   readonly demand: RenderDemand
   /** Имя файла для строк следа (исходник, не хэш-имя кэша). */
   readonly label?: string
+  /**
+   * SRD-D3: отзыв ЭТОГО ждущего. Сработал — ждущий выбывает из расчёта уровня, его обещание отвергается
+   * `RenderWithdrawnError`; сработал до вызова — рендер не запускается и к идущему никто не присоединяется.
+   */
+  readonly signal?: AbortSignal
 }
 
 export interface RenderPass {
@@ -266,7 +286,41 @@ export const createRenderPass = (aDeps: RenderPassDeps = {}): RenderPass => {
     else aJob.resolveResult(aJob.cachePath)
   }
 
+  /** SRD-D3: отозванный ждущий выбывает; уровень и потолок — заново. Завершённому или оборванному — ничего. */
+  const withdraw = (aJob: Job, aWaiter: Waiter): void => {
+    if (aJob.settled || aJob.aborted) return
+    if (!aJob.waiters.delete(aWaiter)) return
+    line(aJob, `ждущий отозван (осталось ${aJob.waiters.size})`)
+    recompute(aJob)
+    enforceCap()
+  }
+
+  /** Ожидание одного ждущего: путь кэша или отказ рендера — либо RenderWithdrawnError при отзыве (SRD-D3). */
+  const waitFor = (aJob: Job, aWaiter: Waiter, aSignal: AbortSignal | undefined): Promise<string> => {
+    if (aSignal === undefined) return aJob.result
+    return new Promise<string>((aResolve, aReject) => {
+      const onAbort = (): void => {
+        withdraw(aJob, aWaiter)
+        aReject(new RenderWithdrawnError(aJob.label))
+      }
+      aSignal.addEventListener("abort", onAbort, { once: true })
+      aJob.result.then(
+        (aPath) => {
+          aSignal.removeEventListener("abort", onAbort)
+          aResolve(aPath)
+        },
+        (aError: unknown) => {
+          aSignal.removeEventListener("abort", onAbort)
+          aReject(aError)
+        },
+      )
+    })
+  }
+
   const renderOnce: RenderPass["renderOnce"] = async (aCachePath, aRequest, aProduce) => {
+    const signal = aRequest.signal
+    // SRD-D3: открытие отозвали раньше, чем оно дошло сюда, — ни своего рендера, ни присоединения к чужому.
+    if (signal?.aborted === true) throw new RenderWithdrawnError(aRequest.label ?? basename(aCachePath))
     const waiter: Waiter = { demand: aRequest.demand }
     const running = jobs.get(aCachePath)
     if (running !== undefined) {
@@ -275,7 +329,7 @@ export const createRenderPass = (aDeps: RenderPassDeps = {}): RenderPass => {
       running.waiters.add(waiter)
       recompute(running)
       enforceCap()
-      return await running.result
+      return await waitFor(running, waiter, signal)
     }
 
     let resolveResult: (aPath: string) => void = () => undefined
@@ -329,7 +383,7 @@ export const createRenderPass = (aDeps: RenderPassDeps = {}): RenderPass => {
         settle(job, error, true)
       }
     })()
-    return await result
+    return await waitFor(job, waiter, signal)
   }
 
   const control: RenderDemandControl = {

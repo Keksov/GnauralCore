@@ -10,7 +10,9 @@
 //   * проигрыватель — всегда живой спрос, даже когда все вкладки освободили файл;
 //   * повторное открытие того же пути (сохранение: другая ревизия) рендер не бросает;
 //   * рендер с живым спросом потолком не ограничен и не обрывается никогда;
-//   * след (SWR-D6): понижение, возврат, обрыв — файл, PID, сколько рендер уже шёл.
+//   * след (SWR-D6): понижение, возврат, обрыв — файл, PID, сколько рендер уже шёл;
+//   * SRD1.1 (F-0130): отозванный ждущий (прежний набор соло) выбывает из расчёта — рендер без ждущих брошен и под
+//     потолком, хоть вкладка и живая; второй ждущий того же рендера свой спрос сохраняет.
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { existsSync } from "node:fs"
@@ -56,7 +58,7 @@ interface Rig {
    * `finish`. Вкладка (`tab`) по умолчанию «живая» — как открытие, которое сделало `acquire({activate})`;
    * `activate: false` — рендер рождается без живого спроса.
    */
-  readonly start: (aName: string, aDemand: RenderDemand, aActivate?: boolean) => Started
+  readonly start: (aName: string, aDemand: RenderDemand, aActivate?: boolean, aSignal?: AbortSignal) => Started
 }
 
 const makeRig = (): Rig => {
@@ -77,7 +79,7 @@ const makeRig = (): Rig => {
     diag: (aLine) => lines.push(aLine),
     now: () => (clock += 10),
   })
-  const start = (aName: string, aDemand: RenderDemand, aActivate = true): Started => {
+  const start = (aName: string, aDemand: RenderDemand, aActivate = true, aSignal?: AbortSignal): Started => {
     if (aDemand.kind === "tab" && aActivate) pass.control.setFileState(aDemand.owner, aDemand.fileKey, "active")
     const pid = (nextPid += 1)
     const cachePath = join(dir, `${aName}.wav`)
@@ -86,7 +88,7 @@ const makeRig = (): Rig => {
     const spawned = new Promise<void>((aResolve) => {
       markSpawned = aResolve
     })
-    const result = pass.renderOnce(cachePath, { demand: aDemand, label: `${aName}.gnaural` }, async (aJob) => {
+    const result = pass.renderOnce(cachePath, { demand: aDemand, label: `${aName}.gnaural`, signal: aSignal }, async (aJob) => {
       aJob.setTempWav(tempPath)
       await writeFile(tempPath, "partial")
       const gate = new Promise<void>((aResolve, aReject) => {
@@ -330,5 +332,96 @@ describe("ET4.3: единый пропуск — приоритет по спр�
     spawn(777)
     expect(abortedAtSpawn).toBe(true)
     expect(killed).toEqual([777])
+  })
+})
+
+// solo-render-demand SRD1.1 (F-0130, SRD-D1–D3): спрос — у открытия, а не у файла. Вкладка показывает файл
+// («живая»), но открытие, которое клиент отозвал (перебито новым набором соло, график закрыт), из расчёта уровня
+// выбывает: рендер, которого больше не ждёт никто, — брошенный (idle, потолок SWR-D5), а обещание отозванного
+// сразу отвергается RenderWithdrawnError. До SRD1.1 пять смен соло при открытой вкладке давали пять «живых»
+// рендеров без потолка (в T-05 — до 19 одновременно).
+const isWithdrawn = (aOutcome: unknown): boolean => aOutcome instanceof Error && aOutcome.name === "RenderWithdrawnError"
+
+describe("SRD1.1: отзыв ждущего — рендер прежнего набора соло, которого никто не ждёт, брошен", () => {
+  test("1. пять наборов соло одной живой вкладки, четыре прежних отозваны: живой один, брошенных два, старейшие оборваны", async () => {
+    const rig = makeRig()
+    const sets = ["mix", "s046", "s0469", "s469", "s46912"]
+    const controllers = sets.map(() => new AbortController())
+    const jobs = sets.map((aName, aIndex) => rig.start(aName, tab("forest"), true, controllers[aIndex]!.signal))
+    await Promise.all(jobs.map((aJob) => aJob.spawned))
+    expect(rig.pass.stats()).toEqual({ inFlight: 5, abandoned: 0 })
+
+    // Клиент перебивает каждое прежнее открытие новым: отзывы по порядку.
+    for (const controller of controllers.slice(0, 4)) controller.abort()
+
+    for (const job of jobs.slice(0, 4)) expect(isWithdrawn(await outcomeOf(job.result))).toBe(true)
+    // Третий брошенный обрывает старейшего, четвёртый — следующего: оборваны mix и s046.
+    await until(() => rig.killed.length === 2)
+    expect(rig.killed).toEqual([jobs[0]!.pid, jobs[1]!.pid])
+    expect(rig.pass.stats()).toEqual({ inFlight: 3, abandoned: 2 })
+    // Отозванные понижены до idle; живой (последний набор) — обычный приоритет всё время.
+    expect(rig.priorities.map((aEntry) => aEntry.pid).sort()).toEqual(jobs.slice(0, 4).map((aJob) => aJob.pid).sort())
+    expect(rig.priorities.every((aEntry) => aEntry.level === "idle")).toBe(true)
+    // След называет отзыв.
+    expect(rig.lines.some((aLine) => /render ждущий отозван \(осталось 0\) файл=mix\.gnaural pid=101 ms=\d+/.test(aLine))).toBe(true)
+
+    // Брошенные досчитывают до кэша (как фон), живой — тоже.
+    for (const job of jobs.slice(2)) job.finish()
+    expect(await jobs[4]!.result).toBe(jobs[4]!.cachePath)
+    await until(() => existsSync(jobs[2]!.cachePath) && existsSync(jobs[3]!.cachePath))
+    expect(existsSync(jobs[0]!.cachePath) || existsSync(jobs[1]!.cachePath)).toBe(false)
+    await until(() => rig.pass.stats().inFlight === 0)
+  })
+
+  test("2. два ждущих одного рендера: отзыв одного не понижает рендер, второй получает путь кэша", async () => {
+    const rig = makeRig()
+    const first = new AbortController()
+    const second = new AbortController()
+    const a = rig.start("a", tab("forest"), true, first.signal)
+    const aSecond = rig.pass.renderOnce(a.cachePath, { demand: tab("forest"), label: "a.gnaural", signal: second.signal }, async () => {
+      throw new Error("второй желающий не должен запускать свой рендер")
+    })
+    await a.spawned
+    first.abort()
+    expect(isWithdrawn(await outcomeOf(a.result))).toBe(true)
+    expect(rig.priorities).toEqual([]) // второй ждущий жив — рендер обычный
+    expect(rig.pass.stats()).toEqual({ inFlight: 1, abandoned: 0 })
+    expect(rig.pass.waiterCount()).toBe(1)
+    a.finish()
+    expect(await aSecond).toBe(a.cachePath)
+    expect(rig.killed).toEqual([])
+  })
+
+  test("3. отзыв после завершения рендера — ничего: путь уже отдан, следа и пересчёта нет", async () => {
+    const rig = makeRig()
+    const controller = new AbortController()
+    const a = rig.start("a", tab("forest"), true, controller.signal)
+    await a.spawned
+    a.finish()
+    expect(await a.result).toBe(a.cachePath)
+    controller.abort()
+    expect(rig.lines.some((aLine) => aLine.includes("отозван"))).toBe(false)
+    expect(rig.pass.stats()).toEqual({ inFlight: 0, abandoned: 0 })
+  })
+
+  test("4. открытие, отозванное до вызова, рендер не запускает и не присоединяется к идущему", async () => {
+    const rig = makeRig()
+    const controller = new AbortController()
+    controller.abort()
+    let produced = false
+    const early = rig.pass.renderOnce(join(dir, "early.wav"), { demand: tab("forest"), label: "early.gnaural", signal: controller.signal }, async () => {
+      produced = true
+    })
+    expect(isWithdrawn(await outcomeOf(early))).toBe(true)
+    expect(produced).toBe(false)
+    expect(rig.pass.stats()).toEqual({ inFlight: 0, abandoned: 0 })
+
+    const a = rig.start("a", tab("forest"))
+    await a.spawned
+    const late = rig.pass.renderOnce(a.cachePath, { demand: tab("forest"), signal: controller.signal }, async () => undefined)
+    expect(isWithdrawn(await outcomeOf(late))).toBe(true)
+    expect(rig.pass.waiterCount()).toBe(1)
+    a.finish()
+    expect(await a.result).toBe(a.cachePath)
   })
 })
