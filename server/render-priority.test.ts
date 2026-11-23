@@ -196,3 +196,37 @@ describe("ET4.3: спрос вкладки и PID — по настоящей ц
     await (await pending).release()
   })
 })
+
+// solo-render-demand SRD1.2 (F-0130, SRD-D4): сигнал отзыва открытия идёт по НАСТОЯЩЕЙ цепочке
+// acquire -> createEntry -> wavCache (createAudioRenderer) -> renderOnce: отозванный acquire отвергается
+// RenderWithdrawnError и ссылку на запись кэша не берёт; рендер без ждущих — брошенный (idle по его PID) и
+// доходит до кэша; следующее открытие того же набора берёт готовый WAV без второго процесса.
+describe("SRD1.2: отзыв открытия по настоящей цепочке источника звука", () => {
+  test("отозванный acquire: RenderWithdrawnError, рендер брошен (idle по PID), кэш потом отдаёт WAV без второго рендера", async () => {
+    const rig = makeRig()
+    const source = rig.makeSource("socket-1")
+    const file = await rig.newFile("forest")
+    const cancel = new AbortController()
+
+    const acquired = source.acquire(file, "gnaural", [0], { activate: true, signal: cancel.signal })
+    acquired.catch(() => undefined)
+    await until(() => rig.spawned.length === 1)
+    const { pid } = rig.spawned[0]!
+    expect(rig.priorities).toEqual([]) // живая вкладка, живой ждущий — обычный
+
+    cancel.abort() // spectrogram:cancel-open
+    const outcome = await acquired.then(() => "ok", (aError: unknown) => aError)
+    expect(outcome instanceof Error && outcome.name === "RenderWithdrawnError").toBe(true)
+    expect(rig.priorities).toEqual([{ pid, level: "idle" }]) // вкладка жива, но ждать этот рендер некому
+    expect(rig.renderPass.stats()).toEqual({ inFlight: 1, abandoned: 1 })
+
+    rig.finish(pid)
+    await until(() => rig.renderPass.stats().inFlight === 0)
+    // Следующее открытие того же набора: готовый WAV из кэша, второго процесса нет; ссылка — только его.
+    const again = await source.acquire(file, "gnaural", [0], { activate: true })
+    expect(existsSync(again.wavPath)).toBe(true)
+    expect(rig.spawned.length).toBe(1)
+    expect(rig.killed).toEqual([])
+    await again.release()
+  })
+})

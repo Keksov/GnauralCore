@@ -74,6 +74,8 @@ export type SpectrogramWavCacheFn = (aRequest: {
   readonly render: (aOutWavPath: string, aHooks?: RenderSpawnHooks) => Promise<void>
   /** ET4.3 (ET-D8): чей это спрос на рендер (вкладка сокета); нет — проигрыватель, живой спрос. */
   readonly demand?: RenderDemand
+  /** SRD-D3/D4 (F-0130): отзыв этого ожидания — открытие отменено клиентом (`RenderRequest.signal` пропуска). */
+  readonly signal?: AbortSignal
 }) => Promise<string>
 
 export interface SpectrogramAudioSourceOptions {
@@ -141,6 +143,12 @@ export interface SpectrogramAcquireOptions {
    * вкладка вернула бы себе приоритет сама.
    */
   readonly activate?: boolean
+  /**
+   * solo-render-demand SRD-D4 (F-0130): отзыв спроса ЭТОГО открытия (`spectrogram:cancel-open`). Доходит до
+   * единого пропуска (`RenderRequest.signal`): отозванный ждущий выбывает, рендер без ждущих — брошенный; сам
+   * `acquire` отвергается `RenderWithdrawnError` и ссылку на запись кэша не берёт.
+   */
+  readonly signal?: AbortSignal
 }
 
 export interface SpectrogramWavHandle {
@@ -504,7 +512,7 @@ export class SpectrogramAudioSource {
         ` fp=${(audibleFingerprint ?? contentHash).slice(0, 10)} live=${live ? 1 : 0}`,
     )
     if (entry === undefined) {
-      entry = await this.createEntry(resolvedPath, aFileKind, solo, audibleFingerprint, fallbackDiscriminator)
+      entry = await this.createEntry(resolvedPath, aFileKind, solo, audibleFingerprint, fallbackDiscriminator, aOptions.signal)
       this.cache.set(key, entry)
     }
     entry.refs += 1
@@ -604,6 +612,8 @@ export class SpectrogramAudioSource {
     // NP2.5 (NP-D20): кусок ключа от `--fallback-duration`, посчитанный вызывающим по ТОМУ ЖЕ
     // тексту рендера, — второй раз читать файл ради него незачем.
     aFallbackDiscriminator = "",
+    // SRD-D4: отзыв ожидания открытия — до единого пропуска (кэш WAV передаёт его в renderOnce).
+    aSignal?: AbortSignal,
   ): Promise<CacheEntry> {
     // ET4.3 (ET-D8): чей это спрос на рендер, если он случится; без учёта спроса — проигрыватель.
     const demand: RenderDemand | undefined =
@@ -649,6 +659,7 @@ export class SpectrogramAudioSource {
           fingerprint,
           discriminator,
           ...(demand === undefined ? {} : { demand }),
+          ...(aSignal === undefined ? {} : { signal: aSignal }),
           render: async (aOutWavPath, aHooks) => {
             // SA2.2 (SA-D1/SA-D8): промах кэша, и у сессии есть рецепт этой ревизии — СОБРАТЬ файл
             // из прошлого WAV + кусков вместо второго синтеза той же правки. Сборка идёт внутри

@@ -31,6 +31,8 @@ import type {
   SpectrogramSoundPrepMessage,
   SpectrogramTile,
 } from "./protocol"
+import { SPECTROGRAM_OPEN_CANCELLED } from "./protocol"
+import { RenderWithdrawnError } from "./render-pass"
 
 /**
  * Per-connection spectrogram session (Spectrogram UI plan, U1.3).
@@ -452,6 +454,10 @@ export class SpectrogramSession {
   // SWR1.2: per revision key, the end of the last open of that key still in flight — the next open of
   // the same key starts only after it (see onOpen).
   private readonly openTails = new Map<string, Promise<void>>()
+  // solo-render-demand SRD-D4 (F-0130): открытия в полёте (от прихода до ответа), requestId -> отзыв их спроса.
+  // `spectrogram:cancel-open` срабатывает сразу, мимо очереди: рендер, который ждёт отменённое открытие, должен
+  // стать брошенным тогда, когда клиент перестал его ждать, а не после всех сообщений перед ним.
+  private readonly openCancels = new Map<string, AbortController>()
   private disposed = false
 
   constructor(aOptions: SpectrogramSessionOptions) {
@@ -594,6 +600,10 @@ export class SpectrogramSession {
       switch (aMessage.type) {
         case "spectrogram:open":
           throw new Error("spectrogram:open is not dispatched through the queue (SWR1.2)")
+        case "spectrogram:cancel-open":
+          // SRD-D4: отмена идёт мимо очереди и без ответа — ws-слой зовёт cancelOpen() сам.
+          this.cancelOpen(aMessage.requestId)
+          throw new Error("spectrogram:cancel-open has no reply (SRD-D4: the ws layer calls cancelOpen)")
         case "spectrogram:reconfigure":
           return await this.onReconfigure(aMessage)
         case "spectrogram:get-tile":
@@ -1460,6 +1470,9 @@ export class SpectrogramSession {
     const arrivalUse = ++this.useSeq
     // Released in `finally` on every path, or the key would block every later open of its graph.
     let leaveChain = (): void => undefined
+    // SRD-D4: отзыв спроса этого открытия; снимается в `finally` (своё — не чужое с тем же requestId).
+    const cancel = new AbortController()
+    this.openCancels.set(aMessage.requestId, cancel)
     try {
       const entered = await this.enqueue(async () => {
         this.enterQueuedStep()
@@ -1497,6 +1510,8 @@ export class SpectrogramSession {
           // ET1.2: waited behind an earlier open of its graph while the file was released — the open
           // was asked before the release, and nobody wants its answer now.
           this.assertNotReleased(target, epoch)
+          // SRD-D4: отменено, пока ждало в цепочке своего графика, — ни решения, ни рендера.
+          this.assertNotCancelled(cancel.signal)
           return await this.openDecide(aMessage, target, arrivalUse)
         })
       }
@@ -1511,9 +1526,20 @@ export class SpectrogramSession {
       // ET4.3 (ET-D8): это открытие файла, который вкладка показывает — его спрос на рендер «живой» (обычный
       // приоритет), если файл не освободили после того, как открытие пришло: иначе устаревшее открытие
       // оживило бы спрос закрытой вкладки (регистрацию оно всё равно не пройдёт — assertNotReleased ниже).
-      const wavHandle = await this.audioSource.acquire(target.source.filePath, target.source.fileKind, target.solo, {
-        activate: this.releaseEpochOf(target.source.filePath) === epoch,
-      })
+      //
+      // SRD-D4 (F-0130): `signal` — отзыв спроса этого открытия (`spectrogram:cancel-open`): рендер, который больше
+      // никто не ждёт, становится брошенным (idle, потолок SWR-D5), а это открытие отвечает «отменено клиентом».
+      this.assertNotCancelled(cancel.signal)
+      let wavHandle: SpectrogramWavHandle
+      try {
+        wavHandle = await this.audioSource.acquire(target.source.filePath, target.source.fileKind, target.solo, {
+          activate: this.releaseEpochOf(target.source.filePath) === epoch,
+          signal: cancel.signal,
+        })
+      } catch (error) {
+        if (error instanceof RenderWithdrawnError) throw new Error(SPECTROGRAM_OPEN_CANCELLED)
+        throw error
+      }
       const acquireMs = Date.now() - acquireStart
       return await this.enqueue(async () => {
         try {
@@ -1522,9 +1548,11 @@ export class SpectrogramSession {
           // now would bring back exactly what the release closed — the third path of F-0107, a late
           // open, aimed at a file nobody shows.
           this.assertNotReleased(target, epoch)
+          // SRD-D4: отменено после рендера, но до регистрации — анализ не заводим (его закрыл бы клиент сразу же).
+          this.assertNotCancelled(cancel.signal)
         } catch (error) {
-          // The socket went away (or the file was released) while the render ran: nobody will release
-          // this handle but us.
+          // The socket went away (or the file was released, or the open was cancelled) while the render ran:
+          // nobody will release this handle but us.
           await wavHandle.release().catch(() => undefined)
           throw error
         }
@@ -1532,7 +1560,26 @@ export class SpectrogramSession {
       })
     } finally {
       leaveChain()
+      if (this.openCancels.get(aMessage.requestId) === cancel) this.openCancels.delete(aMessage.requestId)
     }
+  }
+
+  /**
+   * solo-render-demand SRD-D4 (F-0130): `spectrogram:cancel-open` — клиенту больше не нужно открытие `aRequestId`
+   * (перебито новым набором соло, график размонтирован). Мимо очереди и без ответа: отзыв спроса открытия в
+   * полёте; само открытие ответит `spectrogram:error` «отменено клиентом» (SPECTROGRAM_OPEN_CANCELLED). Ответ уже ушёл (анализ
+   * зарегистрирован) или id неизвестен — ничего: анализ закроет клиент (AMS-D3).
+   */
+  cancelOpen(aRequestId: string): void {
+    const cancel = this.openCancels.get(aRequestId)
+    if (cancel === undefined || cancel.signal.aborted) return
+    this.diag(`open cancelled requestId=${aRequestId} (client: superseded or unmounted)`)
+    cancel.abort()
+  }
+
+  /** SRD-D4: отменённое клиентом открытие дальше не идёт. */
+  private assertNotCancelled(aSignal: AbortSignal): void {
+    if (aSignal.aborted) throw new Error(SPECTROGRAM_OPEN_CANCELLED)
   }
 
   /** ET1.2: how many times this file has been released on this session (0 — never). */

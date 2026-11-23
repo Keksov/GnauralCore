@@ -263,7 +263,7 @@ export const createAudioRenderer = (aDeps: AudioRendererDeps): AudioRenderer => 
   // owns the transform (single-loop + solo), supplied as the `render` closure and only run on a miss.
   // The key layout matches renderGnauralSpectrogramWav, so an unchanged full-mix schedule shares one
   // WAV with the HTTP audio player/export.
-  const spectrogramWavCache: SpectrogramWavCacheFn = async ({ sourcePath, fingerprint, discriminator, render, demand }) => {
+  const spectrogramWavCache: SpectrogramWavCacheFn = async ({ sourcePath, fingerprint, discriminator, render, demand, signal }) => {
     const cachePath = await getAudioOutputCachePath(sourcePath, "wav", audioRenderCacheDir, discriminator, fingerprint)
     if (await ensureFile(cachePath)) {
       return cachePath
@@ -273,7 +273,8 @@ export const createAudioRenderer = (aDeps: AudioRendererDeps): AudioRenderer => 
     // F-0033: под единым пропуском — пришедший вторым за ЭТИМ ЖЕ звуком дождётся первого вместо того,
     // чтобы запустить второй Gnaural на те же 264 МБ.
     // ET4.3 (ET-D8): без `demand` вызывающий считается проигрывателем (живой спрос) — прежнее поведение.
-    return await renderPass.renderOnce(cachePath, { demand: demand ?? { kind: "player" }, label: basename(sourcePath) }, async (aJob) => {
+    // SRD-D4 (F-0130): `signal` — отзыв ожидания отменённого открытия; рендер без ждущих становится брошенным.
+    return await renderPass.renderOnce(cachePath, { demand: demand ?? { kind: "player" }, label: basename(sourcePath), signal }, async (aJob) => {
       const tempWavPath = join(audioRenderCacheDir, `.sp-${process.pid}-${randomUUID()}.wav`)
       aJob.setTempWav(tempWavPath)
       try {

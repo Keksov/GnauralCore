@@ -84,7 +84,12 @@ describe("ET4.3: сессия спектрограммы -> спрос вкла�
   test("открытие оживляет спрос вкладки (activate)", async () => {
     const { session, acquires } = newSession()
     await open(session, A)
-    expect(acquires).toEqual([{ filePath: A, options: { activate: true } }])
+    expect(acquires.map((aEntry) => ({ filePath: aEntry.filePath, activate: aEntry.options?.activate }))).toEqual([
+      { filePath: A, activate: true },
+    ])
+    // SRD-D4 (F-0130): у каждого открытия — свой сигнал отзыва спроса (spectrogram:cancel-open), ещё не сработавший.
+    expect(acquires[0]!.options?.signal).toBeInstanceOf(AbortSignal)
+    expect(acquires[0]!.options?.signal?.aborted).toBe(false)
   })
 
   test("release-file без причины и с «background» — фон, с «closed» — закрыта; чужой файл не трогается", async () => {

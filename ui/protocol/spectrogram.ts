@@ -105,6 +105,23 @@ export interface SpectrogramCloseRequest {
 }
 
 /**
+ * solo-render-demand SRD-D4 (F-0130): открытие с этим `requestId` клиенту больше не нужно — его перебило новое
+ * открытие того же графика (другой набор соло) или график размонтирован. Пока рендер идёт, анализа ещё нет и
+ * закрывать нечего (`spectrogram:close` требует analysisId), а спрос этого открытия держал бы рендер «живым»
+ * (обычный приоритет, без потолка) до закрытия вкладки. Сервер отзывает спрос открытия в полёте; само открытие
+ * отвечает `spectrogram:error` «отменено клиентом». Пришло после регистрации анализа или id неизвестен —
+ * ничего (анализ закроет клиент, AMS-D3). Ответа на само сообщение НЕТ.
+ */
+export interface SpectrogramCancelOpenRequest {
+  readonly type: "spectrogram:cancel-open"
+  /** requestId отменяемого `spectrogram:open`. */
+  readonly requestId: string
+}
+
+/** SRD-D4: текст ошибки, которым отвечает отменённое открытие (клиент перебитые открытия и так игнорирует). */
+export const SPECTROGRAM_OPEN_CANCELLED = "open cancelled by client"
+
+/**
  * editor-tabs ET1.2 (ET-D24): освободить НАСОВСЕМ все анализы одного файла на этом сокете — фоновая или
  * закрытая вкладка редактора. В отличие от `spectrogram:close`, который держит анализ тёплым (SF7.3) до
  * вытеснения, этот закрывает их в воркере сразу, и воркер отпускает общую копию звука файла с последним
@@ -146,6 +163,7 @@ export type SpectrogramClientMessage =
   | SpectrogramAreaQueryRequest
   | SpectrogramCloseRequest
   | SpectrogramReleaseFileRequest
+  | SpectrogramCancelOpenRequest
 
 // ── server -> client ───────────────────────────────────────────────────────
 
@@ -367,6 +385,7 @@ const SPECTROGRAM_CLIENT_TYPES: ReadonlySet<string> = new Set([
   "spectrogram:area-query",
   "spectrogram:close",
   "spectrogram:release-file",
+  "spectrogram:cancel-open",
 ])
 
 /** Narrow an arbitrary parsed WS payload to a spectrogram client message. */

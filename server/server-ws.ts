@@ -268,6 +268,12 @@ export const createGnauralWsHandler = (aContext: GnauralWsContext): GnauralWsHan
     if (isSpectrogramClientMessage(parsed)) {
       // LGT-D6: процесс выходит — сессия, заведённая сейчас, пережила бы уборку и оставила бы свои куски.
       if (spectrogramShutDown) return
+      // solo-render-demand SRD-D4 (F-0130): отмена открытия — мимо очереди и без ответа; сессию ради неё не заводим
+      // (без сессии нет и открытий в полёте).
+      if (parsed.type === "spectrogram:cancel-open") {
+        socketSpectrogram.get(aSocket)?.cancelOpen(parsed.requestId)
+        return
+      }
       const session = getSpectrogramSession(aSocket, aContext)
       const response = await session.handle(parsed)
       // Spectrogram messages are their own (additive) protocol, outside ServerEvent.
