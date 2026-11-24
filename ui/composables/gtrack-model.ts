@@ -1758,6 +1758,7 @@ export class GTrackModel {
         throw new Error('gtrack: non-finite point value in replaceVoicePoints')
       }
     }
+    assertFirstPointAtZero(points, 'replaceVoicePoints', voiceId) // ZAC-D3
     this.replaceVoice(voiceId, (voice) => ({ ...voice, points: points.map((p) => ({ ...p })) }))
     // PS-D2: bulk point sets (paste/insert-after/append via the table ops, whole-voice replays)
     // may carry new points without serials — mint them; carried unique serials stay untouched.
@@ -1819,15 +1820,17 @@ export class GTrackModel {
     this.current = next
   }
 
-  /** Set one numeric field of a point. */
+  /** Set one numeric field of a point. ZAC-D1: the first point's time is not a settable field — it
+   *  stays at 0 (the value fields are set as usual). */
   public setPointField(voiceId: number, index: number, field: GTrackPointField, value: number): void {
     this.ensureOpen()
     this.assertEditable(voiceId)
     if (!Number.isFinite(value)) throw new Error(`gtrack: non-finite value for ${field}`)
-    this.replacePoint(voiceId, index, (p) => ({ ...p, [field]: value }))
+    this.replacePoint(voiceId, index, (p) => ({ ...p, [field]: field === 'timeSec' && index === 0 ? 0 : value }))
   }
 
-  /** Set several fields of a point at once (e.g. from the parameters dialog). */
+  /** Set several fields of a point at once (e.g. from the parameters dialog). ZAC-D1: a time given
+   *  for the FIRST point lands as 0 — the block drag and the table hand every row's time in. */
   public setPointFields(voiceId: number, index: number, patch: Partial<Record<GTrackPointField, number>>): void {
     this.ensureOpen()
     this.assertEditable(voiceId)
@@ -1841,13 +1844,15 @@ export class GTrackModel {
         const v = patch[field]
         if (v !== undefined) next[field] = v
       }
+      if (index === 0 && patch.timeSec !== undefined) next.timeSec = 0
       return next
     })
   }
 
   /**
    * Move a point (drag): set its time (clamped monotonically between its neighbours) and,
-   * optionally, one value field. Returns the applied time after clamping.
+   * optionally, one value field. Returns the applied time after clamping. ZAC-D1: the first point's
+   * time stays 0 whatever is asked (clampPointTime) — only its value moves.
    */
   public movePoint(
     voiceId: number,
@@ -1875,6 +1880,10 @@ export class GTrackModel {
    * GT3.10 (GT-D16 'crossover'): move a point WITHOUT neighbour clamping. The point may cross its
    * neighbours; points are stably re-sorted by time and the moved point's NEW index is returned so
    * the drag can keep following it. Time is floored at 0.
+   *
+   * ZAC-D1/ZAC-D3: the FIRST point does not move in time (it stays at 0 and at index 0 — only the
+   * value field applies), and no other point can take its place: one moved to 0 or left of it lands
+   * on 0 AFTER it, because the sort is stable and the moved point was behind it before.
    */
   public movePointCrossing(
     voiceId: number,
@@ -1891,7 +1900,7 @@ export class GTrackModel {
       if (index < 0 || index >= voice.points.length) {
         throw new Error(`gtrack: point index ${index} out of range for voice ${voiceId}`)
       }
-      const moved: GTrackPoint = { ...voice.points[index]!, timeSec: Math.max(0, timeSec) }
+      const moved: GTrackPoint = { ...voice.points[index]!, timeSec: index === 0 ? 0 : Math.max(0, timeSec) }
       if (valueField !== undefined && value !== undefined) {
         if (!Number.isFinite(value)) throw new Error(`gtrack: non-finite value for ${valueField}`)
         moved[valueField] = value
@@ -2022,6 +2031,11 @@ export class GTrackModel {
    * longer floors at 2 points; the user's safety net is Undo (the inspector stays open on the last
    * delete). NP-D7: an emptied voice is no longer a dead end — insertPoint still needs a segment to
    * interpolate inside, but appendPoint puts the first point back without one.
+   *
+   * ZAC-D2 (owner 2026-11-24, «Следующая встаёт на 0»): removing the FIRST point of a voice that keeps
+   * other points moves the next one to 0 s with its own values (and identity); the rest stay where
+   * they are. It is one mutation, so it is one journal step — and a bulk removal that takes the first
+   * point (highest index first, in one transaction) ends the same way.
    */
   public removePoint(voiceId: number, index: number): void {
     this.ensureOpen()
@@ -2033,6 +2047,7 @@ export class GTrackModel {
     this.replaceVoice(voiceId, (v) => {
       const points = v.points.slice()
       points.splice(index, 1)
+      if (index === 0 && points.length > 0) points[0] = { ...points[0]!, timeSec: 0 }
       return { ...v, points }
     })
   }
@@ -2077,6 +2092,7 @@ export class GTrackModel {
         throw new Error('gtrack: non-finite point value in addVoice')
       }
     }
+    assertFirstPointAtZero(spec.points, 'addVoice', spec.description) // ZAC-D3
     const id = this.nextVoiceId()
     const voice: GTrackVoice = {
       id,
@@ -2641,12 +2657,38 @@ export function normalizeScheduleData(input: unknown): GnauralScheduleData | nul
 }
 
 /**
+ * zero-anchor-chunks ZAC-D1/ZAC-D3 (F-0132, owner 2026-11-24: «Первую точку голоса нельзя увести с
+ * 0 с»): a voice that has points has its FIRST point at 0 s. A .gnaural voice stores the DURATIONS of
+ * its entries (gtrack-xml voiceEntryLines: `duration = t[k+1] − t[k]`) and the first entry starts at
+ * 0 by construction, so a model whose first point sits at t > 0 is written as the same voice shifted
+ * by −t — the file stops expressing what the editor shows, the next open logs an «unlogged write», and
+ * a rollback to the base no longer lands on the base.
+ *
+ * The point mutators keep the rule by their own semantics (movePoint/movePointCrossing/setPointField(s)
+ * leave the first point's time at 0, removePoint(0) moves the next point to 0 — ZAC-D2). The whole-set
+ * entries — replaceVoicePoints, addVoice — can only REFUSE: a set handed in shifted is a caller's bug,
+ * and quietly moving it back would be a second, silent rule. The file writer is the last net (ZAC-D4).
+ */
+function assertFirstPointAtZero(points: readonly { readonly timeSec: number }[], where: string, voiceId: number | string): void {
+  const first = points[0]
+  if (first !== undefined && first.timeSec !== 0) {
+    throw new Error(
+      `gtrack: ${where}: the first point of voice ${voiceId} is at ${first.timeSec} s, not 0 — a .gnaural voice stores durations, the first point stands at 0`,
+    )
+  }
+}
+
+/**
  * Clamp a point's time so the point sequence stays non-decreasing in time. The point may not move
- * before its previous neighbour nor after its next neighbour (endpoints are still bounded by their
- * single neighbour). Standalone + pure so it can be unit-tested and reused by the drag UI (GT3.2).
+ * before its previous neighbour nor after its next neighbour (the last point is bounded by its single
+ * neighbour; the first one is pinned at 0, ZAC-D1). Standalone + pure so it can be unit-tested and
+ * reused by the drag UI (GT3.2).
  */
 export function clampPointTime(points: readonly GTrackPoint[], index: number, timeSec: number): number {
-  const lower = index > 0 ? points[index - 1]!.timeSec : Number.NEGATIVE_INFINITY
+  // zero-anchor-chunks ZAC-D1 (F-0132): the FIRST point's time is pinned at 0 — a .gnaural voice
+  // stores durations, so the file has no place for it; see assertFirstPointAtZero.
+  if (index <= 0) return 0
+  const lower = points[index - 1]!.timeSec
   const upper = index < points.length - 1 ? points[index + 1]!.timeSec : Number.POSITIVE_INFINITY
   return Math.max(lower, Math.min(upper, timeSec))
 }

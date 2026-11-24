@@ -48,6 +48,17 @@ function escapeXmlAttr(value: string): string {
  */
 function voiceEntryLines(voice: GTrackVoice, indent: string, cyclic: boolean): string[] {
   const pts = voice.points
+  // zero-anchor-chunks ZAC-D4 (F-0132): the last net. The entries below carry DURATIONS only — the
+  // first point's time is written nowhere, so a voice whose first point is not at 0 would land in the
+  // file shifted earlier by that time, silently (file ≠ editor, the next open logs an unlogged write).
+  // The model keeps the rule (gtrack-model assertFirstPointAtZero, ZAC-D1–D3); a path that slipped
+  // past it fails the write loudly here instead of corrupting the owner's file.
+  const first = pts[0]
+  if (first !== undefined && first.timeSec !== 0) {
+    throw new GTrackXmlError(
+      `voice ${voice.id} («${voice.description}»): the first point is at ${first.timeSec} s, not 0 — the file stores durations and would shift the voice`,
+    )
+  }
   const lines: string[] = []
   const entry = (p: GTrackPoint, duration: number): string =>
     `${indent}<entry ` +

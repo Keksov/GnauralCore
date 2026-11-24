@@ -293,7 +293,8 @@ describe('NP5.1: действия панели над черновиком', () 
     })
 
     expect(state.points[1]).toEqual(remembered)
-    expect(editors(state)).toEqual([`1/1 t=${DEFAULTS.durationSec + 100} base=50`])
+    // zero-anchor-chunks ZAC-D1: время первой (здесь — единственной) точки не правится, значения — да.
+    expect(editors(state)).toEqual(['1/1 t=0 base=50'])
   })
 
   test('редактора, которого нет на экране, нет и для обработчика: false, черновик цел', () => {
@@ -335,10 +336,12 @@ describe('NP5.1: действия панели над черновиком', () 
 // movePointCrossing), и её значения переезжают в соседний редактор. Довод — у voiceCreateSnapshots.
 
 describe('NP7.9: перестановка точек при двух редакторах — редактор привязан к позиции', () => {
-  test('первую точку увели ПОЗЖЕ второй: точки поменялись местами, значения переехали во второй редактор', () => {
-    // Живой редактор не зажимает время соседом, а пересортировывает (movePointCrossing). Зажим
-    // вместо перехода дал бы РАЗНЫЙ результат одного жеста в диалоге и в панели, а обратный порядок
-    // точек — сегмент отрицательной длительности в готовом голосе.
+  // zero-anchor-chunks ZAC-D1 (F-0132, владелец 2026-11-24: «Первую точку голоса нельзя увести с 0 с»):
+  // время ПЕРВОЙ точки черновика не правится — голос из диалога уходит в addVoice, а формат хранит
+  // длительности, и первая точка не на нуле записалась бы голосом, сдвинутым раньше. Поэтому прежние
+  // перестановки «первую увели позже второй» больше невозможны; правило сортировки (стабильной, как у
+  // movePointCrossing) осталось и держит другое — точка, уведённая к нулю, встаёт ПОСЛЕ первой.
+  test('первую точку увели ПОЗЖЕ второй: время первой остаётся 0, её значения применились', () => {
     const state = draft()
     const far = DEFAULTS.durationSec + 10
     applyVoiceCreateAction(state, 0, {
@@ -347,33 +350,30 @@ describe('NP7.9: перестановка точек при двух редак�
     })
 
     expect(editors(state)).toEqual([
-      // Первый редактор по-прежнему «1/2» и по-прежнему первая по времени точка — бывшая вторая.
-      `1/2 t=${DEFAULTS.durationSec} base=${DEFAULTS.baseFreq}`,
-      // Правленая точка — во втором редакторе, под своим новым номером, со всеми своими числами.
-      `2/2 t=${far} base=111`,
+      '1/2 t=0 base=111',
+      `2/2 t=${DEFAULTS.durationSec} base=${DEFAULTS.baseFreq}`,
     ])
-    // И голос из этого — упорядоченный: отрицательного сегмента нет.
-    expect(buildVoiceCreateSpec(state).points.map((aPoint) => aPoint.timeSec)).toEqual([DEFAULTS.durationSec, far])
+    expect(buildVoiceCreateSpec(state).points.map((aPoint) => aPoint.timeSec)).toEqual([0, DEFAULTS.durationSec])
   })
 
-  test('вторую увели РАНЬШЕ первой: то же правило в обратную сторону', () => {
+  test('вторую увели к нулю или левее: встаёт на 0 ПОСЛЕ первой', () => {
     const state = draft()
     applyVoiceCreateAction(state, 0, { kind: 'apply', values: { timeSec: 20, baseFreq: 200, beatFreq: 10, volL: 0.5, volR: 0.5 } })
-    applyVoiceCreateAction(state, 1, { kind: 'apply', values: { timeSec: 5, baseFreq: 500, beatFreq: 10, volL: 0.5, volR: 0.5 } })
+    applyVoiceCreateAction(state, 1, { kind: 'apply', values: { timeSec: -5, baseFreq: 500, beatFreq: 10, volL: 0.5, volR: 0.5 } })
 
-    expect(editors(state)).toEqual(['1/2 t=5 base=500', '2/2 t=20 base=200'])
+    expect(editors(state)).toEqual(['1/2 t=0 base=200', '2/2 t=0 base=500'])
   })
 
   test('время, РАВНОЕ соседнему, точки местами не меняет — сортировка стабильна, как у живого', () => {
     const state = draft()
-    applyVoiceCreateAction(state, 0, {
+    applyVoiceCreateAction(state, 1, {
       kind: 'apply',
-      values: { timeSec: DEFAULTS.durationSec, baseFreq: 111, beatFreq: 10, volL: 0.5, volR: 0.5 },
+      values: { timeSec: 0, baseFreq: 111, beatFreq: 10, volL: 0.5, volR: 0.5 },
     })
 
     expect(editors(state)).toEqual([
-      `1/2 t=${DEFAULTS.durationSec} base=111`,
-      `2/2 t=${DEFAULTS.durationSec} base=${DEFAULTS.baseFreq}`,
+      `1/2 t=0 base=${DEFAULTS.baseFreq}`,
+      '2/2 t=0 base=111',
     ])
   })
 
@@ -386,25 +386,26 @@ describe('NP7.9: перестановка точек при двух редак�
       applyVoiceCreateAction(state, index, { kind: 'apply', values: values(timeSec) })
       const snapshots = voiceCreateSnapshots(state)
       expect(snapshots.map((aSnapshot) => aSnapshot.pointNumber)).toEqual([1, 2])
+      expect(snapshots[0]!.form!.timeSec).toBe(0)
       expect(snapshots[0]!.form!.timeSec).toBeLessThanOrEqual(snapshots[1]!.form!.timeSec)
     }
   })
 
-  test('«Одна» → «Две» после ухода первой точки за хранимую вторую: порядок восстановлен', () => {
-    // Пока на экране одна точка, её время можно увести за хранимую вторую (сортируется только
-    // активный префикс). До NP7.9 переход 1→2 открывал точки в обратном порядке, и голос из них
-    // собирался с отрицательным сегментом — до первой правки их ничто не упорядочивало.
+  test('«Одна» → «Две»: время единственной точки не уходит с 0, порядок цел', () => {
+    // До ZAC-D1 единственную точку можно было увести за хранимую вторую, и порядок при переходе 1→2
+    // восстанавливала сортировка (NP7.9). Теперь первая точка на нуле всегда — вторая за ней по построению.
     const state = draft()
     setVoiceCreatePointCount(state, 1)
     const late = DEFAULTS.durationSec + 100
     applyVoiceCreateAction(state, 0, { kind: 'apply', values: { timeSec: late, baseFreq: 300, beatFreq: 10, volL: 0.5, volR: 0.5 } })
+    expect(editors(state)).toEqual(['1/1 t=0 base=300'])
     setVoiceCreatePointCount(state, 2)
 
     expect(editors(state)).toEqual([
-      `1/2 t=${DEFAULTS.durationSec} base=${DEFAULTS.baseFreq}`,
-      `2/2 t=${late} base=300`,
+      '1/2 t=0 base=300',
+      `2/2 t=${DEFAULTS.durationSec} base=${DEFAULTS.baseFreq}`,
     ])
-    expect(buildVoiceCreateSpec(state).points.map((aPoint) => aPoint.timeSec)).toEqual([DEFAULTS.durationSec, late])
+    expect(buildVoiceCreateSpec(state).points.map((aPoint) => aPoint.timeSec)).toEqual([0, DEFAULTS.durationSec])
   })
 
   test('на РЕАКТИВНОМ черновике — как в диалоге — оба редактора живы после правки', () => {
@@ -412,17 +413,17 @@ describe('NP7.9: перестановка точек при двух редак�
     // искал правленую точку по ссылке (`indexOf`) среди прокси, которые отдаёт `slice()`
     // реактивного массива, не находил её никогда, и после ПЕРВОЙ ЖЕ правки форма точки в живом
     // диалоге исчезала (курсор -1, снимок null) — при зелёных юнитах. Здесь тот же путь, что в
-    // диалоге: `reactive` над черновиком, правка с перестановкой, снимки.
+    // диалоге: `reactive` над черновиком, правки обеих точек (с сортировкой), снимки.
     const state = reactive(draft())
     const far = DEFAULTS.durationSec + 10
     applyVoiceCreateAction(state, 0, { kind: 'apply', values: { timeSec: far, baseFreq: 111, beatFreq: 2, volL: 0.25, volR: 0.25 } })
 
     expect(editors(state)).toEqual([
-      `1/2 t=${DEFAULTS.durationSec} base=${DEFAULTS.baseFreq}`,
-      `2/2 t=${far} base=111`,
+      '1/2 t=0 base=111',
+      `2/2 t=${DEFAULTS.durationSec} base=${DEFAULTS.baseFreq}`,
     ])
     applyVoiceCreateAction(state, 1, { kind: 'apply', values: { timeSec: 1, baseFreq: 7, beatFreq: 2, volL: 0.25, volR: 0.25 } })
-    expect(editors(state)).toEqual(['1/2 t=1 base=7', `2/2 t=${DEFAULTS.durationSec} base=${DEFAULTS.baseFreq}`])
+    expect(editors(state)).toEqual(['1/2 t=0 base=111', '2/2 t=1 base=7'])
   })
 })
 

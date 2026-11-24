@@ -68,6 +68,11 @@ export function copyPoints(points: readonly GTrackPoint[], indices: readonly num
  * completely, exactly as the model's own removePoint has since GT10.33 and as replaceVoicePoints now
  * accepts. Undo is the safety net here as it is there. The only null left is "nothing was selected",
  * which is a no-op rather than a refusal (the caller must not commit it).
+ *
+ * zero-anchor-chunks ZAC-D2 (owner 2026-11-24): when the FIRST point is among the deleted rows, the
+ * first survivor moves to 0 s with its own values — in both modes (a run touching the start has no
+ * span to ripple), exactly as the model's removePoint(0) does. The file has no place for a first point
+ * anywhere but 0 (see gtrack-model assertFirstPointAtZero).
  */
 export function deletePoints(
   points: readonly GTrackPoint[],
@@ -76,7 +81,13 @@ export function deletePoints(
 ): GTrackPoint[] | null {
   const drop = new Set(sortedUnique(indices).filter((i) => i >= 0 && i < points.length))
   if (drop.size === 0) return null
+  const result = deletePointsShifted(points, drop, mode)
+  if (drop.has(0) && result.length > 0) result[0] = { ...result[0]!, timeSec: 0 }
+  return result
+}
 
+/** deletePoints' tail-mode transform proper (TE-D8): survivors and their ripple shifts. */
+function deletePointsShifted(points: readonly GTrackPoint[], drop: ReadonlySet<number>, mode: TailMode): GTrackPoint[] {
   const keptIndices = points.map((_, i) => i).filter((i) => !drop.has(i))
   if (mode === 'in-place') return keptIndices.map((i) => ({ ...points[i]! }))
 

@@ -372,7 +372,10 @@ function applyVoiceCreateForm(aState: VoiceCreateState, aPointIndex: number, aVa
 
   const patch = tableValuesToPointPatch(aValues)
   aState.points[aPointIndex] = {
-    timeSec: Math.max(0, Number(aValues.timeSec) || 0),
+    // zero-anchor-chunks ZAC-D1: время первой точки не правится — у живой формы его держит
+    // `movePointCrossing`, у черновика то же правило здесь; вторая точка, уведённая к нулю, встаёт
+    // ПОСЛЕ первой той же стабильной сортировкой.
+    timeSec: aPointIndex === 0 ? 0 : Math.max(0, Number(aValues.timeSec) || 0),
     baseFreq: patch.baseFreq,
     beatFreqHalf: patch.beatFreqHalf,
     volL: patch.volL,

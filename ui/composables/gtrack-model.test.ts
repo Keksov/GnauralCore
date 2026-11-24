@@ -889,11 +889,24 @@ describe('gtrack model movePointCrossing (GT3.10 / GT-D16 crossover)', () => {
   })
 
   test('can update a value field while crossing', () => {
+    // zero-anchor-chunks ZAC-D1: the FIRST point no longer crosses anything (its time stays 0), so the
+    // crossing point here is the last one, crossing back over the middle (it lands inside, where the
+    // wrap's tail mirror does not touch its values).
     const model = threePointModel()
-    model.edit(() => model.movePointCrossing(7, 0, 15, 'baseFreq', 999))
+    model.edit(() => model.movePointCrossing(7, 2, 5, 'baseFreq', 999))
     const pts = model.schedule.voices[0]!.points
-    expect(pts.map((p) => p.timeSec)).toEqual([10, 15, 20])
+    expect(pts.map((p) => p.timeSec)).toEqual([0, 5, 10])
     expect(pts[1]!.baseFreq).toBe(999)
+  })
+
+  test('ZAC-D1: the first point does not cross — its time stays 0, the value applies', () => {
+    const model = threePointModel()
+    let ni = -1
+    model.edit(() => { ni = model.movePointCrossing(7, 0, 15, 'baseFreq', 999) })
+    expect(ni).toBe(0)
+    const pts = model.schedule.voices[0]!.points
+    expect(pts.map((p) => p.timeSec)).toEqual([0, 10, 20])
+    expect(pts[0]!.baseFreq).toBe(999)
   })
 })
 
@@ -923,8 +936,10 @@ describe('clampPointTime (standalone, GT3.2 reuse)', () => {
     { id: 'p2', timeSec: 20, baseFreq: 0, beatFreqHalf: 0, volL: 0, volR: 0 },
   ]
   test('endpoints bounded by one neighbour; middle by both', () => {
-    expect(clampPointTime(pts, 0, -5)).toBe(-5) // first point: no lower bound
-    expect(clampPointTime(pts, 0, 15)).toBe(10) // cannot pass the next
+    // zero-anchor-chunks ZAC-D1: the first point is pinned at 0 (it used to have no lower bound and
+    // stop at the next one — the file then wrote the voice shifted, F-0132).
+    expect(clampPointTime(pts, 0, -5)).toBe(0)
+    expect(clampPointTime(pts, 0, 15)).toBe(0)
     expect(clampPointTime(pts, 2, 999)).toBe(999) // last point: no upper bound
     expect(clampPointTime(pts, 1, 3)).toBe(3)
     expect(clampPointTime(pts, 1, 999)).toBe(20)

@@ -3949,7 +3949,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
    * The owner's clamp rule removes that: movePoint bounds the time to the neighbours' interval (the
    * LAST point has no upper bound — clampPointTime uses +Infinity there), so the order NEVER changes
    * and the keys stay valid. Typing past a neighbour clamps instead of failing. Negative input is
-   * floored at 0 — the first point has no lower neighbour to clamp against.
+   * floored at 0. zero-anchor-chunks ZAC-D1: the FIRST point's time stays 0 whatever is typed (the
+   * model pins it — movePoint/clampPointTime); its cell is read-only on screen (ZAC1.2).
    */
   function setPointTime(ref_: GTrackPointRef, timeSec: number, aLive = false): boolean {
     const m = model.value
@@ -4300,6 +4301,10 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     for (const o of aOrigins.values()) {
       const voice = m.schedule.voices.find((v) => v.id === o.voiceId)
       if (voice === undefined) continue
+      // zero-anchor-chunks ZAC-D3: a voice's FIRST point does not move in time (it stays at 0 — ZAC-D1),
+      // so it does not bound the block either; for the point after it, it is a fixed neighbour at 0,
+      // which the floor below already expresses.
+      if (o.pointIndex === 0) continue
       minDt = Math.max(minDt, -o.timeSec) // floor every point's time at 0
       const prev = o.pointIndex - 1
       if (prev >= 0 && !multiSelection.value.has(multiSelectionKey(o.voiceId, prev))) {
@@ -4318,7 +4323,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       const p = voice?.points[o.pointIndex]
       if (voice === undefined || p === undefined) continue
       const patch = valuePatchForMode(p, mode, o.value + dv, voice.mono)
-      m.setPointFields(o.voiceId, o.pointIndex, { timeSec: o.timeSec + dt, ...patch })
+      // ZAC-D3: the first point takes the value move only (setPointFields would pin its time at 0 anyway).
+      m.setPointFields(o.voiceId, o.pointIndex, o.pointIndex === 0 ? patch : { timeSec: o.timeSec + dt, ...patch })
     }
   }
 

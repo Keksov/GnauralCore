@@ -705,12 +705,14 @@ describe('NP6.2: Free Hand на живой модели', () => {
   test('левее первой и ровно на точке — отказ, и модель не тронута', async () => {
     await ensureModel()
     const gtracks = gtracksRef()
-    const probe = addProbeVoice([5, 15, 25])
+    // zero-anchor-chunks ZAC-D1: голоса с первой точкой не на 0 больше не бывает (addVoice такой отказывает),
+    // поэтому «левее первой» — это левее нуля.
+    const probe = addProbeVoice([0, 15, 25])
     try {
       const before = probe.journalKinds().length
-      expect(gtracks.addFreeHandPoint(probe.laneId, probe.voiceId, 4, 300, 'base')).toBe('before-first')
+      expect(gtracks.addFreeHandPoint(probe.laneId, probe.voiceId, -4, 300, 'base')).toBe('before-first')
       expect(gtracks.addFreeHandPoint(probe.laneId, probe.voiceId, 15, 300, 'base')).toBe('on-point')
-      expect(probe.times()).toEqual([5, 15, 25])
+      expect(probe.times()).toEqual([0, 15, 25])
       // Отказ — это НЕ шаг журнала: отменять владельцу нечего.
       expect(probe.journalKinds().length).toBe(before)
     } finally {

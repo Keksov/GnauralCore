@@ -67,15 +67,17 @@ describe('deletePoints tail modes (TE-D8)', () => {
 
   test('a run touching an end has nothing to close — it degrades to in-place', () => {
     expect(times(deletePoints(pts([0, 10, 20]), [2], 'ripple'))).toEqual([0, 10])
-    expect(times(deletePoints(pts([0, 10, 20]), [0], 'ripple'))).toEqual([10, 20])
+    // zero-anchor-chunks ZAC-D2: with the first point gone the next one moves to 0, the rest stay.
+    expect(times(deletePoints(pts([0, 10, 20]), [0], 'ripple'))).toEqual([0, 20])
   })
 
   // new-project NP-D7 (owner п. 7): the MIN_POINTS floor is gone — this used to read "refuses to
   // leave fewer than two points". The table may now empty a voice exactly as the model's removePoint
   // has since GT10.33; Undo is the safety net on both surfaces.
   test('NP-D7: no floor — the selection may be taken down to one point or to none', () => {
-    expect(times(deletePoints(pts([0, 10, 20]), [0, 1], 'in-place'))).toEqual([20])
-    expect(times(deletePoints(pts([0, 10, 20]), [0, 1], 'ripple'))).toEqual([20])
+    // ZAC-D2: the lone survivor of a deletion that took the first point stands at 0.
+    expect(times(deletePoints(pts([0, 10, 20]), [0, 1], 'in-place'))).toEqual([0])
+    expect(times(deletePoints(pts([0, 10, 20]), [0, 1], 'ripple'))).toEqual([0])
     expect(deletePoints(pts([0, 10]), [0, 1], 'in-place')).toEqual([])
     expect(deletePoints(pts([0, 10]), [0, 1], 'ripple')).toEqual([])
   })
