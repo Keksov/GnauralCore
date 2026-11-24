@@ -11,7 +11,7 @@ import { resolveGnauralExecutablePath } from "./gnaural-path"
 import { applyVoiceMuteMap, muteNonSoloVoices } from "./gnaural-solo-render"
 import { spliceWavFromRecipe, type WavSpliceRecipe } from "./wav-splice"
 import { projectIdentityKey } from "./project-store"
-import type { FileDemandState, RenderDemand, RenderDemandControl } from "./render-pass"
+import { RenderAbortedError, RenderWithdrawnError, type FileDemandState, type RenderDemand, type RenderDemandControl, type RenderPass } from "./render-pass"
 import type { AudioFileKind } from "./protocol"
 
 /**
@@ -49,13 +49,16 @@ export type GnauralRenderFn = (
 export interface RenderSpawnHooks {
   readonly onSpawn?: (aPid: number) => void
 }
-/** IR8.2: null = this schedule does not support ranged rendering; otherwise the ACTUAL window used. */
+/** IR8.2: null = this schedule does not support ranged rendering; otherwise the ACTUAL window used.
+ *  zero-anchor-chunks ZAC-D7: `aHooks.onSpawn` — PID процесса куска для единого пропуска (приоритет, обрыв),
+ *  как у полного рендера (RenderSpawnHooks). */
 export type GnauralRangeRenderFn = (
   aInputPath: string,
   aOutputWavPath: string,
   aStartSec: number,
   aEndSec: number,
   aExtraArgs: readonly string[],
+  aHooks?: RenderSpawnHooks,
 ) => Promise<{ readonly firstFrame: number; readonly frameCount: number } | null>
 export type StatFileFn = (aPath: string) => Promise<{ readonly mtimeMs: number }>
 
@@ -132,6 +135,13 @@ export interface SpectrogramAudioSourceOptions {
    * проигрывателя (обычный приоритет), то есть прежнее поведение.
    */
   readonly renderDemand?: { readonly control: RenderDemandControl; readonly owner: string }
+  /**
+   * zero-anchor-chunks ZAC-D7 (F-0133): единый пропуск рендеров — через него идёт и рендер КУСКА графика
+   * (`renderRangeToWav`): ключ — путь куска, спрос — тот же, что у полного рендера этого источника (вкладка
+   * сокета на файл), метка куска в следе. Нет — кусок запускает движок напрямую (прежнее поведение: тесты, хосты
+   * без пропуска).
+   */
+  readonly renderPass?: Pick<RenderPass, "renderOnce">
 }
 
 /** ET4.3: что `acquire` делает со спросом вкладки на файл. */
@@ -277,7 +287,7 @@ const defaultRenderGnaural =
  */
 const defaultRenderGnauralRange =
   (aExePath: string, aCwd: string, aTempDirFor: ScheduleTempDirFn): GnauralRangeRenderFn =>
-  async (aInputPath, aOutputWavPath, aStartSec, aEndSec, aExtraArgs) => {
+  async (aInputPath, aOutputWavPath, aStartSec, aEndSec, aExtraArgs, aHooks) => {
     const original = await readFile(aInputPath, "utf8")
     const singleLoop = original.replace(GNAURAL_LOOPS_TAG, "<loops>1</loops>")
     let renderInputPath = aInputPath
@@ -300,6 +310,7 @@ const defaultRenderGnauralRange =
         [aExePath, renderInputPath, "-o", aOutputWavPath, "--range", String(aStartSec), String(aEndSec), ...aExtraArgs],
         { cwd: aCwd, stdout: "pipe", stderr: "pipe" },
       )
+      aHooks?.onSpawn?.(child.pid) // ZAC-D7: PID куска — в единый пропуск, приоритет и обрыв целятся в этот процесс
       const [stdoutText, stderrText, exitCode] = await Promise.all([
         new Response(child.stdout).text(),
         new Response(child.stderr).text(),
@@ -346,6 +357,10 @@ export class SpectrogramAudioSource {
   private readonly diag: (aLine: string) => void
   /** ET4.3: учёт спроса вкладок этого сокета в едином пропуске (нет — не учитывается). */
   private readonly renderDemand: { readonly control: RenderDemandControl; readonly owner: string } | undefined
+  /** ZAC-D7: единый пропуск для кусков (нет — прямой запуск движка). */
+  private readonly renderPass: Pick<RenderPass, "renderOnce"> | undefined
+  /** ZAC-D7: идущие рендеры кусков по ключу пропуска (путь куска) — окно, которое получат все ждущие этого куска. */
+  private readonly rangeRenders = new Map<string, Promise<{ readonly firstFrame: number; readonly frameCount: number } | null>>()
   /** NP2.5 (NP-D20): источник длительности для расписания без собственного конца; null — умолчания
    *  клиентом не присланы (NP-D16), флаг не подставляется. */
   private readonly fallbackDurationSec: () => number | null
@@ -371,6 +386,7 @@ export class SpectrogramAudioSource {
     this.projectMuteMap = aOptions.projectMuteMap ?? (async () => new Map())
     this.diag = aOptions.diag ?? ((): void => undefined)
     this.renderDemand = aOptions.renderDemand
+    this.renderPass = aOptions.renderPass
     this.fallbackDurationSec = aOptions.fallbackDurationSec ?? ((): number | null => null)
   }
 
@@ -766,6 +782,13 @@ export class SpectrogramAudioSource {
    * and single-loop rewrite a full render applies. Returns the window the renderer ACTUALLY used
    * (it snaps outward to the control-tick grid), or null when this schedule cannot be rendered by
    * range — in which case the caller must fall back to the full path.
+   *
+   * zero-anchor-chunks ZAC-D7 (F-0133, владелец 2026-11-24: «Рендер куска подчиняется тому же единому пропуску,
+   * что и полный рендер»): с пропуском (`renderPass`) движок запускается через `renderOnce`. Ключ — путь куска
+   * (тот же путь — тот же кусок: второй желающий ЖДЁТ первого, своим ждущим со своим спросом и отзывом), спрос —
+   * как у полного рендера этого источника (вкладка сокета на файл, `createEntry`), метка в следе — «кусок …
+   * solo=…». Уровень, idle, потолок брошенных и обрыв старейшего — пропуска, без изменений. `aOptions.signal` —
+   * отзыв ЭТОГО ждущего (SRD-D3): отозванный получает RenderWithdrawnError, кусок идёт для остальных.
    */
   async renderRangeToWav(
     aFilePath: string,
@@ -773,15 +796,65 @@ export class SpectrogramAudioSource {
     aStartSec: number,
     aEndSec: number,
     aOutWavPath: string,
+    aOptions: { readonly signal?: AbortSignal } = {},
   ): Promise<{ readonly firstFrame: number; readonly frameCount: number } | null> {
     const resolvedPath = resolve(aFilePath)
     const solo = [...new Set(aSoloVoiceIds)].sort((a, b) => a - b)
     // VM1.1: the same effective input as the full render — a ranged chunk spliced from a schedule
     // with different mutes would put foreign audio into the middle of the analysis.
     const extraArgs = this.renderExtraArgs() // NP2.5 (NP-D20): см. renderExtraArgs
-    return this.withRenderInputFile(resolvedPath, solo, "solor", (aInputPath) =>
-      this.renderGnauralRange(aInputPath, aOutWavPath, aStartSec, aEndSec, extraArgs),
-    )
+    const run = (aHooks?: RenderSpawnHooks) =>
+      this.withRenderInputFile(resolvedPath, solo, "solor", (aInputPath) =>
+        this.renderGnauralRange(aInputPath, aOutWavPath, aStartSec, aEndSec, extraArgs, aHooks),
+      )
+    const pass = this.renderPass
+    if (pass === undefined) return run()
+
+    const label = `${basename(resolvedPath)} кусок ${aStartSec.toFixed(3)}-${aEndSec.toFixed(3)}с solo=${solo.join(",") || "mix"}`
+    const signal = aOptions.signal
+    // Отозван до прихода — ни своего рендера, ни присоединения (как renderOnce, но до заведения общего окна:
+    // иначе окно, которое никто не произведёт, ждали бы следующие).
+    if (signal?.aborted === true) throw new RenderWithdrawnError(label)
+    const demand: RenderDemand =
+      this.renderDemand === undefined
+        ? { kind: "player" }
+        : { kind: "tab", owner: this.renderDemand.owner, fileKey: projectIdentityKey(resolvedPath) }
+    const key = resolve(aOutWavPath)
+    let shared = this.rangeRenders.get(key)
+    let produce: Parameters<RenderPass["renderOnce"]>[2]
+    if (shared === undefined) {
+      let resolveWindow: (aWindow: { readonly firstFrame: number; readonly frameCount: number } | null) => void = () => undefined
+      let rejectWindow: (aError: unknown) => void = () => undefined
+      const created = new Promise<{ readonly firstFrame: number; readonly frameCount: number } | null>((aResolve, aReject) => {
+        resolveWindow = aResolve
+        rejectWindow = aReject
+      })
+      created.catch(() => undefined)
+      this.rangeRenders.set(key, created)
+      void created.finally(() => {
+        if (this.rangeRenders.get(key) === created) this.rangeRenders.delete(key)
+      }).catch(() => undefined)
+      shared = created
+      produce = async (aJob) => {
+        try {
+          const window = await run({ onSpawn: aJob.onSpawn })
+          // Процесс куска погашен обрывом брошенного: окна нет, ждущие получат отказ пропуска.
+          if (aJob.isAborted()) throw new RenderAbortedError(label)
+          resolveWindow(window)
+        } catch (error) {
+          rejectWindow(error)
+          throw error
+        }
+      }
+    } else {
+      // Тот же кусок уже идёт: этот вызов — только ещё один ждущий в пропуске (свой спрос, свой отзыв).
+      const running = shared
+      produce = async () => {
+        await running
+      }
+    }
+    await pass.renderOnce(key, { demand, label, ...(signal === undefined ? {} : { signal }) }, produce)
+    return await shared
   }
 
   /** Number of cached (live) entries — for tests/diagnostics. */

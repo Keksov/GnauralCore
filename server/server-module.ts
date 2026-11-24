@@ -311,7 +311,7 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
   // расписания с проверкой кандидата переехали в компонент ДОСЛОВНО — GnauralCore/server/audio-render.ts
   // и schedule-dump.ts. Здесь только экземпляры: зависимости — те же переменные этого файла, что эти
   // функции видели раньше. Один экземпляр на процесс, как была одна карта rendersInFlight.
-  const { spectrogramWavCache, createAudioFileResponse, renderDemand, convertAudioFile } = createAudioRenderer({
+  const { spectrogramWavCache, createAudioFileResponse, renderDemand, chunkRenderPass, convertAudioFile } = createAudioRenderer({
     gnauralExePath,
     gnauralCwd,
     audioRenderCacheDir,
@@ -602,6 +602,7 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
     scheduleWatcher,
     spectrogramWavCache,
     renderDemand,
+    chunkRenderPass, // ZAC-D7: куски графика — через тот же пропуск
     spectrogramTileCacheDir,
     spectrogramChunkCacheDir,
     spectrogramChunkTempDir,

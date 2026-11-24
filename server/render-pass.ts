@@ -358,6 +358,10 @@ export const createRenderPass = (aDeps: RenderPassDeps = {}): RenderPass => {
     result.catch(() => undefined)
     // RS-D3: обещание в карте ДО первого await.
     jobs.set(aCachePath, job)
+    // zero-anchor-chunks ZAC-D7 (F-0133): КАЖДЫЙ рендер виден в следе с рождения — и живой, у которого уровень
+    // не меняется никогда (раньше такой рендер не оставлял в следе пропуска ни строки, и по следу нельзя было
+    // сказать, прошёл ли кусок графика через пропуск вообще).
+    line(job, `начат (${job.level === "normal" ? "обычный" : levelWord(job.level)})`)
     enforceCap()
 
     const context: RenderJobContext = {

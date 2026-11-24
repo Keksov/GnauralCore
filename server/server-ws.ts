@@ -24,7 +24,7 @@ import { resolveAllowedAudioFilePath } from "./audio-file-utils"
 import type { GnauralSession } from "./gnaural-session"
 import { isSpectrogramClientMessage, isValidAudioBrowserMessage } from "./protocol"
 import { projectIdentityKey } from "./project-store"
-import type { RenderDemandControl } from "./render-pass"
+import type { RenderDemandControl, RenderPass } from "./render-pass"
 import { SpectrogramAudioSource, type SpectrogramWavCacheFn } from "./spectrogram-audio-source"
 import { SpectrogramSession, type AnalysisMemoryLimits, type SpectrogramSourceResolver } from "./spectrogram-session"
 import { uiDiagAppend } from "./ui-diag-log"
@@ -83,6 +83,9 @@ export interface GnauralWsContext {
   // брошенного). Нет — спрос не учитывается и каждый рендер идёт как у проигрывателя (контексты, собранные
   // вручную в тестах хоста).
   readonly renderDemand?: RenderDemandControl
+  // zero-anchor-chunks ZAC-D7 (F-0133): тот же пропуск для рендера КУСКОВ графика (заплатка, прогрев). Нет — кусок
+  // запускает движок напрямую, как до ZAC2.1.
+  readonly chunkRenderPass?: Pick<RenderPass, "renderOnce">
   // wave-spectrum-cache WC2.3 (WC-D5/WC-D6): directory for the worker's persistent coarse-tile disk
   // cache; passed to each SpectrogramSession so re-opens serve the coarse overview from disk.
   readonly spectrogramTileCacheDir: string
@@ -180,6 +183,8 @@ export const createGnauralWsHandler = (aContext: GnauralWsContext): GnauralWsHan
         wavCache: aContext.spectrogramWavCache,
         // ET4.3 (ET-D8): источник один на сокет — он и есть владелец спросов вкладки этого сокета в едином пропуске.
         ...(aContext.renderDemand === undefined ? {} : { renderDemand: { control: aContext.renderDemand, owner: randomUUID() } }),
+        // ZAC-D7: и куски графика этого сокета — через единый пропуск, с тем же спросом вкладки.
+        ...(aContext.chunkRenderPass === undefined ? {} : { renderPass: aContext.chunkRenderPass }),
         // voice-mute-graph-sync VM1.1: the graphs must read the SAME mute state playback reads. Voice
         // mute is project data since PR2.4, so the file's own <voice_mute> tags are stale — and the
         // spectrogram path was the one place still trusting them.
