@@ -857,6 +857,16 @@ export class SpectrogramAudioSource {
     return await shared
   }
 
+  /**
+   * zero-anchor-chunks ZAC-D8: кусок, ждущих которого отозвали, в пропуске ещё идёт (брошенный — idle, под потолком,
+   * или оборванный) и пишет в свой файл. Удалять его папку можно только когда движок отпустил файл — это обещание
+   * исполняется по концу рендера куска (успех, отказ, обрыв), сразу — если такого рендера нет.
+   */
+  rangeRenderSettled(aOutWavPath: string): Promise<void> {
+    const running = this.rangeRenders.get(resolve(aOutWavPath))
+    return running === undefined ? Promise.resolve() : running.then(() => undefined, () => undefined)
+  }
+
   /** Number of cached (live) entries — for tests/diagnostics. */
   get cachedCount(): number {
     return this.cache.size

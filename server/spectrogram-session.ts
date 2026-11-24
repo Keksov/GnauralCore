@@ -271,6 +271,20 @@ const TILE_WARM_QUIET_MS = 2500
 const CHUNK_RENDER_MAX = 8
 const GET_TILE_TIMEOUT_MS = 60_000
 
+/** IR8.8 + zero-anchor-chunks ZAC-D8: один синтезируемый кусок сессии и интерес к нему открытий. */
+interface ChunkRender {
+  readonly result: Promise<{
+    readonly path: string
+    readonly window: { readonly firstFrame: number; readonly frameCount: number } | null
+  }>
+  /** Ждущий куска в едином пропуске; отзывается, когда интереса не осталось (`interest === 0`, не `pinned`). */
+  readonly producer: AbortController
+  /** Сколько открытий (со своим сигналом отмены) ждут кусок сейчас. */
+  interest: number
+  /** Кусок ждёт вызывающий без сигнала отмены — производитель не отзывается никогда. */
+  pinned: boolean
+}
+
 // SF7.3: keep recently-used analyses warm (LRU) so switching back to a file reuses
 // its open worker analysis (skips the ~seconds full-file decode). Since Opt C made
 // analyses lazy (samples-only, no giant matrix), a few kept warm are affordable.
@@ -427,13 +441,11 @@ export class SpectrogramSession {
   // F-0029 (TW2.1): анализы с идущей фоновой достройкой тайлового кэша -> просит ли новая правка ещё круг.
   private readonly tileWarms = new Map<string, boolean>()
   // IR8.8: edited stretches already synthesized for the CURRENT revision, shared across analyses.
-  private readonly chunkRenders = new Map<
-    string,
-    Promise<{
-      readonly path: string
-      readonly window: { readonly firstFrame: number; readonly frameCount: number } | null
-    }>
-  >()
+  // zero-anchor-chunks ZAC-D8 (F-0133): у куска — свой «производитель» (ждущий в едином пропуске) и счёт интереса
+  // открытий. Каждое открытие (заплатка и прогрев) ждёт кусок со СВОИМ сигналом отмены; отзыв снимает только его
+  // интерес. Когда интереса не осталось ни у кого — отзывается и производитель: кусок без ждущих становится
+  // брошенным в пропуске (idle, потолок SWR-D5). Ждущий без сигнала (старые вызовы) держит кусок всегда.
+  private readonly chunkRenders = new Map<string, ChunkRender>()
   private readonly chunkDirs = new Set<string>()
   // IR8.8: when the session last handled a message — the background render waits for quiet.
   private lastActivity = Date.now()
@@ -555,9 +567,14 @@ export class SpectrogramSession {
     // chunk cache. Everything it computes, the queued dispatch recomputes for itself — so a prewarm
     // racing a concurrent patch can waste a render, never produce a wrong answer.
     if (aMessage.type === "spectrogram:open") {
-      void this.prewarmChunks(aMessage).catch(() => undefined)
+      // SRD-D4 + zero-anchor-chunks ZAC-D8: отзыв спроса ЭТОГО открытия заводится до прогрева и до очереди — его
+      // слышат и прогрев (до очереди), и заплатка, и полный рендер. Отмена, пришедшая раньше, чем прогрев дошёл до
+      // куска, видна прогреву тем же сигналом: кусок не заводится вовсе.
+      const cancel = new AbortController()
+      this.openCancels.set(aMessage.requestId, cancel)
+      void this.prewarmChunks(aMessage, cancel.signal).catch(() => undefined)
       // SWR1.2: an open queues its parts itself — its render must not hold the queue.
-      return this.onOpen(aMessage).catch((aError: unknown) => this.errorReply(aMessage, aError))
+      return this.onOpen(aMessage, cancel).catch((aError: unknown) => this.errorReply(aMessage, aError))
     }
     return this.enqueue(() => this.dispatch(aMessage))
   }
@@ -859,6 +876,8 @@ export class SpectrogramSession {
     aSolo: readonly number[],
     aRequestId: string,
     aArrivalUse: number,
+    // zero-anchor-chunks ZAC-D8: отмена этого открытия доходит до ожидания его кусков.
+    aSignal?: AbortSignal,
   ): Promise<SpectrogramServerMessage | null> {
     if (aSource.fileKind !== "gnaural") return null
     const revKey = this.revisionKey(aSource.filePath, aSource.fileKind, aParams, aSolo)
@@ -913,6 +932,7 @@ export class SpectrogramSession {
           contentHash,
           interval,
           index,
+          aSignal,
         )
         if (window === null) {
           this.diag(`patch solo=${solote} declined: schedule does not support ranged rendering`)
@@ -1006,6 +1026,12 @@ export class SpectrogramSession {
         patchedWindows: windows,
       }
     } catch (error) {
+      // ZAC-D8: открытие отменили, пока оно ждало кусок, — это не отказ заплатки, а отказ открытия: полный путь
+      // (рендер, которого никто не ждёт) не начинается, ответ — «отменено клиентом», как у полного рендера (SRD-D4).
+      if (error instanceof RenderWithdrawnError) {
+        this.diag(`patch solo=${solote} withdrawn: open cancelled while its chunk was rendering`)
+        throw new Error(SPECTROGRAM_OPEN_CANCELLED)
+      }
       // Any failure at all falls back to the full path; the graph must never be left half-patched.
       this.diag(`patch solo=${solote} FAILED: ${error instanceof Error ? error.message : String(error)}`)
       return null
@@ -1033,17 +1059,25 @@ export class SpectrogramSession {
     aContentHash: string,
     aInterval: { readonly startFrame: number; readonly endFrame: number },
     aIndex: number,
+    // zero-anchor-chunks ZAC-D8: отмена открытия, которое ждёт этот кусок (заплатка или прогрев). Нет — ждущий держит
+    // кусок всегда (прежнее поведение).
+    aSignal?: AbortSignal,
   ): Promise<{
     readonly path: string
     readonly window: { readonly firstFrame: number; readonly frameCount: number } | null
   }> {
-    const key = `${aContentHash}|${aInterval.startFrame}-${aInterval.endFrame}`
+    const span = `${aInterval.startFrame}-${aInterval.endFrame}`
+    // ZAC-D8: отменённое до прихода открытие не заводит кусок и не присоединяется к идущему.
+    if (aSignal?.aborted === true) throw new RenderWithdrawnError(`кусок ${span}`)
+    const key = `${aContentHash}|${span}`
     const existing = this.chunkRenders.get(key)
-    if (existing !== undefined) {
-      this.diag(`chunk reuse ${aInterval.startFrame}-${aInterval.endFrame}`)
-      return existing
+    // Кусок, интерес к которому уже кончился (производитель отозван), не переиспользуется: новое открытие заводит свой.
+    if (existing !== undefined && !existing.producer.signal.aborted) {
+      this.diag(`chunk reuse ${span}`)
+      return await this.awaitChunk(existing, aSignal, span)
     }
     const chunkStart = Date.now()
+    const producer = new AbortController()
     const pending = (async () => {
       // IR9.4: the same chunk may already be on disk from an earlier session — an undo, a redo, or
       // simply re-entering a value that was tried before. Chunk identity is content, not history, so
@@ -1068,14 +1102,19 @@ export class SpectrogramSession {
       // cache to go to keeps its temp file, until eviction or dispose.
       let window: { readonly firstFrame: number; readonly frameCount: number } | null
       try {
+        // ZAC-D7/D8: через единый пропуск; производитель — ждущий куска, отзывается, когда интерес открытий кончился.
         window = await this.audioSource.renderRangeToWav(
           aFilePath,
           aSolo,
           frameToSec(aInterval.startFrame),
           frameToSec(aInterval.endFrame),
           path,
+          { signal: producer.signal },
         )
       } catch (error) {
+        // ZAC-D8: ждущих отозвали, а брошенный кусок в пропуске ещё пишет в этот файл — папку удаляем, когда движок
+        // его отпустит (конец рендера: успех, отказ или обрыв старейшего брошенного).
+        if (error instanceof RenderWithdrawnError) await this.audioSource.rangeRenderSettled(path)
         await this.dropChunkDir(dir)
         throw error
       }
@@ -1088,16 +1127,63 @@ export class SpectrogramSession {
       if (published !== path) await this.dropChunkDir(dir)
       return { path: published, window }
     })()
-    this.chunkRenders.set(key, pending)
-    try {
-      const result = await pending
-      this.diag(`chunk render ${aInterval.startFrame}-${aInterval.endFrame} ms=${Date.now() - chunkStart}`)
-      await this.evictChunkRenders()
-      return result
-    } catch (error) {
-      this.chunkRenders.delete(key) // a failed render must not be handed to the next caller
-      throw error
+    const entry: ChunkRender = { result: pending, producer, interest: 0, pinned: false }
+    this.chunkRenders.set(key, entry)
+    // A failed (or withdrawn) render must not be handed to the next caller — removed when IT fails, not when one
+    // of its waiters is withdrawn (the others still want it).
+    pending.catch(() => {
+      if (this.chunkRenders.get(key) === entry) this.chunkRenders.delete(key)
+    })
+    const result = await this.awaitChunk(entry, aSignal, span)
+    this.diag(`chunk render ${span} ms=${Date.now() - chunkStart}`)
+    await this.evictChunkRenders()
+    return result
+  }
+
+  /**
+   * ZAC-D8: ожидание куска ОДНИМ открытием. С сигналом — интерес открытия считается, пока оно ждёт; отмена отвергает
+   * только его ожидание (RenderWithdrawnError) и снимает его интерес; последний снятый интерес отзывает производителя
+   * в пропуске — кусок без ждущих становится брошенным. Без сигнала — кусок держится до конца (прежнее поведение).
+   */
+  private awaitChunk(
+    aEntry: ChunkRender,
+    aSignal: AbortSignal | undefined,
+    aSpan: string,
+  ): Promise<{ readonly path: string; readonly window: { readonly firstFrame: number; readonly frameCount: number } | null }> {
+    if (aSignal === undefined) {
+      aEntry.pinned = true
+      return aEntry.result
     }
+    aEntry.interest += 1
+    return new Promise((aResolve, aReject) => {
+      let done = false
+      const release = (): void => {
+        if (done) return
+        done = true
+        aSignal.removeEventListener("abort", onAbort)
+        aEntry.interest -= 1
+      }
+      const onAbort = (): void => {
+        if (done) return
+        release()
+        if (aEntry.interest === 0 && !aEntry.pinned && !aEntry.producer.signal.aborted) {
+          this.diag(`chunk wait withdrawn ${aSpan}: no open wants it — producer withdrawn`)
+          aEntry.producer.abort()
+        }
+        aReject(new RenderWithdrawnError(`кусок ${aSpan}`))
+      }
+      aSignal.addEventListener("abort", onAbort, { once: true })
+      aEntry.result.then(
+        (aValue) => {
+          release()
+          aResolve(aValue)
+        },
+        (aError: unknown) => {
+          release()
+          aReject(aError)
+        },
+      )
+    })
   }
 
   /**
@@ -1192,7 +1278,7 @@ export class SpectrogramSession {
       const entry = this.chunkRenders.get(oldest)
       this.chunkRenders.delete(oldest)
       const dir = await entry
-        ?.then((value) => dirname(value.path))
+        ?.result.then((value) => dirname(value.path))
         .catch(() => undefined)
       // Only a chunk that stayed in its temp dir (no cache to publish to) still owns one.
       if (dir !== undefined && this.chunkDirs.has(dir)) await this.dropChunkDir(dir)
@@ -1399,7 +1485,7 @@ export class SpectrogramSession {
    * the guess turns out wrong (the revision moved on, the edit is not local, the schedule refuses
    * ranged rendering), the worst case is a wasted render, and the entry is evicted by the LRU.
    */
-  private async prewarmChunks(aMessage: SpectrogramOpenRequest): Promise<void> {
+  private async prewarmChunks(aMessage: SpectrogramOpenRequest, aSignal?: AbortSignal): Promise<void> {
     if (this.disposed) return
     const source = await this.resolveSource(aMessage)
     if (source.fileKind !== "gnaural") return
@@ -1419,7 +1505,8 @@ export class SpectrogramSession {
     // которых заплатка не найдёт, и синтез шёл бы дважды.
     const contentHash = this.audioSource.gnauralContentHashFor(currentXml, solo)
     for (const [index, interval] of changed.audioIntervals.entries()) {
-      void this.renderChunkOnce(source.filePath, solo, contentHash, interval, index).catch(
+      // ZAC-D8: прогрев ждёт кусок сигналом своего открытия — отменённое открытие свой кусок не держит.
+      void this.renderChunkOnce(source.filePath, solo, contentHash, interval, index, aSignal).catch(
         () => undefined,
       )
     }
@@ -1463,7 +1550,7 @@ export class SpectrogramSession {
    * wrong one and leave stale tiles up — a wrong picture no error reports. Opens of different keys do
    * not wait for each other.
    */
-  private async onOpen(aMessage: SpectrogramOpenRequest): Promise<SpectrogramServerMessage> {
+  private async onOpen(aMessage: SpectrogramOpenRequest, aCancel?: AbortController): Promise<SpectrogramServerMessage> {
     // F-0107 (SWR-D14): the analysis this open registers is as old as the open. Since the render runs
     // outside the queue, an abandoned file's render can end AFTER the shown file is drawn; aged by its
     // registration, it pushed the shown file's graphs out past the count cap.
@@ -1471,7 +1558,8 @@ export class SpectrogramSession {
     // Released in `finally` on every path, or the key would block every later open of its graph.
     let leaveChain = (): void => undefined
     // SRD-D4: отзыв спроса этого открытия; снимается в `finally` (своё — не чужое с тем же requestId).
-    const cancel = new AbortController()
+    // ZAC-D8: заведён в handle() — тот же, что слышит прогрев; без него (прямой вызов) — свой.
+    const cancel = aCancel ?? new AbortController()
     this.openCancels.set(aMessage.requestId, cancel)
     try {
       const entered = await this.enqueue(async () => {
@@ -1496,7 +1584,7 @@ export class SpectrogramSession {
         }
         // The usual case — nothing of this graph in flight — decides in the same queued step, so the
         // order against the messages around it stays exactly what it was.
-        if (previous === undefined) return { target, epoch, decision: await this.openDecide(aMessage, target, arrivalUse) }
+        if (previous === undefined) return { target, epoch, decision: await this.openDecide(aMessage, target, arrivalUse, cancel.signal) }
         return { target, epoch, previous }
       })
       const { target, epoch } = entered
@@ -1512,7 +1600,7 @@ export class SpectrogramSession {
           this.assertNotReleased(target, epoch)
           // SRD-D4: отменено, пока ждало в цепочке своего графика, — ни решения, ни рендера.
           this.assertNotCancelled(cancel.signal)
-          return await this.openDecide(aMessage, target, arrivalUse)
+          return await this.openDecide(aMessage, target, arrivalUse, cancel.signal)
         })
       }
       if (decision.reply !== undefined) return decision.reply
@@ -1639,6 +1727,7 @@ export class SpectrogramSession {
     aMessage: SpectrogramOpenRequest,
     aTarget: OpenTarget,
     aArrivalUse: number,
+    aSignal?: AbortSignal, // ZAC-D8: до кусков заплатки
   ): Promise<OpenDecision> {
     const { source, params, solo } = aTarget
 
@@ -1646,7 +1735,7 @@ export class SpectrogramSession {
     // STILL OPEN and whose edit is local. If so the graph can be brought up to date by synthesizing
     // only the edited stretch and splicing it into the live analysis — seconds instead of a full
     // re-render — and the full WAV is produced in the background for the player and the exporter.
-    const patched = await this.tryPatchInPlace(source, params, solo, aMessage.requestId, aArrivalUse)
+    const patched = await this.tryPatchInPlace(source, params, solo, aMessage.requestId, aArrivalUse, aSignal)
     if (patched !== null) return { reply: patched }
 
     // IR8.9: a warm analysis needs no render at all — but the acquire below would still wait for one
