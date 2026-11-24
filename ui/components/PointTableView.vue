@@ -121,15 +121,20 @@
                 <!-- TE3.2 (TE-D7, квиз-3): время правится, но не выходит за соседние точки; у
                      последней точки голоса верхней границы нет. Порядок строк поэтому не меняется
                      никогда, и позиционная адресация «voiceId:pointIndex» остаётся валидной — именно
-                     это раньше запрещало колонку времени (GT10.40). -->
+                     это раньше запрещало колонку времени (GT10.40).
+                     zero-anchor-chunks ZAC-D1 (F-0132): у ПЕРВОЙ точки голоса время только читается —
+                     она стоит на 0 с всегда (файл хранит длительности), подсказка говорит почему. -->
                 <td class="point-table__col-num" data-step-field="timeSec" :data-step-row="`${row.voiceId}:${row.pointIndex}`">
                   <q-input
                     v-model.number="row.timeSec" dense borderless type="number" input-class="text-right" :step="fieldStep('0.01')" min="0"
+                    :readonly="row.pointIndex === 0" :data-first-point-time="row.pointIndex === 0 ? '' : undefined"
                     @update:model-value="(v) => liveRowField(row.voiceId, row.pointIndex, 'timeSec', v)"
                     @blur="commitRowTimeNow(row.voiceId, row.pointIndex)" @keyup.enter="commitRowTimeNow(row.voiceId, row.pointIndex)"
                     :error="pointTimeOverEngineLimit(row.timeSec)" hide-bottom-space
                     :error-message="t('audio.gtrackPointTimeOverLimit', { max: GNAURAL_MAX_POINT_TIME_SEC })"
-                  />
+                  >
+                    <app-tooltip v-if="row.pointIndex === 0">{{ t('audio.gtrackFirstPointTimeLocked') }}</app-tooltip>
+                  </q-input>
                 </td>
                 <td class="point-table__col-num" data-step-field="baseFreq" :data-step-row="`${row.voiceId}:${row.pointIndex}`">
                   <!-- PCV-D20: у строки PCM-голоса частот нет — движок их у клипа не читает. -->
@@ -623,6 +628,8 @@ const { altBigStep, fieldStep } = useFieldBigStep((field, rowKey, direction) => 
   // swallow the key, which is what the single pre-extraction listener did (it called preventDefault
   // before looking the row up). Keeps the parity exact instead of letting the input step itself.
   if (row === undefined) return true
+  // ZAC-D1: the first point's time cell is read-only — Alt+Arrow claims the key and changes nothing.
+  if (field === 'timeSec' && row.pointIndex === 0) return true
   const rec = row as unknown as Record<string, number>
   rec[field] = ctrlStepValue(Number(rec[field]), field, direction)
   // TE3.2: the time cell is stepable too, and commits through its own action.

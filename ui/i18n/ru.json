@@ -262,6 +262,7 @@
     "gtrackPointInspectorEmpty": "Выберите точку на полосе",
     "gtrackPointTime": "Время, с",
     "gtrackPointTimeOverLimit": "Больше предела движка: голос не может длиться дольше {max} с (≈27 ч)",
+    "gtrackFirstPointTimeLocked": "Первая точка голоса всегда стоит на 0 с: файл хранит длительности, поэтому её время не правится (значения — правятся).",
     "gtrackPointBase": "Базовая частота, Гц",
     "gtrackPointBeat": "Частота биений, Гц",
     "gtrackPointVolL": "Громкость L",

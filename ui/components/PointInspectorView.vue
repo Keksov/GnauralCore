@@ -94,15 +94,21 @@
         :data-clip-kind="snapshot.clip.kind"
       >{{ clipInfoText }}</div>
       <div class="point-inspector-panel__body" :class="{ 'point-inspector-panel__body--columns': columnsLayout }">
+        <!-- zero-anchor-chunks ZAC-D1 (F-0132): у ПЕРВОЙ точки голоса (позиционный номер 1 — и у живой
+             точки, и у редактора первой точки в «Диалоге создания голоса») время только читается: она
+             стоит на 0 с всегда, файл хранит длительности. Подсказка говорит почему. -->
         <span data-step-field="timeSec" style="display: contents">
           <q-input
             v-model.number="form.timeSec" class="point-inspector-panel__field"
             @update:model-value="(v) => liveField('timeSec', v)"
             dense outlined type="number" :step="fieldStep('0.01')" min="0"
+            :readonly="firstPoint" :data-first-point-time="firstPoint ? '' : undefined"
             :label="t('audio.gtrackPointTime')" @blur="commitForm" @keyup.enter="commitForm"
             :error="timeOverLimit" hide-bottom-space
             :error-message="t('audio.gtrackPointTimeOverLimit', { max: GNAURAL_MAX_POINT_TIME_SEC })"
-          />
+          >
+            <app-tooltip v-if="firstPoint">{{ t('audio.gtrackFirstPointTimeLocked') }}</app-tooltip>
+          </q-input>
         </span>
         <!-- Owner 2026-08-14: биения — СПРАВА от базовой частоты, парой.
              PCV-D20: у точки клипа пары нет — движок частоты у PCM-голоса не читает. Значения в буфере
@@ -433,6 +439,9 @@ const form = reactive({ timeSec: 0, baseFreq: 0, beatFreq: 0, volL: 0, volR: 0 }
 // the form applies nothing while it stands; the lanes layer refuses it too (the authority for every caller,
 // the detached window included) and takes an open live edit back to where the typing began.
 const timeOverLimit = computed<boolean>(() => pointTimeOverEngineLimit(form.timeSec))
+// zero-anchor-chunks ZAC-D1 (F-0132): the form edits the voice's FIRST point (positional number 1) — its
+// time stays at 0, so the field is read-only (the model pins it anyway, for every caller).
+const firstPoint = computed<boolean>(() => props.snapshot.pointNumber === 1)
 // PCV-D18: has this form sent a live value since its last commit (see emitLive)? Declared before the
 // immediate re-seed watch below reads it.
 let liveSent = false
@@ -536,6 +545,8 @@ function emitLive(): void {
 // data-step-field without a data-step-row, which is exactly how the one old listener told them apart.
 const { fieldStep } = useFieldBigStep((field, rowKey, direction) => {
   if (rowKey !== null) return false
+  // ZAC-D1: the first point's time field is read-only — Alt+Arrow claims the key and changes nothing.
+  if (field === 'timeSec' && firstPoint.value) return true
   const rec = form as unknown as Record<string, number>
   rec[field] = ctrlStepValue(Number(rec[field]), field, direction)
   commitForm()

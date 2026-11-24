@@ -262,6 +262,7 @@
     "gtrackPointInspectorEmpty": "Select a point on a lane",
     "gtrackPointTime": "Time, s",
     "gtrackPointTimeOverLimit": "Beyond the engine limit: a voice cannot last longer than {max} s (≈27 h)",
+    "gtrackFirstPointTimeLocked": "The first point of a voice always stands at 0 s: the file stores durations, so its time is not edited (its values are).",
     "gtrackPointBase": "Base frequency, Hz",
     "gtrackPointBeat": "Beat frequency, Hz",
     "gtrackPointVolL": "Volume L",
