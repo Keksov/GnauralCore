@@ -59,6 +59,17 @@ function voiceEntryLines(voice: GTrackVoice, indent: string, cyclic: boolean): s
       `voice ${voice.id} («${voice.description}»): the first point is at ${first.timeSec} s, not 0 — the file stores durations and would shift the voice`,
     )
   }
+  // zero-anchor-chunks ZAC-D10 (owner 2026-11-25, F-0134): the same net for ORDER. A duration is the
+  // gap to the NEXT point, so a point earlier than its predecessor would be written as a NEGATIVE
+  // duration — T-05 put such a voice into the corpus file (-122.303, -113.011) after an undo laid
+  // values onto the wrong points. Equal times stay legal (a zero-duration entry is a real one).
+  for (let k = 1; k < pts.length; k += 1) {
+    if (pts[k]!.timeSec < pts[k - 1]!.timeSec) {
+      throw new GTrackXmlError(
+        `voice ${voice.id} («${voice.description}»): point ${k + 1} at ${pts[k]!.timeSec} s is earlier than point ${k} at ${pts[k - 1]!.timeSec} s — the file stores durations and would get a negative one`,
+      )
+    }
+  }
   const lines: string[] = []
   const entry = (p: GTrackPoint, duration: number): string =>
     `${indent}<entry ` +
