@@ -27,7 +27,8 @@ import { createPinia, getActivePinia, setActivePinia } from 'pinia'
 import { computed, effectScope, nextTick, type EffectScope } from 'vue'
 
 import { useAudioStore } from '../stores/audio'
-import type { GTrackSchedule } from './gtrack-model'
+import type { GnauralScheduleData } from '../protocol'
+import { GTrackModel, createGTrackHistory, positionalIdTransferRefusal, type GTrackSchedule } from './gtrack-model'
 import { useGtrackLanes } from './use-gtrack-lanes'
 
 type Lanes = ReturnType<typeof useGtrackLanes>
@@ -52,8 +53,12 @@ const entry = (startSec: number, endSec: number, base: number): unknown => ({
   volREnd: 0.5,
 })
 
+/** Записи голоса без замыкания по временам точек: база 200, 210, 220, … по порядку. */
+const entriesAt = (aTimes: readonly number[], aBase: number): unknown[] =>
+  aTimes.map((t, i) => entry(t, aTimes[i + 1] ?? t, aBase + 10 * i))
+
 /** Без замыкания (cyclic=false): у каждой точки свои значения, последняя — запись длительности 0. */
-function scheduleFixture(): unknown {
+function scheduleFixture(aTimesB: readonly number[] = [0, 100, 200, 300, 400]): unknown {
   const voice = (id: number, description: string, entries: unknown[]): unknown => ({
     id,
     type: 'binaural',
@@ -80,8 +85,8 @@ function scheduleFixture(): unknown {
     voiceCount: 2,
     cyclic: false,
     voices: [
-      voice(A, 'alpha', [entry(0, 200, 100), entry(200, 400, 110), entry(400, 400, 120)]),
-      voice(B, 'beta', [entry(0, 100, 200), entry(100, 200, 210), entry(200, 300, 220), entry(300, 400, 230), entry(400, 400, 240)]),
+      voice(A, 'alpha', entriesAt([0, 200, 400], 100)),
+      voice(B, 'beta', entriesAt(aTimesB, 200)),
     ],
   }
 }
@@ -122,6 +127,7 @@ let scheduleJson: unknown = scheduleFixture()
 let mtime = 5000
 let saves = 0
 const trail: string[] = []
+let dumpOverride: ((aDump: unknown) => unknown) | null = null
 
 let holdSave = false
 let releaseHeld: (() => void) | null = null
@@ -147,6 +153,8 @@ beforeAll(() => {
         saves += 1
         const m = lanes?.model.value ?? null
         if (m !== null) scheduleJson = JSON.parse(JSON.stringify(m.toSchedule()))
+        // LER-D2: «новый путь мимо сторожа» — файл разбирается не в то, что модель записала (разовая подмена).
+        if (dumpOverride !== null) { scheduleJson = dumpOverride(scheduleJson); dumpOverride = null }
         if (holdSave) await new Promise<void>((resolve) => { releaseHeld = resolve })
       }
       mtime += 1
@@ -348,4 +356,106 @@ describe('F-0134 / LER-D1: перезагрузка своей записи пр
     const fileB = (scheduleJson as { voices: { id: number; entries: { baseFreqStart: number }[] }[] }).voices.find((x) => x.id === B)!
     expect(fileB.entries[2]!.baseFreqStart).toBe(777)
   }, 30_000)
+
+  // --- LER-D2: рубеж позиционного переноса на случай пути мимо сторожа -------------------------------------
+  type DumpVoice = { id: number; entries: { startSec: number; endSec: number; durationSec: number }[] }
+  const withVoiceB = (aDump: unknown, aMap: (aEntries: DumpVoice['entries']) => DumpVoice['entries']): unknown => {
+    const d = aDump as { voices: DumpVoice[] }
+    return { ...d, voices: d.voices.map((v) => v.id !== B ? v : { ...v, entries: aMap(v.entries) }) }
+  }
+
+  test('LER-D2: перестановка мимо сторожа — REBASE отказан, модель та же, строка следа с голосом и временами', async () => {
+    const m0 = gtracks.model.value!
+    const base = idsByTime(m0)
+    // Файл разберётся в голос B на прежних местах (0/100/200/300/400), а модель записала точку 100 на 350:
+    // модель после записи не двигалась (сторож LER-D1 молчит), дамп ≠ ни базе, ни текущему → ветка REBASE.
+    dumpOverride = (aDump) => withVoiceB(aDump, (es) => {
+      const times = [0, 100, 200, 300, 400]
+      return es.map((e, i) => ({ ...e, startSec: times[i]!, endSec: times[i + 1] ?? times[i]!, durationSec: (times[i + 1] ?? times[i]!) - times[i]! }))
+    })
+    const mark = trail.length
+    const savesBefore = saves
+    expect(gtracks.applyPointEdit({ voiceId: B, pointIndex: 1 }, { timeSec: 350, ...vals })).toBe(true)
+    expect(timesB(m0)).toEqual([0, 200, 300, 350, 400])
+    await until(() => reloadLine(mark) !== undefined)
+    const line = reloadLine(mark)
+    expect(line).toContain('post-save REBASE REFUSED')
+    expect(line).toContain(`voiceId=${B} index=2 previousSec=300 rebuiltSec=200 nearerSec=200`)
+    expect(gtracks.model.value).toBe(m0)
+    const after = idsByTime(m0)
+    expect(after.get(350)).toBe(base.get(100)!)
+    for (const t of [0, 200, 300, 400]) expect(after.get(t)).toBe(base.get(t)!)
+
+    // Удержание лечится как ветка BEHIND: база на дамп, следующая запись довозит модель.
+    await settledClean(savesBefore + 2)
+    expect(fileTimesB()).toEqual([0, 200, 300, 350, 400])
+    expect(gtracks.undoEdit()).toBe(true)
+    expect(idsByTime(m0)).toEqual(base)
+    await settledClean(savesBefore + 3)
+    expect(fileTimesB()).toEqual([0, 100, 200, 300, 400])
+  }, 30_000)
+
+  test('LER-D2: дрейф формата — REBASE как прежде, id перенесены позиционно', async () => {
+    const m0 = gtracks.model.value!
+    const ids = voiceB(m0).points.map((p) => p.id)
+    const drift = (t: number): number => (t > 0 && t < 400 ? t + 0.001 : t)
+    dumpOverride = (aDump) => withVoiceB(aDump, (es) => es.map((e) => ({ ...e, startSec: drift(e.startSec), endSec: drift(e.endSec), durationSec: drift(e.endSec) - drift(e.startSec) })))
+    const mark = trail.length
+    expect(gtracks.applyEditTransaction((m) => m.setPointField(A, 1, 'baseFreq', 444), 'point-edit')).toBe(true)
+    await until(() => reloadLine(mark) !== undefined)
+    const line = reloadLine(mark)
+    expect(line).toContain('post-save REBASE — new model on the dump')
+    const m1 = gtracks.model.value!
+    expect(m1).not.toBe(m0)
+    expect(timesB(m1)).toEqual([0, 100.001, 200.001, 300.001, 400])
+    expect(voiceB(m1).points.map((p) => p.id)).toEqual(ids)
+    expect(gtracks.dirty.value).toBe(false)
+  }, 30_000)
+})
+
+describe('LER-D2: positionalIdTransferRefusal / adoptPointIdsFrom', () => {
+  const model = (aTimesB?: readonly number[]): GTrackModel =>
+    new GTrackModel(scheduleFixture(aTimesB) as GnauralScheduleData, [], createGTrackHistory())
+  const idsOf = (m: GTrackModel, aVoice: number): string[] => m.schedule.voices.find((v) => v.id === aVoice)!.points.map((p) => p.id)
+  const at = (aTimes: readonly number[]) => aTimes.map((timeSec) => ({ timeSec }))
+
+  test('чистая функция: дрейф и равные времена — перенос; перестановка — первая пара, ближе к соседу', () => {
+    expect(positionalIdTransferRefusal(at([0, 100, 200]), at([0, 100.001, 199.999]))).toBeNull()
+    expect(positionalIdTransferRefusal(at([0, 0, 100, 100, 200]), at([0, 0, 100, 100, 200]))).toBeNull()
+    expect(positionalIdTransferRefusal(at([0, 0, 100, 100, 200]), at([0, 0, 100.001, 100, 200]))).toBeNull()
+    // Сценарий пробника триажа: живая правка поставила 100 на 350, дамп вернул её на 100.
+    expect(positionalIdTransferRefusal(at([0, 200, 300, 350, 400]), at([0, 100, 200, 300, 400])))
+      .toEqual({ index: 2, previousSec: 300, rebuiltSec: 200, nearerSec: 200 })
+    // Ровно посередине между парой и соседом — законно (равные расстояния проходят).
+    expect(positionalIdTransferRefusal(at([0, 100, 200]), at([0, 150, 200]))).toBeNull()
+  })
+
+  test('перестановка: отказ с голосом и временами, ни один id не перенесён ни в одном голосе', () => {
+    const prev = model()
+    prev.edit(() => prev.movePointCrossing(B, 1, 350), 'point-edit')
+    expect(timesB(prev)).toEqual([0, 200, 300, 350, 400])
+    const rebuilt = model()
+    const freshA = idsOf(rebuilt, A)
+    const freshB = idsOf(rebuilt, B)
+    expect(rebuilt.adoptPointIdsFrom(prev.schedule, prev.serialCountersSnapshot()))
+      .toEqual({ voiceId: B, index: 2, previousSec: 300, rebuiltSec: 200, nearerSec: 200 })
+    expect(idsOf(rebuilt, A)).toEqual(freshA) // голос A прошёл бы — но всё или ничего
+    expect(idsOf(rebuilt, B)).toEqual(freshB)
+    expect(idsOf(rebuilt, A)).not.toEqual(idsOf(prev, A))
+  })
+
+  test('дрейф формата: id перенесены позиционно, как прежде', () => {
+    const prev = model()
+    const rebuilt = model([0, 100.001, 200.001, 300.001, 400])
+    expect(rebuilt.adoptPointIdsFrom(prev.schedule, prev.serialCountersSnapshot())).toBeNull()
+    expect(idsOf(rebuilt, A)).toEqual(idsOf(prev, A))
+    expect(idsOf(rebuilt, B)).toEqual(idsOf(prev, B))
+  })
+
+  test('равные времена: перенос', () => {
+    const prev = model([0, 0, 100, 100, 200])
+    const rebuilt = model([0, 0, 100, 100, 200])
+    expect(rebuilt.adoptPointIdsFrom(prev.schedule)).toBeNull()
+    expect(idsOf(rebuilt, B)).toEqual(idsOf(prev, B))
+  })
 })

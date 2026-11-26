@@ -3092,12 +3092,32 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
           refreshEditState(false) // dirty пересчитан; журнал не менялся — только планирование записи
           return
         }
-        model.value = attachSelectionProbe(new GTrackModel(data, preparseVoiceIds.value, history))
         // BM1.3 (BM-D2): the rebuilt model minted FRESH point ids while the carried history's
         // point-form deltas reference the previous model's — copy them over positionally
         // (same structure, only float formatting drifted). PS-D2: the serial counters ride along,
-        // so a retired serial stays retired across the rebuild.
-        model.value.adoptPointIdsFrom(prev.schedule, prev.serialCountersSnapshot())
+        // so a retired serial stays retired across the rebuild. The constructor only clamps the
+        // shared history's cursor (already in range here), so a rebuilt model that is then refused
+        // leaves the kept one untouched.
+        const rebuilt = new GTrackModel(data, preparseVoiceIds.value, history)
+        const refusal = rebuilt.adoptPointIdsFrom(prev.schedule, prev.serialCountersSnapshot())
+        if (refusal !== null) {
+          // LER-D2 (F-0134): a positional pair that is NOT the same point — a path past the LER-D1
+          // guard, since a pure format drift never crosses points. The rebase would hand every
+          // carried step a shifted identity; keep the model instead, exactly as the BEHIND branch
+          // does (base on the dump, dirty recomputed, the healing write follows), and say so.
+          journalDiag('buildModel: post-save REBASE REFUSED — positional ids would cross points; model kept, base rebased to the dump (LER-D2)', {
+            voiceId: refusal.voiceId,
+            index: refusal.index,
+            previousSec: refusal.previousSec,
+            rebuiltSec: refusal.rebuiltSec,
+            nearerSec: refusal.nearerSec,
+          })
+          prev.rebaseSavedSignature(newSig)
+          lastBuiltScheduleData = data
+          refreshEditState(false)
+          return
+        }
+        model.value = attachSelectionProbe(rebuilt)
         selection.value = null
         syncSchedule()
         refreshEditState()

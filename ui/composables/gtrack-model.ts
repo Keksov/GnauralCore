@@ -843,6 +843,50 @@ export function applyPointsDeltaSide(points: readonly GTrackPoint[], deltas: rea
   return result
 }
 
+/** LER-D2 (F-0134): the first positional pair of one voice that is not the same point. */
+export interface GTrackPairRefusal {
+  /** Position of the pair in both lists. */
+  readonly index: number
+  /** Time of the previous model's point at `index`. */
+  readonly previousSec: number
+  /** Time of the rebuilt model's (the dump's) point at `index`. */
+  readonly rebuiltSec: number
+  /** The previous point's neighbour that is nearer to the rebuilt point than its pair. */
+  readonly nearerSec: number
+}
+
+/** LER-D2: why adoptPointIdsFrom refused — the voice and its first crossed pair. */
+export interface GTrackIdTransferRefusal extends GTrackPairRefusal {
+  readonly voiceId: number
+}
+
+/**
+ * LER-D2 (F-0134): may ids travel by position between two point lists of one voice? Only when every
+ * positional pair is the same point: the rebuilt (dump) point is no farther from its pair than from the
+ * pair's neighbours in the previous list. Equal distances pass (equal times are legal: points may share
+ * a time). No threshold: format drift moves a time by a rounding step, far less than the gap to a
+ * neighbour, while a crossed point (F-0134: the live edit put the point at 100 behind 200 and 300, and
+ * the dump came back with it at 100) leaves some dump point nearer a neighbour of its pair than the pair.
+ * Lists of different lengths are not this question (the caller leaves such a voice alone). Null — ok.
+ */
+export function positionalIdTransferRefusal(
+  previous: readonly { readonly timeSec: number }[],
+  rebuilt: readonly { readonly timeSec: number }[],
+): GTrackPairRefusal | null {
+  const n = Math.min(previous.length, rebuilt.length)
+  for (let i = 0; i < n; i += 1) {
+    const p = previous[i]!.timeSec
+    const r = rebuilt[i]!.timeSec
+    const d = Math.abs(r - p)
+    for (const j of [i - 1, i + 1]) {
+      if (j < 0 || j >= n) continue
+      const pn = previous[j]!.timeSec
+      if (Math.abs(r - pn) < d) return { index: i, previousSec: p, rebuiltSec: r, nearerSec: pn }
+    }
+  }
+  return null
+}
+
 /** UG2.1: signature of raw dump content as the editor would model it — directly comparable with a
  *  model's savedSignature/currentSignature (the same scheduleToEditable path). */
 export function scheduleContentSignature(data: GnauralScheduleData, preparseIds: Iterable<number>): string {
@@ -2490,11 +2534,21 @@ export class GTrackModel {
    *  Voices/points are matched by voice id + position; a count mismatch leaves the voice alone.
    *  Pure bookkeeping — ids are signature-invisible.
    *  PS-D2: serials ride along positionally, and the previous model's COUNTERS are adopted too
-   *  (the positional max is not enough — a deleted top serial must stay retired). */
-  public adoptPointIdsFrom(previous: GTrackSchedule, counters?: ReadonlyMap<number, number>): void {
-    if (this.txnBefore !== null) return
+   *  (the positional max is not enough — a deleted top serial must stay retired).
+   *  LER-D2 (F-0134): position is the identity ONLY when every positional pair is the same point —
+   *  nearest to each other in time (positionalIdTransferRefusal). One pair that is not, in any voice, and
+   *  NOTHING is copied: the refusal comes back and the caller must not adopt this model (a loud refusal
+   *  beats silently shifted identities). Null — copied (or nothing to do inside a transaction). */
+  public adoptPointIdsFrom(previous: GTrackSchedule, counters?: ReadonlyMap<number, number>): GTrackIdTransferRefusal | null {
+    if (this.txnBefore !== null) return null
     const perfStart = perfNow()
     const prevById = new Map(previous.voices.map((v) => [v.id, v]))
+    for (const v of this.current.voices) {
+      const ref = prevById.get(v.id)
+      if (ref === undefined || ref.points.length !== v.points.length) continue
+      const refusal = positionalIdTransferRefusal(ref.points, v.points)
+      if (refusal !== null) return { voiceId: v.id, ...refusal }
+    }
     this.current = {
       ...this.current,
       voices: this.current.voices.map((v) => {
@@ -2520,6 +2574,7 @@ export class GTrackModel {
     }
     this.normalizeVoiceSerials() // dedup after the positional copy + raise counters past the max
     perfLogVerbose('adoptPointIdsFrom', perfStart, scheduleSize(this.current))
+    return null
   }
 
   /** BM-D2/BM1.3: adopt the point ids carried by an id-annotated reference schedule (the adoption
