@@ -2973,6 +2973,28 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   // transaction is named on its own because it is the case T-05 measured (67 REBASE out of 67).
   let postSaveSignature: string | null = null
 
+  // pcm-viz PCV-D18: the anchor of the OPEN live edit — what the field addressed when its typing began.
+  // Every later value of the same field is applied to the state before the edit (GTrackModel.liveEdit),
+  // so it must address the same point — not whatever the selection says now (a crossover moved it).
+  // Declared HERE, above buildModel: the immediate schedule watcher runs buildModel during setup, and
+  // buildModel drops the anchor with its model (LER-D3) — a later `let` would be in its TDZ.
+  let liveAnchor: unknown = null
+
+  /**
+   * LER-D3 (F-0134): the model `aModel` is about to be REPLACED. An open transaction on it — a live
+   * field edit or a drag — belongs to the model being dropped and is CANCELLED there: settling it would
+   * write a step into a history that is being discarded and, on a file switch, journal it under the
+   * new path. The form's anchor goes with its model: a live edit on the new model starts afresh.
+   * (Same-path external content while a transaction is open never gets here — that is HELD below.)
+   */
+  function dropOpenEditWith(aModel: LiveGTrackModel | null): void {
+    if (aModel !== null && aModel.inTransaction) {
+      journalDiag('model replaced with an open edit — cancelled on the old model (LER-D3)', { liveKey: aModel.liveEditKey })
+      aModel.cancelEdit() // a drag's own end (pointerup → endPointDrag) then finds no transaction and clears `dragging`
+    }
+    liveAnchor = null
+  }
+
   function buildModel(data: GnauralScheduleData | null): void {
     const path = filePath.value
     const prev = model.value
@@ -3117,6 +3139,9 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
           refreshEditState(false)
           return
         }
+        // LER-D3: no transaction can be open here (the guard above keeps the model when one is); the
+        // call keeps the rule «the anchor does not outlive its model» in one place.
+        dropOpenEditWith(prev)
         model.value = attachSelectionProbe(rebuilt)
         selection.value = null
         syncSchedule()
@@ -3151,9 +3176,14 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     // edits — rebuilding would drop them, and the pending auto-write would then overwrite the
     // external version. Hold the reload (keep the model, stash the data) until the owner
     // arbitrates; «перечитать» re-enters through adoptExternalReload.
-    if (data !== null && prev !== null && samePath && prev.isDirty && !adoptExternalReload) {
+    //
+    // LER-D3 (F-0134): an OPEN transaction is an unwritten edit too — a live field edit (or a drag)
+    // commits, and only then recomputes dirty, at its end; until then `isDirty` describes the state
+    // before it. Rebuilding here dropped the typed value, and the form went on with its target's index
+    // on the new model — a foreign point (the F-0134 mechanism by the other replacement site).
+    if (data !== null && prev !== null && samePath && (prev.isDirty || prev.inTransaction) && !adoptExternalReload) {
       fileConflict.value = { path: path!, pendingData: data }
-      journalDiag('buildModel: HELD — external change vs unwritten edits (conflict raised)', { steps: prev.historySteps.length })
+      journalDiag('buildModel: HELD — external change vs unwritten edits (conflict raised)', { steps: prev.historySteps.length, inTxn: prev.inTransaction })
       endWriteRetrySeries('conflict') // QF1: дальше решает диалог, повторять нечего
       return
     }
@@ -3186,6 +3216,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     }
     history = createGTrackHistory()
     resetUndoLogSync(data) // VL4.2: a fresh file = a fresh position map; restoreFromProject re-arms it
+    dropOpenEditWith(prev) // LER-D3: file switch / accepted external version / template / no data
     model.value = data === null ? null : attachSelectionProbe(new GTrackModel(data, preparseVoiceIds.value, history))
     // BM1.3: capture the saved state WITH the fresh construction ids — the baseline payload.
     undoLogBaseScheduleWithIds = model.value === null ? null : model.value.toScheduleWithIds()
@@ -4580,10 +4611,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     return true
   }
   // --- pcm-viz PCV-D18: live field edits ---------------------------------------------------------
-  // The anchor of the OPEN live edit: what the field addressed when its typing began. Every later
-  // value of the same field is applied to the state before the edit (GTrackModel.liveEdit), so it
-  // must address the same point — not whatever the selection says now (a crossover moved it).
-  let liveAnchor: unknown = null
+  // (The anchor `liveAnchor` is declared above buildModel — LER-D3: the immediate schedule watcher
+  // runs buildModel during setup, before this line.)
   /**
    * PCV-D18 (владелец п. 15): one entry for every field that edits a point. `aLive` — a value typed
    * mid-edit: it reaches the model at once inside the field's open transaction. Otherwise — the

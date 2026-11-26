@@ -411,6 +411,74 @@ describe('F-0134 / LER-D1: перезагрузка своей записи пр
     expect(voiceB(m1).points.map((p) => p.id)).toEqual(ids)
     expect(gtracks.dirty.value).toBe(false)
   }, 30_000)
+
+  // --- LER-D3: вторая замена модели — полная перестройка — и якорь формы ------------------------------------
+  /** Внешняя версия файла: голос A с базой 999 у точки 1, голос B — на заданных временах. */
+  const externalVersion = (aTimesB?: readonly number[]): unknown => {
+    const d = JSON.parse(JSON.stringify(scheduleJson)) as { voices: { id: number; entries: { baseFreqStart: number; baseFreqEnd: number }[] }[] }
+    const a = d.voices.find((v) => v.id === A)!
+    a.entries[0]!.baseFreqEnd = 999
+    a.entries[1]!.baseFreqStart = 999
+    if (aTimesB === undefined) return d
+    return withVoiceB(d, (es) => es.map((e, i) => ({ ...e, startSec: aTimesB[i]!, endSec: aTimesB[i + 1] ?? aTimesB[i]!, durationSec: (aTimesB[i + 1] ?? aTimesB[i]!) - aTimesB[i]! })))
+  }
+  const externalReload = async (): Promise<void> => {
+    const audio = useAudioStore() as unknown as Record<string, unknown>
+    await (audio.loadGnauralSchedule as (p: string, f: boolean, s: string) => Promise<void>)(FILE, true, 'ws-watcher')
+    await nextTick()
+  }
+
+  test('LER-D3: внешняя правка того же файла во время ввода — HELD, модель та же, Enter двигает правленую точку', async () => {
+    const m0 = gtracks.model.value!
+    expect(gtracks.dirty.value).toBe(false)
+    const ids = voiceB(m0).points.map((p) => p.id)
+    gtracks.selectPoint(laneId, { voiceId: B, pointIndex: 1 })
+    expect(gtracks.applyPointEdit({ voiceId: B, pointIndex: 1 }, { timeSec: 350, ...vals }, true)).toBe(true)
+    expect(timesB(m0)).toEqual([0, 200.001, 300.001, 350, 400])
+    expect(gtracks.dirty.value).toBe(false) // живая правка грязь не пересчитывает — до своего конца
+
+    const mark = trail.length
+    scheduleJson = externalVersion()
+    await externalReload()
+    expect(trail.slice(mark).some((l) => l.includes('buildModel: HELD') && l.includes('inTxn=true'))).toBe(true)
+    expect(gtracks.fileConflict.value).not.toBeNull()
+    expect(gtracks.model.value).toBe(m0)
+    expect(m0.liveEditKey).toBe('point-form')
+
+    // Enter формы — по её цели (индекс 3): шаг двигает ту точку, с которой начался ввод.
+    expect(gtracks.applyPointEdit({ voiceId: B, pointIndex: 3 }, { timeSec: 350, ...vals })).toBe(true)
+    expect(voiceB(m0).points.map((p) => p.id)).toEqual([ids[0], ids[2], ids[3], ids[1], ids[4]])
+    expect(timesB(m0)).toEqual([0, 200.001, 300.001, 350, 400])
+
+    // «Оставить моё»: запись кладёт модель поверх внешней версии.
+    const savesBefore = saves
+    gtracks.resolveFileConflict('keepMine')
+    await settledClean(savesBefore + 1)
+    expect(fileTimesB()).toEqual([0, 200.001, 300.001, 350, 400])
+  }, 30_000)
+
+  test('LER-D3: принятая внешняя версия при открытой правке — правка отменена на старой модели, новая без неё', async () => {
+    const m0 = gtracks.model.value!
+    const before = timesB(m0)
+    gtracks.selectPoint(laneId, { voiceId: B, pointIndex: 1 })
+    expect(gtracks.applyPointEdit({ voiceId: B, pointIndex: 1 }, { timeSec: 380, ...vals }, true)).toBe(true)
+    scheduleJson = externalVersion([0, 100, 200, 300, 400])
+    await externalReload()
+    expect(gtracks.fileConflict.value).not.toBeNull()
+    // Выбор «перечитать» пришёл, пока поле ещё держит правку (фокус не ушёл).
+    expect(m0.liveEditKey).toBe('point-form')
+    const mark = trail.length
+    gtracks.resolveFileConflict('reload')
+    await nextTick()
+    expect(trail.slice(mark).some((l) => l.includes('model replaced with an open edit — cancelled on the old model (LER-D3)'))).toBe(true)
+    expect(m0.inTransaction).toBe(false) // транзакция старой модели не висит
+    expect(timesB(m0)).toEqual(before) // и набранное с неё снято
+    const m1 = gtracks.model.value!
+    expect(m1).not.toBe(m0)
+    expect(m1.inTransaction).toBe(false)
+    expect(timesB(m1)).toEqual([0, 100, 200, 300, 400])
+    expect(gtracks.dirty.value).toBe(false)
+  }, 30_000)
 })
 
 describe('LER-D2: positionalIdTransferRefusal / adoptPointIdsFrom', () => {
