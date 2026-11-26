@@ -1,0 +1,351 @@
+// ЗАМОК live-edit-reload LER1.1 (F-0134, LER-D1; инвариант QA-I112): перезагрузка после НАШЕЙ записи не
+// трогает идущую правку — ни её содержимого, ни идентичностей точек.
+//
+// Механизм (триаж F-0134, пробник live-rebase-probe): автозапись правки A ушла; пока она в полёте, в форме
+// «Параметры точки» у точки 100 с набирают 350 — живая правка (PCV-D18) держит открытую транзакцию и уже
+// переставила точку за соседей 200 и 300. Приходит перезагрузка записи A. Сторож post-save знал только «новые
+// шаги» (JF7.4) и «курсор» (F-0004) — открытая транзакция не двигает ни того, ни другого, — и ветка
+// «post-save REBASE» строила новую модель по дампу (без набранного) и копировала id ПОЗИЦИОННО из модели с
+// переставленной точкой: «x3@0 x5@100 x6@200 x4@300». Enter формы затем двигал точку 300 с, а правленая
+// оставалась на 100 с; журнал портился, откат не возвращался к началу.
+//
+// LER-D1 (владелец, 2026-11-26): сторож держит модель и при открытой транзакции (живая правка поля, тяга), и
+// при содержимом ≠ содержимому на момент записи (общее правило — любое изменение без шага). Строка следа ветки
+// называет причину. Гонка детерминирована парковкой записи (holdSave — приём auto-file-write /
+// f0004-undo-save-race: настоящий стор, настоящая модель, fetch подменён).
+//
+// Дисциплина общего прогона — как у np713-own-write-race: общий синглтон дорожек привязан к пинии, в которой
+// его создали первым, а в полном прогоне активная пиния к этому файлу уже другая (выбор файла до синглтона не
+// доходит — замок мерил чужой файл, поймано первым полным прогоном). Поэтому у замка СВОЙ экземпляр слоя
+// (useGtrackLanes в своём effectScope) поверх стора активной пинии — той же, из которой saveEdits берёт стор
+// для перезагрузки post-save; в конце scope остановлен.
+//
+// Стаб записи ведёт себя как ФАЙЛ: дамп после записи — ровно то состояние модели, из которого собран
+// отправленный документ (снимок в момент запроса; запрос уходит синхронно после патча, без await между ними).
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { createPinia, getActivePinia, setActivePinia } from 'pinia'
+import { computed, effectScope, nextTick, type EffectScope } from 'vue'
+
+import { useAudioStore } from '../stores/audio'
+import type { GTrackSchedule } from './gtrack-model'
+import { useGtrackLanes } from './use-gtrack-lanes'
+
+type Lanes = ReturnType<typeof useGtrackLanes>
+let lanesScope: EffectScope | null = null
+let lanes: Lanes | null = null
+
+const FILE = 'C:/probe/f0134-live-edit-reload.gnaural'
+const A = 0 // голос правки A
+const B = 1 // голос живой правки: точки 0/100/200/300/400
+
+const entry = (startSec: number, endSec: number, base: number): unknown => ({
+  startSec,
+  endSec,
+  durationSec: endSec - startSec,
+  baseFreqStart: base,
+  baseFreqEnd: base,
+  beatFreqHalfStart: 5,
+  beatFreqHalfEnd: 5,
+  volLStart: 0.5,
+  volLEnd: 0.5,
+  volRStart: 0.5,
+  volREnd: 0.5,
+})
+
+/** Без замыкания (cyclic=false): у каждой точки свои значения, последняя — запись длительности 0. */
+function scheduleFixture(): unknown {
+  const voice = (id: number, description: string, entries: unknown[]): unknown => ({
+    id,
+    type: 'binaural',
+    typeIndex: id,
+    description,
+    hidden: false,
+    muted: false,
+    mono: false,
+    color: null,
+    audioFilePath: '',
+    totalDurationSec: 400,
+    entryCount: entries.length,
+    entries,
+  })
+  return {
+    title: 'probe',
+    author: 'probe',
+    description: 'live-edit-reload',
+    totalTimeSec: 400,
+    loopCount: 1,
+    overallVolL: 1,
+    overallVolR: 1,
+    stereoSwap: false,
+    voiceCount: 2,
+    cyclic: false,
+    voices: [
+      voice(A, 'alpha', [entry(0, 200, 100), entry(200, 400, 110), entry(400, 400, 120)]),
+      voice(B, 'beta', [entry(0, 100, 200), entry(100, 200, 210), entry(200, 300, 220), entry(300, 400, 230), entry(400, 400, 240)]),
+    ],
+  }
+}
+
+const DOC_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<gnaural>
+    <title>probe</title>
+    <loops>1</loops>
+    <overallvolume_left>1.0</overallvolume_left>
+    <overallvolume_right>1.0</overallvolume_right>
+    <stereoswap>0</stereoswap>
+    <voice>
+        <id>0</id>
+        <description>alpha</description>
+        <entrycount>3</entrycount>
+        <entries>
+            <entry duration="200" basefreq="100" beatfreq="10" volume_left="0.5" volume_right="0.5"/>
+            <entry duration="200" basefreq="110" beatfreq="10" volume_left="0.5" volume_right="0.5"/>
+            <entry duration="0" basefreq="120" beatfreq="10" volume_left="0.5" volume_right="0.5"/>
+        </entries>
+    </voice>
+    <voice>
+        <id>1</id>
+        <description>beta</description>
+        <entrycount>5</entrycount>
+        <entries>
+            <entry duration="100" basefreq="200" beatfreq="10" volume_left="0.5" volume_right="0.5"/>
+            <entry duration="100" basefreq="210" beatfreq="10" volume_left="0.5" volume_right="0.5"/>
+            <entry duration="100" basefreq="220" beatfreq="10" volume_left="0.5" volume_right="0.5"/>
+            <entry duration="100" basefreq="230" beatfreq="10" volume_left="0.5" volume_right="0.5"/>
+            <entry duration="0" basefreq="240" beatfreq="10" volume_left="0.5" volume_right="0.5"/>
+        </entries>
+    </voice>
+</gnaural>
+`
+
+let scheduleJson: unknown = scheduleFixture()
+let mtime = 5000
+let saves = 0
+const trail: string[] = []
+
+let holdSave = false
+let releaseHeld: (() => void) | null = null
+const releaseSave = (): void => { holdSave = false; releaseHeld?.(); releaseHeld = null }
+
+const originalFetch = globalThis.fetch
+const originalInfo = console.info
+const originalWarn = console.warn
+
+beforeAll(() => {
+  // След ветки — предмет проверки (причина удержания); остальное молчит.
+  console.info = (...args: unknown[]) => {
+    const line = args.map(String).join(' ')
+    if (line.includes('[journal]')) trail.push(line)
+  }
+  console.warn = () => { /* транспорты журнала без сервера деградируют — не предмет замка */ }
+  globalThis.fetch = (async (input: unknown, init?: { method?: string; body?: string }) => {
+    const url = typeof input === 'string' ? input : String((input as { url?: string })?.url ?? '')
+    if (url.includes('/api/audio/editor/save')) {
+      const req = JSON.parse(init?.body ?? '{}') as { path?: string }
+      // Общий на прогон синглтон: чужой файл подтверждаем, но «на диск» не кладём (см. f0004).
+      if (req.path === FILE) {
+        saves += 1
+        const m = lanes?.model.value ?? null
+        if (m !== null) scheduleJson = JSON.parse(JSON.stringify(m.toSchedule()))
+        if (holdSave) await new Promise<void>((resolve) => { releaseHeld = resolve })
+      }
+      mtime += 1
+      return new Response(JSON.stringify({ filePath: req.path ?? FILE, changed: true, modifiedAtMs: mtime }), {
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    if (url.includes('/api/audio/editor?')) {
+      return new Response(JSON.stringify({ filePath: FILE, content: DOC_XML, modifiedAtMs: mtime }), {
+        headers: { 'content-type': 'application/json' },
+      })
+    }
+    if (url.includes('/api/audio/schedule')) {
+      return new Response(JSON.stringify(scheduleJson), { headers: { 'content-type': 'application/json' } })
+    }
+    if (url.includes('/api/ui-diag')) return new Response('{}', { headers: { 'content-type': 'application/json' } })
+    throw new Error('f0134-live-edit-reload.test: network disabled')
+  }) as typeof fetch
+})
+
+afterAll(() => {
+  lanesScope?.stop()
+  globalThis.fetch = originalFetch
+  console.info = originalInfo
+  console.warn = originalWarn
+})
+
+const vals = { baseFreq: 210, beatFreqHalf: 5, volL: 0.5, volR: 0.5 }
+
+const until = async (aCond: () => boolean, aMs = 6000): Promise<void> => {
+  const deadline = Date.now() + aMs
+  while (!aCond() && Date.now() < deadline) {
+    await Bun.sleep(50)
+    await nextTick()
+  }
+  await nextTick()
+}
+
+/** Модель из ref развёрнута Vue — помощникам нужно только расписание. */
+type HasSchedule = { readonly schedule: GTrackSchedule }
+const voiceB = (m: HasSchedule) => m.schedule.voices.find((v) => v.id === B)!
+const timesB = (m: HasSchedule): number[] => voiceB(m).points.map((p) => p.timeSec)
+/** Время → id точки голоса B (времена в голосе различны во всех проверках). */
+const idsByTime = (m: HasSchedule): Map<number, string> => new Map(voiceB(m).points.map((p) => [p.timeSec, p.id]))
+/** Голос B в последнем «файле» (дамп стаба) — времена. */
+const fileTimesB = (): number[] => {
+  const v = (scheduleJson as { voices: { id: number; entries: { startSec: number }[] }[] }).voices.find((x) => x.id === B)!
+  return v.entries.map((e) => e.startSec)
+}
+const reloadLine = (aFrom: number): string | undefined =>
+  trail.slice(aFrom).find((l) => l.includes('post-save reload BEHIND') || l.includes('post-save REBASE'))
+
+let gtracks: Lanes
+let laneId = 0
+
+/**
+ * Правка A с запаркованной записью: запрос ушёл и висит в стабе. Возвращает отметку следа, с которой искать
+ * строку перезагрузки этой записи.
+ */
+async function editAWithParkedSave(aBase: number): Promise<{ mark: number; savesBefore: number }> {
+  const savesBefore = saves
+  holdSave = true
+  expect(gtracks.applyEditTransaction((m) => m.setPointField(A, 1, 'baseFreq', aBase), 'point-edit')).toBe(true)
+  await until(() => saves === savesBefore + 1) // дебаунс 250 мс: запрос ушёл и завис
+  expect(saves).toBe(savesBefore + 1)
+  return { mark: trail.length, savesBefore }
+}
+
+/** Ждём чистого круга: файл догнал модель, грязи нет. */
+async function settledClean(aSaves: number): Promise<void> {
+  await until(() => saves >= aSaves && !gtracks.dirty.value && gtracks.fileConflict.value === null)
+}
+
+describe('F-0134 / LER-D1: перезагрузка своей записи при открытой правке', () => {
+  test('подготовка: файл загружен, соседи отработали', async () => {
+    if (getActivePinia() === undefined) setActivePinia(createPinia())
+    const audio = useAudioStore() as unknown as Record<string, unknown>
+    audio.selectedPath = FILE
+    audio.selectedNode = { path: FILE, fileKind: 'gnaural', name: 'probe.gnaural' }
+    await (audio.loadGnauralSchedule as (path: string) => Promise<void>)(FILE)
+    const typed = useAudioStore()
+    lanesScope = effectScope(true)
+    lanes = lanesScope.run(() => useGtrackLanes(computed(() => typed.gnauralSchedule), computed(() => typed.displayFilePath))) ?? null
+    if (lanes === null) throw new Error('слой дорожек не создан')
+    gtracks = lanes
+    await nextTick()
+    expect(typed.displayFilePath).toBe(FILE)
+    await Bun.sleep(700) // хвостовые таймеры соседей отрабатывают на нашем стабе
+    await nextTick()
+    if (gtracks.fileConflict.value !== null) gtracks.resolveFileConflict('reload')
+    await until(() => gtracks.fileConflict.value === null && !gtracks.dirty.value && gtracks.model.value !== null, 4000)
+    expect(gtracks.fileConflict.value).toBeNull()
+    expect(timesB(gtracks.model.value!)).toEqual([0, 100, 200, 300, 400])
+    laneId = gtracks.lanes.value[0]?.id ?? 0
+  })
+
+  test('живая правка формы: модель та же, id на месте, Enter двигает правленую точку, запись довозит файл', async () => {
+    const m0 = gtracks.model.value!
+    const base = idsByTime(m0)
+    const { mark, savesBefore } = await editAWithParkedSave(111)
+
+    // Форма точки 100 с: набрано 350 — живая правка переставила её за 200 и 300.
+    gtracks.selectPoint(laneId, { voiceId: B, pointIndex: 1 })
+    expect(gtracks.applyPointEdit({ voiceId: B, pointIndex: 1 }, { timeSec: 350, ...vals }, true)).toBe(true)
+    expect(timesB(m0)).toEqual([0, 200, 300, 350, 400])
+    expect(gtracks.selection.value?.pointIndex).toBe(3)
+    const liveIds = idsByTime(m0)
+    expect(liveIds.get(350)).toBe(base.get(100)!)
+
+    releaseSave()
+    await until(() => reloadLine(mark) !== undefined)
+    const line = reloadLine(mark)
+    expect(line).toBeDefined()
+    expect(line).toContain('post-save reload BEHIND')
+    expect(line).toContain('транзакция')
+    expect(gtracks.model.value).toBe(m0) // не перестроена
+    expect(m0.liveEditKey).toBe('point-form') // правка продолжается
+    expect(idsByTime(m0)).toEqual(liveIds) // ни один id не сдвинулся
+
+    // Enter формы: форма адресует точку по своей цели (выделение, индекс 3).
+    expect(gtracks.applyPointEdit({ voiceId: B, pointIndex: 3 }, { timeSec: 350, ...vals })).toBe(true)
+    expect(m0.liveEditKey).toBeNull()
+    expect(timesB(m0)).toEqual([0, 200, 300, 350, 400])
+    const after = idsByTime(m0)
+    expect(after.get(350)).toBe(base.get(100)!) // двинулась правленая точка
+    for (const t of [0, 200, 300, 400]) expect(after.get(t)).toBe(base.get(t)!) // чужие на месте
+
+    // Самолечение: следующая автозапись довозит файл = модель.
+    await settledClean(savesBefore + 2)
+    expect(saves).toBe(savesBefore + 2)
+    expect(fileTimesB()).toEqual([0, 200, 300, 350, 400])
+
+    // Шаг двигал точку B «из 100»: его отмена возвращает её туда же со своим id.
+    expect(gtracks.undoEdit()).toBe(true)
+    expect(timesB(m0)).toEqual([0, 100, 200, 300, 400])
+    expect(idsByTime(m0)).toEqual(base)
+    await settledClean(savesBefore + 3)
+    expect(fileTimesB()).toEqual([0, 100, 200, 300, 400])
+  }, 30_000)
+
+  test('тяга открыта во время перезагрузки: модель та же, причина «транзакция», конец тяги довозит файл', async () => {
+    const m0 = gtracks.model.value!
+    const base = idsByTime(m0)
+    const { mark, savesBefore } = await editAWithParkedSave(222)
+
+    expect(gtracks.beginPointDrag({ voiceId: B, pointIndex: 1 })).toBe(true)
+    gtracks.dragPoint({ voiceId: B, pointIndex: 1 }, 350, 210, 'base')
+    expect(timesB(m0)).toEqual([0, 200, 300, 350, 400])
+    const liveIds = idsByTime(m0)
+
+    releaseSave()
+    await until(() => reloadLine(mark) !== undefined)
+    const line = reloadLine(mark)
+    expect(line).toContain('post-save reload BEHIND')
+    expect(line).toContain('транзакция')
+    expect(gtracks.model.value).toBe(m0)
+    expect(m0.inTransaction).toBe(true)
+    expect(idsByTime(m0)).toEqual(liveIds)
+
+    gtracks.endPointDrag()
+    expect(m0.inTransaction).toBe(false)
+    const after = idsByTime(m0)
+    expect(after.get(350)).toBe(base.get(100)!)
+    for (const t of [0, 200, 300, 400]) expect(after.get(t)).toBe(base.get(t)!)
+    await settledClean(savesBefore + 2)
+    expect(fileTimesB()).toEqual([0, 200, 300, 350, 400])
+
+    expect(gtracks.undoEdit()).toBe(true)
+    expect(idsByTime(m0)).toEqual(base)
+    await settledClean(savesBefore + 3)
+    expect(fileTimesB()).toEqual([0, 100, 200, 300, 400])
+  }, 30_000)
+
+  test('содержимое изменено в обход шага: модель та же, причина «содержимое», запись довозит изменённое', async () => {
+    const m0 = gtracks.model.value!
+    const { mark, savesBefore } = await editAWithParkedSave(333)
+    const lastStep = m0.historySteps[m0.historySteps.length - 1]!.id // шаг правки A
+
+    // Изменение модели без шага — как бы оно ни возникло (здесь — прямо в состояние модели).
+    const raw = m0 as unknown as { current: { voices: { id: number; points: { baseFreq: number }[] }[] } }
+    raw.current = {
+      ...raw.current,
+      voices: raw.current.voices.map((v) => v.id !== B ? v : { ...v, points: v.points.map((p, i) => i === 2 ? { ...p, baseFreq: 777 } : p) }),
+    }
+    expect(m0.inTransaction).toBe(false)
+    expect(m0.historySteps[m0.historySteps.length - 1]!.id).toBe(lastStep) // шага нет
+    expect(m0.historyCursor).toBe(m0.historySteps.length)
+
+    releaseSave()
+    await until(() => reloadLine(mark) !== undefined)
+    const line = reloadLine(mark)
+    expect(line).toContain('post-save reload BEHIND')
+    expect(line).toContain('содержимое')
+    expect(line).not.toContain('транзакция')
+    expect(gtracks.model.value).toBe(m0)
+    expect(voiceB(m0).points[2]!.baseFreq).toBe(777)
+
+    await settledClean(savesBefore + 2)
+    const fileB = (scheduleJson as { voices: { id: number; entries: { baseFreqStart: number }[] }[] }).voices.find((x) => x.id === B)!
+    expect(fileB.entries[2]!.baseFreqStart).toBe(777)
+  }, 30_000)
+})

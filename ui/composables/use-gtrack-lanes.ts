@@ -1951,6 +1951,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     /** Флаги post-save (JF7.4 / F-0004) для перезагрузки, которую эта запись вызвала. */
     readonly stepId: string | null
     readonly cursor: number
+    /** LER-D1 (F-0134): подпись содержимого модели, ушедшего в эту запись, — третья половина того же теста. */
+    readonly signature: string
     /** true — судьбу записи ещё выясняет сам saveEdits; false — ответ потерян и диск молчал:
      *  выяснять будет следующий контакт (перезагрузка или запись). */
     inFlight: boolean
@@ -2965,6 +2967,11 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   // the step list, so the step-id test alone lets a reload that raced a run of undos rebase the model
   // onto a state the cursor has already left. Both halves together define «the model has not moved».
   let postSaveCursor: number | null = null
+  // LER-D1 (F-0134): …and the CONTENT at that same moment. A live field edit (PCV-D18) or a drag holds
+  // an open transaction — the model moves with no step and no cursor change — and any other path that
+  // changes the model without a step looks the same. The content test is the general rule; the open
+  // transaction is named on its own because it is the case T-05 measured (67 REBASE out of 67).
+  let postSaveSignature: string | null = null
 
   function buildModel(data: GnauralScheduleData | null): void {
     const path = filePath.value
@@ -2974,9 +2981,11 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     const postSave = samePath && postSaveReloadPath !== null && postSaveReloadPath === path
     const postSaveStep = postSaveStepId
     const postSaveCur = postSaveCursor
+    const postSaveSig = postSaveSignature
     postSaveReloadPath = null
     postSaveStepId = null
     postSaveCursor = null
+    postSaveSignature = null
 
     // NP7.4 (NP-D30): документ по этому пути ТОЛЬКО ЧТО написан заготовкой («Очистить», старт с
     // `created === true`) — значит, приехавшее содержимое не «то же самое, что было», а новый документ,
@@ -3048,11 +3057,30 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
         // (T-15 part B: table 140, file 139.9 forever). With the base rebased, dirty means
         // «differs from the FILE», and refreshEditState below schedules the healing write exactly
         // when one is needed — and stays quiet when the in-flight edit happens to match the dump.
+        //
+        // LER-D1 (F-0134, owner 2026-11-26): two more halves. An OPEN TRANSACTION (a live field edit
+        // or a drag) moves the model with neither a step nor a cursor change; the rebase then built
+        // the new model on the dump WITHOUT the typed value and copied ids positionally from the
+        // model where the typed point had already crossed its neighbours — every id in the voice
+        // shifted, and the field's commit moved a foreign point. And, as the general rule, CONTENT
+        // that differs from what this save carried: any change without a step keeps the model too.
+        // The live edit then goes on on the same model, and its step reaches the file with the next
+        // auto-write (the self-healing below).
         const lastStepId = prev.historySteps[prev.historySteps.length - 1]?.id ?? null
         const stepsMoved = lastStepId !== postSaveStep
         const cursorMoved = postSaveCur !== null && prev.historyCursor !== postSaveCur
-        if (stepsMoved || cursorMoved) {
-          journalDiag('buildModel: post-save reload BEHIND the model — model kept, base rebased to the dump (JF7.4/F-0004/F-0005)', {
+        const txnOpen = prev.inTransaction
+        const contentMoved = postSaveSig !== null && prev.currentSignature !== postSaveSig
+        if (stepsMoved || cursorMoved || txnOpen || contentMoved) {
+          const reasons = [
+            stepsMoved ? 'шаги' : '',
+            cursorMoved ? 'курсор' : '',
+            txnOpen ? 'транзакция' : '',
+            contentMoved ? 'содержимое' : '',
+          ].filter((r) => r !== '').join('+')
+          journalDiag('buildModel: post-save reload BEHIND the model — model kept, base rebased to the dump (JF7.4/F-0004/F-0005/LER-D1)', {
+            reasons,
+            liveKey: prev.liveEditKey,
             savedAtStep: String(postSaveStep),
             lastStep: String(lastStepId),
             savedAtCursor: postSaveCur,
@@ -5062,7 +5090,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       // this id, and the reload must then keep the model instead of rebuilding on a stale document.
       const patchedAtStepId = m.historySteps[m.historySteps.length - 1]?.id ?? null
       const patchedAtCursor = m.historyCursor // F-0004: вторая половина теста «модель не двигалась»
-      const written: OwnWrite = { path: fp, content: patched, stepId: patchedAtStepId, cursor: patchedAtCursor, inFlight: true }
+      const patchedAtSignature = m.currentSignature // LER-D1 (F-0134): и третья — содержимое
+      const written: OwnWrite = { path: fp, content: patched, stepId: patchedAtStepId, cursor: patchedAtCursor, signature: patchedAtSignature, inFlight: true }
       ownWrite = written
       let res: { readonly changed: boolean; readonly modifiedAtMs: number }
       try {
@@ -5128,6 +5157,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       postSaveReloadPath = fp
       postSaveStepId = patchedAtStepId // JF7.4
       postSaveCursor = patchedAtCursor // F-0004 (USR-D1)
+      postSaveSignature = patchedAtSignature // LER-D1 (F-0134)
       await audio.loadGnauralSchedule(fp, true, 'post-save')
       return res.changed ? 'saved' : 'unchanged'
     } catch (error) {
@@ -5187,6 +5217,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
         postSaveReloadPath = write.path
         postSaveStepId = write.stepId
         postSaveCursor = write.cursor
+        postSaveSignature = write.signature
       }
       buildModel(data)
     } finally {
