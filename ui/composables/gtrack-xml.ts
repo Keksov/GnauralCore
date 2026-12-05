@@ -433,9 +433,33 @@ function maskNonElements(xml: string): string {
   )
 }
 
+/**
+ * voice-block-restore VBR-D1/VBR-D4 (F-0137): WHAT pass 3 writes for a voice the document lacks.
+ *
+ * `line(indent)` is the block's whole line content INCLUDING its leading indent (the neighbour's indent
+ * is offered; a restored block ignores it — it carries its own, VBR-D1 «отступы»). `eol` is the line
+ * break put next to the block: a new block keeps the `\n` it always had (no byte of today's output
+ * moves), a restored block takes the file's own — removeVoiceBlocks took `\r?\n` with it, and
+ * giving back a bare `\n` in a CRLF file would be one byte short of «байт в байт».
+ */
+interface InsertedVoiceBlock {
+  readonly line: (indent: string) => string
+  readonly eol: (xml: string) => string
+}
+
+/** The file's line break, read off the first one it has; '\n' for a one-line document. */
+function documentEol(xml: string): string {
+  const at = xml.indexOf('\n')
+  return at > 0 && xml[at - 1] === '\r' ? '\r\n' : '\n'
+}
+
+function newVoiceBlock(schedule: GTrackSchedule, voice: GTrackVoice): InsertedVoiceBlock {
+  return { line: (indent) => `${indent}${serializeVoiceBlock(voice, schedule.cyclic, indent)}`, eol: () => '\n' }
+}
+
 /** NP1.3: the first voice of a document that has none — it goes just above the root's closing tag,
  *  at the indent the root's other children use. */
-function insertFirstVoiceBlock(xml: string, schedule: GTrackSchedule, voice: GTrackVoice): string {
+function insertFirstVoiceBlock(xml: string, inserted: InsertedVoiceBlock): string {
   const masked = maskNonElements(xml)
   const rootOpen = /<([A-Za-z_][\w.:-]*)\b[^>]*>/.exec(masked)
   if (rootOpen === null) throw new GTrackXmlError('no document root element to add a voice to')
@@ -446,14 +470,15 @@ function insertFirstVoiceBlock(xml: string, schedule: GTrackSchedule, voice: GTr
   // element children at all (an empty <gnaural></gnaural>) gets none, like the corpus files.
   const firstChild = /\n([ \t]*)<[A-Za-z_]/.exec(masked.slice(rootEnd, closeAt))
   const indent = firstChild?.[1] ?? ''
-  const block = serializeVoiceBlock(voice, schedule.cyclic, indent)
+  const line = inserted.line(indent)
+  const eol = inserted.eol(xml)
   const lineStart = xml.lastIndexOf('\n', closeAt) + 1
   if (lineStart > rootEnd && xml.slice(lineStart, closeAt).trim() === '') {
     // `</gnaural>` has its own line: take the line above it.
-    return `${xml.slice(0, lineStart)}${indent}${block}\n${xml.slice(lineStart)}`
+    return `${xml.slice(0, lineStart)}${line}${eol}${xml.slice(lineStart)}`
   }
   // Everything on one line: open a line for the voice rather than splicing it into the middle.
-  return `${xml.slice(0, closeAt)}\n${indent}${block}\n${xml.slice(closeAt)}`
+  return `${xml.slice(0, closeAt)}${eol}${line}${eol}${xml.slice(closeAt)}`
 }
 
 /**
@@ -466,25 +491,107 @@ function insertFirstVoiceBlock(xml: string, schedule: GTrackSchedule, voice: GTr
  * re-address every mute (NP-D17) for a difference the owner never made. Only the new block is
  * placed, and it is placed relative to its model NEIGHBOURS.
  */
-function insertVoiceBlock(xml: string, schedule: GTrackSchedule, voice: GTrackVoice): string {
+function insertVoiceBlock(
+  xml: string,
+  schedule: GTrackSchedule,
+  voice: GTrackVoice,
+  inserted: InsertedVoiceBlock = newVoiceBlock(schedule, voice),
+): string {
   const refs = scanVoiceBlocks(xml)
   const byId = new Map<number, VoiceBlockRef>()
   for (const ref of refs) {
     const id = claimedVoiceId(ref)
     if (!byId.has(id)) byId.set(id, ref)
   }
+  const eol = inserted.eol(xml)
   const order = schedule.voices
   const at = order.indexOf(voice)
   for (let i = at + 1; i < order.length; i += 1) {
     const anchor = byId.get(order[i]!.id)
     if (anchor === undefined) continue
-    const block = serializeVoiceBlock(voice, schedule.cyclic, anchor.indent)
-    return `${xml.slice(0, anchor.lineStart)}${anchor.indent}${block}\n${xml.slice(anchor.lineStart)}`
+    return `${xml.slice(0, anchor.lineStart)}${inserted.line(anchor.indent)}${eol}${xml.slice(anchor.lineStart)}`
   }
   const last = refs[refs.length - 1]
-  if (last === undefined) return insertFirstVoiceBlock(xml, schedule, voice)
-  const block = serializeVoiceBlock(voice, schedule.cyclic, last.indent)
-  return `${xml.slice(0, last.end)}\n${last.indent}${block}${xml.slice(last.end)}`
+  if (last === undefined) return insertFirstVoiceBlock(xml, inserted)
+  return `${xml.slice(0, last.end)}${eol}${inserted.line(last.indent)}${xml.slice(last.end)}`
+}
+
+/**
+ * voice-block-restore VBR-D4 (F-0137): the block a voice had in the file before its removal, made
+ * ready to go back in — or a loud refusal.
+ *
+ * Checked first, because a wrong block is worse than none (VBR-D3): one whose `<id>` names another
+ * voice would put a SECOND copy of that voice into the file, and one without `<entries>` is not a
+ * block pass 1 can patch. Both throw GTrackXmlError, the same way the write's other last nets do
+ * (ZAC-D4/ZAC-D10) — the file stays as it was and the trail says why.
+ *
+ * Then the SAME per-voice patch as pass 1 (patchVoiceBlock): an unedited voice comes back byte for
+ * byte (pass 1 on an untouched voice is the identity — the triage control), an edited one keeps its
+ * old header with the new entries (VBR-D1). A voice pass 1 would leave alone — still preparse, or in
+ * `preserveVoiceIds` — goes back exactly as it was, generator node included.
+ */
+function restoredVoiceBlock(
+  line: string,
+  schedule: GTrackSchedule,
+  voice: GTrackVoice,
+  patchable: boolean,
+): InsertedVoiceBlock {
+  const declared = voiceBlockId(line)
+  if (declared !== voice.id) {
+    throw new GTrackXmlError(
+      `voice ${voice.id} («${voice.description}»): the block kept for its undone removal declares <id> ${String(declared)} — not written`,
+    )
+  }
+  const open = /<voice\b[^>]*>([\s\S]*?)<\/voice>/.exec(line)!
+  const body = open[1] ?? ''
+  if (!ENTRIES_BLOCK.test(body)) {
+    throw new GTrackXmlError(
+      `voice ${voice.id} («${voice.description}»): the block kept for its undone removal has no <entries> — not written`,
+    )
+  }
+  const patched = patchable ? line.replace(open[0], () => patchVoiceBlock(open[0], body, voice, schedule.cyclic)) : line
+  return { line: () => patched, eol: documentEol }
+}
+
+/**
+ * GT1.2 pass 1, for ONE voice block: regenerate `<entries>` from the model, repair `<entrycount>`,
+ * write the voice-level fields the editor edits (applyVoiceMeta). Everything else in the block stays
+ * byte for byte. Shared by pass 1 and by a restored block (VBR-D4) — the two must not drift apart.
+ */
+function patchVoiceBlock(block: string, body: string, voice: GTrackVoice, cyclic: boolean): string {
+  const entryIndent = detectEntryIndent(body)
+  const tagIndent = detectEntriesTagIndent(body)
+  const entryLines = voiceEntryLines(voice, entryIndent, cyclic)
+  const generated = entryLines.join('\n')
+  const replacement =
+    generated === ''
+      ? `<entries></entries>`
+      : `<entries>\n${generated}\n${tagIndent}</entries>`
+
+  let replaced = false
+  let newBody = body.replace(ENTRIES_BLOCK, () => {
+    replaced = true
+    return replacement
+  })
+  if (!replaced) {
+    throw new GTrackXmlError(`voice ${voice.id}: no <entries> block found to patch`)
+  }
+  // TE5.5 (owner: «entrycount… должен формироваться автоматически при сохранении файла»). Rewriting
+  // <entries> without it left the tag stale — measured on the owner's own presets: 11 of 12 agree,
+  // and the one that does not is the file this editor had been saving. Gnaural ignores the tag when
+  // reading, which is why nothing broke visibly; --validate-strict does not, and rightly so.
+  // A voice with no such tag stays without one — this repairs, it does not add.
+  // JF-D16: off writes one entry MORE than the cyclic form (the terminal one), and the tag counts
+  // entries, not points. NP-D21 added a third case (a lone point writes one entry under the wrap
+  // too), and re-deriving the number from the point count would have meant maintaining the same
+  // rule twice. The tag counts the entries that were just written, so it counts THEM.
+  const entryCount = entryLines.length
+  newBody = newBody.replace(ENTRY_COUNT, () => `<entrycount>${entryCount}</entrycount>`)
+  // VNC3.2 (F-0027): the voice's own fields ride the same patch as its entries — a rename or a
+  // mono toggle that never reaches the file is resurrected as the OLD value by the post-save
+  // reload (see applyVoiceMeta).
+  newBody = applyVoiceMeta(newBody, voice)
+  return block.replace(body, () => newBody)
 }
 
 export interface PatchGnauralXmlOptions {
@@ -495,6 +602,14 @@ export interface PatchGnauralXmlOptions {
    * instead of being irreversibly baked into concrete points.
    */
   readonly preserveVoiceIds?: ReadonlySet<number>
+  /**
+   * voice-block-restore VBR-D4 (F-0137): the blocks voices had in the file before a removal that has
+   * since been undone, keyed by voice id — the model's `restoredVoiceBlocks`, which it fills from the
+   * `fileBlock` of the undone step. Read by pass 3 ONLY, for a voice the document does not have: its
+   * old block goes back through pass 1's per-voice patch instead of a new one from serializeVoiceBlock.
+   * A voice without an entry here is written as before.
+   */
+  readonly restoredVoiceBlocks?: ReadonlyMap<number, string>
 }
 
 /**
@@ -523,43 +638,9 @@ export function patchGnauralXml(
   const patched = sourceXml.replace(VOICE_BLOCK, (block, body: string) => {
     const idMatch = VOICE_ID.exec(body)
     if (idMatch === null) return block // no id -> leave untouched
-    const id = Number(idMatch[1])
-    const voice = voicesById.get(id)
+    const voice = voicesById.get(Number(idMatch[1]))
     if (voice === undefined) return block // not edited -> leave untouched
-
-    const entryIndent = detectEntryIndent(body)
-    const tagIndent = detectEntriesTagIndent(body)
-    const entryLines = voiceEntryLines(voice, entryIndent, schedule.cyclic)
-    const generated = entryLines.join('\n')
-    const replacement =
-      generated === ''
-        ? `<entries></entries>`
-        : `<entries>\n${generated}\n${tagIndent}</entries>`
-
-    let replaced = false
-    let newBody = body.replace(ENTRIES_BLOCK, () => {
-      replaced = true
-      return replacement
-    })
-    if (!replaced) {
-      throw new GTrackXmlError(`voice ${id}: no <entries> block found to patch`)
-    }
-    // TE5.5 (owner: «entrycount… должен формироваться автоматически при сохранении файла»). Rewriting
-    // <entries> without it left the tag stale — measured on the owner's own presets: 11 of 12 agree,
-    // and the one that does not is the file this editor had been saving. Gnaural ignores the tag when
-    // reading, which is why nothing broke visibly; --validate-strict does not, and rightly so.
-    // A voice with no such tag stays without one — this repairs, it does not add.
-    // JF-D16: off writes one entry MORE than the cyclic form (the terminal one), and the tag counts
-    // entries, not points. NP-D21 added a third case (a lone point writes one entry under the wrap
-    // too), and re-deriving the number from the point count would have meant maintaining the same
-    // rule twice. The tag counts the entries that were just written, so it counts THEM.
-    const entryCount = entryLines.length
-    newBody = newBody.replace(ENTRY_COUNT, () => `<entrycount>${entryCount}</entrycount>`)
-    // VNC3.2 (F-0027): the voice's own fields ride the same patch as its entries — a rename or a
-    // mono toggle that never reaches the file is resurrected as the OLD value by the post-save
-    // reload (see applyVoiceMeta).
-    newBody = applyVoiceMeta(newBody, voice)
-    return block.replace(body, newBody)
+    return patchVoiceBlock(block, body, voice, schedule.cyclic)
   })
 
   // NP1.3 (NP-D6), pass 2 — REMOVE. A block whose id the model does not carry at all is a voice the
@@ -575,14 +656,25 @@ export function patchGnauralXml(
   // Pass 3 — ADD. Until NP1.3 a scheduled voice with no block was a contradiction the patcher threw
   // on («voice N from the schedule was not found in the source XML»); addVoice made it an ordinary
   // state, and the file is where it has to land. Preparse voices are written here too: a voice that
-  // came back (an undone removal, NP1.4) has only its expanded points left to write — its generator
+  // came back (an undone removal, NP1.4) WITHOUT a kept block (a step written before VBR-D2, or one
+  // whose block the client did not know) has only its expanded points left to write — its generator
   // node went with the block — and writing them beats dropping the voice from the file in silence.
+  // With a kept block the generator node comes back with it (restoredVoiceBlock leaves it as it was).
   // Done one at a time, each insertion re-reading the document, so a run of new voices lands in
   // model order (each already-inserted block anchors the next one).
+  // voice-block-restore VBR-D1/VBR-D4 (F-0137, owner 2026-11-27: «возвращать прежний блок»): a voice
+  // that came back by an undone removal brings the block it had in the file — every tag, its order,
+  // value and indent, including the ones the model never reads (<voice_state>, <voice_hide>,
+  // <entrycount>) and <voice_mute>, which the parser DOES read (GnauralSchedule.pas:847): a new
+  // block wrote it 0 and un-muted a voice muted in the file itself. Same place as a new block.
+  const restored = options.restoredVoiceBlocks
   for (const voice of schedule.voices) {
     const present = new Set<number>(scanVoiceBlocks(result).map(claimedVoiceId))
     if (present.has(voice.id)) continue
-    result = insertVoiceBlock(result, schedule, voice)
+    const kept = restored?.get(voice.id)
+    result = kept === undefined
+      ? insertVoiceBlock(result, schedule, voice)
+      : insertVoiceBlock(result, schedule, voice, restoredVoiceBlock(kept, schedule, voice, voicesById.has(voice.id)))
   }
 
   // JF-D16: the cyclic tag is placed relative to the FIRST voice, so it is applied after the
@@ -609,6 +701,18 @@ export function extractVoiceBlock(sourceXml: string, voiceId: number): string | 
     if (Number(idMatch[1]) === voiceId) return match[0]
   }
   return null
+}
+
+/**
+ * voice-block-restore VBR-D2/VBR-D3 (F-0137): the block of one voice AS ITS LINE — from the start of
+ * the line it begins (its indent included) to `</voice>` — or null when the document has no such
+ * voice. This is what a removal records in its step and what pass 3 puts back (VBR-D4): the indent
+ * travels with the block, so the restored line is the old one byte for byte. Uses the same scan as
+ * the lifecycle passes, so «the block of voice N» means one thing on both ends.
+ */
+export function extractVoiceBlockLine(sourceXml: string, voiceId: number): string | null {
+  const ref = scanVoiceBlocks(sourceXml).find((r) => r.id === voiceId)
+  return ref === undefined ? null : sourceXml.slice(ref.lineStart, ref.end)
 }
 
 /**

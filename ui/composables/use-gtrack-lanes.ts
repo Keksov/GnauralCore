@@ -15,7 +15,7 @@ import { takeJournalWipeOnOpen } from './journal-wipe-on-open'
 import { GTrackModel, SCHEDULE_META_FIELDS, clampPointTime, createGTrackHistory, normalizeScheduleData, scheduleContentSignature, trimUndoJournal, type GTrackPoint, type GTrackRebaseReport, type GTrackSchedule, type GTrackScheduleMeta, type GTrackUndoJournal, type GTrackUndoStep, type GTrackVoice, type GTrackVoiceDuplicateOverrides, type GTrackVoiceLaneRef,type GTrackVoiceLaneSnapshot, type GTrackVoiceSpec } from './gtrack-model'
 import { useUndoJournalSettings } from './use-undo-journal-settings'
 import { GTRACK_MODES, pointValue, valuePatchForMode, voicePlottedInMode, type GTrackBaseScale, type GTrackMode } from './gtrack-render'
-import { findPreparseVoiceIds, patchGnauralXml } from './gtrack-xml'
+import { extractVoiceBlockLine, findPreparseVoiceIds, patchGnauralXml } from './gtrack-xml'
 import { applyEndClickFix, applyLoopClickFix, applyLoopClickFixReverse, applyZeroRunFix, clipUnloadableDiagnostics, filterIgnored, isGTrackLintRule, lintSchedule, mergeDiagnostics, type ClipEntryLike, type GTrackDiagnostic, type GTrackLintIgnore, type GTrackLintRule } from './gtrack-lint'
 import { getClipSummaryStore } from './clip-summary-store'
 import { mergeStoredSettings, type SpectrogramSettings } from './spectrogram-settings'
@@ -1958,6 +1958,58 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     inFlight: boolean
   }
   let ownWrite: OwnWrite | null = null
+
+  // voice-block-restore VBR-D3 (F-0137): текст файла, который клиент знает как ТЕКУЩИЙ, — источник блока, который
+  // удаление голоса кладёт в свой шаг (fileBlock), чтобы отмена вернула в файл прежний блок, а не новый из модели.
+  // Удаление — один синхронный жест без сети, поэтому текст держится заранее. Что его даёт:
+  //  * документ, который запись (saveEdits) прочитала перед патчем, — это и есть диск в эту минуту; легла запись —
+  //    ровно отправленный текст;
+  //  * свежее чтение после КАЖДОЙ перестройки/выдачи расписания, кроме перезагрузки своей записи (её текст уже
+  //    записан выше): открытие, смена файла, внешняя правка, повторная выдача стора. Внешняя правка, меняющая только
+  //    незнакомые модели теги, приходит как повторная выдача с той же подписью («dump equals the model BASE») —
+  //    без перечтения здесь остался бы устаревший блок, а устаревший блок хуже никакого: возвращает чужое.
+  // Поколение: любая более поздняя запись или чтение вытесняет летящее чтение. Пока чтение летит (и когда диск не
+  // ответил), текста нет — удаление идёт шагом без поля и говорит об этом строкой следа, а не догадкой.
+  // Документ до летящей записи и после неё годятся оба: блок этого голоса в них различается только тем, что проход 1
+  // перепишет при возврате (записи, entrycount, description, mono).
+  let knownDocument: { readonly path: string; readonly content: string } | null = null
+  let knownDocumentGen = 0
+  function establishKnownDocument(aPath: string, aContent: string): void {
+    knownDocumentGen += 1
+    knownDocument = { path: aPath, content: aContent }
+  }
+  function refreshKnownDocument(aPath: string | null): void {
+    const gen = ++knownDocumentGen
+    knownDocument = null
+    if (aPath === null || !aPath.toLowerCase().endsWith('.gnaural')) return
+    void audioApi
+      .fetchEditorDocument(aPath)
+      .then((doc) => {
+        if (gen !== knownDocumentGen || filePath.value !== aPath || typeof doc.content !== 'string') return
+        knownDocument = { path: aPath, content: doc.content }
+      })
+      .catch(() => {
+        /* текста нет — удаление скажет об этом строкой следа (VBR-D3) */
+      })
+  }
+  /** VBR-D3: блок голоса в известном тексте файла — или null и строка следа с причиной. */
+  function knownFileBlockOf(aVoiceId: number): string | null {
+    const path = filePath.value
+    const doc = knownDocument
+    const reason = doc === null
+      ? 'текст файла неизвестен (чтение не пришло или не удалось)'
+      : doc.path !== path
+        ? 'известный текст — другого файла'
+        : null
+    const block = reason === null ? extractVoiceBlockLine(doc!.content, aVoiceId) : null
+    if (block === null) {
+      journalDiag('voice-remove: шаг без fileBlock — отмена запишет блок из модели (VBR-D3)', {
+        voice: aVoiceId,
+        reason: reason ?? 'голоса нет в известном тексте файла (ещё не записан)',
+      })
+    }
+    return block
+  }
   /** Перезагрузка того же файла, пришедшая, пока своя запись не выяснена, — ждёт её исхода. */
   let parkedReload: GnauralScheduleData | null = null
   function resolveFileConflict(choice: 'reload' | 'keepMine'): void {
@@ -3008,6 +3060,9 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     postSaveStepId = null
     postSaveCursor = null
     postSaveSignature = null
+    // VBR-D3: всякая выдача расписания, кроме перезагрузки своей записи, может нести чужую правку файла — текст,
+    // из которого удаление берёт блок голоса, перечитывается (см. knownDocument).
+    if (!postSave) refreshKnownDocument(data === null ? null : path)
 
     // NP7.4 (NP-D30): документ по этому пути ТОЛЬКО ЧТО написан заготовкой («Очистить», старт с
     // `created === true`) — значит, приехавшее содержимое не «то же самое, что было», а новый документ,
@@ -3835,7 +3890,10 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   function removeVoice(voiceId: number): boolean {
     if (model.value === null || !voices.value.some((v) => v.id === voiceId)) return false
     const refs = laneRefsForVoice(lanes.value, voiceId, (aLane, aIndex) => laneSnapshotFor(aLane, aIndex, voiceId))
-    const record = projectRecordOf(voiceId)
+    // VBR-D2/VBR-D3 (F-0137): блок голоса в файле — тем же путём, что и записи секций: отмена вернёт его в файл
+    // байт в байт. Неизвестен — шаг без поля (отмена пишет блок из модели, как прежде) и строка следа.
+    const fileBlock = knownFileBlockOf(voiceId)
+    const record: GTrackVoiceProjectRecord = fileBlock === null ? projectRecordOf(voiceId) : { ...projectRecordOf(voiceId), fileBlock }
     const shown = clipStripsShown() // PCV-D25: before the transaction — the voice still exists
     const ok = applyEditTransaction((m) => (m as unknown as GTrackModel).removeVoice(voiceId, refs, record), 'voice-remove')
     if (!ok) return false
@@ -5101,6 +5159,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
         journalDiag('file NOT written: файл переключили, пока летел запрос', { was: fp, now: String(filePath.value) })
         return 'skip'
       }
+      establishKnownDocument(fp, doc.content) // VBR-D3: это и есть диск в эту минуту (в том числе при конфликте ниже)
       // JF1.2 (JF-D9): the mtime moved outside our own writes — the file was changed externally.
       // Overwriting it silently is the one forbidden outcome; hold the write, raise the dialog.
       if (lastKnownFileMtime !== null && doc.modifiedAtMs !== lastKnownFileMtime) {
@@ -5133,7 +5192,11 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       // строки база бралась только из ответа, и первая запись после открытия с потерянным ответом
       // оставляла её пустой: следующая запись затирала чужую правку, не сверяясь ни с чем.
       lastKnownFileMtime = doc.modifiedAtMs
-      const patched = patchGnauralXml(doc.content, m.schedule, { preserveVoiceIds: findPreparseVoiceIds(doc.content) })
+      const patched = patchGnauralXml(doc.content, m.schedule, {
+        preserveVoiceIds: findPreparseVoiceIds(doc.content),
+        // VBR-D4 (F-0137): голос, вернувшийся отменой удаления, идёт в файл прежним блоком.
+        restoredVoiceBlocks: m.restoredVoiceBlocks,
+      })
       // JF7.4: the state the FILE will hold, named by the history step that produced it. Captured
       // here, before the request goes out — an edit made while it is in flight moves the model past
       // this id, and the reload must then keep the model instead of rebuilding on a stale document.
@@ -5158,6 +5221,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
           // Диск не ответил тоже: судьбу выяснит следующий контакт — перезагрузка (её припаркуют и
           // сверят) или запись (её проверка mtime узнает своё содержимое).
           written.inFlight = false
+          refreshKnownDocument(fp) // VBR-D3: что на диске — неизвестно
           throw error
         }
         if (onDisk === false) {
@@ -5165,6 +5229,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
           // идёт штатными сторожами — если там чужая правка, её поймает HELD. База mtime осталась на
           // документе, с которого запись строилась, — следующая запись сверится с ним.
           if (ownWrite === written) ownWrite = null
+          refreshKnownDocument(fp) // VBR-D3: на диске не наше — перечитать
           if (parkedReload !== null) {
             parkedReload = null
             await useAudioStore().loadGnauralSchedule(fp, true, 'after-unanswered-write')
@@ -5175,6 +5240,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       }
       journalDiag('file written', { changed: res.changed, atStep: String(patchedAtStepId), mtime: res.modifiedAtMs, wasMtime: doc.modifiedAtMs })
       lastKnownFileMtime = res.modifiedAtMs // our own write moves the baseline (JF1.2)
+      if (filePath.value === fp) establishKnownDocument(fp, patched) // VBR-D3: на диске теперь ровно это
       // QF1: база mtime выше сдвинута ровно так же, как у первой попытки, — повтор идёт ЭТИМ ЖЕ путём.
       landed = true
       endWriteRetrySeries('written')
@@ -5187,6 +5253,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
         if (onDisk === false) {
           journalDiag('file written, но поверх легла ЧУЖАЯ запись — перезагрузка пойдёт как внешняя', { atStep: String(patchedAtStepId) })
           if (ownWrite === written) ownWrite = null
+          refreshKnownDocument(fp) // VBR-D3: поверх нашей легла чужая — перечитать
           if (model.value === m && filePath.value === fp) await useAudioStore().loadGnauralSchedule(fp, true, 'after-own-write-overwritten')
           return res.changed ? 'saved' : 'unchanged'
         }

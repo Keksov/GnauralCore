@@ -556,13 +556,22 @@ export interface GTrackVoiceLifecycleDelta {
    *  ОТСУТСТВИЕ поля — «шаг об этом не говорит» (все шаги до NP7.6). Толкует правило
    *  voice-state-model.ts (`mixExcludedAfterLifecycleStep`), модель лишь перевозит. */
   readonly mixExcluded?: boolean
+  /** voice-block-restore VBR-D2 (F-0137): ТОЛЬКО у `remove` — блок голоса в файле на момент удаления, строкой
+   *  (с отступом, от начала строки до `</voice>`, extractVoiceBlockLine). Отмена удаления отдаёт его записи, и голос
+   *  возвращается в файл ПРЕЖНИМ блоком байт в байт (VBR-D1: все теги, их порядок, `<voice_mute>`), а не новым из
+   *  модели. Почему в шаге: откат корпуса и отмена после переоткрытия идут в новой сессии — блок обязан пережить
+   *  перезапуск, а журнал на сервере его переживает (сервер дельту не толкует). Кладёт вызывающий removeVoice тем же
+   *  путём, что и `voiceState` (запись GTrackVoiceProjectRecord): модель текст не толкует, только перевозит.
+   *  ОТСУТСТВИЕ поля — «шаг блока не знает»: все шаги до плана и удаление, при котором клиент не знал текущего текста
+   *  файла (VBR-D3); такая отмена пишет блок из модели, как прежде. */
+  readonly fileBlock?: string
 }
 
 /** NP5.5 + NP7.6: всё, что вызывающий сообщает модели о секциях проекта уходящего или
  *  появляющегося голоса, — ОДНА запись на голос, а не по карте на каждую секцию: секции едут в
  *  дельту одним путём, и третья такая секция будет третьим полем здесь, а не третьим механизмом.
  *  Поле, которого вызывающий не сказал, в дельту не попадает вовсе (см. `voiceState` выше). */
-export type GTrackVoiceProjectRecord = Pick<GTrackVoiceLifecycleDelta, 'voiceState' | 'mixExcluded'>
+export type GTrackVoiceProjectRecord = Pick<GTrackVoiceLifecycleDelta, 'voiceState' | 'mixExcluded' | 'fileBlock'>
 
 /** Только СКАЗАННЫЕ поля записи. `{ voiceState: undefined }` — не то же, что пустая запись: ключ с
  *  `undefined` в памяти проходит проверку `'voiceState' in delta`, и правило прочло бы его как
@@ -573,6 +582,7 @@ function spokenProjectRecord(aRecord: GTrackVoiceProjectRecord | undefined): GTr
   return {
     ...(aRecord.voiceState !== undefined ? { voiceState: aRecord.voiceState } : {}),
     ...(aRecord.mixExcluded !== undefined ? { mixExcluded: aRecord.mixExcluded } : {}),
+    ...(typeof aRecord.fileBlock === 'string' ? { fileBlock: aRecord.fileBlock } : {}), // VBR-D2
   }
 }
 
@@ -690,10 +700,18 @@ export interface GTrackUndoJournal {
 export interface GTrackHistory {
   steps: GTrackUndoStep[]
   cursor: number
+  /** voice-block-restore VBR-D4 (F-0137): the old file block of each voice that is back by an UNDONE removal
+   *  whose step kept one (`fileBlock`), until the voice moves again — the writer puts that block back
+   *  instead of a new one (patchGnauralXml `restoredVoiceBlocks`). Not derivable from the steps: a new edit
+   *  after the undo cuts the removal off the redo tail, yet the voice still has to reach the file with its old
+   *  block. Lives HERE, in the container, because the container is what a rebuilt model inherits (the
+   *  post-save rebase) — the history and what its undos owe the file travel together. Optional: a container
+   *  built as a bare literal gets one on first use. */
+  restoredVoiceBlocks?: Map<number, string>
 }
 
 export function createGTrackHistory(): GTrackHistory {
-  return { steps: [], cursor: 0 }
+  return { steps: [], cursor: 0, restoredVoiceBlocks: new Map() }
 }
 
 // UG2.2: session-unique step-id suffix (ids arriving from an adopted journal are kept as-is).
@@ -1288,6 +1306,9 @@ export function isGTrackUndoJournal(value: unknown): value is GTrackUndoJournal 
             // be rebuilt. Present, it is checked for the two fields this model vouches for.
             && (l.lane === undefined || (l.lane !== null && typeof l.lane === 'object'
               && typeof l.lane.id === 'number' && typeof l.lane.laneIndex === 'number')))
+          // VBR-D2: the kept file block is optional for the same reason the lane snapshot is (every older
+          // step lacks it) and, present, must be text — anything else would reach the writer as a block.
+          && (ld.fileBlock === undefined || typeof ld.fileBlock === 'string')
       }
       // BM-D4: the compact point form is journal-legal alongside the legacy whole-voice form.
       if ('points' in d) {
@@ -1669,6 +1690,10 @@ export class GTrackModel {
       return // signatures differed only in schedule metadata? nothing per-voice
     }
     const atMs = Date.now()
+    // VBR-D4: a voice this step adds or removes has moved on — whatever block an earlier undo owed the file
+    // for it is void: removed again, the block leaves the file (and THIS step keeps the current one); added,
+    // the id belongs to a NEW voice, which has no old block (VBR-D5).
+    for (const d of deltas) if (isLifecycleDelta(d)) this.restoredBlocks().delete(d.voiceId)
     this.history.steps.length = this.history.cursor // drop the redo tail
     // UG3.2c: if the saved state's position was inside the dropped tail, it left the log.
     if (this.savedCursor > this.history.cursor) this.savedCursor = -1
@@ -2372,6 +2397,15 @@ export class GTrackModel {
       const gone = new Set(lifecycle.filter((d) => (d.op === 'add') === (side === 'before')).map((d) => d.voiceId))
       if (gone.size > 0) voices = voices.filter((v) => !gone.has(v.id))
       const back = lifecycle.filter((d) => !gone.has(d.voiceId)).sort((a, b) => a.index - b.index)
+      // VBR-D4 (F-0137): what the file is owed. A voice back by an undone REMOVAL that kept its block gets
+      // that block written back; any other move of the voice (gone again, or back as an add's redo — a
+      // new voice) owes the file nothing old.
+      const owed = this.restoredBlocks()
+      for (const id of gone) owed.delete(id)
+      for (const d of back) {
+        if (d.op === 'remove' && typeof d.fileBlock === 'string') owed.set(d.voiceId, d.fileBlock)
+        else owed.delete(d.voiceId)
+      }
       for (const d of back) {
         // Cloned, not aliased: the delta must keep describing the state it recorded even after the
         // live voice is edited again (the same care applyPointsDeltaSide takes with its points).
@@ -2390,6 +2424,17 @@ export class GTrackModel {
     // на месте. Шаг из одной меты уходит по раннему выходу выше и длительности не касается: он не
     // трогает ни одной точки, а значит и выводить нечего.
     this.syncDerivedDuration()
+  }
+
+  /** voice-block-restore VBR-D4 (F-0137): the old file blocks owed to voices back by an undone removal —
+   *  hand to patchGnauralXml as `restoredVoiceBlocks`. */
+  public get restoredVoiceBlocks(): ReadonlyMap<number, string> {
+    return this.restoredBlocks()
+  }
+
+  private restoredBlocks(): Map<number, string> {
+    this.history.restoredVoiceBlocks ??= new Map()
+    return this.history.restoredVoiceBlocks
   }
 
   /** UG3.2 (req 7/8): forget history WITHOUT touching the current state. 'all' clears everything;
