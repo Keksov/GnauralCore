@@ -11,7 +11,7 @@ import { resolveGnauralExecutablePath } from "./gnaural-path"
 import { applyVoiceMuteMap, muteNonSoloVoices } from "./gnaural-solo-render"
 import { spliceWavFromRecipe, type WavSpliceRecipe } from "./wav-splice"
 import { projectIdentityKey } from "./project-store"
-import { RenderAbortedError, RenderWithdrawnError, type FileDemandState, type RenderDemand, type RenderDemandControl, type RenderPass } from "./render-pass"
+import { RenderAbortedError, RenderWithdrawnError, parseRenderStats, type FileDemandState, type RenderDemand, type RenderDemandControl, type RenderPass, type RenderStats } from "./render-pass"
 import type { AudioFileKind } from "./protocol"
 
 /**
@@ -48,6 +48,8 @@ export type GnauralRenderFn = (
  */
 export interface RenderSpawnHooks {
   readonly onSpawn?: (aPid: number) => void
+  /** engine-pcm-memory EPM2.1 (EPM-D6): итоговая строка процесса рендера (пик памяти, счёт PCM-голосов). */
+  readonly onStats?: (aStats: RenderStats) => void
 }
 /** IR8.2: null = this schedule does not support ranged rendering; otherwise the ACTUAL window used.
  *  zero-anchor-chunks ZAC-D7: `aHooks.onSpawn` — PID процесса куска для единого пропуска (приоритет, обрыв),
@@ -264,14 +266,18 @@ const defaultRenderGnaural =
       // ровно так же).
       const child = Bun.spawn([aExePath, renderInputPath, "-o", aOutputWavPath, ...aExtraArgs], {
         cwd: aCwd,
-        stdout: "ignore",
+        // EPM2.1 (EPM-D6): stdout целиком, как stderr, — в нём итоговая строка процесса.
+        stdout: "pipe",
         stderr: "pipe",
       })
       aHooks?.onSpawn?.(child.pid) // ET4.3: PID — в единый пропуск (приоритет, обрыв брошенного)
-      const [stderrText, exitCode] = await Promise.all([
+      const [stdoutText, stderrText, exitCode] = await Promise.all([
+        new Response(child.stdout).text(),
         new Response(child.stderr).text(),
         child.exited,
       ])
+      const stats = parseRenderStats(stdoutText)
+      if (stats !== null) aHooks?.onStats?.(stats)
       if (exitCode !== 0) {
         throw new Error(`gnaural render failed (exit ${exitCode}): ${stderrText.trim()}`)
       }
@@ -325,6 +331,8 @@ const defaultRenderGnauralRange =
         new Response(child.stderr).text(),
         child.exited,
       ])
+      const stats = parseRenderStats(stdoutText) // EPM2.1: итоговая строка куска — в след пропуска
+      if (stats !== null) aHooks?.onStats?.(stats)
       if (exitCode === 2) return null // this schedule cannot be rendered by range
       if (exitCode !== 0) {
         throw new Error(`gnaural ranged render failed (exit ${exitCode}): ${stderrText.trim()}`)
@@ -847,7 +855,7 @@ export class SpectrogramAudioSource {
       shared = created
       produce = async (aJob) => {
         try {
-          const window = await run({ onSpawn: aJob.onSpawn })
+          const window = await run({ onSpawn: aJob.onSpawn, onStats: aJob.reportStats })
           // Процесс куска погашен обрывом брошенного: окна нет, ждущие получат отказ пропуска.
           if (aJob.isAborted()) throw new RenderAbortedError(label)
           resolveWindow(window)

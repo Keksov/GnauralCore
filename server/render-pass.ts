@@ -61,6 +61,43 @@ export class RenderWithdrawnError extends Error {
   }
 }
 
+/**
+ * engine-pcm-memory EPM2.1 (EPM-D6, F-0139): что процесс рендера сказал о себе последней строкой stdout —
+ * `Render stats: peakPrivateBytes=<n> pcm=mapped:<a>,copied:<b>,skipped:<c>` (GnauralApp.printRenderStats).
+ * Пик частной памяти меряет сам процесс (опрос снаружи пропускает короткие рендеры); счёт — как его
+ * PCM-голоса получили звук: отображён WAV / частная копия (не-WAV) / не загружен (заглушён в рендере).
+ */
+export interface RenderStats {
+  /** Пик частной памяти процесса в байтах; null — ОС не сказала (движок печатает -1). */
+  readonly peakPrivateBytes: number | null
+  readonly pcmMapped: number
+  readonly pcmCopied: number
+  readonly pcmSkipped: number
+}
+
+const RENDER_STATS_RE = /^Render stats: peakPrivateBytes=(-?\d+) pcm=mapped:(\d+),copied:(\d+),skipped:(\d+)\r?$/m
+
+/** Итоговая строка рендера из ЦЕЛОГО stdout процесса; null — строки нет (exe до EPM1.1, обрыв, отказ). */
+export const parseRenderStats = (aStdout: string): RenderStats | null => {
+  const match = RENDER_STATS_RE.exec(aStdout)
+  if (match === null) return null
+  const peak = Number(match[1])
+  return {
+    peakPrivateBytes: peak >= 0 ? peak : null,
+    pcmMapped: Number(match[2]),
+    pcmCopied: Number(match[3]),
+    pcmSkipped: Number(match[4]),
+  }
+}
+
+/** Поля строки следа (EPM-D6): `peakPrivateMB=45.2 pcm=mapped:30,copied:0,skipped:0` (МБ = 2^20 байт, одна цифра после точки). */
+export const formatRenderStatsFields = (aStats: RenderStats): string => {
+  const pcm = `pcm=mapped:${aStats.pcmMapped},copied:${aStats.pcmCopied},skipped:${aStats.pcmSkipped}`
+  return aStats.peakPrivateBytes === null
+    ? pcm
+    : `peakPrivateMB=${(aStats.peakPrivateBytes / (1024 * 1024)).toFixed(1)} ${pcm}`
+}
+
 /** Что пропуск даёт замыканию рендера: узнать PID процесса и путь временного WAV, спросить про обрыв. */
 export interface RenderJobContext {
   /** Рендер породил процесс: пропуск применит к нему текущий приоритет (а при обрыве — погасит дерево). */
@@ -69,6 +106,8 @@ export interface RenderJobContext {
   readonly setTempWav: (aPath: string) => void
   /** Рендер оборван: завершать его нужно без переименования в кэш. */
   readonly isAborted: () => boolean
+  /** EPM2.1: итоговая строка процесса рендера (parseRenderStats) — в строку следа «render завершён». */
+  readonly reportStats: (aStats: RenderStats) => void
 }
 
 /** Узкая часть пропуска, которой пользуются сессии спектрограммы (через источник звука сокета). */
@@ -136,6 +175,8 @@ interface Job {
   level: JobLevel
   pid: number | null
   tempWav: string | null
+  /** EPM2.1: что процесс сказал о себе (reportStats); null — не сказал (подставной рендер, сборка, exe старше). */
+  stats: RenderStats | null
   aborted: boolean
   settled: boolean
   readonly result: Promise<string>
@@ -194,9 +235,9 @@ export const createRenderPass = (aDeps: RenderPassDeps = {}): RenderPass => {
     return background ? "background" : "abandoned"
   }
 
-  const line = (aJob: Job, aText: string): void => {
+  const line = (aJob: Job, aText: string, aTail = ""): void => {
     try {
-      diag(`render ${aText} файл=${aJob.label} pid=${aJob.pid ?? "—"} ms=${now() - aJob.startedAt}`)
+      diag(`render ${aText} файл=${aJob.label} pid=${aJob.pid ?? "—"} ms=${now() - aJob.startedAt}${aTail}`)
     } catch {
       // след не имеет права уронить рендер
     }
@@ -282,8 +323,17 @@ export const createRenderPass = (aDeps: RenderPassDeps = {}): RenderPass => {
     }
     aJob.settled = true
     if (jobs.get(aJob.cachePath) === aJob) jobs.delete(aJob.cachePath)
-    if (aFailed) aJob.rejectResult(aError)
-    else aJob.resolveResult(aJob.cachePath)
+    // EPM2.1 (EPM-D6): конец рендера виден в следе — с пиком памяти процесса и счётом его PCM-голосов, когда
+    // процесс их назвал; без строки (exe старше EPM1.1, сборка без процесса) — та же строка без полей.
+    const tail = aJob.stats === null ? "" : ` ${formatRenderStatsFields(aJob.stats)}`
+    if (aFailed) {
+      const reason = aError instanceof Error ? aError.message : String(aError)
+      line(aJob, "ошибка", `${tail} (${reason.split(/\r?\n/)[0] ?? ""})`)
+      aJob.rejectResult(aError)
+    } else {
+      line(aJob, "завершён", tail)
+      aJob.resolveResult(aJob.cachePath)
+    }
   }
 
   /** SRD-D3: отозванный ждущий выбывает; уровень и потолок — заново. Завершённому или оборванному — ничего. */
@@ -347,6 +397,7 @@ export const createRenderPass = (aDeps: RenderPassDeps = {}): RenderPass => {
       level: "normal",
       pid: null,
       tempWav: null,
+      stats: null,
       aborted: false,
       settled: false,
       result,
@@ -378,6 +429,9 @@ export const createRenderPass = (aDeps: RenderPassDeps = {}): RenderPass => {
         job.tempWav = aPath
       },
       isAborted: () => job.aborted,
+      reportStats: (aStats) => {
+        job.stats = aStats
+      },
     }
     void (async (): Promise<void> => {
       try {

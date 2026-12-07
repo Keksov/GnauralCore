@@ -29,7 +29,7 @@ import { applyVoiceMuteMap } from "./gnaural-solo-render"
 // одинаково, иначе их общая запись кэша расколется надвое.
 import { endRuleDiscriminator, fallbackDurationArgs, fallbackDurationDiscriminator } from "./gnaural-fallback-duration"
 import { writeScheduleWorkCopy, type ScheduleTempDirFn } from "./gnaural-schedule-refs"
-import { RenderAbortedError, createRenderPass, type RenderDemandControl, type RenderPass } from "./render-pass"
+import { RenderAbortedError, createRenderPass, parseRenderStats, type RenderDemandControl, type RenderPass } from "./render-pass"
 import type { SpectrogramWavCacheFn } from "./spectrogram-audio-source"
 import type { AudioFileKind } from "./protocol"
 import { uiDiagAppend } from "./ui-diag-log"
@@ -221,6 +221,7 @@ export const createAudioRenderer = (aDeps: AudioRendererDeps): AudioRenderer => 
 
       let exitCode: number
       let stderrText: string
+      let stdoutText: string
       try {
         // NP2.5 (NP-D19): флаг дописывается ПОСЛЕ пути вывода — там его ждёт разбор командной строки
         // движка. Отказ расписания без длительности без флага доезжает до клиента текстом самого
@@ -228,14 +229,22 @@ export const createAudioRenderer = (aDeps: AudioRendererDeps): AudioRenderer => 
         const child = Bun.spawn([gnauralExePath, tempGnauralPath, "-o", tempWavPath, ...renderFallbackDurationArgs()], {
           cwd: gnauralCwd,
           stdin: "ignore",
-          stdout: "ignore",
+          // EPM2.1 (EPM-D6): stdout читается ЦЕЛИКОМ (как stderr) — там итоговая строка процесса; поток,
+          // который никто не читает, мог бы забить канал и остановить движок.
+          stdout: "pipe",
           stderr: "pipe",
         })
         aJob.onSpawn(child.pid) // ET4.3: PID — в единый пропуск, приоритет и обрыв целятся в этот процесс
-        ;[stderrText, exitCode] = await Promise.all([new Response(child.stderr).text(), child.exited])
+        ;[stdoutText, stderrText, exitCode] = await Promise.all([
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+          child.exited,
+        ])
       } finally {
         await unlink(tempGnauralPath).catch(() => undefined)
       }
+      const stats = parseRenderStats(stdoutText) // EPM2.1: пик памяти и счёт PCM-голосов — в след пропуска
+      if (stats !== null) aJob.reportStats(stats)
 
       if (aJob.isAborted()) {
         // ET4.3 (SWR-D5): процесс погашен обрывом брошенного — кэш не трогаем, временный WAV убираем.
@@ -281,7 +290,7 @@ export const createAudioRenderer = (aDeps: AudioRendererDeps): AudioRenderer => 
       const tempWavPath = join(audioRenderCacheDir, `.sp-${process.pid}-${randomUUID()}.wav`)
       aJob.setTempWav(tempWavPath)
       try {
-        await render(tempWavPath, { onSpawn: aJob.onSpawn })
+        await render(tempWavPath, { onSpawn: aJob.onSpawn, onStats: aJob.reportStats })
       } catch (error) {
         await unlink(tempWavPath).catch(() => undefined)
         throw error
