@@ -36,9 +36,11 @@ const PATCH_START_SEC = 8
 const PATCH_SEC = 2
 const ONE_COPY_BYTES = SECONDS * RATE * 4
 
-/** A 16-bit mono PCM WAV of `aSamples` (each in [-1, 1]). */
-const wavBytes = (aSamples: Float64Array): Uint8Array => {
-  const data = aSamples.length * 2
+/** A 16-bit PCM WAV, one channel per argument (each sample in [-1, 1], all channels one length). */
+const wavBytes = (...aChannels: Float64Array[]): Uint8Array => {
+  const channels = aChannels.length
+  const frames = aChannels[0]!.length
+  const data = frames * channels * 2
   const out = new DataView(new ArrayBuffer(44 + data))
   const text = (aAt: number, aValue: string): void => {
     for (let k = 0; k < aValue.length; k += 1) out.setUint8(aAt + k, aValue.charCodeAt(k))
@@ -49,14 +51,16 @@ const wavBytes = (aSamples: Float64Array): Uint8Array => {
   text(12, "fmt ")
   out.setUint32(16, 16, true)
   out.setUint16(20, 1, true)
-  out.setUint16(22, 1, true)
+  out.setUint16(22, channels, true)
   out.setUint32(24, RATE, true)
-  out.setUint32(28, RATE * 2, true)
-  out.setUint16(32, 2, true)
+  out.setUint32(28, RATE * 2 * channels, true)
+  out.setUint16(32, 2 * channels, true)
   out.setUint16(34, 16, true)
   text(36, "data")
   out.setUint32(40, data, true)
-  for (let k = 0; k < aSamples.length; k += 1) out.setInt16(44 + k * 2, Math.round(aSamples[k]! * 32767), true)
+  for (let k = 0; k < frames; k += 1)
+    for (let c = 0; c < channels; c += 1)
+      out.setInt16(44 + (k * channels + c) * 2, Math.round(aChannels[c]![k]! * 32767), true)
   return new Uint8Array(out.buffer)
 }
 
@@ -222,6 +226,87 @@ describe.skipIf(!canRun)("analyses of one content share one decode; a patch copi
       expect(String(unknown.error)).toContain("unknown samplesKey p:v9#0")
       const again = await send({ cmd: "open-analysis", analysisId: "Q2", input: beforeWav, window: 2048, hop: 512, samplesKey: "p:v2#0" })
       expect(Number(again.decodedBytes)).toBe(held)
+    } finally {
+      await manager.shutdown()
+    }
+  }, 180_000)
+
+  // wav-memory-map WMM1.1 (F-0138, QA-I115, WMM-D1/WMM-D7): a WAV the host owns (`mapInput`) is read
+  // through a memory map. T-05 measured the old way: every solo set's graph held its own private copy of
+  // the 254 MB channel, and the worker grew by one copy per set. Mapped, `decodedBytes` (private memory)
+  // does not grow at all, `mappedBytes` counts the file once for both channels, and the picture is the
+  // one the decoded copy gives — before and after a patch.
+  test("mapInput: both channels on one mapping, decodedBytes 0, mappedBytes once; tiles equal the decoded copy, patched too", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "wmm11-map-"))
+    dirs.push(dir)
+    const left = tone(SECONDS, 440, 0.3)
+    const right = tone(SECONDS, 660, 0.25)
+    const chunkL = tone(PATCH_SEC, 1000, 0.5)
+    const chunkR = tone(PATCH_SEC, 1500, 0.4)
+    const stereoWav = join(dir, "stereo.wav")
+    const chunkWav = join(dir, "chunk.wav")
+    await writeFile(stereoWav, wavBytes(left, right))
+    await writeFile(chunkWav, wavBytes(chunkL, chunkR))
+    const fileDataBytes = SECONDS * RATE * 2 * 2
+
+    const manager = new SpectrogramWorkerManager()
+    const send = async (aCommand: Record<string, unknown>): Promise<WorkerResponse> => {
+      const response = await manager.send(aCommand, 120_000)
+      expect(`${String(aCommand.cmd)}: ${String(response.ok)} ${String(response.error ?? "")}`).toBe(`${String(aCommand.cmd)}: true `)
+      return response
+    }
+    const open = (aId: string, aChannel: number, aHash: string, aMap: boolean): Promise<WorkerResponse> =>
+      send({ cmd: "open-analysis", analysisId: aId, input: stereoWav, window: 4096, hop: 512, channel: aChannel, tileContentHash: aHash, mapInput: aMap })
+    const patch = (aId: string, aHash: string): Promise<WorkerResponse> =>
+      send({ cmd: "patch-analysis", analysisId: aId, input: chunkWav, startSample: PATCH_START_SEC * RATE, tileContentHash: aHash })
+    const tile = async (aId: string): Promise<string> =>
+      String(
+        (
+          await send({
+            cmd: "get-tile",
+            analysisId: aId,
+            timeStartSec: PATCH_START_SEC - 1,
+            timeEndSec: PATCH_START_SEC + PATCH_SEC + 1,
+            zoom: 0,
+            viewBinCount: 128,
+          })
+        ).binsB64,
+      )
+
+    try {
+      const l = await open("L", 0, "m1", true)
+      expect(l.mapped).toBe(true)
+      expect(l.decodedBytes).toBe(0)
+      expect(l.mappedBytes).toBe(fileDataBytes)
+      const r = await open("R", 1, "m1", true)
+      expect(r.mapped).toBe(true)
+      expect(r.decodedBytes).toBe(0)
+      expect(r.mappedBytes).toBe(fileDataBytes) // the second channel maps the same file: counted once
+      // The old way, for comparison (no mapInput: a user's file).
+      const cl = await open("CL", 0, "c1", false)
+      expect(cl.mapped).toBe(false)
+      expect(cl.decodedBytes).toBe(ONE_COPY_BYTES)
+      expect(cl.mappedBytes).toBe(fileDataBytes)
+      const cr = await open("CR", 1, "c1", false)
+      expect(await tile("L")).toBe(await tile("CL"))
+      expect(await tile("R")).toBe(await tile("CR"))
+      expect(await tile("L")).not.toBe(await tile("R")) // control: the two channels differ
+
+      // A patch of the mapped L equals the patch of the copy; R keeps reading the mapped original.
+      const before = await tile("R")
+      const lBefore = await tile("L")
+      const pl = await patch("L", "m2")
+      expect(pl.samplesKey).toBe("p:m2#0")
+      expect(pl.mapped).toBe(false) // WMM1.1: the patched channel is a private copy (overlay: WMM1.2)
+      expect(pl.mappedBytes).toBe(fileDataBytes) // R still holds the mapping
+      await patch("CL", "c2")
+      expect(await tile("L")).toBe(await tile("CL"))
+      expect(await tile("L")).not.toBe(lBefore) // control: the chunk is in L's picture now
+      expect(await tile("R")).toBe(before)
+
+      await send({ cmd: "close-analysis", analysisId: "R" })
+      const z = await open("Z", 0, "z1", false)
+      expect(z.mappedBytes).toBe(0) // the last holder closed: nothing mapped
     } finally {
       await manager.shutdown()
     }
