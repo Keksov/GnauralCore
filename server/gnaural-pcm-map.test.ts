@@ -314,3 +314,113 @@ describe.if(canRun)("EPM1.1: a PCM voice reads its WAV through a memory map (rea
     }
   }, 120_000)
 })
+
+// ---------------------------------------------------------------------------------------------------
+// EPM1.2 (EPM-D4): in a render to a file a muted PCM voice gets no samples and its file is not opened;
+// the live engine loads (maps) every PCM voice, so gctMuteVoice can unmute one on the fly.
+
+/** Hold aPath open with FileShare.None (as players and editors open a WAV) until released. Bun's own
+ *  openSync shares delete access and would not block anything — hence the PowerShell holder (the
+ *  same as audio-cache-manifest.test.ts, QF11). */
+async function holdWithoutSharing(aPath: string): Promise<() => Promise<void>> {
+  const holder = Bun.spawn(
+    ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+      `$s = [IO.File]::Open('${aPath.replace(/'/g, "''")}', 'Open', 'Read', 'None'); Write-Output 'HELD'; Start-Sleep -Seconds 90; $s.Close()`],
+    { stdout: "pipe", stderr: "ignore", stdin: "ignore" },
+  )
+  const reader = holder.stdout.getReader()
+  const first = await reader.read()
+  reader.releaseLock()
+  if (!new TextDecoder().decode(first.value ?? new Uint8Array()).includes("HELD")) {
+    holder.kill()
+    await holder.exited
+    throw new Error(`holder did not open ${aPath}`)
+  }
+  return async () => {
+    holder.kill()
+    await holder.exited
+  }
+}
+
+const mutedVoiceXml = (aId: number, aDescription: string): string =>
+  voiceXml(aId, 2, aDescription, 1.0).replace("<voice_mute>0</voice_mute>", "<voice_mute>1</voice_mute>")
+
+describe.if(canRun)("EPM1.2: a muted PCM voice is not loaded in a render to a file; the live engine loads all", () => {
+  test("render to a file: the muted voice is skipped, the sounding one mapped, the output is the sounding one's", async () => {
+    const dir = await workDir()
+    const spec = GOOD["stereo 48000"]
+    await writeFile(join(dir, "sounding.wav"), makeWav(spec))
+    await writeFile(join(dir, "muted.wav"), makeWav({ channels: 1, rate: 44100, frames: 44100 }))
+    const schedule = await writeSchedule(join(dir, "mixed.gnaural"), [
+      voiceXml(0, 2, "sounding.wav", 1.0),
+      mutedVoiceXml(1, "muted.wav"),
+    ])
+    const totalFrames = SCHEDULE_SEC * RATE
+    const ref = referenceFrames(spec)
+    for (const range of [undefined, [0.7, 1.9] as const]) {
+      const result = await render(schedule, join(dir, `mixed-${range === undefined ? "full" : "range"}.wav`), range)
+      expect(result.exitCode).toBe(0)
+      expect(result.stdout).toContain(`  PCM skipped (muted): ${join(dir, "muted.wav")}`)
+      expect(result.stdout).toContain(`  PCM mapped: ${join(dir, "sounding.wav")} (`)
+      expect(STATS_RE.exec(result.stdout)?.slice(2)).toEqual(["1", "0", "1"])
+      const inSchedule = Math.min(result.pcm.length / 4, totalFrames - result.firstFrame)
+      expectSameBytes(
+        result.pcm.subarray(0, inSchedule * 4),
+        expectedOutput(ref, result.firstFrame, inSchedule),
+        `mixed ${range === undefined ? "full" : "--range"}`,
+      )
+    }
+  }, 120_000)
+
+  test("render to a file: a muted voice's WAV held without sharing is not even opened (control: unmuted — refused)", async () => {
+    const dir = await workDir()
+    const wav = join(dir, "held.wav")
+    await writeFile(wav, makeWav({ channels: 2, rate: 44100, frames: 44100 }))
+    const muted = await writeSchedule(join(dir, "muted.gnaural"), [voiceXml(0, 0, "lead", 0.3), mutedVoiceXml(1, "held.wav")])
+    const sounding = await writeSchedule(join(dir, "sounding.gnaural"), [voiceXml(0, 0, "lead", 0.3), voiceXml(1, 2, "held.wav", 1.0)])
+    const release = await holdWithoutSharing(wav)
+    try {
+      // Control first: the hold really keeps the engine out — otherwise «no warning» proves nothing.
+      const control = await render(sounding, join(dir, "control.wav"))
+      expect(control.exitCode).toBe(0)
+      expect(control.stderr).toContain(`  WARNING: Failed to load PCM file "${wav}": Cannot open audio file (error 32): ${wav}`)
+      expect(STATS_RE.exec(control.stdout)?.slice(2)).toEqual(["0", "0", "0"])
+
+      const result = await render(muted, join(dir, "muted-out.wav"))
+      expect(result.exitCode).toBe(0)
+      expect(result.stderr).not.toContain("WARNING")
+      expect(result.stdout).toContain(`  PCM skipped (muted): ${wav}`)
+      expect(STATS_RE.exec(result.stdout)?.slice(2)).toEqual(["0", "0", "1"])
+    } finally {
+      await release()
+    }
+  }, 120_000)
+
+  test("live engine: the muted voice is mapped up front; unmuting it on the fly makes it sound, same synth", async () => {
+    const dir = await workDir()
+    await writeFile(join(dir, "voice.wav"), makeWav(GOOD["stereo 44100"]))
+    const schedule = await writeSchedule(join(dir, "live.gnaural"), [mutedVoiceXml(0, "voice.wav")])
+    // --selftest-live-unmute: loadScheduleFile -> rebuildSynth with no -o (the live engine's load),
+    // one block of the real fillBuffer muted, muteVoice(0, False) — gctMuteVoice's call — and the next.
+    const child = Bun.spawn([gnauralExePath, "--selftest-live-unmute", schedule, "0"], {
+      cwd: gnauralCwd,
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ])
+    expect(stderr).toBe("")
+    expect(exitCode).toBe(0)
+    expect(stdout).toContain(`  PCM mapped: ${join(dir, "voice.wav")} (`)
+    expect(stdout).not.toContain("skipped")
+    const line = /^live-unmute: voice=0 mutedPeak=(\d+) unmutedPeak=(\d+) sameSynth=(\w+)\r?$/m.exec(stdout)
+    expect(line).not.toBeNull()
+    expect(Number(line?.[1])).toBe(0)
+    // The first block of the voice is the fixture's first second — its extremes are in it.
+    expect(Number(line?.[2])).toBe(32767)
+    expect(line?.[3]).toBe("TRUE")
+  }, 120_000)
+})

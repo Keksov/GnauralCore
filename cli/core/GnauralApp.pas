@@ -55,6 +55,9 @@ private
     function    execStdinCommand(aIndex: Integer): Boolean;
     // IR9.1: --selftest-rand-jump — bbRandJump must equal stepping the generator.
     function    runRandJumpSelfTest: Integer;
+    // EPM1.2: --selftest-live-unmute <file.gnaural> <voice> — the live engine's synth unmutes a muted
+    // PCM voice on the fly (gctMuteVoice's call) and it sounds, without rebuilding the synth.
+    function    runLiveUnmuteSelfTest(const aFileName: string; aVoice: Integer): Integer;
     procedure   startAudioOutput;
     procedure   stopPlayback(aResetToStart: Boolean = False);
 
@@ -968,7 +971,13 @@ begin
     if Fschedule = nil then
         Exit;
 
-    Fsynth := TGnauralSynth.Create(Fschedule);
+    // EPM-D4: a render to a file (-o) never changes a mute — a muted PCM voice is not loaded at all;
+    // the live engine (--server, playback without -o) unmutes on the fly (gctMuteVoice), so every
+    // PCM voice gets its (mapped) samples up front.
+    if FoutputFileName <> '' then
+        Fsynth := TGnauralSynth.Create(Fschedule, plpSkipMuted)
+    else
+        Fsynth := TGnauralSynth.Create(Fschedule, plpAllVoices);
 
     // TP3.1: pick the progress-emit interval for this schedule. TotalTime is ONE loop, so a short
     // loop (e.g. 0.79s) gets a small interval and thus a smooth cursor; a long loop keeps ~1s.
@@ -1596,6 +1605,54 @@ begin
     WriteLn('rand-jump: all cases match');
 end;
 
+{*******************************************************************************
+* runLiveUnmuteSelfTest (EPM1.2, EPM-D4) — what gctMuteVoice does to the live engine, without a
+* sound device. The schedule is loaded exactly as the live engine loads it (loadScheduleFile ->
+* rebuildSynth, no -o: plpAllVoices), one block is synthesized by the real fillBuffer with the voice
+* muted as the file says, then muteVoice(voice, False) — the call execStdinCommand makes for
+* gctMuteVoice — and the next block. Prints
+*   live-unmute: voice=<v> mutedPeak=<p0> unmutedPeak=<p1> sameSynth=TRUE
+* (peaks = max |sample| of the block). The voice must be muted in the file; 1 otherwise.
+*******************************************************************************}
+function TGnauralApp.runLiveUnmuteSelfTest(const aFileName: string; aVoice: Integer): Integer;
+const
+    BLOCK_FRAMES = 44100;
+var
+    buf: array of SmallInt;
+    synthBefore: TGnauralSynth;
+    mutedPeak, unmutedPeak: Integer;
+
+    function blockPeak: Integer;
+    var
+        k: Integer;
+    begin
+        FillChar(buf[0], Length(buf) * SizeOf(SmallInt), 0);
+        Fsynth.fillBuffer(@buf[0], BLOCK_FRAMES);
+        Result := 0;
+        for k := 0 to High(buf) do
+            if Abs(Integer(buf[k])) > Result then
+                Result := Abs(Integer(buf[k]));
+    end;
+
+begin
+    Result := 1;
+    FoutputFileName := '';  // the live engine has no -o
+    loadScheduleFile(aFileName);
+    if (aVoice < 0) or (aVoice >= Fschedule.VoiceCount) or (not Fschedule.getVoice(aVoice).Mute) then
+    begin
+        WriteLn(ErrOutput, 'ERROR: --selftest-live-unmute needs a voice muted in the file: ', aVoice);
+        Exit;
+    end;
+    SetLength(buf, BLOCK_FRAMES * 2);
+    synthBefore := Fsynth;
+    mutedPeak := blockPeak;
+    Fsynth.muteVoice(aVoice, False);
+    unmutedPeak := blockPeak;
+    WriteLn('live-unmute: voice=', aVoice, ' mutedPeak=', mutedPeak, ' unmutedPeak=', unmutedPeak,
+            ' sameSynth=', synthBefore = Fsynth);
+    Result := 0;
+end;
+
 function TGnauralApp.run: Integer;
 var
     i: Integer;
@@ -1718,6 +1775,25 @@ begin
         else if arg = '--selftest-rand-jump' then
         begin
             Result := runRandJumpSelfTest;
+            Exit;
+        end
+        else if arg = '--selftest-live-unmute' then
+        begin
+            if i + 2 > ParamCount then
+            begin
+                WriteLn(ErrOutput, 'ERROR: --selftest-live-unmute requires <file.gnaural> <voice>');
+                Result := 1;
+                Exit;
+            end;
+            try
+                Result := runLiveUnmuteSelfTest(ParamStr(i + 1), StrToInt(ParamStr(i + 2)));
+            except
+                on E: Exception do
+                begin
+                    WriteLn(ErrOutput, 'ERROR: ', E.Message);
+                    Result := 1;
+                end;
+            end;
             Exit;
         end
         else if arg = '--dump-schedule' then

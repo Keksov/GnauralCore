@@ -12,6 +12,15 @@ uses
 
 type
 
+    { EPM-D4 (engine-pcm-memory, владелец 2026-12-07 «Делаем оба пункта»): какие PCM-голоса получают
+      звук при создании синтезатора. Решает СОЗДАТЕЛЬ — он знает, будет ли заглушка меняться:
+        plpAllVoices  — живое проигрывание (stdin, gctMuteVoice снимает заглушку на лету без пересборки):
+                        отображаются все, чтобы включённый голос звучал сразу и аудиопоток не открывал
+                        файлов (отображение частной памяти не тратит);
+        plpSkipMuted  — рендер в файл (-o, полный и --range): заглушки неизменны всю жизнь процесса, и
+                        заглушённый голос файл не открывает вовсе — синтез его и так не трогает. }
+    TPcmLoadPolicy = (plpAllVoices, plpSkipMuted);
+
     {***************************************************************************
      * TGnauralSynth
      ***************************************************************************}
@@ -56,6 +65,7 @@ private
     FpcmMappedCount         : Integer;
     FpcmCopiedCount         : Integer;
     FpcmSkippedCount        : Integer;
+    FpcmLoadPolicy          : TPcmLoadPolicy;
 
 private
     procedure   initVoiceStates;
@@ -68,7 +78,7 @@ private
                     out aFirstFrame, aFrameCount: Int64): Boolean;
 
 public
-    constructor Create(aSchedule: TGnauralSchedule);
+    constructor Create(aSchedule: TGnauralSchedule; aPcmLoadPolicy: TPcmLoadPolicy);
     destructor  Destroy; override;
 
     // Called from PortAudio callback thread; fills aOutput with 16-bit stereo PCM
@@ -152,11 +162,12 @@ end;
 
 { TGnauralSynth }
 
-constructor TGnauralSynth.Create(aSchedule: TGnauralSchedule);
+constructor TGnauralSynth.Create(aSchedule: TGnauralSchedule; aPcmLoadPolicy: TPcmLoadPolicy);
 var
     v: Integer;
 begin
     inherited Create;
+    FpcmLoadPolicy := aPcmLoadPolicy;
     Fschedule := aSchedule;
     FvoiceCount := aSchedule.VoiceCount;
     FupdatePeriod := 1;
@@ -234,8 +245,16 @@ begin
         end;
 
         // PCM: the voice's samples (EPM-D1: a WAV is mapped, not copied; EPM-D3: anything else is
-        // copied as before). EPM-D6: the per-voice line names how — mapped / copied.
-        if (voice.VoiceType = vtPCM) and (voice.AudioFilePath <> '') then
+        // copied as before). EPM-D6: the per-voice line names how — mapped / copied / skipped.
+        // EPM-D4: in a render to a file a muted voice gets no samples and its file is not even opened
+        // (no FileExists either) — fillBuffer and the parallel path never touch a muted voice.
+        if (voice.VoiceType = vtPCM) and (voice.AudioFilePath <> '') and voice.Mute
+            and (FpcmLoadPolicy = plpSkipMuted) then
+        begin
+            Inc(FpcmSkippedCount);
+            WriteLn('  PCM skipped (muted): ', voice.AudioFilePath);
+        end
+        else if (voice.VoiceType = vtPCM) and (voice.AudioFilePath <> '') then
         begin
             try
                 pcmSourceLoad(FvoiceStates[v].Fpcm, voice.AudioFilePath);
