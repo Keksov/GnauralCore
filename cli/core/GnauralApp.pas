@@ -43,6 +43,7 @@ private
     procedure   emitPlaybackCompletedEvent;
     procedure   loadScheduleFile(const aFileName: string);
     procedure   printInfo;
+    procedure   printRenderStats;
     procedure   printUsage;
     procedure   rebuildSynth;
     // ESR1.1c/ESR-D5: результат — КОД ВЫХОДА ПРОЦЕССА (0 — quit/EOF, SERVER_EXIT_STDIN_FATAL —
@@ -84,6 +85,7 @@ uses
     LogCore,
     JsonLogWriter,
     GnauralVoiceSynth,
+    GnauralPcmSource,
     GnauralControlProtocol;
 
 const
@@ -1102,6 +1104,21 @@ begin
 end;
 
 {*******************************************************************************
+* printRenderStats (EPM-D6, engine-pcm-memory) — the last line of a render to a file:
+*   Render stats: peakPrivateBytes=<n> pcm=mapped:<a>,copied:<b>,skipped:<c>
+* The process measures its own peak of private memory (commit) — a poll from outside misses
+* short processes — and says how its PCM voices got their samples. The server reads it into
+* the single render pass's trace line (EPM2.1); peakPrivateBytes=-1 where the OS cannot say.
+*******************************************************************************}
+procedure TGnauralApp.printRenderStats;
+begin
+    WriteLn('Render stats: peakPrivateBytes=', processPeakPrivateBytes,
+            ' pcm=mapped:', Fsynth.PcmMappedCount,
+            ',copied:', Fsynth.PcmCopiedCount,
+            ',skipped:', Fsynth.PcmSkippedCount);
+end;
+
+{*******************************************************************************
 * printInfo
 *******************************************************************************}
 procedure TGnauralApp.printInfo;
@@ -1997,6 +2014,7 @@ begin
         // The window is snapped to the update-tick grid and may be extended, so the caller must
         // splice by THESE numbers, not by what it asked for.
         WriteLn('Range: firstFrame=', rangeFirstFrame, ' frameCount=', rangeFrameCount);
+        printRenderStats;
         WriteLn('Done. ', FoutputFileName);
     end
     else if FoutputFileName <> '' then
@@ -2012,6 +2030,7 @@ begin
                 Exit;
             end;
         end;
+        printRenderStats;
         WriteLn('Done. ', FoutputFileName);
     end
     else

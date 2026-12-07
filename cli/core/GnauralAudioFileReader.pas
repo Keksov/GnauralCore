@@ -18,6 +18,11 @@ type
   (sndfile.dll) which is loaded on first use. }
 function  loadAudioFile(const aFileName: string): TIntegerDynArray;
 
+{ EPM1.1: the two decisions loadAudioFile makes before reading, for a reader of its own
+  (GnauralPcmSource maps a WAV instead of copying it) — one text, one rule. }
+procedure checkAudioFileExists(const aFileName: string);
+function  isWavFileName(const aFileName: string): Boolean;
+
 implementation
 
 uses
@@ -159,16 +164,22 @@ begin
     end;
 end;
 
-function loadAudioFile(const aFileName: string): TIntegerDynArray;
-var
-    ext: string;
+procedure checkAudioFileExists(const aFileName: string);
 begin
     if not FileExists(aFileName) then
         raise Exception.CreateFmt('Audio file not found: %s', [aFileName]);
+end;
 
-    ext := LowerCase(ExtractFileExt(aFileName));
+function isWavFileName(const aFileName: string): Boolean;
+begin
+    Result := LowerCase(ExtractFileExt(aFileName)) = '.wav';
+end;
 
-    if ext = '.wav' then
+function loadAudioFile(const aFileName: string): TIntegerDynArray;
+begin
+    checkAudioFileExists(aFileName);
+
+    if isWavFileName(aFileName) then
         Result := loadWavFile(aFileName)
     else
         Result := loadViaSndfile(aFileName);

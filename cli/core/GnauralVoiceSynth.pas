@@ -5,7 +5,8 @@ unit GnauralVoiceSynth;
 interface
 
 uses
-    Math;
+    Math,
+    GnauralPcmSource;
 
 const
     BB_AUDIOSAMPLERATE      = 44100;
@@ -52,8 +53,9 @@ type
         // длинный голос) ещё идёт. Такой голос молчит до конца петли так же, как замьюченный:
         // ни апдейта, ни синтеза, ни вклада в сумму. Пишется на каждом тике (fillBuffer).
         Fended              : LongBool;
-        // PCM playback
-        FpcmData            : array of Integer;
+        // PCM playback. EPM-D2 (engine-pcm-memory): the voice's samples — a mapped WAV or a copy,
+        // read only through pcmSourceFrame; Fpcm.FrameCount = 0 is «no data» (was Length(FpcmData)).
+        Fpcm                : TPcmSource;
         FpcmPos             : Cardinal;
         Fdrops              : array of TWaterdrop;
         // External stdin voice runtime state (audio thread only):
@@ -356,7 +358,7 @@ begin
     aState.FoverrideBeatfreq := -1;
     aState.Fmuted := False;
     aState.Fended := False;
-    SetLength(aState.FpcmData, 0);
+    pcmSourceRelease(aState.Fpcm);
     aState.FpcmPos := 0;
     SetLength(aState.Fdrops, 0);
     aState.FextFromBase    := 0;

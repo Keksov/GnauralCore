@@ -8,7 +8,7 @@ uses
     SysUtils, Classes, Math, SyncObjs,
     GnauralSchedule,
     GnauralVoiceSynth,
-    GnauralAudioFileReader;
+    GnauralPcmSource;
 
 type
 
@@ -51,6 +51,11 @@ private
     FseekTarget             : Int64;
     FmasterVolLeft          : Double;
     FmasterVolRight         : Double;
+    // EPM-D6 (engine-pcm-memory): how the PCM voices got their samples, for the line a render to a
+    // file prints at its end. Counted once, in initVoiceStates; a voice with no data counts nowhere.
+    FpcmMappedCount         : Integer;
+    FpcmCopiedCount         : Integer;
+    FpcmSkippedCount        : Integer;
 
 private
     procedure   initVoiceStates;
@@ -93,6 +98,11 @@ public
     // для офлайн-рендера: живое воспроизведение такого расписания идёт до остановки.
     procedure   setRenderLimitSeconds(aSeconds: Double);
     property    RenderLimitFrames: Int64 read FrenderLimitFrames;
+
+    // EPM-D6: PCM voices whose samples are a mapped WAV / a private copy / not loaded (muted).
+    property    PcmMappedCount: Integer read FpcmMappedCount;
+    property    PcmCopiedCount: Integer read FpcmCopiedCount;
+    property    PcmSkippedCount: Integer read FpcmSkippedCount;
 
     // PS2.1 (synth-parallel-render): offline-only. canRenderParallel = single-loop && all voices
     // binaural/PCM (their update is decoupled from per-sample state). renderOfflineData renders the
@@ -181,7 +191,8 @@ var
 begin
     for v := 0 to FvoiceCount - 1 do
     begin
-        SetLength(FvoiceStates[v].FpcmData, 0);
+        // EPM-D1/EPM-D7: unmaps the view and closes the file the voice held for the whole process.
+        pcmSourceRelease(FvoiceStates[v].Fpcm);
         SetLength(FvoiceStates[v].Fdrops, 0);
     end;
     SetLength(FvoiceStates, 0);
@@ -193,9 +204,11 @@ var
     v: Integer;
     voice: TVoice;
     e0: TScheduleEntry;
-    pcmBuf: TIntegerDynArray;
     beatfreqHalf: Double;
 begin
+    FpcmMappedCount := 0;
+    FpcmCopiedCount := 0;
+    FpcmSkippedCount := 0;
     for v := 0 to FvoiceCount - 1 do
     begin
         initVoiceSynthState(FvoiceStates[v]);
@@ -220,19 +233,23 @@ begin
             end;
         end;
 
-        // PCM: load WAV file into pcmData
+        // PCM: the voice's samples (EPM-D1: a WAV is mapped, not copied; EPM-D3: anything else is
+        // copied as before). EPM-D6: the per-voice line names how — mapped / copied.
         if (voice.VoiceType = vtPCM) and (voice.AudioFilePath <> '') then
         begin
             try
-                pcmBuf := loadAudioFile(voice.AudioFilePath);
-                if Length(pcmBuf) > 0 then
+                pcmSourceLoad(FvoiceStates[v].Fpcm, voice.AudioFilePath);
+                if FvoiceStates[v].Fpcm.FrameCount > 0 then
                 begin
-                    SetLength(FvoiceStates[v].FpcmData, Length(pcmBuf));
-                    Move(pcmBuf[0], FvoiceStates[v].FpcmData[0], Length(pcmBuf) * SizeOf(Integer));
                     FvoiceStates[v].FpcmPos := 0;
-                    WriteLn('  Loaded PCM: ', voice.AudioFilePath,
-                            ' (', Length(pcmBuf), ' samples, ',
-                            Length(pcmBuf) div BB_AUDIOSAMPLERATE, 's)');
+                    if FvoiceStates[v].Fpcm.Mode = pcmMapped then
+                        Inc(FpcmMappedCount)
+                    else
+                        Inc(FpcmCopiedCount);
+                    WriteLn('  PCM ', pcmSourceModeName(FvoiceStates[v].Fpcm.Mode), ': ',
+                            voice.AudioFilePath,
+                            ' (', FvoiceStates[v].Fpcm.FrameCount, ' samples, ',
+                            FvoiceStates[v].Fpcm.FrameCount div BB_AUDIOSAMPLERATE, 's)');
                 end;
             except
                 on E: Exception do
@@ -474,6 +491,8 @@ end;
 *******************************************************************************}
 procedure synthVoiceSample(var aSt: TVoiceSynthState; aVoiceType: TVoiceType;
     out aSampleL, aSampleR: Double); inline;
+var
+    pcmL, pcmR: SmallInt;
 begin
     aSampleL := 0;
     aSampleR := 0;
@@ -499,12 +518,14 @@ begin
 
         vtPCM:
         begin
-            if Length(aSt.FpcmData) > 0 then
+            // EPM-D2: the voice's samples only through its source; same bound, same values.
+            if aSt.Fpcm.FrameCount > 0 then
             begin
-                if aSt.FpcmPos < Cardinal(Length(aSt.FpcmData)) then
+                if aSt.FpcmPos < aSt.Fpcm.FrameCount then
                 begin
-                    aSampleL := SmallInt(aSt.FpcmData[aSt.FpcmPos] shr 16);
-                    aSampleR := SmallInt(aSt.FpcmData[aSt.FpcmPos]);
+                    pcmSourceFrame(aSt.Fpcm, aSt.FpcmPos, pcmL, pcmR);
+                    aSampleL := pcmL;
+                    aSampleR := pcmR;
                     Inc(aSt.FpcmPos);
                 end;
             end;
@@ -865,7 +886,7 @@ begin
 
                             vtPCM:
                             begin
-                                if Length(FvoiceStates[v].FpcmData) > 0 then
+                                if FvoiceStates[v].Fpcm.FrameCount > 0 then
                                 begin
                                     if FcurrentSampleCount >= entry.absoluteStart then
                                         FvoiceStates[v].FpcmPos := FcurrentSampleCount - entry.absoluteStart
@@ -1128,7 +1149,7 @@ begin
         end
         else // vtPCM
         begin
-            if Length(s.FvoiceStates[aV].FpcmData) > 0 then
+            if s.FvoiceStates[aV].Fpcm.FrameCount > 0 then
             begin
                 if csc >= entry.absoluteStart then
                     aCtx^.ctrl[aV][tick].pcmPos := csc - entry.absoluteStart
