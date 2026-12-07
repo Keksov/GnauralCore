@@ -70,22 +70,35 @@ interface Harness {
   readonly diag: string[]
   readonly filePath: string
   readonly state: { edit: number }
+  /** WMM2.1: every command the session sent the worker, in order. */
+  readonly commands: Record<string, unknown>[]
+  /** WMM2.1: frames of the last chunk the source rendered for a patch (what the worker would write). */
+  chunkFrames(): number
   open(aSolo?: readonly number[], aWindow?: number): Promise<Extract<SpectrogramServerMessage, { type: "spectrogram:opened" }>>
   close(aAnalysisId: string): Promise<void>
   alive(aIds: readonly string[]): Promise<boolean[]>
   dispose(): Promise<void>
 }
 
-const harness = (aMemory?: AnalysisMemoryLimits | (() => AnalysisMemoryLimits)): Harness => {
+/**
+ * `aMapped` (wav-memory-map WMM2.1): the worker answers as the real one does for a WAV it maps (`mapInput`, since
+ * WMM1.1) — `mapped: true`, the samples in the file, not in private memory; a patch lays its chunk over the mapping
+ * (WMM1.2) and reports the samples it wrote. Without it — copies, as before.
+ */
+const harness = (aMemory?: AnalysisMemoryLimits | (() => AnalysisMemoryLimits), aMapped = false): Harness => {
   const dir = mkdtempSync(join(tmpdir(), "ams11-memory-"))
   dirs.push(dir)
   const filePath = join(dir, "forest.gnaural")
   writeFileSync(filePath, "")
   const state = { edit: 0 }
   const hashOf = (aXml: string, aSolo: readonly number[]): string => `h${Bun.hash(`${aXml}|${aSolo.join(",")}`).toString(16)}`
+  const commands: Record<string, unknown>[] = []
+  let chunkFrames = 0
 
   const worker = {
     send: async (aCommand: Record<string, unknown>): Promise<WorkerResponse> => {
+      commands.push(aCommand)
+      const mapped = aMapped && aCommand.mapInput === true
       if (aCommand.cmd === "open-analysis") {
         const window = Number(aCommand.window)
         return {
@@ -93,10 +106,14 @@ const harness = (aMemory?: AnalysisMemoryLimits | (() => AnalysisMemoryLimits)):
           binCount: window / 2 + 1, frameCount: Math.floor((DURATION_SEC * RATE - window) / 512) + 1,
           durationS: DURATION_SEC, channelCount: 1, data: "magnitude", fscale: "linear", scale: "db",
           startHz: 0, stopHz: 22050, mode: "mono", samplesKey: `c:${String(aCommand.tileContentHash)}#0`,
+          ...(mapped ? { mapped: true, mappedBytes: COPY_BYTES } : {}),
         } as WorkerResponse
       }
       if (aCommand.cmd === "patch-analysis") {
-        return { ok: true, samplesKey: `p:${String(aCommand.tileContentHash)}#0` } as WorkerResponse
+        return {
+          ok: true, samplesKey: `p:${String(aCommand.tileContentHash)}#0`,
+          ...(aMapped ? { mapped: true, sampleCount: chunkFrames } : {}),
+        } as WorkerResponse
       }
       return { ok: true } as WorkerResponse
     },
@@ -112,12 +129,15 @@ const harness = (aMemory?: AnalysisMemoryLimits | (() => AnalysisMemoryLimits)):
       acquired += 1
       return {
         wavPath: join(dir, `full-${acquired}.wav`), fileKind: "gnaural", rendered: true, mtimeMs: 0,
+        // WMM2.1 (WMM-D4): a render is the program's own WAV — the session asks the worker to map it.
+        ownedWav: true,
         contentHash: hashOf(xml, aSolo), renderInputXml: xml, release: async () => undefined,
       }
     },
     renderRangeToWav: async (_file: string, _solo: readonly number[], aStartSec: number, aEndSec: number, aOut: string) => {
       writeFileSync(aOut, Buffer.alloc(64, 1))
-      return { firstFrame: Math.round(aStartSec * RATE), frameCount: Math.round((aEndSec - aStartSec) * RATE) }
+      chunkFrames = Math.round((aEndSec - aStartSec) * RATE)
+      return { firstFrame: Math.round(aStartSec * RATE), frameCount: chunkFrames }
     },
     registerWavAssembly: () => undefined,
     dispose: async () => undefined,
@@ -140,6 +160,8 @@ const harness = (aMemory?: AnalysisMemoryLimits | (() => AnalysisMemoryLimits)):
     diag,
     filePath,
     state,
+    commands,
+    chunkFrames: () => chunkFrames,
     open: async (aSolo, aWindow = 2048) => {
       const reply = await session.handle({
         type: "spectrogram:open", requestId: `o${(seq += 1)}`, window: aWindow, hop: 512,
@@ -311,6 +333,75 @@ describe("F-0131: настройка — режим «не освобождат�
 // AMS1.2 (AMS-D2): проводка модуля — сессия спрашивает пределы у стора настроек компонента (readAnalysisMemoryLimits —
 // та же функция, что отдаёт server-module.ts контексту ws) в момент вытеснения: смена в файле действует на
 // следующем открытии без перезапуска.
+// wav-memory-map WMM2.1 (F-0138, WMM-D7): бюджет 3 ГБ — частная память воркера. Отображённый WAV лежит в файле (система
+// отдаёт его страницы без свопа), в бюджет попадают только участки заплаток поверх отображения.
+const budgetLines = (aDiag: readonly string[]): string[] =>
+  aDiag.filter((aLine) => aLine.startsWith("analysis budget exceeded, only shown files left — nothing evicted"))
+const decodedMbOf = (aLine: string): number => Number(/ decodedMB=(\d+) /.exec(aLine)?.[1] ?? Number.NaN)
+
+describe("WMM2.1: бюджет считает только частную память (WMM-D7)", () => {
+  test("отображённые открытия не занимают бюджет: 40 смен соло — все анализы живы, вытеснений нет; mapInput в каждом открытии", async () => {
+    const h = harness(undefined, true)
+    try {
+      const { mix, solos } = await soloSwaps(h)
+      expect(await h.alive([mix, ...solos])).toEqual(Array(SWAPS + 1).fill(true))
+      expect(h.diag.filter((aLine) => aLine.startsWith("analysis evicted"))).toEqual([])
+      expect(budgetLines(h.diag)).toEqual([])
+      const opens = h.commands.filter((aCommand) => aCommand.cmd === "open-analysis")
+      expect(opens.length).toBe(SWAPS + 1)
+      expect(opens.every((aCommand) => aCommand.mapInput === true)).toBe(true)
+      // След открытия: отображено, частной памяти воркер не назвал, отображённых — копия файла.
+      const openLines = h.diag.filter((aLine) => aLine.startsWith("open solo=") && aLine.includes(" analysisMs="))
+      expect(openLines.length).toBe(SWAPS + 1)
+      const mappedMb = (COPY_BYTES / (1024 * 1024)).toFixed(1)
+      expect(openLines.every((aLine) => aLine.endsWith(` mapped=1 decodedMB=0 mappedMB=${mappedMb}`))).toBe(true)
+    } finally {
+      await h.dispose()
+    }
+  })
+
+  test("контроль: копии (воркер не отображает) — тот же прогон вытесняет закрытые по бюджету, след mapped=0", async () => {
+    const h = harness()
+    try {
+      const { solos } = await soloSwaps(h)
+      expect(countTrue(await h.alive(solos.slice(0, -1)))).toBe(copiesIn(3 * GB) - 2)
+      const openLines = h.diag.filter((aLine) => aLine.startsWith("open solo=") && aLine.includes(" analysisMs="))
+      expect(openLines.every((aLine) => aLine.endsWith(" mapped=0 decodedMB=0 mappedMB=0"))).toBe(true)
+    } finally {
+      await h.dispose()
+    }
+  })
+
+  test("заплатка отображённого анализа — в бюджете ровно кусок; у копии — копия целиком", async () => {
+    // Порог 1 байт и «не освобождать»: любое ненулевое превышение пишет строку с decodedMB, ничего не вытесняя.
+    const run = async (aMapped: boolean): Promise<{ beforePatch: string[]; afterPatch: string[]; chunkBytes: number }> => {
+      const h = harness({ keepClosedShown: true, budgetBytes: 1 }, aMapped)
+      try {
+        const mix = (await h.open()).analysis.analysisId
+        await h.open([1])
+        const beforePatch = budgetLines(h.diag)
+        await h.close(mix)
+        h.state.edit = 1
+        const reopened = await h.open()
+        expect(reopened.analysis.analysisId).toBe(mix) // тот же id — патч, а не новое открытие
+        expect(h.diag.some((aLine) => aLine.startsWith("patch ") && aLine.includes("ranges="))).toBe(true)
+        await h.open([2])
+        return { beforePatch, afterPatch: budgetLines(h.diag).slice(beforePatch.length), chunkBytes: h.chunkFrames() * 4 }
+      } finally {
+        await h.dispose()
+      }
+    }
+    const mapped = await run(true)
+    expect(mapped.chunkBytes).toBeGreaterThan(0)
+    expect(mapped.beforePatch).toEqual([]) // два отображённых анализа — ноль частной памяти
+    expect(mapped.afterPatch.length).toBeGreaterThan(0)
+    expect(decodedMbOf(mapped.afterPatch.at(-1)!)).toBe(Math.round(mapped.chunkBytes / 1e6))
+    const copies = await run(false)
+    expect(decodedMbOf(copies.beforePatch.at(-1)!)).toBe(Math.round((2 * COPY_BYTES) / 1e6))
+    expect(decodedMbOf(copies.afterPatch.at(-1)!)).toBe(Math.round((3 * COPY_BYTES) / 1e6))
+  })
+})
+
 describe("AMS1.2: сессия поверх настоящего стора настроек", () => {
   test("«не освобождать» в сторе держит всё; выключили и опустили порог до 2 ГБ — следующее открытие освобождает", async () => {
     const runtimeDir = mkdtempSync(join(tmpdir(), "ams12-store-"))

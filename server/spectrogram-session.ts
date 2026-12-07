@@ -304,6 +304,12 @@ const DEFAULT_ANALYSIS_MEMORY: AnalysisMemoryLimits = { keepClosedShown: false, 
 // (Opt C is lazy -> every get-tile recomputes otherwise). Bounded per analysis.
 const TILE_CACHE_MAX_PER_ANALYSIS = 64
 
+/** WMM2.1: a worker byte count for the trace, in MB with one decimal; absent (older worker) — 0. */
+function toMb(aBytes: unknown): string {
+  const bytes = Number(aBytes)
+  return Number.isFinite(bytes) && bytes > 0 ? (bytes / (1024 * 1024)).toFixed(1) : "0"
+}
+
 interface CachedAnalysis {
   analysisId: string
   key: string
@@ -314,6 +320,11 @@ interface CachedAnalysis {
   /** GT4.3: normalized solo voice-id set this analysis was rendered for (part of the cache key). */
   soloVoiceIds: readonly number[]
   info: SpectrogramAnalysisInfo
+  /**
+   * WMM2.1 (WMM-D7): the worker's PRIVATE memory for this analysis's samples — a decoded copy's size,
+   * or, on a mapped WAV (`mapped: true`), only its patch stretches. A mapping is backed by the file,
+   * the OS drops its pages under pressure, so the 3 GB budget does not count it.
+   */
   sampleBytes: number
   /**
    * F-0107 (SWR-D12): the worker's decoded copy this analysis reads — one per content and channel,
@@ -750,6 +761,28 @@ export class SpectrogramSession {
     return Math.max(0, Math.round(aInfo.durationSec * aInfo.sampleRate) * 4)
   }
 
+  /** WMM2.1 (WMM-D7): a freshly opened analysis — a mapped WAV holds no private copy. */
+  private openSampleBytes(aInfo: SpectrogramAnalysisInfo, aResponse: WorkerResponse): number {
+    return aResponse.mapped === true ? 0 : this.estimateSampleBytes(aInfo)
+  }
+
+  /**
+   * WMM2.1 (WMM-D3): after a patch. On a mapping the worker lays the chunk over it (a clone of the old
+   * stretches plus the new one when the version is shared), so the private part grows by the chunk —
+   * at most, since stretches that overlap merge; never past a whole copy. A copy stays a copy.
+   */
+  private patchedSampleBytes(aEntry: CachedAnalysis, aResponse: WorkerResponse): number {
+    const full = this.estimateSampleBytes(aEntry.info)
+    if (aResponse.mapped !== true) return full
+    const written = Math.max(0, Number(aResponse.sampleCount) || 0)
+    return Math.min(full, aEntry.sampleBytes + written * 4)
+  }
+
+  /** WMM2.1 (WMM-D4): only a WAV the server rendered itself is mapped — never the user's own file. */
+  private mapInputOf(aHandle: SpectrogramWavHandle): { mapInput?: true } {
+    return aHandle.ownedWav === true ? { mapInput: true } : {}
+  }
+
   /**
    * Evict least-recently-used analyses past the count / byte caps (never aKeepId).
    *
@@ -951,6 +984,7 @@ export class SpectrogramSession {
         )
         // F-0107 (SWR-D13): the patch moved this analysis to the new version's copy.
         live.samplesKey = stringOf(patchedReply.samplesKey) || live.samplesKey
+        live.sampleBytes = this.patchedSampleBytes(live, patchedReply) // WMM2.1
         live.contentHash = contentHash // F-0108 (SRE-D2): as soon as the samples are the new version's
         patchedRanges.push(`${window.firstFrame}+${window.frameCount}`)
         patchedChunks.push({ path: chunkPath, firstFrame: window.firstFrame, frameCount: window.frameCount })
@@ -1833,6 +1867,7 @@ export class SpectrogramSession {
           tileCacheDir: this.tileCacheDir,
           tileContentHash: wavHandle.contentHash,
           ...toWorkerParams(params),
+          ...this.mapInputOf(wavHandle),
         }, OPEN_ANALYSIS_TIMEOUT_MS),
         "open-analysis",
       )
@@ -1843,7 +1878,9 @@ export class SpectrogramSession {
       // acquireMs near zero = the render cache answered; seconds = Gnaural.exe actually ran.
       this.diag(
         `open solo=${solote} acquireMs=${acquireMs} analysisMs=${analysisMs} ` +
-        `localized=${patchedWindows === null ? 0 : 1} total=${acquireMs + analysisMs}`,
+        `localized=${patchedWindows === null ? 0 : 1} total=${acquireMs + analysisMs}` +
+        // WMM2.1: the worker's memory after this open — private (decoded) and mapped (file-backed).
+        ` mapped=${response.mapped === true ? 1 : 0} decodedMB=${toMb(response.decodedBytes)} mappedMB=${toMb(response.mappedBytes)}`,
       )
       const info = toAnalysisInfo(analysisId, response)
       // The id is only worth reusing if the geometry survived: a client keeps tiles addressed by
@@ -1864,7 +1901,7 @@ export class SpectrogramSession {
         params,
         soloVoiceIds: solo,
         info,
-        sampleBytes: this.estimateSampleBytes(info),
+        sampleBytes: this.openSampleBytes(info, response),
         samplesKey: stringOf(response.samplesKey) || analysisId,
         contentHash: wavHandle.contentHash,
         // SWR-D14: as old as the open that asked for it, not as the moment its render ended.
@@ -1991,6 +2028,7 @@ export class SpectrogramSession {
             ...workerParams,
             input: wavHandle.wavPath,
             tileContentHash: contentHash,
+            ...this.mapInputOf(wavHandle),
           }, OPEN_ANALYSIS_TIMEOUT_MS),
           "reconfigure (reopen)",
         )
@@ -2024,7 +2062,8 @@ export class SpectrogramSession {
       params,
       soloVoiceIds: existing.soloVoiceIds,
       info,
-      sampleBytes: this.estimateSampleBytes(info),
+      // WMM2.1: a joined copy is the old analysis's — its private part (a mapping's stretches) carries over.
+      sampleBytes: joined ? existing.sampleBytes : this.openSampleBytes(info, response),
       samplesKey: stringOf(response.samplesKey) || analysisId,
       contentHash,
       lastUse: ++this.useSeq,

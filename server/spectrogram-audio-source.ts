@@ -168,6 +168,13 @@ export interface SpectrogramWavHandle {
   /** True when wavPath is a temp render (vs a pass-through source WAV). */
   readonly rendered: boolean
   /**
+   * wav-memory-map WMM2.1 (WMM-D4): wavPath is a WAV the program owns — a render (the persistent render
+   * cache, an SA2.2 assembly, a temp render), never the user's own file. The session asks the worker to
+   * read such a WAV through a memory map (`mapInput`) instead of a private copy of the channel. Absent:
+   * false (a pass-through wav/flac, which another program may rewrite or shorten).
+   */
+  readonly ownedWav?: boolean
+  /**
    * Source-file mtime (ms) this handle was resolved for. Part of the render cache key, and
    * surfaced so callers (the session's warm-analysis LRU) can invalidate on edit — for a
    * pass-through wav/flac the wavPath is stable across edits, so mtime is the only signal.
@@ -193,6 +200,8 @@ export interface SpectrogramWavHandle {
 interface CacheEntry {
   readonly wavPath: string
   readonly tempDir: string | null
+  /** WMM2.1: a render the program owns (cache or temp), not the user's file passed through. */
+  readonly owned: boolean
   refs: number
 }
 
@@ -555,6 +564,7 @@ export class SpectrogramAudioSource {
       wavPath: acquired.wavPath,
       fileKind: aFileKind,
       rendered: acquired.tempDir !== null,
+      ownedWav: acquired.owned,
       mtimeMs,
       contentHash,
       ...(renderInputXml === undefined ? {} : { renderInputXml }),
@@ -638,7 +648,7 @@ export class SpectrogramAudioSource {
         : { kind: "tab", owner: this.renderDemand.owner, fileKey: projectIdentityKey(aResolvedPath) }
     // wav + flac (and any other worker-decodable audio) pass straight to the worker.
     if (aFileKind === "wav" || aFileKind === "flac") {
-      return { wavPath: aResolvedPath, tempDir: null, refs: 0 }
+      return { wavPath: aResolvedPath, tempDir: null, owned: false, refs: 0 }
     }
     if (aFileKind === "gnaural") {
       // wave-spectrum-cache WC1.3 (WC-D2): with a persistent disk cache, key the render on the
@@ -729,7 +739,7 @@ export class SpectrogramAudioSource {
           `wav ${how} solo=${aSoloVoiceIds.join(",") || "mix"}` +
           ` fp=${fingerprint.slice(0, 10)} ms=${elapsed} файл=${basename(wavPath)}`,
         )
-        return { wavPath, tempDir: null, refs: 0 }
+        return { wavPath, tempDir: null, owned: true, refs: 0 }
       }
 
       const tempDir = await mkdtemp(join(this.tempRoot, "mindwave-spectrogram-"))
@@ -740,7 +750,7 @@ export class SpectrogramAudioSource {
         await rm(tempDir, { recursive: true, force: true }).catch(() => undefined)
         throw error
       }
-      return { wavPath, tempDir, refs: 0 }
+      return { wavPath, tempDir, owned: true, refs: 0 }
     }
     throw new Error(`spectrogram: unsupported audio kind "${aFileKind}"`)
   }
