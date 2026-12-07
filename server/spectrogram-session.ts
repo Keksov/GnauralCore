@@ -954,6 +954,7 @@ export class SpectrogramSession {
       const contentHash = this.audioSource.gnauralContentHashFor(currentXml, aSolo)
       const patchedRanges: string[] = []
       const patchedChunks: WavSpliceChunk[] = []
+      let patchMapped = false // WMM3.1: the splice went over a mapping (WMM1.2) — for the trace
       for (const [index, interval] of changed.audioIntervals.entries()) {
         // IR8.8: the SAME chunk is wanted by every analysis of this audio — a lane's inline graph and
         // its sub-lane, the mix's L and R. They differ only in analysis PARAMS, which do not change a
@@ -985,6 +986,7 @@ export class SpectrogramSession {
         // F-0107 (SWR-D13): the patch moved this analysis to the new version's copy.
         live.samplesKey = stringOf(patchedReply.samplesKey) || live.samplesKey
         live.sampleBytes = this.patchedSampleBytes(live, patchedReply) // WMM2.1
+        patchMapped = patchedReply.mapped === true
         live.contentHash = contentHash // F-0108 (SRE-D2): as soon as the samples are the new version's
         patchedRanges.push(`${window.firstFrame}+${window.frameCount}`)
         patchedChunks.push({ path: chunkPath, firstFrame: window.firstFrame, frameCount: window.frameCount })
@@ -1051,7 +1053,9 @@ export class SpectrogramSession {
 
       this.diag(
         `patch solo=${solote} ms=${Date.now() - started} ranges=${patchedRanges.join(",")} ` +
-        `windows=${windows.length} tilesDropped=${dropped}/${dropped + live.tiles.size}`,
+        `windows=${windows.length} tilesDropped=${dropped}/${dropped + live.tiles.size}` +
+        // WMM3.1: whose samples the patch wrote — analyses of one channel share one copy (SWR-D12), one splice.
+        ` copy=${live.samplesKey} mapped=${patchMapped ? 1 : 0}`,
       )
       return {
         type: "spectrogram:opened",
