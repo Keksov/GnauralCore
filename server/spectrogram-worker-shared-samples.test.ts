@@ -297,14 +297,20 @@ describe.skipIf(!canRun)("analyses of one content share one decode; a patch copi
       const lBefore = await tile("L")
       const pl = await patch("L", "m2")
       expect(pl.samplesKey).toBe("p:m2#0")
-      expect(pl.mapped).toBe(false) // WMM1.1: the patched channel is a private copy (overlay: WMM1.2)
-      expect(pl.mappedBytes).toBe(fileDataBytes) // R still holds the mapping
+      // WMM1.2 (WMM-D3): the patched L is an overlay on the same mapping — private memory grows by the
+      // patched stretch (PATCH_SEC of one channel), not by the channel; CL and CR are the old-path copies.
+      expect(pl.mapped).toBe(true)
+      expect(pl.decodedBytes).toBe(2 * ONE_COPY_BYTES + PATCH_SEC * RATE * 4)
+      expect(pl.mappedBytes).toBe(fileDataBytes) // one file, held by R and by L's overlay
       await patch("CL", "c2")
       expect(await tile("L")).toBe(await tile("CL"))
       expect(await tile("L")).not.toBe(lBefore) // control: the chunk is in L's picture now
       expect(await tile("R")).toBe(before)
 
       await send({ cmd: "close-analysis", analysisId: "R" })
+      const y = await open("Y", 0, "y1", false)
+      expect(y.mappedBytes).toBe(fileDataBytes) // L's overlay still reads the mapping
+      await send({ cmd: "close-analysis", analysisId: "L" })
       const z = await open("Z", 0, "z1", false)
       expect(z.mappedBytes).toBe(0) // the last holder closed: nothing mapped
     } finally {
