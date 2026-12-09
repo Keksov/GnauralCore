@@ -2188,6 +2188,16 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     }
   }
 
+  /**
+   * LWW-D3 (F-0136): «середина жеста» — открытая транзакция модели (живая правка поля PCV-D18, групповая
+   * правка) или тяга точки. ОДНО условие на обе точки записи: автозапись до старта (runAutoWrite) и
+   * сама запись после ожидания документа (saveEdits), — чтобы правило не разошлось при следующей правке.
+   * `dragging` объявлен ниже (тяга); читается только во время записи, не при создании слоя.
+   */
+  function gestureOpen(aModel: LiveGTrackModel): boolean {
+    return aModel.inTransaction || dragging
+  }
+
   async function runAutoWrite(): Promise<void> {
     const m = model.value
     if (m === null || filePath.value === null || !dirty.value) {
@@ -2203,14 +2213,16 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     }
     // Mid-gesture states never reach the file: a save inside an open transaction or a point drag
     // would persist a half-state, and the post-save reload could race the drag's model reference.
-    if (saving.value || m.inTransaction || dragging) {
+    if (saving.value || gestureOpen(m)) {
       journalDiag('auto-write postponed', { saving: saving.value, inTxn: m.inTransaction, dragging })
       scheduleAutoWrite()
       return
     }
     try {
       journalDiag('auto-write fires', { steps: m.historySteps.length, cursor: m.historyCursor, retry: writeRetrySeries?.failures ?? 0 })
-      if ((await saveEdits()) === 'skip') scheduleAutoWrite()
+      // LWW-D1: 'deferred' — жест открылся, пока запись ждала документ; ждём его конца тем же таймером.
+      const outcome = await saveEdits()
+      if (outcome === 'skip' || outcome === 'deferred') scheduleAutoWrite()
     } catch (error) {
       // QF1 (F-0070): повтор уже заведён самим saveEdits (noteWriteFailure) — для любого вызывающего,
       // не только для автозаписи. Здесь только след и консоль.
@@ -2393,6 +2405,10 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
         const outcome = await saveEdits()
         if (outcome === 'conflict') failure = { kind: 'failed', cause: 'conflict', code: null, message: 'conflict' }
         else if (outcome === 'skip' && dirty.value) failure = { kind: 'failed', cause: 'internal', code: null, message: 'write skipped' }
+        // LWW-D2 (F-0136): правка поля открылась, пока запись ждала документ, — запись её не закрывает
+        // (это закрыло бы набор на середине), и операция над файлом отказывает с причиной, а не идёт
+        // дальше на устаревшем файле. Выход: правку закроет штатный путь закрытия, отказ лишь в след.
+        else if (outcome === 'deferred' && dirty.value) failure = { kind: 'failed', cause: 'internal', code: null, message: 'write deferred: a field edit is open' }
       } catch (error) {
         failure = describeWriteFailure(error)
       }
@@ -5130,7 +5146,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   // schedule (rebuilds the model at the saved baseline). useAudioStore is read at CALL time so the
   // pure composable stays creatable without an active Pinia (the unit tests do exactly that).
   const saving = ref(false)
-  async function saveEdits(): Promise<'saved' | 'unchanged' | 'nochange' | 'skip' | 'conflict'> {
+  async function saveEdits(): Promise<'saved' | 'unchanged' | 'nochange' | 'skip' | 'deferred' | 'conflict'> {
     settleLiveEdit() // PCV-D18: the file never gets the middle of a typed edit (the auto-write waits for it)
     const m = model.value
     const fp = filePath.value
@@ -5192,6 +5208,21 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       // строки база бралась только из ответа, и первая запись после открытия с потерянным ответом
       // оставляла её пустой: следующая запись затирала чужую правку, не сверяясь ни с чем.
       lastKnownFileMtime = doc.modifiedAtMs
+      // LWW-D1 (F-0136, владелец 2026-12-06: «Файл никогда не получает недонабранное значение»): за время
+      // ожидания документа открылся жест — живая правка поля, групповая правка, тяга. settleLiveEdit выше
+      // закрыл лишь правку, начатую ДО записи; эту запись не закрывает (LWW-D2: недонабранное стало бы
+      // шагом журнала) и в файл не несёт — ни набираемое, ни состояние «до правки». Запись откладывается
+      // до конца жеста: конец правки делает модель грязной и заводит автозапись (refreshEditState).
+      // Стоит ПОСЛЕ сдвига базы mtime: документ прочитан и есть диск в эту минуту (в том числе когда
+      // выше нашлась своя запись с потерянным ответом — иначе следующая запись сочла бы её чужой).
+      if (gestureOpen(m)) {
+        journalDiag('file NOT written: открылась правка, пока ждали документ — запись отложена до её конца', {
+          inTxn: m.inTransaction,
+          liveKey: String(m.liveEditKey),
+          dragging,
+        })
+        return 'deferred'
+      }
       const patched = patchGnauralXml(doc.content, m.schedule, {
         preserveVoiceIds: findPreparseVoiceIds(doc.content),
         // VBR-D4 (F-0137): голос, вернувшийся отменой удаления, идёт в файл прежним блоком.

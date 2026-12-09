@@ -1608,10 +1608,20 @@ async function applyScheduleVoiceStatePatches(aPatches: readonly ScheduleVoiceSt
   // curve edits. Persist them first — the extracted «Список треков» panel no longer saves before
   // muting, so this central guard covers every voice-patch caller.
   if (gtracks.dirty.value) {
+    let outcome: Awaited<ReturnType<typeof gtracks.saveEdits>>
     try {
-      await gtracks.saveEdits()
+      outcome = await gtracks.saveEdits()
     } catch (error) {
       $q.notify({ type: 'negative', message: error instanceof Error ? error.message : t('audio.gtrackSaveFailed') })
+      return
+    }
+    if (outcome === 'deferred') {
+      // LWW-D2 (F-0136): правка поля открылась, пока запись ждала документ, — файл правку ещё не получил,
+      // а перестройка модели патчем уронила бы её (HELD, ложный конфликт). Патч не выбрасывается (QF13) и
+      // не идёт дальше на устаревшем файле: ждёт конца правки и её записи — watch(gtracks.dirty) ниже.
+      deferredVoiceStatePatches = deferredVoiceStatePatches !== null && deferredVoiceStatePatches.filePath === filePath
+        ? { filePath, patches: [...deferredVoiceStatePatches.patches, ...normalizedPatches] }
+        : { filePath, patches: [...normalizedPatches] }
       return
     }
   }
@@ -1644,6 +1654,16 @@ async function applyScheduleVoiceStatePatches(aPatches: readonly ScheduleVoiceSt
     if (deferred !== null && deferred.filePath === audio.displayFilePath) void applyScheduleVoiceStatePatches(deferred.patches)
   }
 }
+
+// LWW-D2 (F-0136): патч, отложенный до записи открытой правки (выше), уходит, как только файл догнал модель.
+// Пока идёт запись другого патча — его заберёт `finally` выше; сменился файл — правки чужого не применяются.
+watch(() => gtracks.dirty.value, (aDirty) => {
+  if (aDirty || trackStateBusy.value) return
+  const deferred = deferredVoiceStatePatches
+  if (deferred === null) return
+  deferredVoiceStatePatches = null
+  if (deferred.filePath === audio.displayFilePath) void applyScheduleVoiceStatePatches(deferred.patches)
+})
 
 async function downloadSelectedAudio(format: ExportAudioFileKind, fileName?: string): Promise<void> {
   const filePath = audio.selectedPath
