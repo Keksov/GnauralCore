@@ -601,6 +601,7 @@
     "soundPrepIndicator": "готовлю звук {n} из {m}",
     "scheduleTrackColor": "Цвет",
     "scheduleTrackPatchFailed": "Не удалось обновить состояние голоса.",
+    "voiceCommandFileChanged": "Команда над голосом не применена: файл сменился до конца записи.",
     "scheduleCanvasLabel": "Интерактивное расписание Gnaural",
     "scheduleMinimapLabel": "Миникарта расписания Gnaural",
     "scheduleNoVisibleVoices": "Включите хотя бы один голос, чтобы отрисовать расписание.",

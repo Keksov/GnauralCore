@@ -601,6 +601,7 @@
     "soundPrepIndicator": "preparing sound {n} of {m}",
     "scheduleTrackColor": "Color",
     "scheduleTrackPatchFailed": "Failed to update the track state.",
+    "voiceCommandFileChanged": "The voice command was not applied: the file changed before the write finished.",
     "scheduleCanvasLabel": "Interactive Gnaural schedule view",
     "scheduleMinimapLabel": "Gnaural schedule overview minimap",
     "scheduleNoVisibleVoices": "Enable at least one voice to render the schedule.",

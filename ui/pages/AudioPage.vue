@@ -1585,15 +1585,36 @@ function handleTracksTogglePlay(): void {
  */
 let deferredVoiceStatePatches: { readonly filePath: string; readonly patches: ScheduleVoiceStatePatch[] } | null = null
 
+function deferVoiceStatePatches(aFilePath: string, aPatches: readonly ScheduleVoiceStatePatch[]): void {
+  deferredVoiceStatePatches = deferredVoiceStatePatches !== null && deferredVoiceStatePatches.filePath === aFilePath
+    ? { filePath: aFilePath, patches: [...deferredVoiceStatePatches.patches, ...aPatches] }
+    : { filePath: aFilePath, patches: [...aPatches] }
+}
+
+/**
+ * VCW-D4 (F-0143, QA-I117): команда над голосом, которую применить уже нельзя — её файл сменился, пока она
+ * ждала запись, — к другому файлу не применяется (QF13), но и не пропадает молча: плашка.
+ */
+function notifyVoiceCommandNotApplied(): void {
+  $q.notify({ type: 'warning', message: t('audio.voiceCommandFileChanged') })
+}
+
+/** Отложенные команды уходят следом — для того же файла; сменился файл — плашка VCW-D4. */
+function drainDeferredVoiceStatePatches(): void {
+  const deferred = deferredVoiceStatePatches
+  if (deferred === null) return
+  deferredVoiceStatePatches = null
+  if (deferred.filePath === audio.displayFilePath) void applyScheduleVoiceStatePatches(deferred.patches)
+  else notifyVoiceCommandNotApplied()
+}
+
 async function applyScheduleVoiceStatePatches(aPatches: readonly ScheduleVoiceStatePatch[]): Promise<void> {
   const filePath = audio.displayFilePath
   if (audio.displayMode !== 'gnaural' || filePath === null) {
     return
   }
   if (trackStateBusy.value) {
-    deferredVoiceStatePatches = deferredVoiceStatePatches !== null && deferredVoiceStatePatches.filePath === filePath
-      ? { filePath, patches: [...deferredVoiceStatePatches.patches, ...aPatches] }
-      : { filePath, patches: [...aPatches] }
+    deferVoiceStatePatches(filePath, aPatches)
     return
   }
 
@@ -1607,22 +1628,39 @@ async function applyScheduleVoiceStatePatches(aPatches: readonly ScheduleVoiceSt
   // PW5.6: updating the cached schedule rebuilds the gtrack editor model and would drop unsaved
   // curve edits. Persist them first — the extracted «Список треков» panel no longer saves before
   // muting, so this central guard covers every voice-patch caller.
+  //
+  // VCW-D2 (F-0143, владелец 2026-12-10: «Команда дожидается конца идущей записи и применяется»): исход
+  // сброса решает не его код возврата, а то, что стало ПОСЛЕ него. Код возврата устаревает за время
+  // await: 'skip' «занято» (запись идёт — её начал таймер автозаписи) мог смениться легшей записью, а
+  // 'deferred' (LWW-D2, F-0136: правка поля открылась, пока запись ждала документ) — тем, что правку уже
+  // записали. Поэтому:
+  //   • файл сменился — к другому файлу патч не применяется (QF13), но не молча: плашка (VCW-D4);
+  //   • модель всё ещё грязная — правка файла не досталась ('skip' занято, 'deferred', 'conflict', отказ
+  //     сети): патч не выбрасывается (QF13) и не идёт дальше на устаревшем файле (перестройка модели
+  //     уронила бы правку — HELD, ложный конфликт JF1.2, потеря PW5.6), а ждёт в очереди — её отдаёт
+  //     watch(gtracks.dirty) ниже, когда запись легла. Без опроса и бюджета: конец ожидания задаёт сама
+  //     запись (её сроки — resilient-request и серия повторов QF1). Об отказе записи говорит плашка серии
+  //     повторов — вторая плашка здесь не нужна (VCW-D4);
+  //   • пока ждали, пошёл другой патч — в ту же очередь, её отдаст его finally;
+  //   • иначе — дальше; если сброс при этом бросил (запись легла, отказал шаг после неё — серии повторов
+  //     нет), об этом говорит прежнее сообщение, а патч, которому больше ничто не мешает, применяется.
   if (gtracks.dirty.value) {
-    let outcome: Awaited<ReturnType<typeof gtracks.saveEdits>>
+    let failure: unknown = null
     try {
-      outcome = await gtracks.saveEdits()
+      await gtracks.saveEdits()
     } catch (error) {
-      $q.notify({ type: 'negative', message: error instanceof Error ? error.message : t('audio.gtrackSaveFailed') })
+      failure = error
+    }
+    if (audio.displayFilePath !== filePath) {
+      notifyVoiceCommandNotApplied()
       return
     }
-    if (outcome === 'deferred') {
-      // LWW-D2 (F-0136): правка поля открылась, пока запись ждала документ, — файл правку ещё не получил,
-      // а перестройка модели патчем уронила бы её (HELD, ложный конфликт). Патч не выбрасывается (QF13) и
-      // не идёт дальше на устаревшем файле: ждёт конца правки и её записи — watch(gtracks.dirty) ниже.
-      deferredVoiceStatePatches = deferredVoiceStatePatches !== null && deferredVoiceStatePatches.filePath === filePath
-        ? { filePath, patches: [...deferredVoiceStatePatches.patches, ...normalizedPatches] }
-        : { filePath, patches: [...normalizedPatches] }
+    if (gtracks.dirty.value || trackStateBusy.value) {
+      deferVoiceStatePatches(filePath, normalizedPatches)
       return
+    }
+    if (failure !== null) {
+      $q.notify({ type: 'negative', message: failure instanceof Error ? failure.message : t('audio.gtrackSaveFailed') })
     }
   }
 
@@ -1649,20 +1687,21 @@ async function applyScheduleVoiceStatePatches(aPatches: readonly ScheduleVoiceSt
     $q.notify({ type: 'negative', message })
   } finally {
     trackStateBusy.value = false
-    const deferred = deferredVoiceStatePatches
-    deferredVoiceStatePatches = null
-    if (deferred !== null && deferred.filePath === audio.displayFilePath) void applyScheduleVoiceStatePatches(deferred.patches)
+    drainDeferredVoiceStatePatches()
   }
 }
 
-// LWW-D2 (F-0136): патч, отложенный до записи открытой правки (выше), уходит, как только файл догнал модель.
-// Пока идёт запись другого патча — его заберёт `finally` выше; сменился файл — правки чужого не применяются.
+// LWW-D2 (F-0136), VCW-D2 (F-0143): патч, отложенный до записи правки (выше), уходит, как только файл догнал
+// модель. Пока идёт запись другого патча — его заберёт `finally` выше; сменился файл — правки чужого не
+// применяются, о чём говорит плашка (VCW-D4).
 watch(() => gtracks.dirty.value, (aDirty) => {
   if (aDirty || trackStateBusy.value) return
-  const deferred = deferredVoiceStatePatches
-  if (deferred === null) return
-  deferredVoiceStatePatches = null
-  if (deferred.filePath === audio.displayFilePath) void applyScheduleVoiceStatePatches(deferred.patches)
+  drainDeferredVoiceStatePatches()
+})
+// VCW-D4: сменился файл (или вкладка) — `dirty` слоя новой вкладки может так и не смениться, и очередь чужого файла
+// ждала бы следующей правки, чтобы сказать о себе. Говорит сразу.
+watch(() => audio.displayFilePath, () => {
+  if (!trackStateBusy.value) drainDeferredVoiceStatePatches()
 })
 
 async function downloadSelectedAudio(format: ExportAudioFileKind, fileName?: string): Promise<void> {

@@ -3569,34 +3569,28 @@ function isVoiceMuted(aVoiceId: number): boolean {
 function laneMuted(aLane: { voices: readonly { id: number }[] }): boolean {
   return aLane.voices.length > 0 && aLane.voices.every((v) => isVoiceMuted(v.id))
 }
-async function onToggleLaneMuted(aLane: { voices: readonly { id: number }[] }): Promise<void> {
-  await muteVoices(aLane.voices.map((v) => v.id), !laneMuted(aLane))
+function onToggleLaneMuted(aLane: { voices: readonly { id: number }[] }): void {
+  muteVoices(aLane.voices.map((v) => v.id), !laneMuted(aLane))
 }
-/** BK8a + LNP2.2: заглушить/вернуть голоса одной пачкой — кнопка дорожки и форма дорожки (свойство ГОЛОСА, LNP-D4). */
-async function muteVoices(aVoiceIds: readonly number[], aMuted: boolean): Promise<void> {
+/**
+ * BK8a + LNP2.2: заглушить/вернуть голоса одной пачкой — кнопка дорожки и форма дорожки (свойство ГОЛОСА, LNP-D4).
+ *
+ * VCW-D3 (F-0143): команда уходит странице сразу. Сброс хвоста правок (JF1.3) и ожидание идущей записи — её
+ * центральная защита (AudioPage.applyScheduleVoiceStatePatches, PW5.6 / VCW-D2). Своя копия этого правила
+ * здесь («сбросил — всё ещё грязно — выйти») бросала щелчок молча, когда сброс отвечал «занято»: запись
+ * уже шла по таймеру автозаписи, а дождаться её панель не умела.
+ */
+function muteVoices(aVoiceIds: readonly number[], aMuted: boolean): void {
   if (aVoiceIds.length === 0) return
   // AH6.1: a mute set by hand is a new intent — solo stops being "in effect", and its snapshot is
   // dropped rather than restored (restoring would undo the very mute just requested).
   forgetSolo()
-  if (gtracks.dirty.value) {
-    // JF1.3: flush the write-through debounce tail before the patch's content-changing reload.
-    await gtracks.saveEdits().catch((error: unknown) => {
-      $q.notify({ type: 'negative', message: error instanceof Error ? error.message : t('audio.gtrackSaveFailed') })
-    })
-    if (gtracks.dirty.value) return
-  }
   emit('patch-voice-state-batch', aVoiceIds.map((voiceId) => ({ voiceId, muted: aMuted })))
 }
 
-// LCL1.3 (LCL-D4): цвет голоса из формы полосы — тем же путём, что mute: хвост правок сначала, затем патч voiceState
-// страницей (секция проекта; журнал правок его не ведёт — как и mute, LCL-D7).
-async function colorVoice(aVoiceId: number, aColor: string): Promise<void> {
-  if (gtracks.dirty.value) {
-    await gtracks.saveEdits().catch((error: unknown) => {
-      $q.notify({ type: 'negative', message: error instanceof Error ? error.message : t('audio.gtrackSaveFailed') })
-    })
-    if (gtracks.dirty.value) return
-  }
+// LCL1.3 (LCL-D4): цвет голоса из формы полосы — тем же путём, что mute: патч voiceState страницей (секция проекта;
+// журнал правок его не ведёт — как и mute, LCL-D7); хвост правок и идущую запись дожидается страница (VCW-D3).
+function colorVoice(aVoiceId: number, aColor: string): void {
   emit('patch-voice-state', { voiceId: aVoiceId, color: aColor })
 }
 
@@ -3633,8 +3627,8 @@ const laneActionCtx: LanePanelActionContext = {
       soloSpectrumHidden: lane.soloSpectrumHidden ?? false,
     }
   },
-  setVoicesMuted: (aVoiceIds, aMuted) => { void muteVoices(aVoiceIds, aMuted) },
-  setVoiceColor: (aVoiceId, aColor) => { void colorVoice(aVoiceId, aColor) },
+  setVoicesMuted: (aVoiceIds, aMuted) => { muteVoices(aVoiceIds, aMuted) },
+  setVoiceColor: (aVoiceId, aColor) => { colorVoice(aVoiceId, aColor) },
   removeLane: (aLaneId) => onRemoveLane(aLaneId),
   removeVoiceOfLane: (aLaneId) => {
     const lane = [...gtracks.visibleLanes.value, ...gtracks.hiddenLanes.value].find((l) => l.id === aLaneId)
@@ -3730,35 +3724,29 @@ function forgetSolo(): void {
 }
 watch(() => panelFilePath.value, forgetSolo)
 
-async function applyMutePatches(aPatches: readonly VoiceMutePatch[]): Promise<boolean> {
-  if (aPatches.length === 0) return true
-  // Same guard as the mute button: the patch reloads the schedule with changed content, so the
-  // write-through debounce tail must land first (JF1.3). If the flush fails, the command is
-  // abandoned rather than half-applied (risk R4).
-  if (gtracks.dirty.value) {
-    await gtracks.saveEdits().catch((error: unknown) => {
-      $q.notify({ type: 'negative', message: error instanceof Error ? error.message : t('audio.gtrackSaveFailed') })
-    })
-    if (gtracks.dirty.value) return false
-  }
+// VCW-D3 (F-0143): команда подаётся всегда — её не бросают. Прежде здесь был свой сброс хвоста правок (JF1.3) с
+// отказом «после сброса всё ещё грязно» (риск R4 «отказ вместо половины»): он бросал Shift+S молча и тогда, когда
+// сброс отвечал «занято» — запись уже шла. Хвост, ожидание записи и «не применять половину» на отказе записи —
+// центральная защита страницы (AudioPage.applyScheduleVoiceStatePatches, VCW-D2): патч ждёт там целиком.
+function applyMutePatches(aPatches: readonly VoiceMutePatch[]): void {
+  if (aPatches.length === 0) return
   emit('patch-voice-state-batch', aPatches.map((p) => ({ voiceId: p.voiceId, muted: p.muted })))
-  return true
 }
 
-async function toggleFocusedLaneSolo(): Promise<void> {
+function toggleFocusedLaneSolo(): void {
   const lane = gtracks.focusedLane.value
   if (lane === null) return
   const lanes = gtracks.visibleLanes.value.map((l) => ({ id: l.id, voiceIds: l.voiceIds }))
   if (soloLaneId.value === lane.id && soloSnapshot !== null) {
-    const patches = restoreMutePatches(soloSnapshot, isVoiceMuted)
-    if (await applyMutePatches(patches)) forgetSolo()
+    applyMutePatches(restoreMutePatches(soloSnapshot, isVoiceMuted))
+    forgetSolo()
     return
   }
+  // Снимок соло — по экрану в момент нажатия (VCW-D3), как и прежде.
   const snapshot = soloSnapshot ?? muteSnapshot(lanes, isVoiceMuted)
-  if (await applyMutePatches(soloMutePatches(lanes, lane.id, isVoiceMuted))) {
-    soloSnapshot = snapshot
-    soloLaneId.value = lane.id
-  }
+  applyMutePatches(soloMutePatches(lanes, lane.id, isVoiceMuted))
+  soloSnapshot = snapshot
+  soloLaneId.value = lane.id
 }
 
 // owner 2026-07-13: overall-mix inclusion, mirrored on the lane (button under the eye). Purely a
@@ -4379,7 +4367,7 @@ const TRACKS_HOTKEYS: readonly HotkeyCommand<null>[] = [
     titleKey: 'audio.hotkey_toggleTrackMute',
     group: 'tracks',
     when: () => gtracks.focusedLane.value !== null,
-    run: () => { void onToggleLaneMuted(gtracks.focusedLane.value!) },
+    run: () => { onToggleLaneMuted(gtracks.focusedLane.value!) },
   },
   {
     id: 'toggleTrackSolo',
@@ -4387,7 +4375,7 @@ const TRACKS_HOTKEYS: readonly HotkeyCommand<null>[] = [
     titleKey: 'audio.hotkey_toggleTrackSolo',
     group: 'tracks',
     when: () => gtracks.focusedLane.value !== null,
-    run: () => { void toggleFocusedLaneSolo() },
+    run: () => { toggleFocusedLaneSolo() },
   },
   {
     id: 'openTrackMenu',
