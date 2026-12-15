@@ -460,6 +460,32 @@ function signature(schedule: GTrackSchedule, tag = 'signature'): string {
   return result
 }
 
+/**
+ * voice-color-history VCH-D2 (F-0146): a voice's COLOUR is a reflection of the project's `voiceState`
+ * section (the server mixes it into every dump), not schedule content — the same standing mute and
+ * hide already had, simply because GTrackVoice never carried them. The colour does ride in the
+ * signature (the voice spread above), and changing the formula is not an option: signatures already
+ * lie on disk in journals and snapshot anchors (BM-D3, JF-D16), and a formula that moved would refuse
+ * every one of them after an update. So the signature stays as it is and the COMPARISON forgets the
+ * colour: every value of a voice's `"color"` key becomes `null` on both sides.
+ *
+ * Why a textual rewrite is exact: the key is written by JSON.stringify, so inside any string value a
+ * quote is escaped (`\"`) and the sequence `"color":` can begin only at a real key — the lookbehind
+ * pins it to the position right after `{` or `,`. Only voices have that key (the schedule and the
+ * point projection do not).
+ */
+const VOICE_COLOR_KEY = /(?<=[{,])"color":(?:null|"(?:[^"\\]|\\.)*")/g
+
+export function voiceColorBlindSignature(sig: string): string {
+  return sig.replace(VOICE_COLOR_KEY, '"color":null')
+}
+
+/** VCH-D2: do two signatures describe the same CONTENT — voice colours not counted? Every comparison of
+ *  the model or the journal with the file goes through this, never through `===` on the raw strings. */
+export function sameScheduleContent(a: string, b: string): boolean {
+  return a === b || voiceColorBlindSignature(a) === voiceColorBlindSignature(b)
+}
+
 /** UC-D1/UC-D2 (undo-command-log): one undo STEP = the changed-voice deltas of a transaction. The
  *  editor never adds/removes voices (only their points change), so a step maps voiceId -> the voice
  *  before and after; undo swaps in `before`, redo swaps in `after`. */
@@ -1512,7 +1538,46 @@ export class GTrackModel {
   }
 
   private recomputeDirty(): void {
-    this.dirtyFlag = signature(this.current, 'recomputeDirty') !== this.savedSig
+    // VCH-D2: «differs from the file» is about content — a colour adopted from the dump is not an edit.
+    this.dirtyFlag = !sameScheduleContent(signature(this.current, 'recomputeDirty'), this.savedSig)
+  }
+
+  /**
+   * voice-color-history VCH-D2 (F-0146): take the voices' colours from a dump of THIS document — no
+   * step, no rebuild, dirty untouched. The colour is the project section's (the server mixes it into
+   * every dump), so the model only mirrors it; until now the one road a new colour had to the screen
+   * was the FULL REBUILD, which dropped the history with it.
+   *
+   * An open transaction gets the same colours on its «before» side: otherwise its commit would see
+   * the colour moved and record it as a whole-voice step (nonPointChange), and a live field edit
+   * would roll back to the old colour on its next keystroke. A voice reference shared by both sides
+   * stays shared, so the commit's structural-sharing test still skips an untouched voice.
+   * Returns the number of voices recoloured in the current state.
+   */
+  public adoptVoiceColors(data: GnauralScheduleData): number {
+    const colors = new Map(data.voices.map((v) => [v.id, v.color ?? null]))
+    const recolored = new Map<GTrackVoice, GTrackVoice>()
+    let count = 0
+    const recolor = (s: GTrackSchedule, countIt: boolean): GTrackSchedule => {
+      let voices: GTrackVoice[] | null = null
+      s.voices.forEach((v, i) => {
+        if (!colors.has(v.id)) return // a voice the dump does not know — the content gates decide about it
+        const color = colors.get(v.id)!
+        if (v.color === color) return
+        let next = recolored.get(v)
+        if (next === undefined) {
+          next = { ...v, color }
+          recolored.set(v, next)
+        }
+        voices ??= [...s.voices]
+        voices[i] = next
+        if (countIt) count += 1
+      })
+      return voices === null ? s : { ...s, voices }
+    }
+    this.current = recolor(this.current, true)
+    if (this.txnBefore !== null) this.txnBefore = recolor(this.txnBefore, false)
+    return count
   }
 
   /** NP-D25 (владелец 2026-09-16): длительность расписания ПРОИЗВОДНА от точек (JF7.6 — её
@@ -2385,7 +2450,13 @@ export class GTrackModel {
       const delta = byVoice.get(v.id)
       if (delta === undefined) return v
       // Legacy whole-voice form: swap the recorded side in. Point form: rebuild the point list.
-      if (!isPointsDelta(delta)) return side === 'before' ? delta.before : delta.after
+      // VCH-D3 (F-0146): …with the voice's CURRENT colour. The colour is the project section's, not the
+      // step's (VCH-D2) — the recorded side holds whatever it was when the step was taken, and putting
+      // that back would show an old colour while the section holds the new one.
+      if (!isPointsDelta(delta)) {
+        const recorded = side === 'before' ? delta.before : delta.after
+        return recorded.color === v.color ? recorded : { ...recorded, color: v.color }
+      }
       return { ...v, points: applyPointsDeltaSide(v.points, delta.points, side) }
     })
     if (lifecycle.length > 0) {

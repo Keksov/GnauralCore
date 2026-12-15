@@ -12,7 +12,7 @@ import { useAudioStore, type EditorTab } from '../stores/audio'
 import { isSameProjectPath, projectPathKey } from './project-name-rules'
 import { backgroundKeepsPanel, backgroundTabMode, useBackgroundTabMode } from './background-tab-mode'
 import { takeJournalWipeOnOpen } from './journal-wipe-on-open'
-import { GTrackModel, SCHEDULE_META_FIELDS, clampPointTime, createGTrackHistory, normalizeScheduleData, scheduleContentSignature, trimUndoJournal, type GTrackPoint, type GTrackRebaseReport, type GTrackSchedule, type GTrackScheduleMeta, type GTrackUndoJournal, type GTrackUndoStep, type GTrackVoice, type GTrackVoiceDuplicateOverrides, type GTrackVoiceLaneRef,type GTrackVoiceLaneSnapshot, type GTrackVoiceSpec } from './gtrack-model'
+import { GTrackModel, SCHEDULE_META_FIELDS, clampPointTime, createGTrackHistory, normalizeScheduleData, sameScheduleContent, scheduleContentSignature, trimUndoJournal, type GTrackPoint, type GTrackRebaseReport, type GTrackSchedule, type GTrackScheduleMeta, type GTrackUndoJournal, type GTrackUndoStep, type GTrackVoice, type GTrackVoiceDuplicateOverrides, type GTrackVoiceLaneRef,type GTrackVoiceLaneSnapshot, type GTrackVoiceSpec } from './gtrack-model'
 import { useUndoJournalSettings } from './use-undo-journal-settings'
 import { GTRACK_MODES, pointValue, valuePatchForMode, voicePlottedInMode, type GTrackBaseScale, type GTrackMode } from './gtrack-render'
 import { extractVoiceBlockLine, findPreparseVoiceIds, patchGnauralXml } from './gtrack-xml'
@@ -3099,18 +3099,28 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     }
 
     if (data !== null && prev !== null && samePath && !bornFromTemplate) {
+      // voice-color-history VCH-D2 (F-0146): the voices' colours come from the project section, which
+      // the server mixes into every dump — the model takes them over FIRST, with no step and no
+      // rebuild, and every gate below compares content without them (sameScheduleContent). A dump
+      // that differs only in colour is then the «skip» it always was for mute; one that differs in
+      // colour AND content goes on to the branch the content alone would have chosen.
+      const recolored = prev.adoptVoiceColors(data)
+      if (recolored > 0) {
+        syncSchedule()
+        journalDiag('buildModel: voice colours taken from the dump — no step, no rebuild (VCH-D2)', { voices: recolored, steps: prev.historySteps.length, cursor: prev.historyCursor })
+      }
       const newSig = scheduleContentSignature(data, preparseVoiceIds.value)
       // UG2.1 content guard: the store re-emits the schedule with UNCHANGED file content on every
       // load/play (ws schedule-changed -> forced reload) — the owner-confirmed history killer
       // (UG1.1). Content equal to the model's saved base means there is nothing to rebuild: keep
       // the model, its unsaved edits and its history.
-      if (newSig === prev.savedSignature) {
+      if (sameScheduleContent(newSig, prev.savedSignature)) {
         journalDiag('buildModel: skip — dump equals the model BASE (edits+history kept)', { steps: prev.historySteps.length, cursor: prev.historyCursor, dirty: prev.isDirty })
         return
       }
       // The file caught up with the edited state byte-exactly (save round-trip without float
       // drift): just move the saved baseline.
-      if (newSig === prev.currentSignature) {
+      if (sameScheduleContent(newSig, prev.currentSignature)) {
         prev.markSaved()
         refreshEditState()
         // JF1.4 (owner, 2026-08-02): the VL4.2 eager save-anchor snapshot is GONE. It made sense
@@ -3163,7 +3173,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
         const stepsMoved = lastStepId !== postSaveStep
         const cursorMoved = postSaveCur !== null && prev.historyCursor !== postSaveCur
         const txnOpen = prev.inTransaction
-        const contentMoved = postSaveSig !== null && prev.currentSignature !== postSaveSig
+        const contentMoved = postSaveSig !== null && !sameScheduleContent(prev.currentSignature, postSaveSig) // VCH-D2
         if (stepsMoved || cursorMoved || txnOpen || contentMoved) {
           const reasons = [
             stepsMoved ? 'шаги' : '',
@@ -3178,7 +3188,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
             lastStep: String(lastStepId),
             savedAtCursor: postSaveCur,
             cursor: prev.historyCursor,
-            dirtyAfter: newSig !== prev.currentSignature,
+            dirtyAfter: !sameScheduleContent(newSig, prev.currentSignature),
           })
           prev.rebaseSavedSignature(newSig)
           lastBuiltScheduleData = data
