@@ -3,13 +3,22 @@ import { describe, expect, test } from 'bun:test'
 import type { GnauralScheduleData } from '../protocol'
 
 import {
+  collapseVoiceStatePatches,
+  dropForeignVoiceCommands,
   liveVoiceMuteItems,
   mergeVoiceStatePatchesInto,
   mixExcludedAfterLifecycleStep,
+  pendingVoiceStateOf,
   seedVoiceStateFromSchedule,
+  settleVoiceCommands,
+  voiceColorWithPending,
+  voiceMutedWithPending,
   voiceStateAfterLifecycleStep,
+  type PendingVoiceCommand,
+  type VoiceStatePatch,
   type VoiceStateSection,
 } from './voice-state-model'
+import { muteSnapshot, restoreMutePatches, soloMutePatches } from './lane-solo'
 import type { GTrackUndoStep, GTrackVoiceLifecycleDelta } from './gtrack-model'
 
 function schedule(): GnauralScheduleData {
@@ -236,5 +245,110 @@ describe('liveVoiceMuteItems (NP2.7 / NP-D24)', () => {
     expect(liveVoiceMuteItems([{ id: 0 }, { id: 1 }], [{ voiceId: 0, muted: true }])).toEqual([
       { voiceIndex: 0, voiceId: 0, muted: true },
     ])
+  })
+})
+
+// voice-command-write-wait VCW3.1 (VCW-D5/VCW-D6; F-0143, QA-I117). Владелец 2026-12-15: «Двойной = туда и обратно».
+// Переключатель панели считается от «дамп + ждущее»: команда встаёт в очередь страницы в момент щелчка, и второй щелчок
+// за время ожидания записи видит её. Ридер ниже — ровно то, что делает TracksPanel.isVoiceMuted; соло — настоящие
+// функции lane-solo, которые панель зовёт с этим ридером.
+describe('ждущие команды над голосом (VCW-D5/VCW-D6)', () => {
+  const FILE = 'C:/projects/a.gnaural'
+  const OTHER = 'C:/projects/b.gnaural'
+  const dump = new Map<number, boolean>([[1, false], [2, false], [3, true]])
+  const dumpMuted = (aVoiceId: number): boolean => dump.get(aVoiceId) ?? false
+  const readerOver = (aQueue: readonly PendingVoiceCommand[]) => {
+    const pending = pendingVoiceStateOf(aQueue, FILE)
+    return (aVoiceId: number): boolean => voiceMutedWithPending(pending, aVoiceId, dumpMuted(aVoiceId))
+  }
+  const enqueue = (aQueue: readonly PendingVoiceCommand[], aPatches: readonly VoiceStatePatch[], aFile = FILE) =>
+    [...aQueue, { filePath: aFile, patches: aPatches }]
+  /** Что запишет насос страницы: вся очередь файла одной схлопнутой пачкой. */
+  const written = (aQueue: readonly PendingVoiceCommand[]) => collapseVoiceStatePatches(aQueue.flatMap((c) => c.patches))
+
+  test('«Без звука» дважды за время ожидания — туда и обратно: второй щелчок видит первый', () => {
+    let queue: PendingVoiceCommand[] = []
+    const click = (aVoiceId: number) => { queue = enqueue(queue, [{ voiceId: aVoiceId, muted: !readerOver(queue)(aVoiceId) }]) }
+    click(2)
+    expect(readerOver(queue)(2)).toBe(true) // иконка переключилась в момент щелчка, а не после записи
+    click(2)
+    expect(readerOver(queue)(2)).toBe(false)
+    expect(queue.map((c) => c.patches[0]!.muted)).toEqual([true, false]) // вторая команда — обратная, не повтор
+    expect(written(queue)).toEqual([{ voiceId: 2, muted: false }]) // итог = дамп: ни заглушения, ни провала звука
+  })
+
+  test('контроль: от одного дампа второй щелчок повторяет первый — так было до VCW3.1 (пробник S5)', () => {
+    let queue: PendingVoiceCommand[] = []
+    const clickByDump = (aVoiceId: number) => { queue = enqueue(queue, [{ voiceId: aVoiceId, muted: !dumpMuted(aVoiceId) }]) }
+    clickByDump(2)
+    clickByDump(2)
+    expect(written(queue)).toEqual([{ voiceId: 2, muted: true }])
+  })
+
+  test('Shift+S дважды за время ожидания — ни один голос не заглушён сверх дампа', () => {
+    const lanes = [{ id: 10, voiceIds: [1] }, { id: 20, voiceIds: [2] }, { id: 30, voiceIds: [3] }]
+    let queue: PendingVoiceCommand[] = []
+    // Первое нажатие (как toggleFocusedLaneSolo): снимок по экрану, патчи соло дорожки 10.
+    const snapshot = muteSnapshot(lanes, readerOver(queue))
+    queue = enqueue(queue, soloMutePatches(lanes, 10, readerOver(queue)))
+    expect([1, 2, 3].map(readerOver(queue))).toEqual([false, true, true])
+    // Второе нажатие на той же дорожке: восстановление снимка — от «дамп + ждущее».
+    const restore = restoreMutePatches(snapshot, readerOver(queue))
+    expect(restore).toEqual([{ voiceId: 2, muted: false }])
+    queue = enqueue(queue, restore)
+    expect([1, 2, 3].map(readerOver(queue))).toEqual([false, false, true])
+    for (const patch of written(queue)) expect(patch.muted).toBe(dumpMuted(patch.voiceId))
+    // Контроль: восстановление от одного дампа не находит, что возвращать, — соло осталось бы в силе.
+    expect(restoreMutePatches(snapshot, dumpMuted)).toEqual([])
+  })
+
+  test('схлопывание: последнее по голосу и полю, поля одного голоса сливаются, порядок голосов — первого появления', () => {
+    expect(collapseVoiceStatePatches([
+      { voiceId: 2, muted: true },
+      { voiceId: 1, color: '#112233' },
+      { voiceId: 2, color: '#abcdef' },
+      { voiceId: 2, muted: false },
+      { voiceId: 1, hidden: true },
+      { voiceId: 1, color: '#445566' },
+    ])).toEqual([
+      { voiceId: 2, muted: false, color: '#abcdef' },
+      { voiceId: 1, color: '#445566', hidden: true },
+    ])
+    expect(collapseVoiceStatePatches([])).toEqual([])
+  })
+
+  test('ждущее — только своего файла; пустая очередь и «файла нет» — null', () => {
+    const queue = enqueue(enqueue([], [{ voiceId: 1, muted: true }], OTHER), [{ voiceId: 2, color: '#010203' }])
+    const pending = pendingVoiceStateOf(queue, FILE)
+    expect(pending?.filePath).toBe(FILE)
+    expect(voiceMutedWithPending(pending, 1, false)).toBe(false) // команда чужого файла сюда не просочилась
+    expect(voiceColorWithPending(pending, 2, '#ffffff')).toBe('#010203')
+    expect(voiceColorWithPending(pending, 1, '#ffffff')).toBe('#ffffff')
+    expect(voiceMutedWithPending(pending, 2, true)).toBe(true) // о muted голоса 2 команда молчит — дамп
+    expect(pendingVoiceStateOf(queue, null)).toBeNull()
+    expect(pendingVoiceStateOf([], FILE)).toBeNull()
+    expect(pendingVoiceStateOf(queue, 'C:/projects/c.gnaural')).toBeNull()
+  })
+
+  test('снятие при смене файла: команды чужого файла уходят из очереди, ждущее возвращается к дампу', () => {
+    const queue = enqueue(enqueue([], [{ voiceId: 2, muted: true }], OTHER), [{ voiceId: 1, muted: true }], OTHER)
+    expect(pendingVoiceStateOf(queue, OTHER)).not.toBeNull()
+    const { kept, dropped } = dropForeignVoiceCommands(queue, FILE)
+    expect(dropped).toBe(2)
+    expect(kept).toEqual([])
+    expect(pendingVoiceStateOf(kept, OTHER)).toBeNull()
+    expect(dropForeignVoiceCommands(queue, OTHER).dropped).toBe(0)
+  })
+
+  test('снятие после записи (применённой ИЛИ отказанной) — по личности: вставшие за время записи остаются', () => {
+    const first = { filePath: FILE, patches: [{ voiceId: 2, muted: true }] }
+    const second = { filePath: FILE, patches: [{ voiceId: 2, muted: true }] } // то же содержимое — другая команда
+    const batch = [first]
+    const queue = [first, second]
+    const left = settleVoiceCommands(queue, batch)
+    expect(left).toEqual([second])
+    expect(left[0]).toBe(second)
+    // Отказ записи снимает пачку так же: ждущее больше не держит иконку «оптимистичной».
+    expect(pendingVoiceStateOf(settleVoiceCommands(queue, queue), FILE)).toBeNull()
   })
 })

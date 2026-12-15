@@ -1312,6 +1312,8 @@ import { selectionRevealPlan } from '../composables/selection-reveal'
 import { buildHotkeyHelp, classifyHotkeyFocus, codeKey, findHotkeyCommand, formatHotkey, letterKey, namedKey, type HotkeyCommand } from '../composables/editor-hotkeys'
 import { clampFocus, focusByDelta, focusEdge } from '../composables/lane-focus'
 import { muteSnapshot, restoreMutePatches, soloMutePatches, type VoiceMutePatch } from '../composables/lane-solo'
+import { voiceColorWithPending, voiceMutedWithPending, type PendingVoiceState } from '../composables/voice-state-model'
+import type { GTrackVoice } from '../composables/gtrack-model'
 import type { LanePanelActionContext } from '../composables/lane-panel-actions'
 import type { LanePanelBuildInput, LanePanelVoiceInput } from '../composables/lane-panel-model'
 import { resolvedLanePanelSelection, selectLanePanelRow, type LanePanelSelectionScope } from '../composables/lane-panel-selection'
@@ -1380,8 +1382,15 @@ interface Props {
    * слышать клавиши, как сегодня.
    */
   active?: boolean
+  /**
+   * voice-command-write-wait VCW-D6 (F-0143, QA-I117): команды над голосами, поданные и ещё не применённые, — очередь
+   * страницы (AudioPage), схлопнутая по голосу и полю. Переключатели панели («Без звука», галка формы дорожки, соло
+   * Shift+S) считаются от «дамп + ждущее»: второй щелчок за время ожидания записи отменяет первый (VCW-D5). Ждущее
+   * другого файла панель не читает. Умолчание `null` — ждущего нет, всё от дампа, как прежде.
+   */
+  pendingVoiceState?: PendingVoiceState | null
 }
-const props = withDefaults(defineProps<Props>(), { commands: () => [], active: true })
+const props = withDefaults(defineProps<Props>(), { commands: () => [], active: true, pendingVoiceState: null })
 const emit = defineEmits<{
   (event: 'seek', sec: number): void
   /** Space hotkey — AudioPage owns the transport, so toggling play is delegated up. */
@@ -1602,6 +1611,13 @@ const panelSchedule = computed(() => {
   if (panelActive.value) return audio.gnauralSchedule
   const path = gtracks.filePath.value
   return panelMode.value === 'gnaural' && path !== null ? audio.gnauralScheduleFor(path) : null
+})
+// VCW-D6 (F-0143): ждущее состояние голосов — только своего файла. Объявлено здесь, рядом с дампом, а не у
+// isVoiceMuted ниже: читающие его computed могут вычисляться ещё в setup, и const ниже был бы в TDZ.
+const panelPendingVoiceState = computed<PendingVoiceState | null>(() => {
+  const pending = props.pendingVoiceState
+  const path = panelFilePath.value
+  return pending !== null && path !== null && isSameProjectPath(pending.filePath, path) ? pending : null
 })
 // graph-dragbars GD1.2/GD4.2 (GD-D2): every order the drag bars can change, per open file — the
 // vertical sequence of blocks, the graphs inside a lane, and the L/R channels of an overall stack.
@@ -2942,7 +2958,7 @@ function maybeSeedLaneAutoWindow(laneId: number): void {
     const v = byId.get(vid)
     return v !== undefined ? [v] : []
   })
-  const range = voicesFreqRange(laneVoices, (v) => isVoiceMuted(v.id))
+  const range = voicesFreqRange(laneVoices, (v) => isVoiceMutedInDump(v.id))
   if (range === null) return
   const sampleRate = backendAnalysis.value?.sampleRate ?? 44100
   const globalWindow = spectrogramStore.settings.window
@@ -3350,7 +3366,7 @@ const laneAutoRanges = computed<Map<number, AutoSpectrumRange | null>>(() => {
       const v = byId.get(id)
       return v !== undefined ? [v] : []
     })
-    out.set(lane.id, autoSpectrumRange(laneVoices, (v) => isVoiceMuted(v.id)))
+    out.set(lane.id, autoSpectrumRange(laneVoices, (v) => isVoiceMutedInDump(v.id)))
   }
   return out
 })
@@ -3407,7 +3423,7 @@ const overallAutoRange = computed<AutoSpectrumRange | null>(() => {
   // (пер-канальный оверрайд бьёт авто), поэтому при выключенной связке авто не применяется
   // вовсе, а его тумблер в форме гаснет (SpectrogramOverridesView).
   if (!spectrumOverrides.autoRange || !spectrumOverrides.linkChannels) return null
-  return autoSpectrumRange(gtracks.voices.value, (v) => isVoiceMuted(v.id))
+  return autoSpectrumRange(gtracks.voices.value, (v) => isVoiceMutedInDump(v.id))
 })
 
 function overallSpectrumAnalysis(ch: number): SpectrogramAnalysisParams {
@@ -3559,8 +3575,18 @@ const trackEditorNav = computed(() => spectrogramNavRef.value ?? waveformNavRef.
 // the file's <voice_mute> tag is stale (nothing writes it). That section is merged into the dump
 // SERVER-side — server.ts::dumpGnauralSchedule via project-voice-state.ts::applyVoiceStateToDump
 // (VSD2.1, F-0037/QA-I44). Two names to grep, so this line can be checked instead of believed.
-function isVoiceMuted(aVoiceId: number): boolean {
+//
+// VCW-D5/VCW-D6 (F-0143, владелец 2026-12-15: «Двойной = туда и обратно»): ДВА чтения.
+//   • isVoiceMuted — для ПЕРЕКЛЮЧАТЕЛЕЙ (иконка дорожки и Shift+U через laneMuted, галка формы дорожки, снимок и
+//     восстановление соло Shift+S): «дамп + ждущее». Команда, ждущая идущую запись, уже видна, и второй щелчок даёт
+//     обратную команду, а не повтор первой.
+//   • isVoiceMutedInDump — для ОТРИСОВКИ (авто-диапазон спектра, наборы слоёв партитуры): только записанное. Рисуется
+//     то, что слышно и лежит в проекте; двойной щелчок за время ожидания не гоняет пересчётов туда и обратно.
+function isVoiceMutedInDump(aVoiceId: number): boolean {
   return panelSchedule.value?.voices.find((v) => v.id === aVoiceId)?.muted ?? false
+}
+function isVoiceMuted(aVoiceId: number): boolean {
+  return voiceMutedWithPending(panelPendingVoiceState.value, aVoiceId, isVoiceMutedInDump(aVoiceId))
 }
 
 // BK8a (owner 2026-07-13): the same mute mirrored on each lane (button above the eye). A lane groups
@@ -3596,13 +3622,19 @@ function colorVoice(aVoiceId: number, aColor: string): void {
 
 // lane-panel LNP2.2/LNP3.1 (LNP-D4): голоса для формы дорожки — общим списком (форма показывает каждый с галкой состава).
 // Меню-глаза больше нет (LNP3.1): форму строит сборщик панели «Дорожки» из lanePanelInput ниже.
+// VCW-D6: форма показывает и ждущий цвет голоса (поданный, пока идёт запись) — тем же чтением «дамп + ждущее», что и
+// галка «Без звука»; правило цвета — одно, voiceDotColor/voiceOwnColor, ему просто отдают ждущий цвет.
+function laneFormVoiceWithPendingColor(aVoice: GTrackVoice): GTrackVoice {
+  const color = voiceColorWithPending(panelPendingVoiceState.value, aVoice.id, aVoice.color)
+  return color === aVoice.color ? aVoice : { ...aVoice, color }
+}
 const laneFormVoices = computed<LanePanelVoiceInput[]>(() => gtracks.voices.value.map((v, vi) => ({
   id: v.id,
   label: v.description.trim() !== '' ? v.description : `#${v.id}`,
   type: v.type,
   typeIndex: v.typeIndex,
-  dotColor: voiceDotColor(v, vi),
-  ownColor: voiceOwnColor(v.color),
+  dotColor: voiceDotColor(laneFormVoiceWithPendingColor(v), vi),
+  ownColor: voiceOwnColor(laneFormVoiceWithPendingColor(v).color),
   paletteColor: voicePaletteColor(vi),
   muted: isVoiceMuted(v.id),
   inMix: gtracks.isVoiceInMix(v.id),
@@ -4032,7 +4064,7 @@ function openFocusedRowSettings(): void {
 // voice set (reloadKeyFor), so an edit re-measures only the layer whose voice changed. Declared at the end of setup:
 // the immediate watch reads refs declared all over this file.
 const soloLevelsStore = getSoloLevelsStore()
-const scoreLayerVoiceSets = computed(() => scoreLayerSets(gtracks.voices.value, gtracks.isVoiceInMix, isVoiceMuted))
+const scoreLayerVoiceSets = computed(() => scoreLayerSets(gtracks.voices.value, gtracks.isVoiceInMix, isVoiceMutedInDump))
 watch(
   () => {
     const sets = scoreLayerVoiceSets.value

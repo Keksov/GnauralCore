@@ -191,6 +191,7 @@
                 <tracks-panel
                   :position-sec="displayedPositionSec"
                   :commands="editorCommands"
+                  :pending-voice-state="pendingVoiceState"
                   @seek="handleSeek"
                   @toggle-play="handleTracksTogglePlay"
                   @patch-voice-state="handleScheduleVoiceStatePatch"
@@ -347,7 +348,14 @@ import { bindOverallGraphsToProject } from '../composables/use-overall-graphs'
 import { clearProjectUndoLogFor, discardPendingUndoLogFor, flushPendingProjectWrites, useProject } from '../composables/use-project'
 import { useUndoJournalSettings } from '../composables/use-undo-journal-settings'
 import { writeVoiceStatePatches } from '../composables/use-voice-state'
-import { liveVoiceMuteItems } from '../composables/voice-state-model'
+import {
+  collapseVoiceStatePatches,
+  dropForeignVoiceCommands,
+  liveVoiceMuteItems,
+  pendingVoiceStateOf,
+  settleVoiceCommands,
+  type PendingVoiceCommand,
+} from '../composables/voice-state-model'
 import { documentDirectory } from '../composables/audio-file-ref'
 import {
   applyPickedAudioFile,
@@ -493,6 +501,7 @@ const tabPaneNames = computed<string[]>(() => {
   forgetEditorTabPanes(keys)
   return [...keys].map((aKey) => editorTabPaneFor(aKey).name)
 })
+// VCW3.1: «насос очереди команд над голосами идёт» (pumpVoiceCommands ниже) — один насос на страницу.
 const trackStateBusy = ref(false)
 const exportingFormat = ref<ExportAudioFileKind | null>(null)
 // MR2.1 (menu-redesign): export dialog state (type + filename), opened from Меню → Файл → Экспорт.
@@ -1578,18 +1587,26 @@ function handleTracksTogglePlay(): void {
 }
 
 /**
- * QF13 (замечание 2 критика QF13): правки состояния голосов, пришедшие, пока предыдущая ещё пишется, —
- * НЕ выбрасываются. Прежде `trackStateBusy` молча глотал второй и следующие клики «Без звука»/цвет/
- * скрыть: на экране ничего, в проекте ничего, сообщения нет. Теперь они ждут своей очереди и уходят
- * следом — для того же файла (сменился файл — правки чужого файла не применяются к новому).
+ * Команды над голосами — ОДНА упорядоченная очередь (voice-command-write-wait VCW3.1, VCW-D5/VCW-D6; F-0143, QA-I117).
+ *
+ * Команда («Без звука», цвет, соло, «Редактор трека») встаёт в очередь в МОМЕНТ щелчка и уходит из неё, только когда
+ * применена (секция проекта записана, дамп обновлён) или снята (файл сменился — плашка VCW-D4; запись секции отказала —
+ * плашка ошибки). Пока она в очереди, она — «ждущее» состояние: страница отдаёт его панели (`pendingVoiceState`), и
+ * переключатели считаются от «дамп + ждущее» — второй щелчок за время ожидания отменяет первый (владелец 2026-12-15:
+ * «Двойной = туда и обратно»).
+ *
+ * Почему одна очередь, а не прежняя пара «флаг занятости + отложенные» (QF13, VCW1.1). В той паре команда, ждущая сброс
+ * хвоста правок (`await saveEdits`), не была нигде записана — ни в очереди, ни во флаге: показать её «ждущей» было не из
+ * чего. И порядок не держался: две команды, ждущие один сброс, вставали в очередь в порядке ответов `saveEdits` («занято»
+ * отвечает сразу, а запустивший запись — по её концу), то есть второй щелчок мог лечь РАНЬШЕ первого. Здесь порядок —
+ * порядок щелчков, и он никогда не переставляется.
+ *
+ * QF13 (замечание 2 критика QF13), прежний смысл сохранён: команды, пришедшие, пока предыдущая ещё пишется, не
+ * выбрасываются, а уходят следом — для того же файла.
  */
-let deferredVoiceStatePatches: { readonly filePath: string; readonly patches: ScheduleVoiceStatePatch[] } | null = null
-
-function deferVoiceStatePatches(aFilePath: string, aPatches: readonly ScheduleVoiceStatePatch[]): void {
-  deferredVoiceStatePatches = deferredVoiceStatePatches !== null && deferredVoiceStatePatches.filePath === aFilePath
-    ? { filePath: aFilePath, patches: [...deferredVoiceStatePatches.patches, ...aPatches] }
-    : { filePath: aFilePath, patches: [...aPatches] }
-}
+const voiceCommandQueue = shallowRef<readonly PendingVoiceCommand[]>([])
+/** VCW-D6: ждущее состояние показанного файла — его читает панель дорожек поверх дампа. */
+const pendingVoiceState = computed(() => pendingVoiceStateOf(voiceCommandQueue.value, audio.displayFilePath))
 
 /**
  * VCW-D4 (F-0143, QA-I117): команда над голосом, которую применить уже нельзя — её файл сменился, пока она
@@ -1599,13 +1616,12 @@ function notifyVoiceCommandNotApplied(): void {
   $q.notify({ type: 'warning', message: t('audio.voiceCommandFileChanged') })
 }
 
-/** Отложенные команды уходят следом — для того же файла; сменился файл — плашка VCW-D4. */
-function drainDeferredVoiceStatePatches(): void {
-  const deferred = deferredVoiceStatePatches
-  if (deferred === null) return
-  deferredVoiceStatePatches = null
-  if (deferred.filePath === audio.displayFilePath) void applyScheduleVoiceStatePatches(deferred.patches)
-  else notifyVoiceCommandNotApplied()
+/** Снять команды чужого файла (VCW-D4): ждущее возвращается к дампу, о снятом говорит плашка. */
+function dropForeignVoiceCommandsWithNotice(): void {
+  const { kept, dropped } = dropForeignVoiceCommands(voiceCommandQueue.value, audio.displayFilePath)
+  if (dropped === 0) return
+  voiceCommandQueue.value = kept
+  notifyVoiceCommandNotApplied()
 }
 
 async function applyScheduleVoiceStatePatches(aPatches: readonly ScheduleVoiceStatePatch[]): Promise<void> {
@@ -1613,95 +1629,105 @@ async function applyScheduleVoiceStatePatches(aPatches: readonly ScheduleVoiceSt
   if (audio.displayMode !== 'gnaural' || filePath === null) {
     return
   }
-  if (trackStateBusy.value) {
-    deferVoiceStatePatches(filePath, aPatches)
-    return
-  }
-
   const normalizedPatches = aPatches.filter((patch) => {
     return patch.hidden !== undefined || patch.muted !== undefined || patch.color !== undefined
   })
   if (normalizedPatches.length === 0) {
     return
   }
+  voiceCommandQueue.value = [...voiceCommandQueue.value, { filePath, patches: normalizedPatches }]
+  await pumpVoiceCommands()
+}
 
-  // PW5.6: updating the cached schedule rebuilds the gtrack editor model and would drop unsaved
-  // curve edits. Persist them first — the extracted «Список треков» panel no longer saves before
-  // muting, so this central guard covers every voice-patch caller.
-  //
-  // VCW-D2 (F-0143, владелец 2026-12-10: «Команда дожидается конца идущей записи и применяется»): исход
-  // сброса решает не его код возврата, а то, что стало ПОСЛЕ него. Код возврата устаревает за время
-  // await: 'skip' «занято» (запись идёт — её начал таймер автозаписи) мог смениться легшей записью, а
-  // 'deferred' (LWW-D2, F-0136: правка поля открылась, пока запись ждала документ) — тем, что правку уже
-  // записали. Поэтому:
-  //   • файл сменился — к другому файлу патч не применяется (QF13), но не молча: плашка (VCW-D4);
-  //   • модель всё ещё грязная — правка файла не досталась ('skip' занято, 'deferred', 'conflict', отказ
-  //     сети): патч не выбрасывается (QF13) и не идёт дальше на устаревшем файле (перестройка модели
-  //     уронила бы правку — HELD, ложный конфликт JF1.2, потеря PW5.6), а ждёт в очереди — её отдаёт
-  //     watch(gtracks.dirty) ниже, когда запись легла. Без опроса и бюджета: конец ожидания задаёт сама
-  //     запись (её сроки — resilient-request и серия повторов QF1). Об отказе записи говорит плашка серии
-  //     повторов — вторая плашка здесь не нужна (VCW-D4);
-  //   • пока ждали, пошёл другой патч — в ту же очередь, её отдаст его finally;
-  //   • иначе — дальше; если сброс при этом бросил (запись легла, отказал шаг после неё — серии повторов
-  //     нет), об этом говорит прежнее сообщение, а патч, которому больше ничто не мешает, применяется.
-  if (gtracks.dirty.value) {
-    let failure: unknown = null
-    try {
-      await gtracks.saveEdits()
-    } catch (error) {
-      failure = error
-    }
-    if (audio.displayFilePath !== filePath) {
-      notifyVoiceCommandNotApplied()
-      return
-    }
-    if (gtracks.dirty.value || trackStateBusy.value) {
-      deferVoiceStatePatches(filePath, normalizedPatches)
-      return
-    }
-    if (failure !== null) {
-      $q.notify({ type: 'negative', message: failure instanceof Error ? failure.message : t('audio.gtrackSaveFailed') })
-    }
-  }
-
+/**
+ * Насос очереди: один на страницу (`trackStateBusy` — «насос идёт»; команда, пришедшая в это время, просто встаёт в
+ * очередь — её возьмёт следующий круг). Круг: снять чужие (VCW-D4) → дописать хвост правок → записать ВСЁ, что в очереди
+ * своего файла, одной схлопнутой пачкой (`collapseVoiceStatePatches`: последнее по голосу и полю — «туда и обратно»
+ * не двигает движок и не пишет секцию дважды) → снять записанное → следующий круг.
+ */
+async function pumpVoiceCommands(): Promise<void> {
+  if (trackStateBusy.value) return
   trackStateBusy.value = true
-
   try {
-    // project-store PR2.4 (owner req 9): colour/hidden/muted go to the project's voiceState
-    // section — the .gnaural file itself is no longer rewritten for view state, so there is no
-    // editor-panel mutation guard and no reload-from-disk here anymore.
-    const currentSchedule = audio.gnauralSchedule
-    await writeVoiceStatePatches(filePath, normalizedPatches, currentSchedule)
-    audio.applyVoiceStateLocally(filePath, normalizedPatches)
+    for (;;) {
+      dropForeignVoiceCommandsWithNotice()
+      const batch = voiceCommandQueue.value
+      const filePath = audio.displayFilePath
+      if (batch.length === 0 || filePath === null) return
 
-    // Live playback: mute changes are pushed into the running engine. NP2.7 (NP-D24): the order now
-    // carries the voice's `<id>` beside the dump index, because the engine plays the composition it
-    // LOADED — see liveVoiceMuteItems, where that rule and its lock live.
-    const muteItems = liveVoiceMuteItems(currentSchedule?.voices ?? [], normalizedPatches)
-    if (muteItems.length > 0) {
-      await audioApi.applyLiveVoiceMute(filePath, muteItems).catch(() => undefined)
+      // PW5.6: updating the cached schedule rebuilds the gtrack editor model and would drop unsaved
+      // curve edits. Persist them first — the extracted «Список треков» panel no longer saves before
+      // muting, so this central guard covers every voice-patch caller.
+      //
+      // VCW-D2 (F-0143, владелец 2026-12-10: «Команда дожидается конца идущей записи и применяется»): исход
+      // сброса решает не его код возврата, а то, что стало ПОСЛЕ него. Код возврата устаревает за время
+      // await: 'skip' «занято» (запись идёт — её начал таймер автозаписи) мог смениться легшей записью, а
+      // 'deferred' (LWW-D2, F-0136: правка поля открылась, пока запись ждала документ) — тем, что правку уже
+      // записали. Поэтому:
+      //   • файл сменился — следующий круг снимет команды чужого файла с плашкой (VCW-D4);
+      //   • модель всё ещё грязная — правка файла не досталась ('skip' занято, 'deferred', 'conflict', отказ
+      //     сети): команды не выбрасываются (QF13) и не идут дальше на устаревшем файле (перестройка модели
+      //     уронила бы правку — HELD, ложный конфликт JF1.2, потеря PW5.6), а ждут в очереди — насос снова
+      //     заведёт watch(gtracks.dirty) ниже, когда запись легла. Без опроса и бюджета: конец ожидания задаёт
+      //     сама запись (её сроки — resilient-request и серия повторов QF1). Об отказе записи говорит плашка
+      //     серии повторов — вторая плашка здесь не нужна (VCW-D4);
+      //   • иначе — дальше; если сброс при этом бросил (запись легла, отказал шаг после неё — серии повторов
+      //     нет), об этом говорит прежнее сообщение, а команды, которым больше ничто не мешает, применяются.
+      if (gtracks.dirty.value) {
+        let failure: unknown = null
+        try {
+          await gtracks.saveEdits()
+        } catch (error) {
+          failure = error
+        }
+        if (audio.displayFilePath !== filePath) continue
+        if (gtracks.dirty.value) return
+        if (failure !== null) {
+          $q.notify({ type: 'negative', message: failure instanceof Error ? failure.message : t('audio.gtrackSaveFailed') })
+        }
+        // Пока ждали сброс, в очередь могли встать новые команды — берём очередь заново, со всеми.
+        continue
+      }
+
+      const patches = collapseVoiceStatePatches(batch.flatMap((command) => command.patches))
+      try {
+        // project-store PR2.4 (owner req 9): colour/hidden/muted go to the project's voiceState
+        // section — the .gnaural file itself is no longer rewritten for view state, so there is no
+        // editor-panel mutation guard and no reload-from-disk here anymore.
+        const currentSchedule = audio.gnauralSchedule
+        await writeVoiceStatePatches(filePath, patches, currentSchedule)
+        audio.applyVoiceStateLocally(filePath, patches)
+
+        // Live playback: mute changes are pushed into the running engine. NP2.7 (NP-D24): the order now
+        // carries the voice's `<id>` beside the dump index, because the engine plays the composition it
+        // LOADED — see liveVoiceMuteItems, where that rule and its lock live.
+        const muteItems = liveVoiceMuteItems(currentSchedule?.voices ?? [], patches)
+        if (muteItems.length > 0) {
+          await audioApi.applyLiveVoiceMute(filePath, muteItems).catch(() => undefined)
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : t('audio.scheduleTrackPatchFailed')
+        audio.setClientError(message)
+        $q.notify({ type: 'negative', message })
+      } finally {
+        // Записанные — уже в дампе; отказанные — снимаются, и иконка возвращается к дампу (VCW-D6), а не остаётся
+        // «оптимистичной». Вставшие за время записи — остаются: их возьмёт следующий круг.
+        voiceCommandQueue.value = settleVoiceCommands(voiceCommandQueue.value, batch)
+      }
     }
-  } catch (error) {
-    const message = error instanceof Error ? error.message : t('audio.scheduleTrackPatchFailed')
-    audio.setClientError(message)
-    $q.notify({ type: 'negative', message })
   } finally {
     trackStateBusy.value = false
-    drainDeferredVoiceStatePatches()
   }
 }
 
-// LWW-D2 (F-0136), VCW-D2 (F-0143): патч, отложенный до записи правки (выше), уходит, как только файл догнал
-// модель. Пока идёт запись другого патча — его заберёт `finally` выше; сменился файл — правки чужого не
-// применяются, о чём говорит плашка (VCW-D4).
+// LWW-D2 (F-0136), VCW-D2 (F-0143): команды, ждущие запись правки (выше), уходят, как только файл догнал модель.
 watch(() => gtracks.dirty.value, (aDirty) => {
-  if (aDirty || trackStateBusy.value) return
-  drainDeferredVoiceStatePatches()
+  if (!aDirty) void pumpVoiceCommands()
 })
 // VCW-D4: сменился файл (или вкладка) — `dirty` слоя новой вкладки может так и не смениться, и очередь чужого файла
-// ждала бы следующей правки, чтобы сказать о себе. Говорит сразу.
+// ждала бы следующей правки, чтобы сказать о себе. Говорит сразу (идёт насос — скажет он, на своём следующем круге).
 watch(() => audio.displayFilePath, () => {
-  if (!trackStateBusy.value) drainDeferredVoiceStatePatches()
+  if (!trackStateBusy.value) dropForeignVoiceCommandsWithNotice()
 })
 
 async function downloadSelectedAudio(format: ExportAudioFileKind, fileName?: string): Promise<void> {

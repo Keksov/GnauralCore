@@ -230,3 +230,98 @@ export function mergeVoiceStatePatchesInto(base: VoiceStateSection, patches: rea
   }
   return next
 }
+
+// ─── voice-command-write-wait VCW-D5/VCW-D6 (F-0143, QA-I117): команды над голосом, которые ЖДУТ ───────────────────
+//
+// Владелец 2026-12-15 (приёмка VCW2.2): «Двойной = туда и обратно» — второй щелчок «Без звука» (или Shift+S), поданный,
+// пока первый ждёт идущую запись, отменяет первый. Значит, переключатель считается не от дампа (он узнает о команде только
+// после записи), а от «дамп + ждущее». Страница (AudioPage) держит ОДНУ упорядоченную очередь команд — команда встаёт в
+// неё в момент щелчка и уходит, только когда применена или снята; панель читает поверх дампа то, что в очереди. Правила
+// очереди — здесь, чистыми функциями: компонент под `bun test` не поднимается, а правило без замка — правило без замка.
+
+/** Команда над голосами одного файла, поданная и ещё не применённая (или не снятая). */
+export interface PendingVoiceCommand {
+  readonly filePath: string
+  readonly patches: readonly VoiceStatePatch[]
+}
+
+/** Ждущее состояние голосов файла: последнее по голосу и полю. Его читает панель поверх дампа. */
+export interface PendingVoiceState {
+  readonly filePath: string
+  readonly byVoice: ReadonlyMap<number, VoiceStatePatch>
+}
+
+/**
+ * Схлопнуть патчи по голосу и полю: последнее побеждает, поля одного голоса сливаются, голоса — в порядке первого
+ * появления. Очередь применяется ОДНОЙ записью схлопнутого (VCW3.1, выбор «схлопнуть», а не «по порядку»):
+ *  • «туда и обратно» тогда — ни одного лишнего движения: по порядку играющий движок сперва заглушил бы голос и тут же
+ *    вернул (слышимый провал), а секция проекта записалась бы дважды;
+ *  • и патчи одного голоса не теряют полей: `audio.applyVoiceStateLocally` ключует пачку по голосу, и из
+ *    `[{B, muted}, {B, color}]` применил бы локально только цвет.
+ */
+export function collapseVoiceStatePatches(aPatches: readonly VoiceStatePatch[]): VoiceStatePatch[] {
+  const byVoice = new Map<number, { color?: string; hidden?: boolean; muted?: boolean }>()
+  for (const patch of aPatches) {
+    const fields = byVoice.get(patch.voiceId) ?? {}
+    if (patch.color !== undefined) fields.color = patch.color
+    if (patch.hidden !== undefined) fields.hidden = patch.hidden
+    if (patch.muted !== undefined) fields.muted = patch.muted
+    byVoice.set(patch.voiceId, fields)
+  }
+  return [...byVoice].map(([voiceId, fields]) => ({ voiceId, ...fields }))
+}
+
+/** Ждущее состояние файла `aFilePath` по очереди: команды других файлов сюда не попадают; пусто — `null`. */
+export function pendingVoiceStateOf(
+  aQueue: readonly PendingVoiceCommand[],
+  aFilePath: string | null,
+): PendingVoiceState | null {
+  if (aFilePath === null) return null
+  const patches = aQueue.filter((command) => command.filePath === aFilePath).flatMap((command) => command.patches)
+  if (patches.length === 0) return null
+  return { filePath: aFilePath, byVoice: new Map(collapseVoiceStatePatches(patches).map((patch) => [patch.voiceId, patch])) }
+}
+
+/** «Дамп + ждущее» для флага `muted`: ждущая команда о голосе побеждает дамп; нет её — дамп. */
+export function voiceMutedWithPending(
+  aPending: PendingVoiceState | null,
+  aVoiceId: number,
+  aDumpMuted: boolean,
+): boolean {
+  return aPending?.byVoice.get(aVoiceId)?.muted ?? aDumpMuted
+}
+
+/** «Дамп + ждущее» для цвета голоса: ждущий цвет побеждает цвет модели; нет его — цвет модели. */
+export function voiceColorWithPending(
+  aPending: PendingVoiceState | null,
+  aVoiceId: number,
+  aColor: string | null,
+): string | null {
+  return aPending?.byVoice.get(aVoiceId)?.color ?? aColor
+}
+
+/**
+ * Снять из очереди команды, которые применить уже нельзя: их файл — не показанный (сменился, пока они ждали запись).
+ * К другому файлу они не применяются (QF13); `dropped` — сколько снято, чтобы страница сказала об этом плашкой (VCW-D4),
+ * а ждущее состояние — вернулось к дампу вместе с очередью.
+ */
+export function dropForeignVoiceCommands(
+  aQueue: readonly PendingVoiceCommand[],
+  aFilePath: string | null,
+): { readonly kept: PendingVoiceCommand[]; readonly dropped: number } {
+  const kept = aQueue.filter((command) => command.filePath === aFilePath)
+  return { kept, dropped: aQueue.length - kept.length }
+}
+
+/**
+ * Снять из очереди отработанные команды — по ЛИЧНОСТИ, не по содержимому: и применённые, и отказанные записью (тогда
+ * иконка возвращается к дампу, а не остаётся «оптимистичной»). Команды, вставшие в очередь, пока шла запись этой
+ * пачки, остаются — их возьмёт следующий круг.
+ */
+export function settleVoiceCommands(
+  aQueue: readonly PendingVoiceCommand[],
+  aSettled: readonly PendingVoiceCommand[],
+): PendingVoiceCommand[] {
+  const settled = new Set(aSettled)
+  return aQueue.filter((command) => !settled.has(command))
+}
