@@ -480,10 +480,20 @@ export function voiceColorBlindSignature(sig: string): string {
   return sig.replace(VOICE_COLOR_KEY, '"color":null')
 }
 
+// A memo for the SECOND argument: the journal's replay compares a run of states with the same file
+// signature, so that side is rewritten once, not once per step.
+let blindRefIn: string | null = null
+let blindRefOut = ''
+
 /** VCH-D2: do two signatures describe the same CONTENT — voice colours not counted? Every comparison of
  *  the model or the journal with the file goes through this, never through `===` on the raw strings. */
 export function sameScheduleContent(a: string, b: string): boolean {
-  return a === b || voiceColorBlindSignature(a) === voiceColorBlindSignature(b)
+  if (a === b) return true
+  if (b !== blindRefIn) {
+    blindRefOut = voiceColorBlindSignature(b)
+    blindRefIn = b
+  }
+  return voiceColorBlindSignature(a) === blindRefOut
 }
 
 /** UC-D1/UC-D2 (undo-command-log): one undo STEP = the changed-voice deltas of a transaction. The
@@ -2566,7 +2576,9 @@ export class GTrackModel {
       return false
     }
     const sig = signature(this.current, 'adoptUndoJournal')
-    if (journal.currentSig === sig) {
+    // VCH-D2 (F-0146): the journal chains to the file by CONTENT — a colour changed since it was written is not
+    // a different state (and a journal written before the fix carries the same formula, colours included).
+    if (sameScheduleContent(journal.currentSig, sig)) {
       this.history.steps.length = 0
       this.history.steps.push(...journal.steps.map(normalizeStepPointIds))
       this.history.cursor = Math.max(0, Math.min(journal.cursor, this.history.steps.length))
@@ -2576,7 +2588,7 @@ export class GTrackModel {
     // UG3.2c (req 4): the exported state was never saved (the session ended with unsaved edits), but
     // the log still chains through the SAVED state — adopt onto it. Steps below baseCursor stay
     // undoable; the lost unsaved tail becomes the REDO tail (Ctrl+Y re-applies it).
-    if (typeof journal.baseSig === 'string' && typeof journal.baseCursor === 'number' && journal.baseSig === sig) {
+    if (typeof journal.baseSig === 'string' && typeof journal.baseCursor === 'number' && sameScheduleContent(journal.baseSig, sig)) {
       this.history.steps.length = 0
       this.history.steps.push(...journal.steps.map(normalizeStepPointIds))
       this.history.cursor = Math.max(0, Math.min(journal.baseCursor, this.history.steps.length))
@@ -2716,7 +2728,8 @@ export class GTrackModel {
     const perfStart = perfNow()
     const totalPoints = this.current.voices.reduce((n, v) => n + v.points.length, 0)
     const preparseIds = this.current.voices.filter((v) => v.preparse).map((v) => v.id)
-    if (scheduleContentSignature(reference, preparseIds) !== signature(this.current, 'rebasePointIds')) {
+    // VCH-D2: the reference (shadow, journal anchor) may hold the colours of its own time — ids are about points.
+    if (!sameScheduleContent(scheduleContentSignature(reference, preparseIds), signature(this.current, 'rebasePointIds'))) {
       perfLogVerbose('rebasePointIds (sig mismatch)', perfStart, scheduleSize(this.current))
       return { ...EMPTY_REBASE_REPORT, voices: this.current.voices.length, totalPoints }
     }

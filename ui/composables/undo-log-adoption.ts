@@ -7,7 +7,7 @@
 // position, a snapshot/meta commit re-labels the current one (the state is unchanged, but the
 // next child must chain onto the newer commit).
 import type { GnauralScheduleData, ProjectUndoLogCommit, ProjectUndoLogCommitInput } from '../protocol'
-import { GTrackModel, createGTrackHistory, normalizeScheduleData } from './gtrack-model'
+import { GTrackModel, createGTrackHistory, normalizeScheduleData, sameScheduleContent } from './gtrack-model'
 import type { GTrackPoint, GTrackScheduleDelta, GTrackScheduleMeta, GTrackStepSelection, GTrackUndoJournal, GTrackUndoStep } from './gtrack-model'
 import { parseStepSelection } from './step-selection'
 
@@ -215,7 +215,8 @@ function replayFromSnapshot(
     return null
   }
   if (temp.currentSignature !== snapshotSig(base)) return null // foreign payload — do not guess
-  if (temp.currentSignature === currentSig) {
+  // VCH-D2 (F-0146): «the state IS the file» is about content — the colours come from the project section.
+  if (sameScheduleContent(temp.currentSignature, currentSig)) {
     return { cursor: basePosition, anchorCid: base.cid, stateWithIds: temp.toScheduleWithIds() }
   }
 
@@ -235,7 +236,7 @@ function replayFromSnapshot(
   const trail: string[] = [`base=${pointCount()}pts`]
   while (temp.redo()) {
     cursor += 1
-    if (temp.currentSignature === currentSig) {
+    if (sameScheduleContent(temp.currentSignature, currentSig)) {
       return { cursor, anchorCid: base.cid, stateWithIds: temp.toScheduleWithIds() }
     }
     const step = steps[cursor - basePosition - 1]
@@ -292,7 +293,11 @@ export function planUndoLogAdoption(
   currentSig: string,
   sideCommitsNewestFirst: readonly ProjectUndoLogCommit[] = [],
 ): UndoLogAdoptionPlan | null {
-  const onChainAnchor = commitsNewestFirst.find((commit) => snapshotSig(commit) === currentSig)
+  // VCH-D2: an anchor written before the colour changed still describes the file's content.
+  const onChainAnchor = commitsNewestFirst.find((commit) => {
+    const sig = snapshotSig(commit)
+    return sig !== null && sameScheduleContent(sig, currentSig)
+  })
 
   const map = mapWindow(commitsNewestFirst)
   if (map === null) return null
@@ -329,7 +334,8 @@ export function planUndoLogAdoption(
 
   const windowCids = new Set(window.map((commit) => commit.cid))
   for (const candidate of sideCommitsNewestFirst) {
-    if (snapshotSig(candidate) !== currentSig || windowCids.has(candidate.cid)) {
+    const candidateSig = snapshotSig(candidate)
+    if (candidateSig === null || !sameScheduleContent(candidateSig, currentSig) || windowCids.has(candidate.cid)) {
       continue
     }
     const anchorPosition = candidate.parent === null ? (window.length === 0 ? 0 : null) : positionByCid.get(candidate.parent) ?? null
@@ -446,7 +452,7 @@ export function planExternalChangeAdoption(
   if (map === null) return null
   const targetPosition = headCid === null ? map.steps.length : map.positionByCid.get(headCid) ?? map.steps.length
   const temp = replayToPosition(map, targetPosition)
-  if (temp === null || temp.currentSignature === fileSig) return null // nothing to attribute
+  if (temp === null || sameScheduleContent(temp.currentSignature, fileSig)) return null // nothing to attribute (VCH-D2: a colour is not an edit)
 
   // Reuse the log's ids positionally so the step is a DIFF, not a wholesale replace: a hand-edited
   // value then shows up as one changed point instead of «every point rewritten».
@@ -463,7 +469,7 @@ export function planExternalChangeAdoption(
   }, kind)
 
   const externalStep = temp.historySteps[temp.historySteps.length - 1]
-  if (externalStep === undefined || temp.currentSignature !== fileSig) return null // THE GATE
+  if (externalStep === undefined || !sameScheduleContent(temp.currentSignature, fileSig)) return null // THE GATE (content; VCH-D2)
   const steps = [...map.steps.slice(0, targetPosition), externalStep]
   return {
     journal: { version: 3, currentSig: fileSig, cursor: steps.length, steps },

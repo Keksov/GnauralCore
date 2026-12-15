@@ -1737,7 +1737,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
         cursor: m.historyCursor,
         steps: m.historySteps.length,
         dirty: m.isDirty,
-        showsFile: m.currentSignature === fileSig,
+        showsFile: sameScheduleContent(m.currentSignature, fileSig), // VCH-D2: content, not colour
         sizes: m.schedule.voices.map((v) => `${v.id}:${v.points.length}`).join(','),
       })
       // F-0003: a corrupted file re-opens into a corrupted model, and then every later gesture looks
@@ -1754,7 +1754,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       // Ошибка записи ничего не ломает: без тени работает прежний путь (SM-D7).
       if (
         m === model.value && key === filePath.value
-        && !m.isDirty && m.currentSignature === fileSig
+        && !m.isDirty && sameScheduleContent(m.currentSignature, fileSig)
         && (shadow === null || !shadow.matchesSource)
       ) {
         journalDiag('OPEN: shadow migrate', { had: shadow?.shadow !== null && shadow?.shadow !== undefined })
@@ -2896,7 +2896,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     settleLiveEdit()
     const live = model.value
     if (live === null || live.inTransaction) return 'failed'
-    if (live.currentSignature !== planned.oursSig) return 'stale'
+    if (!sameScheduleContent(live.currentSignature, planned.oursSig)) return 'stale' // VCH-D2: a recolour is not a move
     const resolved = resolveBranchMerge(live.schedule, planned.plan, choices)
     if (resolved.length === 0) return 'nothing'
     // F-0003: the merge is the one path that legitimately combines TWO states of a voice. It sorts
