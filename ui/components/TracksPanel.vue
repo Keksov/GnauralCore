@@ -1274,7 +1274,7 @@ import { injectGtrackLanes, isLaneSpectrumAutoRangeOn, laneFocusStop, type GTrac
 import { watchFileConflictPrompt } from '../composables/editor-tab-conflict'
 // pcm-viz PCV2.3 (PCV-D8, owner п. 11): the clip summaries of the WHOLE project give the timbre scale.
 import { getClipSummaryStore } from '../composables/clip-summary-store'
-import { getSoloLevelsStore } from '../composables/solo-levels-store'
+import { getSoloLevelsStore, soloLevelsSetKey } from '../composables/solo-levels-store'
 import { scoreLayerSets } from '../composables/pcm-score'
 import { pcmTimbreScale } from '../composables/pcm-timbre'
 import { PCM_TYPE_INDEX } from '../composables/voice-types'
@@ -4063,8 +4063,21 @@ function openFocusedRowSettings(): void {
 // Requested only while the score is visible; each layer is refreshed by the reload key the overall wave uses for a
 // voice set (reloadKeyFor), so an edit re-measures only the layer whose voice changed. Declared at the end of setup:
 // the immediate watch reads refs declared all over this file.
+// score-levels-wait SLW-D3 (F-0144): on a long schedule the server answers "still rendering" and the store asks again;
+// it stops when the layer is no longer wanted here — the score hidden, the panel's file changed, the layer's voice set
+// changed or the panel unmounted (a new reload key of the same set the store sees by itself).
 const soloLevelsStore = getSoloLevelsStore()
 const scoreLayerVoiceSets = computed(() => scoreLayerSets(gtracks.voices.value, gtracks.isVoiceInMix, isVoiceMutedInDump))
+let scoreLayersUnmounted = false
+onBeforeUnmount(() => {
+  scoreLayersUnmounted = true
+})
+const scoreLayerStillWanted = (aPath: string, aIds: readonly number[]) => (): boolean => {
+  if (scoreLayersUnmounted || !scoreVisible.value || panelFilePath.value !== aPath) return false
+  const key = soloLevelsSetKey(aPath, aIds)
+  const sets = scoreLayerVoiceSets.value
+  return [sets.pcm, sets.others].some((aSet) => aSet.length > 0 && soloLevelsSetKey(aPath, aSet) === key)
+}
 watch(
   () => {
     const sets = scoreLayerVoiceSets.value
@@ -4075,7 +4088,7 @@ watch(
     if (!scoreVisible.value || path === null) return
     const sets = scoreLayerVoiceSets.value
     for (const ids of [sets.pcm, sets.others]) {
-      if (ids.length > 0) soloLevelsStore.request(path, ids, reloadKeyFor(ids))
+      if (ids.length > 0) soloLevelsStore.request(path, ids, reloadKeyFor(ids), scoreLayerStillWanted(path, ids))
     }
   },
   { immediate: true },

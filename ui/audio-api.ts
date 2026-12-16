@@ -6,11 +6,12 @@ import type {
   AudioEditorValidateRequest,
   AudioEditorValidateResponse,
   AudioClipSummaryResponse,
-  AudioSoloLevels,
+  AudioSoloLevelsResponse,
   AudioScheduleVoicePatchRequest,
   AudioScheduleVoicePatchResponse,
   GnauralScheduleData,
 } from './protocol'
+import { SOLO_LEVELS_ATTEMPT_TIMEOUT_MS } from './protocol'
 
 // GT6.2 (GT-D11): mirrors the server's CacheSummary (server/audio-cache-manifest.ts).
 export interface AudioCacheEntry {
@@ -186,15 +187,18 @@ export const audioApi = {
       signal,
     }, longWork(CALLER_TELLS))
   },
-  // pcm-viz PCV3.3 (PCV-D21): уровни набора голосов расписания по рендеру движка — слои партитуры. Рендер
-  // может идти секунды (первое открытие), поэтому долгая работа; об отказе говорит solo-levels-store.ts.
-  fetchSoloLevels(filePath: string, solo: readonly number[], signal?: AbortSignal): Promise<AudioSoloLevels> {
+  // pcm-viz PCV3.3 (PCV-D21): уровни набора голосов расписания по рендеру движка — слои партитуры; об отказе
+  // говорит solo-levels-store.ts. score-levels-wait SLW-D3 (F-0144): НЕ долгая работа — сервер не держит запрос
+  // дольше своего срока ожидания и отвечает «ещё считается» (`pending`), стор переспрашивает. Попытка поэтому
+  // укладывается в срок протокола, и молчание сверх него — снова мёртвое соединение: обычные повторы, но каждый с
+  // тем же сроком (сервер вправе держать и повтор), а не с коротким сроком повтора (вывод — protocol/audio.ts).
+  fetchSoloLevels(filePath: string, solo: readonly number[], signal?: AbortSignal): Promise<AudioSoloLevelsResponse> {
     const query = `path=${encodeURIComponent(filePath)}&solo=${encodeURIComponent(solo.join(','))}`
-    return requestJson<AudioSoloLevels>(`/api/audio/solo-levels?${query}`, {
+    return requestJson<AudioSoloLevelsResponse>(`/api/audio/solo-levels?${query}`, {
       method: 'GET',
       cache: 'no-store',
       signal,
-    }, longWork(CALLER_TELLS))
+    }, idempotent({ ...CALLER_TELLS, firstTimeoutMs: SOLO_LEVELS_ATTEMPT_TIMEOUT_MS, retryTimeoutMs: SOLO_LEVELS_ATTEMPT_TIMEOUT_MS }))
   },
 
   // GT6.2 (owner req. 13, GT-D11): audio output cache management.

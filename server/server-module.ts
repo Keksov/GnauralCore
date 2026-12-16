@@ -335,6 +335,11 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
     projectMuteMap: projectVoiceMuteMap,
     projectTempDir,
     fallbackDurationSec,
+    // score-levels-wait SLW1.2 (F-0144): тот же след, что у источника сокета (server-ws.ts), с пометкой ручки —
+    // строка `wav ОТРЕНДЕРЕН ЗАНОВО … ms=…` говорит, сколько шёл рендер набора, которого ждала партитура.
+    diag: (aLine) => {
+      uiDiagAppend([`${new Date().toISOString()} server | solo-levels | ${aLine}`])
+    },
   })
   const soloLevels = createSoloLevelsService({
     acquire: (aFilePath, aSoloVoiceIds) => soloLevelsSource.acquire(aFilePath, "gnaural", aSoloVoiceIds),
