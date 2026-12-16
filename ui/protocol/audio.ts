@@ -12,6 +12,7 @@
 // больше не означает «аудио-команда компонента», и предикат лгал бы на ЭЭГ-типах.
 
 import { isNonNegativeNumber, isNumber, isRecord } from '../../../SharedPasCore/ts/json-line'
+import { FIRST_ATTEMPT_TIMEOUT_MS, RETRY_TIMEOUT_MS } from '../resilient-request'
 import type { GnauralScheduleData } from './schedule'
 
 export type AudioFileKind = "wav" | "flac" | "gnaural"
@@ -209,7 +210,37 @@ export interface AudioSoloLevels {
   readonly bucketCount: number
   /** base64 little-endian float32, одно число на ведро (декодер — `decodeClipSummaryPeaks`). */
   readonly rmsB64: string
+  /** Не присылается: поле есть, чтобы `pending === true` отличало ответ «ещё считается» (SLW-D2). */
+  readonly pending?: false
 }
+
+/**
+ * score-levels-wait SLW-D2 (F-0144): ответ «ещё считается». Рендер набора идёт на всю длину расписания (у 4-часового
+ * — около минуты); сервер ждёт его не дольше `SOLO_LEVELS_SERVER_WAIT_MS` и, не дождавшись, отвечает этим, а рендер
+ * продолжается. Клиент спрашивает тот же набор снова — повтор присоединяется к идущему рендеру или берёт готовый.
+ * Сервер старой сборки этого ответа не шлёт (SLW-D4).
+ */
+export interface AudioSoloLevelsPending {
+  readonly ok: true
+  readonly pending: true
+  readonly filePath: string
+  /** Набор голосов — как его понял сервер (отсортирован, без повторов). */
+  readonly solo: readonly number[]
+}
+
+export type AudioSoloLevelsResponse = AudioSoloLevels | AudioSoloLevelsPending
+
+/**
+ * SLW-D2: сроки ручки уровней — из ОДНОГО места, числа выведены из сроков `resilient-request.ts`, а не подобраны.
+ *   * Срок попытки клиента — обычный срок первой попытки (`FIRST_ATTEMPT_TIMEOUT_MS`): бюджет, в который запросный
+ *     слой уже ждёт ответа «живого, но занятого» сервера. Повторы этой ручки — с тем же сроком: сервер вправе
+ *     держать ЛЮБУЮ попытку до срока ожидания, и короткий срок повтора (`RETRY_TIMEOUT_MS`) живой сервер проиграл бы.
+ *   * Срок ожидания сервера — срок попытки минус `RETRY_TIMEOUT_MS`: перестав ждать, сервер отвечает ответом без
+ *     работы, а такому ответу запросный слой отводит именно `RETRY_TIMEOUT_MS` (срок, по которому он отличает живое
+ *     соединение от мёртвого). Попытка поэтому строго дольше ожидания — ровно на этот бюджет.
+ */
+export const SOLO_LEVELS_ATTEMPT_TIMEOUT_MS = FIRST_ATTEMPT_TIMEOUT_MS
+export const SOLO_LEVELS_SERVER_WAIT_MS = SOLO_LEVELS_ATTEMPT_TIMEOUT_MS - RETRY_TIMEOUT_MS
 
 /** Чисел на ведро в `AudioClipSummary.peaksB64`: `[minL, maxL, rmsL, minR, maxR, rmsR]`. */
 export const CLIP_SUMMARY_PEAK_STRIDE = 6

@@ -1044,7 +1044,8 @@ export const createGnauralApiHandler = (aDeps: GnauralApiHandlerDeps): ((aReques
     // pcm-viz PCV3.3 (PCV-D21, владелец п. 18): уровни набора голосов расписания по рендеру движка — для кривых
     // слоёв партитуры, без анализа спектрограммы. Доступ — как у сводки клипа (корни доступа 403, существование
     // 404, loopback-охранник модуля). Только расписание (400), набор — непустой список id (400): пустой набор у
-    // рендера означает ВЕСЬ микс, и пустой слой молча стал бы «всем».
+    // рендера означает ВЕСЬ микс, и пустой слой молча стал бы «всем». score-levels-wait SLW-D2 (F-0144): рендер
+    // не готов за срок ожидания службы — 200 `{ ok: true, pending: true }`, рендер продолжается (solo-levels.ts).
     if (segments.length === 3 && segments[1] === "audio" && segments[2] === "solo-levels") {
       if (aRequest.method !== "GET") {
         return errorResponse(405, "Method not allowed")

@@ -11,7 +11,7 @@
 // говорят в одних единицах.
 import { open } from "node:fs/promises"
 
-import type { AudioSoloLevels } from "./protocol"
+import { SOLO_LEVELS_SERVER_WAIT_MS, type AudioSoloLevels, type AudioSoloLevelsResponse } from "./protocol"
 import { CLIP_SUMMARY_BUCKET_FRAMES, CLIP_SUMMARY_SAMPLE_RATE } from "./clip-summary"
 import { readWavDataRegion } from "./wav-splice"
 
@@ -72,42 +72,82 @@ export interface SoloLevelsAcquire {
 }
 
 export interface SoloLevelsService {
-  /** Уровни набора голосов `aSoloVoiceIds` (непустого) расписания `aFilePath`. */
-  get(aFilePath: string, aSoloVoiceIds: readonly number[]): Promise<AudioSoloLevels>
+  /**
+   * Уровни набора голосов `aSoloVoiceIds` (непустого) расписания `aFilePath` — или «ещё считается» (SLW-D2), если
+   * рендер набора не готов за срок ожидания. Рендер при этом НЕ бросается: он доходит до конца, его уровни ложатся
+   * в память службы, и следующий запрос того же набора получает их (или присоединяется к рендеру, если тот ещё идёт).
+   */
+  get(aFilePath: string, aSoloVoiceIds: readonly number[]): Promise<AudioSoloLevelsResponse>
 }
 
-export const createSoloLevelsService = (aDeps: { readonly acquire: SoloLevelsAcquire }): SoloLevelsService => {
+export const createSoloLevelsService = (aDeps: {
+  readonly acquire: SoloLevelsAcquire
+  /** Сколько ждать уровни, прежде чем ответить «ещё считается». По умолчанию — срок протокола (SLW-D2). */
+  readonly waitMs?: number
+}): SoloLevelsService => {
+  const waitMs = aDeps.waitMs ?? SOLO_LEVELS_SERVER_WAIT_MS
   // Результат помнится по паре «путь + набор» — ПОСЛЕДНИЙ, вместе с отпечатком рендера: та же пара с тем же
   // отпечатком отвечается без чтения WAV, правка расписания (новый отпечаток) заменяет запись. Число записей
   // ограничено числом пар, которые вообще спрашивали, — подбирать предел не нужно.
   const memo = new Map<string, AudioSoloLevels>()
+  // SLW-D2: чтение WAV одного рендера (пара + отпечаток) идёт ОДНО. После ответа «ещё считается» прежний запрос
+  // продолжает работу в фоне, и переспрос того же набора, получив тот же готовый WAV, присоединяется к его чтению,
+  // а не читает гигабайты второй раз.
+  const reading = new Map<string, Promise<AudioSoloLevels>>()
+
+  const measure = async (aFilePath: string, aSolo: readonly number[], aKey: string): Promise<AudioSoloLevels> => {
+    const handle = await aDeps.acquire(aFilePath, aSolo)
+    try {
+      const known = memo.get(aKey)
+      if (known !== undefined && known.revision === handle.contentHash) return known
+      const readKey = `${aKey}|${handle.contentHash}`
+      let read = reading.get(readKey)
+      if (read === undefined) {
+        read = (async (): Promise<AudioSoloLevels> => {
+          const { frameCount, rms } = await soloLevelsFromWav(handle.wavPath)
+          const levels: AudioSoloLevels = {
+            ok: true,
+            filePath: aFilePath,
+            solo: aSolo,
+            revision: handle.contentHash,
+            sampleRate: CLIP_SUMMARY_SAMPLE_RATE,
+            frameCount,
+            durationSec: frameCount / CLIP_SUMMARY_SAMPLE_RATE,
+            bucketFrames: CLIP_SUMMARY_BUCKET_FRAMES,
+            bucketCount: rms.length,
+            rmsB64: Buffer.from(rms.buffer, rms.byteOffset, rms.byteLength).toString("base64"),
+          }
+          memo.set(aKey, levels)
+          return levels
+        })()
+        reading.set(readKey, read)
+        const forget = (): void => { reading.delete(readKey) }
+        read.then(forget, forget)
+      }
+      return await read
+    } finally {
+      await handle.release()
+    }
+  }
+
   return {
     async get(aFilePath, aSoloVoiceIds) {
       const solo = [...new Set(aSoloVoiceIds)].sort((a, b) => a - b)
       if (solo.length === 0) throw new Error("solo-levels: an empty voice set would render the whole mix")
-      const handle = await aDeps.acquire(aFilePath, solo)
+      const work = measure(aFilePath, solo, `${aFilePath}|${solo.join(",")}`)
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const waited = new Promise<null>((aResolve) => { timer = setTimeout(() => aResolve(null), waitMs) })
       try {
-        const key = `${aFilePath}|${solo.join(",")}`
-        const known = memo.get(key)
-        if (known !== undefined && known.revision === handle.contentHash) return known
-        const { frameCount, rms } = await soloLevelsFromWav(handle.wavPath)
-        const levels: AudioSoloLevels = {
-          ok: true,
-          filePath: aFilePath,
-          solo,
-          revision: handle.contentHash,
-          sampleRate: CLIP_SUMMARY_SAMPLE_RATE,
-          frameCount,
-          durationSec: frameCount / CLIP_SUMMARY_SAMPLE_RATE,
-          bucketFrames: CLIP_SUMMARY_BUCKET_FRAMES,
-          bucketCount: rms.length,
-          rmsB64: Buffer.from(rms.buffer, rms.byteOffset, rms.byteLength).toString("base64"),
-        }
-        memo.set(key, levels)
-        return levels
+        const levels = await Promise.race([work, waited])
+        if (levels !== null) return levels
       } finally {
-        await handle.release()
+        clearTimeout(timer)
       }
+      // Срок вышел: работа идёт дальше (рендер, чтение, отпускание рендера — в `measure`). Её сбой сообщит
+      // следующий запрос того же набора — он повторит `acquire`; здесь отказ только гасится, чтобы не упасть
+      // необработанным.
+      work.catch(() => undefined)
+      return { ok: true, pending: true, filePath: aFilePath, solo }
     },
   }
 }

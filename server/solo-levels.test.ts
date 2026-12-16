@@ -4,17 +4,28 @@
 //   * мера — та же, что у сводки клипа: ведро 2205 кадров, RMS слышимый (сдвиг нуля не уровень), каналы —
 //     sqrt((rmsL² + rmsR²) / 2); хвост неполного ведра — по своим кадрам; чтение кусками даёт то же, что целиком;
 //   * сервис: повтор той же пары «путь + набор» с тем же отпечатком рендера — без чтения WAV; новый отпечаток —
-//     новое чтение; рендер отпускается всегда; пустой набор — отказ (у рендера пустой набор = ВЕСЬ микс).
+//     новое чтение; рендер отпускается всегда; пустой набор — отказ (у рендера пустой набор = ВЕСЬ микс);
+//   * score-levels-wait SLW-D2 (F-0144): рендер дольше срока ожидания — ответ «ещё считается», рендер продолжается
+//     и не повторяется (переспрос присоединяется к идущему или берёт его готовые уровни); готовый рендер — уровни с
+//     первого ответа; сбой рендера после ответа «ещё считается» не падает необработанным, его сообщает переспрос;
+//     сроки ручки выведены из сроков запросного слоя (попытка = первая попытка, ожидание = попытка − срок повтора).
 import { afterAll, describe, expect, test } from "bun:test"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { CLIP_SUMMARY_BUCKET_FRAMES } from "./clip-summary"
-import { decodeClipSummaryPeaks } from "./protocol"
+import {
+  SOLO_LEVELS_ATTEMPT_TIMEOUT_MS,
+  SOLO_LEVELS_SERVER_WAIT_MS,
+  decodeClipSummaryPeaks,
+  type AudioSoloLevels,
+  type AudioSoloLevelsResponse,
+} from "./protocol"
+import { FIRST_ATTEMPT_TIMEOUT_MS, RETRY_TIMEOUT_MS } from "../ui/resilient-request"
 import { gnauralExeLocksEnabled } from "./gnaural-exe-locks"
 import { resolveGnauralExecutablePath } from "./gnaural-path"
-import { createSoloLevelsService, soloLevelsFromWav } from "./solo-levels"
+import { createSoloLevelsService, soloLevelsFromWav, type SoloLevelsAcquire } from "./solo-levels"
 import { SpectrogramAudioSource } from "./spectrogram-audio-source"
 
 const FS = 44100
@@ -36,6 +47,12 @@ const writeEngineWav = (aPath: string, aFrames: number, aLeft: (i: number) => nu
   writeFileSync(aPath, buf)
 }
 const sine = (aAmplitude: number, aHz: number) => (i: number): number => aAmplitude * Math.sin(2 * Math.PI * aHz * i / FS)
+/** Ответ с уровнями; «ещё считается» здесь — провал проверки. */
+const ready = (aResponse: AudioSoloLevelsResponse): AudioSoloLevels => {
+  if (aResponse.pending === true) throw new Error(`ожидались уровни, а пришло «ещё считается»: ${JSON.stringify(aResponse)}`)
+  return aResponse
+}
+const sleep = (aMs: number): Promise<void> => new Promise((aResolve) => setTimeout(aResolve, aMs))
 
 describe("PCV-D21: soloLevelsFromWav — против формулы", () => {
   test("синусы A в левом и B в правом со сдвигом нуля: ведро = sqrt((A²/2 + B²/2) / 2), сдвиг нуля не уровень", async () => {
@@ -98,7 +115,7 @@ describe("PCV-D21: служба уровней", () => {
 
   test("ответ: набор отсортирован без повторов, ведро и уровни — как у расчёта, рендер отпущен", async () => {
     const h = makeService()
-    const levels = await h.service.get("C:/p/a.gnaural", [5, 2, 5])
+    const levels = ready(await h.service.get("C:/p/a.gnaural", [5, 2, 5]))
     expect(h.calls).toEqual([{ file: "C:/p/a.gnaural", solo: [2, 5] }])
     expect(levels.solo).toEqual([2, 5])
     expect(levels.revision).toBe("h1")
@@ -128,6 +145,127 @@ describe("PCV-D21: служба уровней", () => {
   })
 })
 
+describe("SLW-D2 (F-0144): рендер дольше срока ожидания — «ещё считается», рендер один", () => {
+  const wav = join(dir, "slow.wav")
+  writeEngineWav(wav, CLIP_SUMMARY_BUCKET_FRAMES * 4, sine(0.3, 1000), sine(0.3, 1000))
+  const WAIT_MS = 40
+  const RENDER_MS = 150
+
+  /**
+   * Подставной источник с поведением настоящего (`SpectrogramAudioSource.acquire`): первый запрос запускает рендер,
+   * запрос во время рендера ЖДЁТ тот же рендер («дождался чужого рендера»), запрос после — берёт готовый WAV из
+   * кэша. `renders` — сколько рендеров запущено на самом деле.
+   */
+  const makeSlowSource = (aFailWith?: Error) => {
+    let renders = 0
+    let acquires = 0
+    let released = 0
+    let rendering: Promise<void> | null = null
+    let rendered = false
+    const acquire: SoloLevelsAcquire = async () => {
+      acquires += 1
+      if (!rendered) {
+        if (rendering === null) {
+          renders += 1
+          rendering = sleep(RENDER_MS).then(() => {
+            if (aFailWith !== undefined) {
+              rendering = null
+              throw aFailWith
+            }
+            rendered = true
+          })
+        }
+        await rendering
+      }
+      return { wavPath: wav, contentHash: "slow-1", release: async () => { released += 1 } }
+    }
+    return {
+      acquire,
+      renders: () => renders,
+      acquires: () => acquires,
+      released: () => released,
+    }
+  }
+  /** Ждать условия, а не паузу: фоновая работа после «ещё считается» видна только по её следствиям. */
+  const until = async (aCondition: () => boolean, aWhat: string): Promise<void> => {
+    const deadline = Date.now() + 5_000
+    while (!aCondition()) {
+      if (Date.now() > deadline) throw new Error(`не дождались: ${aWhat}`)
+      await sleep(5)
+    }
+  }
+
+  test("первый ответ — «ещё считается» к сроку ожидания; рендер доходит до конца в фоне; повтор — уровни того же рендера, рендер не повторён", async () => {
+    const src = makeSlowSource()
+    const service = createSoloLevelsService({ acquire: src.acquire, waitMs: WAIT_MS })
+    const t0 = Date.now()
+    const first = await service.get("C:/p/long.gnaural", [7, 3, 7])
+    const firstMs = Date.now() - t0
+    expect(first).toEqual({ ok: true, pending: true, filePath: "C:/p/long.gnaural", solo: [3, 7] })
+    expect(firstMs).toBeGreaterThanOrEqual(WAIT_MS - 5)
+    expect(firstMs).toBeLessThan(RENDER_MS) // ответил, не дожидаясь рендера
+    // Рендер не брошен: фоновая работа дочитала WAV и отпустила рендер.
+    await until(() => src.released() === 1, "фоновая работа отпустила рендер")
+    const second = ready(await service.get("C:/p/long.gnaural", [3, 7]))
+    expect(second.revision).toBe("slow-1")
+    expect(second.solo).toEqual([3, 7])
+    expect([...decodeClipSummaryPeaks(second.rmsB64)]).toEqual([...(await soloLevelsFromWav(wav)).rms])
+    expect(src.renders()).toBe(1)
+    expect(src.acquires()).toBe(2)
+    expect(src.released()).toBe(2)
+  })
+
+  test("переспрос во время рендера присоединяется к нему: «ещё считается», «ещё считается», уровни — рендер один", async () => {
+    const src = makeSlowSource()
+    const service = createSoloLevelsService({ acquire: src.acquire, waitMs: WAIT_MS })
+    const answers: AudioSoloLevelsResponse[] = []
+    const t0 = Date.now()
+    while (answers.length < 10) {
+      const answer = await service.get("C:/p/long.gnaural", [1])
+      answers.push(answer)
+      if (answer.pending !== true) break
+    }
+    const pendings = answers.filter((a) => a.pending === true).length
+    // RENDER_MS / WAIT_MS = 3,75: переспросов «ещё считается» — три или четыре (граница срока), не один и не ноль.
+    expect(pendings).toBeGreaterThanOrEqual(2)
+    expect(ready(answers[answers.length - 1]!).revision).toBe("slow-1")
+    expect(Date.now() - t0).toBeLessThan(RENDER_MS + WAIT_MS * 2)
+    expect(src.renders()).toBe(1)
+    await until(() => src.released() === src.acquires(), "все запросы отпустили рендер")
+  })
+
+  test("готовый рендер — уровни с первого ответа, без «ещё считается» (срок по умолчанию — срок протокола)", async () => {
+    const src = makeSlowSource()
+    // Рендер уже в кэше: прогнать его заранее и дождаться.
+    const warm = createSoloLevelsService({ acquire: src.acquire, waitMs: RENDER_MS * 4 })
+    ready(await warm.get("C:/p/long.gnaural", [2]))
+    const service = createSoloLevelsService({ acquire: src.acquire })
+    const t0 = Date.now()
+    const levels = ready(await service.get("C:/p/long.gnaural", [2]))
+    expect(Date.now() - t0).toBeLessThan(SOLO_LEVELS_SERVER_WAIT_MS)
+    expect(levels.revision).toBe("slow-1")
+    expect(src.renders()).toBe(1)
+  })
+
+  test("сбой рендера после «ещё считается» не падает необработанным; переспрос сообщает отказ", async () => {
+    const src = makeSlowSource(new Error("engine died"))
+    const service = createSoloLevelsService({ acquire: src.acquire, waitMs: WAIT_MS })
+    expect((await service.get("C:/p/long.gnaural", [4])).pending).toBe(true)
+    await sleep(RENDER_MS + 20) // рендер упал в фоне — тест-раннер необработанного отказа не видит
+    // Повтор запускает рендер заново (первый упал) и, дождавшись, получает тот же отказ.
+    const again = createSoloLevelsService({ acquire: src.acquire, waitMs: RENDER_MS * 4 })
+    await expect(again.get("C:/p/long.gnaural", [4])).rejects.toThrow(/engine died/)
+    expect(src.released()).toBe(0) // рендера не было — отпускать нечего
+  })
+
+  test("сроки выведены из сроков запросного слоя: попытка = первая попытка, ожидание = попытка − срок повтора", () => {
+    expect(SOLO_LEVELS_ATTEMPT_TIMEOUT_MS).toBe(FIRST_ATTEMPT_TIMEOUT_MS)
+    expect(SOLO_LEVELS_SERVER_WAIT_MS).toBe(FIRST_ATTEMPT_TIMEOUT_MS - RETRY_TIMEOUT_MS)
+    expect(SOLO_LEVELS_SERVER_WAIT_MS).toBe(7_000)
+    expect(SOLO_LEVELS_ATTEMPT_TIMEOUT_MS).toBeGreaterThan(SOLO_LEVELS_SERVER_WAIT_MS)
+  })
+})
+
 // --- настоящий движок: соло-рендер набора голосов через SpectrogramAudioSource (как у ручки) ---------------
 const canRunEngine = gnauralExeLocksEnabled("solo-levels.test.ts")
 describe.if(canRunEngine)("PCV-D21: настоящий движок — уровни набора голосов", () => {
@@ -152,9 +290,9 @@ describe.if(canRunEngine)("PCV-D21: настоящий движок — уров
   }
 
   test("громкость голосов 0.4 и 0.2 → отношение уровней 2; пара — сумма мощностей (разные частоты)", async () => {
-    const one = await service.get(schedulePath, [1])
-    const two = await service.get(schedulePath, [2])
-    const both = await service.get(schedulePath, [1, 2])
+    const one = ready(await service.get(schedulePath, [1]))
+    const two = ready(await service.get(schedulePath, [2]))
+    const both = ready(await service.get(schedulePath, [1, 2]))
     expect(one.durationSec).toBeCloseTo(6, 1)
     const p1 = meanPower(one.rmsB64)
     const p2 = meanPower(two.rmsB64)
