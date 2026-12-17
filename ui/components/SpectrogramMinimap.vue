@@ -12,6 +12,16 @@
       @pointerup="onPointerUp"
       @pointercancel="onPointerUp"
     />
+    <div
+      v-if="stallState !== null"
+      class="spectrogram-minimap__stall"
+      :class="{ 'spectrogram-minimap__stall--stopped': stallState === 'stopped' }"
+      role="alert"
+      :data-render-stall-place="stallState"
+      @click="openStall"
+    >
+      {{ stallText }}
+    </div>
   </div>
 </template>
 
@@ -19,6 +29,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { injectTabPanelActive } from '../composables/tab-panel-activity'
 import { useI18n } from 'vue-i18n'
+import { useRenderStallPlace } from '../composables/render-stall-state'
 import type { SpectrogramAnalysisParams } from '../protocol'
 
 import { useSpectrogram } from '../composables/use-spectrogram'
@@ -64,6 +75,21 @@ const emit = defineEmits<{ (event: 'update:view', view: TimeWindow): void }>()
 
 const { t } = useI18n()
 const spec = useSpectrogram({ diagLabel: 'minimap' })
+// score-levels-wait SLW1.6 (SLW-D13, D15): «рендер завис» / «остановлено» в рамке этого графика (решение владельца
+// 2026-12-17); щелчок открывает единый диалог; `cleared` своего ключа или «Перерисовать всё» файла — одно повторное
+// открытие тем же путём, что перезагрузка по reloadKey.
+const stallPlace = useRenderStallPlace({
+  filePath: () => props.filePath,
+  soloVoiceIds: () => null,
+  failure: () => spec.errorFailure.value,
+  loading: () => spec.loading.value || spec.preparing.value,
+  reopen: () => { void openForPath(props.filePath, true) },
+})
+const stallState = stallPlace.state
+const openStall = stallPlace.open
+const stallText = computed(() => (stallState.value === 'stopped'
+  ? t('audio.renderStallPlaceStopped')
+  : stallState.value === 'retrying' ? t('audio.renderStallPlaceRetrying') : ''))
 const canvasEl = ref<HTMLCanvasElement | null>(null)
 let resizeObserver: ResizeObserver | null = null
 let renderFrameId = 0
@@ -442,7 +468,26 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .spectrogram-minimap {
+  position: relative;
   width: 100%;
+}
+
+.spectrogram-minimap__stall {
+  align-items: center;
+  background: rgba(15, 23, 42, 0.72);
+  color: #fcd34d;
+  display: flex;
+  font-size: 12px;
+  inset: 0;
+  justify-content: center;
+  position: absolute;
+  text-align: center;
+}
+
+.spectrogram-minimap__stall--stopped {
+  color: #fca5a5;
+  cursor: pointer;
+  text-decoration: underline dotted;
 }
 
 .spectrogram-minimap__canvas {

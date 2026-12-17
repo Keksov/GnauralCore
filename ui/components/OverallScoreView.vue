@@ -53,6 +53,7 @@
         :data-score-levels-wait-phase="notice.phase ?? undefined"
         :data-score-levels-wait-percent="notice.percent ?? undefined"
         :data-score-levels-wait-retry="notice.retry ?? undefined"
+        @click="notice.kind === 'stopped' && openRenderStallDialog()"
       >{{ index > 0 ? ', ' : ' ' }}{{ levelsNoticeText(notice) }}</span>
     </div>
     <app-tooltip :at="hoverAnchor" class="overall-score__tooltip">
@@ -85,6 +86,7 @@ import { CLIP_LABEL_FONT, CLIP_LABEL_PAD_PX, clipFileName, clipLabelMeasure, dra
 import { CLIP_NAME_GAP_PX, clipNameLabelAt, rowClipNameLabels, type ClipNameLabel } from '../composables/clip-name-labels'
 import { pcmClipTooltip } from '../composables/pcm-clip-tooltip'
 import type { ScoreLevelsLayerNotice } from '../composables/score-levels-notice'
+import { openRenderStallDialog } from '../composables/render-stall-state'
 import { TIMBRE_LIGHTNESS_PCT, TIMBRE_SATURATION_PCT, pcmTimbreHue, type PcmTimbreScale } from '../composables/pcm-timbre'
 import {
   createScoreDrag,
@@ -564,6 +566,9 @@ onBeforeUnmount(() => {
 }
 .overall-score__levels-wait-layer--stopped {
   color: #f87171;
+  /* SLW1.6: «остановлено» открывает единый диалог зависших рендеров. */
+  cursor: pointer;
+  text-decoration: underline dotted;
 }
 .overall-score__canvas--hit {
   cursor: grab;

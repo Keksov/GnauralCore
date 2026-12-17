@@ -656,15 +656,23 @@
              (renderPending) each visible graph gets a track-styled hourglass + message in its own slot,
              mirroring the real group's show/hidden gating so the layout matches what will appear. -->
         <div
-          v-if="renderPending && showWaveform && overallMixActive && !overallWaveHidden"
+          v-if="(renderPending || metaStallVisible) && showWaveform && overallMixActive && !overallWaveHidden"
           class="tracks-panel__graphs-loading"
+          :class="{ 'tracks-panel__graphs-loading--stopped': metaStallVisible && metaStallState === 'stopped' }"
           role="status"
           aria-live="polite"
-          :aria-label="`${t('audio.tracksOverallWave')}: ${t('audio.stageRender')}`"
+          :aria-label="`${t('audio.tracksOverallWave')}: ${metaStallVisible ? metaStallText : t('audio.stageRender')}`"
+          :data-render-stall-place="metaStallVisible ? metaStallState : undefined"
           :style="{ height: `${waveformTrackHeights[0] ?? WAVEFORM_TRACK_HEIGHT_DEFAULT}px` }"
+          @click="metaStallVisible && openMetaStall()"
         >
-          <q-spinner-hourglass color="cyan-4" size="32px" />
-          <span class="tracks-panel__graphs-loading-label">{{ t('audio.tracksOverallWave') }} — {{ t('audio.stageRender') }}</span>
+          <!-- score-levels-wait SLW1.6: рендер общих стопок завис или остановлен — текст на месте песочных часов
+               (решение владельца 2026-12-17), щелчок открывает единый диалог. -->
+          <span v-if="metaStallVisible" class="tracks-panel__graphs-loading-label">{{ t('audio.tracksOverallWave') }} — {{ metaStallText }}</span>
+          <template v-else>
+            <q-spinner-hourglass color="cyan-4" size="32px" />
+            <span class="tracks-panel__graphs-loading-label">{{ t('audio.tracksOverallWave') }} — {{ t('audio.stageRender') }}</span>
+          </template>
         </div>
         <!-- SF22: waveform tracks above the spectrogram (Audacity-style), sharing the view.
              SF25: same resizers as the spectrogram (mutual divider + uniform bottom handle). -->
@@ -829,15 +837,23 @@
           <template v-else-if="block.kind === 'spectrum'">
         <!-- Render-loading placeholder for the spectrum graph (peer of the waveform one above). -->
         <div
-          v-if="renderPending && showSpectrogram && overallMixActive && !overallSpectrumHidden"
+          v-if="(renderPending || metaStallVisible) && showSpectrogram && overallMixActive && !overallSpectrumHidden"
           class="tracks-panel__graphs-loading"
+          :class="{ 'tracks-panel__graphs-loading--stopped': metaStallVisible && metaStallState === 'stopped' }"
           role="status"
           aria-live="polite"
-          :aria-label="`${t('audio.tracksOverallSpectrum')}: ${t('audio.stageRender')}`"
+          :aria-label="`${t('audio.tracksOverallSpectrum')}: ${metaStallVisible ? metaStallText : t('audio.stageRender')}`"
+          :data-render-stall-place="metaStallVisible ? metaStallState : undefined"
           :style="{ height: `${spectrogramTrackHeights[0] ?? SPECTROGRAM_TRACK_HEIGHT_DEFAULT}px` }"
+          @click="metaStallVisible && openMetaStall()"
         >
-          <q-spinner-hourglass color="cyan-4" size="32px" />
-          <span class="tracks-panel__graphs-loading-label">{{ t('audio.tracksOverallSpectrum') }} — {{ t('audio.stageRender') }}</span>
+          <!-- score-levels-wait SLW1.6: рендер общих стопок завис или остановлен — текст на месте песочных часов
+               (решение владельца 2026-12-17), щелчок открывает единый диалог. -->
+          <span v-if="metaStallVisible" class="tracks-panel__graphs-loading-label">{{ t('audio.tracksOverallSpectrum') }} — {{ metaStallText }}</span>
+          <template v-else>
+            <q-spinner-hourglass color="cyan-4" size="32px" />
+            <span class="tracks-panel__graphs-loading-label">{{ t('audio.tracksOverallSpectrum') }} — {{ t('audio.stageRender') }}</span>
+          </template>
         </div>
         <template v-if="showSpectrogram && hasSpectrogramData && overallMixActive && !overallSpectrumHidden">
           <!-- GT11.10 (owner 2026-07-14): fold header bar for the OVERALL spectrogram stack. -->
@@ -1220,6 +1236,7 @@
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, provide, ref, watch, type Ref } from 'vue'
 import { Dialog, useQuasar } from 'quasar'
 import { useI18n } from 'vue-i18n'
+import { useRenderStallPlace } from '../composables/render-stall-state'
 
 import type { GnauralScheduleData, SpectrogramAnalysisParams } from '../protocol'
 
@@ -1959,6 +1976,23 @@ async function openMetaAnalysis(path: string | null, aKeepFrame = false): Promis
     if (mySeq === metaOpenSeq) metaRendering.value = false
   }
 }
+// score-levels-wait SLW1.6 (SLW-D13, D15): рендер общего микса (мета-анализ гейтит стопки волны и спектра и миникарту)
+// завис или остановлен — его отказ раньше уходил молча (catch выше), стопки просто не появлялись. Теперь — текст на месте
+// песочных часов, пока кадра нет; `cleared` своего ключа или «Перерисовать всё» файла — одно повторное открытие с
+// сохранением кадра (IR5.2: обнулённый кадр размонтировал бы стопки вместе с их кэшами).
+const metaStall = useRenderStallPlace({
+  filePath: () => panelFilePath.value,
+  soloVoiceIds: () => null,
+  failure: () => metaSpec.errorFailure.value,
+  loading: () => metaRendering.value,
+  reopen: () => { void openMetaAnalysis(panelFilePath.value, true) },
+})
+const metaStallState = metaStall.state
+const openMetaStall = metaStall.open
+const metaStallVisible = computed(() => metaStallState.value !== null && !hasSpectrogramData.value)
+const metaStallText = computed(() => (metaStallState.value === 'stopped'
+  ? t('audio.renderStallPlaceStopped')
+  : t('audio.renderStallPlaceRetrying')))
 // GT7.4-R2 + owner 2026-07-13: a Save or a voice mute edits the CURRENT .gnaural in place — the
 // schedule reloads but the path is unchanged, so the backend wave/spectrum (render cache is
 // mtime-keyed) would stay stale. Bump the reload key + re-open the meta analysis on same-path
@@ -4933,6 +4967,11 @@ onBeforeUnmount(() => {
 
 .tracks-panel__graphs-loading-label {
   font-size: 13px;
+}
+
+.tracks-panel__graphs-loading--stopped {
+  color: #fca5a5;
+  cursor: pointer;
 }
 
 .audio-page__empty {

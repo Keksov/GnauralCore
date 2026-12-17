@@ -15,6 +15,16 @@
          only a thin line, never the waveform body. pointer-events:none so clicks reach the body. -->
     <canvas ref="overlayEl" class="waveform-view__overlay" aria-hidden="true" />
     <span v-if="label" class="waveform-view__label-overlay">{{ label }}</span>
+    <div
+      v-if="stallState !== null"
+      class="waveform-view__stall"
+      :class="{ 'waveform-view__stall--stopped': stallState === 'stopped' }"
+      role="alert"
+      :data-render-stall-place="stallState"
+      @click="openStall"
+    >
+      {{ stallText }}
+    </div>
     <!-- graph-dragbars GD3.1 (GD-D7): the SF28.4 six-dot `drag_indicator` grip is GONE, and with it
          the 'reorder-grip' emit and the .waveform-view__side-actions column that held it. The handle
          every graph carries now is the colour stripe down its left edge (GraphDragBar), rendered by
@@ -67,6 +77,7 @@
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { injectTabPanelActive } from '../composables/tab-panel-activity'
 import { useI18n } from 'vue-i18n'
+import { useRenderStallPlace } from '../composables/render-stall-state'
 
 import type { SpectrogramAnalysisParams } from '../protocol'
 import AppTooltip from '@tooltip/AppTooltip.vue'
@@ -171,6 +182,21 @@ const overlayEl = ref<HTMLCanvasElement | null>(null)
 // SF24.1: the waveform opens its own (lazy) backend analysis just to pull peaks; the decode is
 // shared with the spectrogram's analysis (SF11.7), so this only adds a peak query, not a decode.
 const spec = useSpectrogram({ refetchDebounceMs: 200, diagLabel: 'wave' })
+// score-levels-wait SLW1.6 (SLW-D13, D15): «рендер завис» / «остановлено» в рамке этого графика (решение владельца
+// 2026-12-17); щелчок открывает единый диалог; `cleared` своего ключа или «Перерисовать всё» файла — одно повторное
+// открытие тем же путём, что перезагрузка по reloadKey.
+const stallPlace = useRenderStallPlace({
+  filePath: () => props.filePath,
+  soloVoiceIds: () => props.soloVoiceIds,
+  failure: () => spec.errorFailure.value,
+  loading: () => spec.loading.value || spec.preparing.value,
+  reopen: () => { void openForFile(props.filePath, true) },
+})
+const stallState = stallPlace.state
+const openStall = stallPlace.open
+const stallText = computed(() => (stallState.value === 'stopped'
+  ? t('audio.renderStallPlaceStopped')
+  : stallState.value === 'retrying' ? t('audio.renderStallPlaceRetrying') : ''))
 
 const AXIS_MARGIN = { left: 46, right: 8 }
 const AXIS_TIME_MARGIN = 18
@@ -729,6 +755,26 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.waveform-view__stall {
+  align-items: center;
+  background: rgba(15, 23, 42, 0.72);
+  color: #fcd34d;
+  display: flex;
+  font-size: 13px;
+  inset: 0;
+  justify-content: center;
+  padding: 8px;
+  position: absolute;
+  text-align: center;
+  z-index: 7;
+}
+
+.waveform-view__stall--stopped {
+  color: #fca5a5;
+  cursor: pointer;
+  text-decoration: underline dotted;
+}
+
 .waveform-view {
   background: #0f172a;
   display: flex;

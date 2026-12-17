@@ -4,6 +4,7 @@
 // `MindWaveCore/ui/services/ws.ts`, обработчик `audio_*` — первым в
 // `MindWaveCore/ui/services/register-ws-handlers.ts`. Перенесены без изменения поведения;
 // регистрирует их `createGnauralPlugin` (`plugin.ts`) — там же сказано, почему порядок важен.
+import { applyRenderStatus, resetRenderStall } from './composables/render-stall-state'
 import { getSoloLevelsStore } from './composables/solo-levels-store'
 import type { AudioServerEvent } from './protocol'
 import { useAudioStore } from './stores/audio'
@@ -108,9 +109,10 @@ export function handleAudioEvent(event: AudioServerEvent): boolean {
 /**
  * score-levels-wait SLW-D15 (F-0144): `render_status` — состояние зависших и остановленных рендеров (сервер шлёт его в
  * тему «ui» и снимком на открытии сокета). SLW1.5: `cleared` — потребители спрашивают снова; здесь — стор уровней
- * партитуры (его наборы с этими ключами и, на «Перерисовать всё», все наборы файла). Единый диалог зависших рендеров
- * (SLW1.6) берёт отсюда же `retrying` / `stopped`. Тип не начинается с `audio_` — отдельный обработчик, тоже без
- * состояния (стор берётся в момент события).
+ * партитуры (его наборы с этими ключами и, на «Перерисовать всё», все наборы файла). SLW1.6: всё событие — в состояние
+ * зависших рендеров (render-stall-state.ts): строки единого диалога, места показа потребителей и их повторное открытие на
+ * `cleared`. Сначала стор уровней, потом состояние: порядок для стора безразличен, а слушатели `cleared` мест показа
+ * видят строку уже снятой. Тип не начинается с `audio_` — отдельный обработчик, тоже без состояния.
  */
 export function handleRenderStatusEvent(event: AudioServerEvent): boolean {
   if (event.type !== 'render_status') {
@@ -119,6 +121,7 @@ export function handleRenderStatusEvent(event: AudioServerEvent): boolean {
   if (event.state === 'cleared') {
     getSoloLevelsStore().handleRenderCleared(event)
   }
+  applyRenderStatus(event)
   return true
 }
 
@@ -129,7 +132,13 @@ export function handleRenderStatusEvent(event: AudioServerEvent): boolean {
  * `handleAudioEvent`.
  */
 export function handleConnectionState(aState: string): void {
-  if (aState === 'connected') return
+  // SLW1.6: строки зависших рендеров прошлого сокета могли устареть (`cleared` ушёл, пока связи не было); снимок
+  // открытия нового сокета (`ws.open` GnauralCore, после `audio_status`) пришлёт текущие заново. Сброс — в самый
+  // момент подключения (`sync`, раньше любого сообщения нового сокета); пока связи нет, диалог показывает прежнее.
+  if (aState === 'connected') {
+    resetRenderStall()
+    return
+  }
 
   useAudioStore().noteConnectionLost()
 }

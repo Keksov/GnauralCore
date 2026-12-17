@@ -139,6 +139,28 @@ describe("PCV-D21: служба уровней", () => {
     expect(h.released()).toBe(3) // рендер отпущен и при сбое чтения
   })
 
+  test("SLW-D18: forgetFile забывает уровни файла (все наборы, путь без учёта регистра) — тот же отпечаток рендерится заново; чужой файл помнится", async () => {
+    const calls: string[] = []
+    const service = createSoloLevelsService({
+      acquire: async (aFile, aSolo) => {
+        calls.push(`${aFile}|${aSolo.join(",")}`)
+        return { wavPath: wav, contentHash: "h1", release: async () => undefined }
+      },
+      workKey: async () => "h1",
+    })
+    await service.get("C:/p/a.gnaural", [1])
+    await service.get("C:/p/a.gnaural", [2])
+    await service.get("C:/p/b.gnaural", [1])
+    // Память: тот же отпечаток — без рендера.
+    await service.get("C:/p/a.gnaural", [1])
+    expect(calls).toEqual(["C:/p/a.gnaural|1", "C:/p/a.gnaural|2", "C:/p/b.gnaural|1"])
+    expect(service.forgetFile?.("c:/P/A.gnaural")).toBe(2)
+    await service.get("C:/p/a.gnaural", [1])
+    await service.get("C:/p/a.gnaural", [2])
+    await service.get("C:/p/b.gnaural", [1])
+    expect(calls).toEqual(["C:/p/a.gnaural|1", "C:/p/a.gnaural|2", "C:/p/b.gnaural|1", "C:/p/a.gnaural|1", "C:/p/a.gnaural|2"])
+  })
+
   test("пустой набор — отказ: у рендера пустой набор означает весь микс", async () => {
     const h = makeService()
     await expect(h.service.get("C:/p/a.gnaural", [])).rejects.toThrow(/empty voice set/)

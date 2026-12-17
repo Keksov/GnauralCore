@@ -111,7 +111,17 @@
       {{ tooltipText }}
     </app-tooltip>
     <div
-      v-if="isPreparing"
+      v-if="stallState !== null"
+      class="spectrogram-view__stall"
+      :class="{ 'spectrogram-view__stall--stopped': stallState === 'stopped' }"
+      role="alert"
+      :data-render-stall-place="stallState"
+      @click="openStall"
+    >
+      {{ stallText }}
+    </div>
+    <div
+      v-else-if="isPreparing"
       class="spectrogram-view__loading"
       role="status"
       aria-live="polite"
@@ -145,6 +155,7 @@
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { injectTabPanelActive } from '../composables/tab-panel-activity'
 import { useI18n } from 'vue-i18n'
+import { useRenderStallPlace } from '../composables/render-stall-state'
 import type { SpectrogramAnalysisParams, SpectrogramAreaResult } from '../protocol'
 import AppTooltip from '@tooltip/AppTooltip.vue'
 
@@ -426,6 +437,21 @@ const hasAnalysis = computed(() => spec.analysis.value !== null)
 const isPreparing = computed(() => spec.preparing.value)
 const isFetchingTiles = computed(() => spec.fetchingTiles.value)
 const specError = computed(() => spec.error.value)
+// score-levels-wait SLW1.6 (SLW-D13, D15): «рендер завис» / «остановлено» в рамке этого графика (решение владельца
+// 2026-12-17); щелчок открывает единый диалог; `cleared` своего ключа или «Перерисовать всё» файла — одно повторное
+// открытие тем же путём, что перезагрузка по reloadKey.
+const stallPlace = useRenderStallPlace({
+  filePath: () => props.filePath,
+  soloVoiceIds: () => props.soloVoiceIds,
+  failure: () => spec.errorFailure.value,
+  loading: () => spec.loading.value || spec.preparing.value,
+  reopen: () => { void openForPath(props.filePath, true) },
+})
+const stallState = stallPlace.state
+const openStall = stallPlace.open
+const stallText = computed(() => (stallState.value === 'stopped'
+  ? t('audio.renderStallPlaceStopped')
+  : stallState.value === 'retrying' ? t('audio.renderStallPlaceRetrying') : ''))
 const rootStyle = computed(() =>
   props.height !== undefined && props.height > 0
     ? { height: `${props.height}px`, minHeight: `${props.height}px` }
@@ -1297,6 +1323,26 @@ onBeforeUnmount(() => {
 
 .spectrogram-view__loading-label {
   font-size: 13px;
+}
+
+.spectrogram-view__stall {
+  align-items: center;
+  background: rgba(15, 23, 42, 0.72);
+  color: #fcd34d;
+  display: flex;
+  font-size: 13px;
+  inset: 0;
+  justify-content: center;
+  padding: 24px;
+  position: absolute;
+  text-align: center;
+  z-index: 7;
+}
+
+.spectrogram-view__stall--stopped {
+  color: #fca5a5;
+  cursor: pointer;
+  text-decoration: underline dotted;
 }
 
 .spectrogram-view__error {

@@ -7,6 +7,7 @@ import { PERF_LOG_ENABLED } from './composables/perf-log'
 import { installProjectOpenFailureNotice, installRequestFailureNotice } from './composables/request-failure-notice'
 import { installWriteRetryNotice } from './composables/write-retry-notice'
 import { installClipSummaryRouteMissingNotice } from './composables/clip-summary-notice'
+import { useAudioStore } from './stores/audio'
 import { configureViewKeys, type HostKeyFunction } from './view-keys'
 import {
   GNAURAL_ANSWERED_MESSAGE_TYPES,
@@ -144,6 +145,18 @@ export function createGnauralPlugin(options: GnauralPluginOptions): Plugin {
       // pcm-viz PCV-D13: сервер старой сборки не знает сводок клипов — одна подсказка за сессию; клипы и
       // новые графики PCM-голосов не рисуются, остальной редактор работает.
       installClipSummaryRouteMissingNotice(translate)
+      // score-levels-wait SLW-D15 (F-0144): единый модальный диалог зависших рендеров — тоже здесь, а не страницей:
+      // зависнуть может рендер любого потребителя, на любом экране. Окно отсоединённой панели его не ставит (проверка
+      // в момент показа, render-stall-state.ts). Модуль с .vue — динамическим импортом: plugin.ts импортируют юниты.
+      void import('./composables/render-stall-dialog-install').then((aModule) => {
+        aModule.installRenderStallDialogUi({
+          send: (aCommand) => ws.send(aCommand),
+          // «Перерисовать всё» — файл главного окна (SLW-D18); стор берётся в момент щелчка.
+          activeFilePath: () => useAudioStore().displayFilePath,
+        })
+      }).catch((aError: unknown) => {
+        console.error('[render-stall] диалог зависших рендеров не установлен', aError)
+      })
       // GCY4.1 (решение супервизора 6): профилировочный аппарат компонента (`perf-log.ts`) включает и
       // замеры Vue по компонентам — `app.config.performance`; до GCY4.1 это ставил хост MindWave в своём
       // boot-файле, читая флаг компонента глубоким импортом. Флаг — компонента, значит, и установка —

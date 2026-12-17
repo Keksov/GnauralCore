@@ -22,6 +22,7 @@ import { FIRST_ATTEMPT_TIMEOUT_MS } from "../ui/resilient-request"
 import { CLIP_SUMMARY_BUCKET_FRAMES, CLIP_SUMMARY_SAMPLE_RATE } from "./clip-summary"
 import type { RenderProgress } from "./render-pass"
 import { readWavDataRegion } from "./wav-splice"
+import { projectIdentityKey } from "./project-store"
 
 const FULL_SCALE = 32768
 /** Байт на кадр выхода движка: s16le, стерео. */
@@ -107,6 +108,12 @@ export interface SoloLevelsService {
    * терял ответы (SLW-D10).
    */
   pendingNow?(aFilePath: string, aSoloVoiceIds: readonly number[]): AudioSoloLevelsResponse | null
+  /**
+   * SLW-D18 («Перерисовать всё» — «Пересчитать с нуля»): забыть уровни файла `aFilePath` (все наборы, сравнение по
+   * `projectIdentityKey`). Без этого уровни того же отпечатка отдавались бы из памяти, и после удаления кэша рендеров
+   * слои партитуры не рендерились бы заново (найдено пробником SLW1.6).
+   */
+  forgetFile?(aFilePath: string): number
 }
 
 /** SLW-D11: одна работа службы на ключ «путь | набор | отпечаток содержимого». */
@@ -266,6 +273,16 @@ export const createSoloLevelsService = (aDeps: {
         clearTimeout(timer)
       }
       return { ok: true, pending: true, filePath: aFilePath, solo, progress: work.state.progress }
+    },
+    forgetFile(aFilePath) {
+      const identity = projectIdentityKey(aFilePath)
+      let forgotten = 0
+      for (const [pairKey, levels] of [...memo]) {
+        if (projectIdentityKey(levels.filePath) !== identity) continue
+        memo.delete(pairKey)
+        forgotten += 1
+      }
+      return forgotten
     },
     pendingNow(aFilePath, aSoloVoiceIds) {
       const solo = [...new Set(aSoloVoiceIds)].sort((a, b) => a - b)

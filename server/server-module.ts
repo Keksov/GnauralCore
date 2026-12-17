@@ -617,7 +617,20 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
     spectrogramWavCache,
     renderDemand,
     chunkRenderPass, // ZAC-D7: куски графика — через тот же пропуск
-    renderStatus, // SLW-D15, D18: команды единого диалога и снимок состояния на открытии сокета
+    // SLW-D15, D18: команды единого диалога и снимок состояния на открытии сокета. «Перерисовать всё» забывает и
+    // уровни файла в памяти службы уровней — до гашения (новые опросы не берут старое) и после него (чтение, кончившееся
+    // во время гашения, не оставит запись): `cleared` уходит внутри `redraw`, переспрос клиента приходит позже.
+    renderStatus: {
+      ...renderStatus,
+      redraw: async (aSourcePath: string) => {
+        soloLevels.forgetFile?.(aSourcePath)
+        try {
+          await renderStatus.redraw(aSourcePath)
+        } finally {
+          soloLevels.forgetFile?.(aSourcePath)
+        }
+      },
+    },
     spectrogramTileCacheDir,
     spectrogramChunkCacheDir,
     spectrogramChunkTempDir,

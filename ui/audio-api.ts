@@ -330,10 +330,15 @@ export const audioApi = {
       const text = await response.text()
       const payload = parseJsonText(text, 'Invalid JSON error response while loading the audio file')
       if (isRecord(payload) && typeof payload.error === 'string') {
-        throw new Error(payload.error)
+        // score-levels-wait SLW-D13 (SLW1.6): код и ключ отказа — «остановлено» (`render-stopped`) место показа экспорта
+        // пишет словами интерфейса и открывает единый диалог; прежде здесь оставался только текст.
+        throw new AudioApiError(response.status, payload.error, {
+          ...(typeof payload.code === 'string' ? { code: payload.code } : {}),
+          ...(typeof payload.key === 'string' ? { key: payload.key } : {}),
+        })
       }
 
-      throw new Error(`Request failed with status ${response.status}`)
+      throw new AudioApiError(response.status, `Request failed with status ${response.status}`)
     }
 
     return response.blob()

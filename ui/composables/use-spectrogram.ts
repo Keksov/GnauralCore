@@ -11,6 +11,7 @@ import type {
 
 import type { AudioPeak } from './audio-model'
 import { nextDiagId, resynthDiag } from './resynth-diag'
+import { NO_RENDER_FAILURE, renderFailureOf, type RenderFailure } from './render-stall-state'
 import { visibleStaleCount } from './spectrogram-stale'
 import { useWsService } from './use-ws'
 import { injectTabPanelActive } from './tab-panel-activity'
@@ -127,6 +128,8 @@ export interface UseSpectrogram {
   /** SF19.3: background refetch while a frame is already shown — drives a tiny spinner. */
   readonly fetchingTiles: Ref<boolean>
   readonly error: Ref<string | null>
+  /** score-levels-wait SLW-D13 (SLW1.6): код и ключ последнего отказа (`render-stopped` — «Остановить всё»); прочий — пусто. */
+  readonly errorFailure: Readonly<Ref<RenderFailure>>
   /** SF24.1: backend waveform peaks (min/max/rms) over a time range at `buckets` resolution. */
   getPeaks(aTimeStartSec: number, aTimeEndSec: number, aBuckets: number): Promise<AudioPeak[]>
   open(aParams: SpectrogramAnalysisParams & { readonly filePath?: string; readonly soloVoiceIds?: readonly number[] }): Promise<SpectrogramAnalysisInfo>
@@ -195,6 +198,10 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
   const preparing = ref(false)
   const fetchingTiles = ref(false)
   const error = ref<string | null>(null)
+  // score-levels-wait SLW-D13 (SLW1.6): код и ключ отказа `spectrogram:error` — `render-stopped` («Остановить всё») и
+  // ключ содержимого рендера: по ним место показа пишет «остановлено» и узнаёт свой `cleared` (render-stall-state.ts).
+  // Прочий сбой — `null`, текст в `error` как прежде.
+  const errorFailure = shallowRef<RenderFailure>(NO_RENDER_FAILURE)
 
   const staleWindows = shallowRef<readonly SpectrogramChangedWindow[]>([])
   const clearStaleWindows = (): void => {
@@ -416,6 +423,7 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
       if (pendingTiles.has(aMessage.requestId)) {
         pendingTiles.delete(aMessage.requestId)
         error.value = aMessage.error
+        errorFailure.value = renderFailureOf(aMessage)
         updateLoading()
       }
     }
@@ -505,6 +513,7 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
   ): Promise<SpectrogramAnalysisInfo> {
     await untilActive() // ET4.1: фоновая панель не открывает анализы (см. panelActive)
     error.value = null
+    errorFailure.value = NO_RENDER_FAILURE
     opening = true
     // IR8.5: rapid consecutive Saves put two opens in flight. The FIRST one's response must then not
     // touch any state: it would set analysisId and, on its way out, clear closedAnalysisId — after
@@ -604,6 +613,7 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
     updateLoading()
     const message = resp.type === 'spectrogram:error' ? resp.error : 'spectrogram: open failed'
     error.value = message
+    errorFailure.value = resp.type === 'spectrogram:error' ? renderFailureOf(resp) : NO_RENDER_FAILURE
     throw new Error(message)
   }
 
@@ -612,6 +622,7 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
     if (!panelActive.value) throw new Error('spectrogram: panel inactive')
     if (analysisId === null) throw new Error('spectrogram: no open analysis to reconfigure')
     error.value = null
+    errorFailure.value = NO_RENDER_FAILURE
     opening = true
     updateLoading()
     const requestId = nextRequestId()
@@ -641,6 +652,7 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
     updateLoading()
     const message = resp.type === 'spectrogram:error' ? resp.error : 'spectrogram: reconfigure failed'
     error.value = message
+    errorFailure.value = resp.type === 'spectrogram:error' ? renderFailureOf(resp) : NO_RENDER_FAILURE
     throw new Error(message)
   }
 
@@ -897,5 +909,5 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
 
   onScopeDispose(dispose)
 
-  return { analysis, tiles, loading, preparing, fetchingTiles, error, open, reconfigure, setView, pointQuery, areaQuery, getPeaks, close, dispose, staleWindows, clearStaleWindows, markStale, diagId }
+  return { analysis, tiles, loading, preparing, fetchingTiles, error, errorFailure, open, reconfigure, setView, pointQuery, areaQuery, getPeaks, close, dispose, staleWindows, clearStaleWindows, markStale, diagId }
 }

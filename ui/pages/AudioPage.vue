@@ -332,6 +332,8 @@ import { useI18n } from 'vue-i18n'
 import { audioApi } from '../audio-api'
 import { activeGtrackLanes, flushAllGtrackLanesBeforeExit, mountedGtrackLanes, useSharedGtrackLanes, type GtrackLanes } from '../composables/use-gtrack-lanes'
 import { isSameProjectPath, projectPathKey } from '../composables/project-name-rules'
+import { openRenderStallDialog } from '../composables/render-stall-state'
+import { isRenderStoppedError } from '../composables/solo-levels-store'
 import { backgroundTabMode, scheduleSubscriptionPaths } from '../composables/background-tab-mode'
 import { tabPathsWithConflict } from '../composables/editor-tab-conflict'
 import { editorTabPaneFor, forgetEditorTabPanes } from '../components/editor-tab-panes'
@@ -1752,6 +1754,18 @@ async function downloadSelectedAudio(format: ExportAudioFileKind, fileName?: str
       URL.revokeObjectURL(objectUrl)
     }, 0)
   } catch (error) {
+    // score-levels-wait SLW-D13 (SLW1.6): рендер экспорта остановлен «Остановить всё» — словами интерфейса, кнопка
+    // открывает единый диалог. По `cleared` экспорт не повторяется (разовый жест, SLW-D15): владелец повторит сам.
+    if (isRenderStoppedError(error)) {
+      const message = t('audio.renderStoppedExport')
+      audio.setClientError(message)
+      $q.notify({
+        type: 'negative',
+        message,
+        actions: [{ label: t('audio.renderStallOpen'), color: 'white', handler: openRenderStallDialog }],
+      })
+      return
+    }
     const message = error instanceof Error ? error.message : t('audio.exportFailed')
     audio.setClientError(message)
     $q.notify({ type: 'negative', message })

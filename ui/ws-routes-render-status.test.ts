@@ -4,11 +4,12 @@
 // регистрирует `plugin.ts`). На `cleared` с ключом отметки стор сессии (`getSoloLevelsStore`, настоящий) спрашивает
 // остановленный набор снова. Настоящие стор и `audioApi`; подменён только `fetch`, и только для своего пути — у
 // стора сессии этого файла не остаётся чужого следа (путь уникальный).
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test'
 
+import { renderStallRows, resetRenderStallForTests } from './composables/render-stall-state'
 import { getSoloLevelsStore } from './composables/solo-levels-store'
 import { RENDER_STOPPED_CODE, type AudioServerEvent, type RenderStatusEvent } from './protocol'
-import { handleAudioEvent, handleRenderStatusEvent } from './ws-routes'
+import { handleAudioEvent, handleConnectionState, handleRenderStatusEvent } from './ws-routes'
 
 const PATH = 'C:\\slw15-ws-routes\\a.gnaural'
 const ours = (aInput: unknown): boolean => String(aInput instanceof Request ? aInput.url : aInput).includes(encodeURIComponent(PATH))
@@ -26,6 +27,10 @@ beforeAll(() => {
 })
 afterAll(() => {
   globalThis.fetch = originalFetch
+})
+// SLW1.6: обработчик пишет и в состояние зависших рендеров (синглтон модуля) — соседям оно достаётся чистым.
+afterEach(() => {
+  resetRenderStallForTests()
 })
 const settle = async (): Promise<void> => {
   for (let i = 0; i < 10; i += 1) await new Promise((aResolve) => setTimeout(aResolve, 1))
@@ -51,5 +56,16 @@ describe('SLW-D15: render_status в ws-регистрации компонент
     handleRenderStatusEvent({ type: 'render_status', state: 'cleared', filePath: PATH, keys: ['K-slw15'], redraw: false })
     await settle()
     expect(asked).toBe(2)
+  })
+
+  test('SLW1.6: retrying и stopped — строки единого диалога; cleared снимает; новое подключение сбрасывает до снимка', () => {
+    const base = { filePath: PATH, set: 'mix', kind: 'full', rangeSec: null, stage: 'synth', what: 'mix block at frame 0', attempt: 1, stalledSec: 11, elapsedSec: 20, pid: 1, serial: 2, done: 3, total: 4, atMs: 5 } as const
+    expect(handleRenderStatusEvent({ type: 'render_status', state: 'retrying', key: 'K-a', ...base })).toBe(true)
+    expect(handleRenderStatusEvent({ type: 'render_status', state: 'stopped', key: 'K-b', ...base })).toBe(true)
+    expect(renderStallRows().map((aRow) => `${aRow.key}:${aRow.state}`)).toEqual(['K-a:retrying', 'K-b:stopped'])
+    handleRenderStatusEvent({ type: 'render_status', state: 'cleared', filePath: PATH, keys: ['K-a'], redraw: false })
+    expect(renderStallRows().map((aRow) => aRow.key)).toEqual(['K-b'])
+    handleConnectionState('connected')
+    expect(renderStallRows()).toEqual([])
   })
 })
