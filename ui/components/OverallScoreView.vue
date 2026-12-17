@@ -6,10 +6,12 @@
        tooltip are the clip strip's (clip-strip.ts, pcm-clip-events.ts, pcm-clip-tooltip.ts); what is new is the
        gesture: a PRESS on a block that moves is a drag — the launch point follows it (the host's setPointTime, live,
        then one journal step); a press that does not move is a click — «select this launch point»; a click anywhere
-       else seeks. The selection is mirrored into data-selected-* — what a probe can read back. -->
+       else seeks. The selection is mirrored into data-selected-* — what a probe can read back.
+       score-levels-wait SLW-D8: while the layers' levels are awaited, a text line under the canvas (DOM — the lock
+       reads it) says how far the work is, or that the render stalled / was stopped; the root grows by that line. -->
   <div
     class="overall-score"
-    :style="{ height: `${layout.totalHeight}px` }"
+    :style="{ height: levelsNotice.length > 0 ? 'auto' : `${layout.totalHeight}px` }"
     data-overall-score
     :data-score-rows="rows.length"
     :data-score-max-count="concurrency.maxCount"
@@ -21,6 +23,7 @@
     <canvas
       ref="canvasEl"
       class="overall-score__canvas"
+      :style="{ height: `${layout.totalHeight}px` }"
       :class="{ 'overall-score__canvas--hit': hover !== null, 'overall-score__canvas--drag': pressActive }"
       role="img"
       :aria-label="t('audio.tracksOverallScore')"
@@ -30,6 +33,28 @@
       @pointercancel="onPointerCancel"
       @pointerleave="onPointerLeave"
     />
+    <div
+      v-if="levelsNotice.length > 0"
+      class="overall-score__levels-wait"
+      :style="{ paddingLeft: `${GTRACK_AXIS_MARGIN.left}px` }"
+      data-score-levels-wait
+    >
+      <span class="overall-score__levels-wait-title">{{ t('audio.scoreLevelsWaitTitle') }}</span>
+      <span
+        v-for="(notice, index) in levelsNotice"
+        :key="notice.layer"
+        class="overall-score__levels-wait-layer"
+        :class="{
+          'overall-score__levels-wait-layer--stall': notice.kind === 'stall',
+          'overall-score__levels-wait-layer--stopped': notice.kind === 'stopped',
+        }"
+        :data-score-levels-wait-layer="notice.layer"
+        :data-score-levels-wait-kind="notice.kind"
+        :data-score-levels-wait-phase="notice.phase ?? undefined"
+        :data-score-levels-wait-percent="notice.percent ?? undefined"
+        :data-score-levels-wait-retry="notice.retry ?? undefined"
+      >{{ index > 0 ? ', ' : ' ' }}{{ levelsNoticeText(notice) }}</span>
+    </div>
     <app-tooltip :at="hoverAnchor" class="overall-score__tooltip">
       <template v-if="hoverTooltip !== null">
         <div class="overall-score__tooltip-name">{{ hoverTooltip.name }}</div>
@@ -59,6 +84,7 @@ import { pcmClipLaunches } from '../composables/pcm-clip-events'
 import { CLIP_LABEL_FONT, CLIP_LABEL_PAD_PX, clipFileName, clipLabelMeasure, drawClipHatching, drawClipNameLabels, measureClipRowHeight } from '../composables/pcm-clip-draw'
 import { CLIP_NAME_GAP_PX, clipNameLabelAt, rowClipNameLabels, type ClipNameLabel } from '../composables/clip-name-labels'
 import { pcmClipTooltip } from '../composables/pcm-clip-tooltip'
+import type { ScoreLevelsLayerNotice } from '../composables/score-levels-notice'
 import { TIMBRE_LIGHTNESS_PCT, TIMBRE_SATURATION_PCT, pcmTimbreHue, type PcmTimbreScale } from '../composables/pcm-timbre'
 import {
   createScoreDrag,
@@ -92,7 +118,11 @@ const props = defineProps<{
   /** PCV3.3 (PCV-D10, PCV-D21): the two layers' levels by the engine's render — RMS per bucket of all the PCM voices
    *  of the mix and of all the other voices of the mix; null — that layer has no voices or no levels (yet). */
   layerLevels: { readonly pcm: Float32Array | null; readonly others: Float32Array | null; readonly bucketSec: number }
+  /** score-levels-wait SLW-D8: what to say about the layers' levels while they are awaited (empty — no line). The host
+   *  builds it with scoreLevelsLayerNotice: progress only before the first curves, stall and «stopped» always. */
+  levelsNotice?: readonly ScoreLevelsLayerNotice[]
 }>()
+const levelsNotice = computed<readonly ScoreLevelsLayerNotice[]>(() => props.levelsNotice ?? [])
 
 const emit = defineEmits<{
   /** A press-release on a block that did not move: the launch point (voice + index of the point that starts the launch). */
@@ -127,6 +157,21 @@ const concurrency = computed(() => scoreConcurrency(rowVoices.value.map(({ voice
 })))
 /** PCV3.3: the levels band's floor (dBFS) from the data itself — null: no sound in either layer, no band. */
 const levelsFloorDb = computed(() => scoreLevelsFloorDb([props.layerLevels.pcm, props.layerLevels.others]))
+/** SLW-D8: one layer's part of the line — «клипы — рендер 43 %», «прочие — рендер завис, повтор №1 (…)». */
+function levelsNoticeText(aNotice: ScoreLevelsLayerNotice): string {
+  const layer = aNotice.layer === 'pcm' ? t('audio.scoreLevelsWaitLayerPcm') : t('audio.scoreLevelsWaitLayerOthers')
+  const phase = aNotice.phase === 'rendering'
+    ? t('audio.scoreLevelsWaitRendering')
+    : aNotice.phase === 'reading' ? t('audio.scoreLevelsWaitReading') : t('audio.scoreLevelsWaitPending')
+  const state = aNotice.kind === 'stopped'
+    ? t('audio.scoreLevelsWaitStopped')
+    : aNotice.kind === 'stall'
+      ? (aNotice.what !== null && aNotice.what !== ''
+        ? t('audio.scoreLevelsWaitStallAt', { retry: aNotice.retry ?? 1, what: aNotice.what })
+        : t('audio.scoreLevelsWaitStall', { retry: aNotice.retry ?? 1 }))
+      : aNotice.percent !== null ? t('audio.scoreLevelsWaitPercent', { phase, percent: aNotice.percent }) : phase
+  return t('audio.scoreLevelsWaitItem', { layer, state })
+}
 /** For probes: which layers have levels — 'pcm+others', 'pcm', 'others' or 'none'. */
 const levelsState = computed(() =>
   [props.layerLevels.pcm !== null ? 'pcm' : '', props.layerLevels.others !== null ? 'others' : ''].filter((x) => x !== '').join('+') || 'none')
@@ -500,6 +545,25 @@ onBeforeUnmount(() => {
   height: 100%;
   touch-action: none;
   width: 100%;
+}
+/* SLW-D8: the levels line — where the levels band will be drawn, one line of small text. */
+.overall-score__levels-wait {
+  color: #94a3b8;
+  font-size: 12px;
+  line-height: 18px;
+  overflow: hidden;
+  padding: 0 4px 2px 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.overall-score__levels-wait-title {
+  color: #cbd5e1;
+}
+.overall-score__levels-wait-layer--stall {
+  color: #fbbf24;
+}
+.overall-score__levels-wait-layer--stopped {
+  color: #f87171;
 }
 .overall-score__canvas--hit {
   cursor: grab;

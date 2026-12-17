@@ -4,6 +4,7 @@
 // `MindWaveCore/ui/services/ws.ts`, обработчик `audio_*` — первым в
 // `MindWaveCore/ui/services/register-ws-handlers.ts`. Перенесены без изменения поведения;
 // регистрирует их `createGnauralPlugin` (`plugin.ts`) — там же сказано, почему порядок важен.
+import { getSoloLevelsStore } from './composables/solo-levels-store'
 import type { AudioServerEvent } from './protocol'
 import { useAudioStore } from './stores/audio'
 
@@ -102,6 +103,23 @@ export function handleAudioEvent(event: AudioServerEvent): boolean {
   }
 
   return false
+}
+
+/**
+ * score-levels-wait SLW-D15 (F-0144): `render_status` — состояние зависших и остановленных рендеров (сервер шлёт его в
+ * тему «ui» и снимком на открытии сокета). SLW1.5: `cleared` — потребители спрашивают снова; здесь — стор уровней
+ * партитуры (его наборы с этими ключами и, на «Перерисовать всё», все наборы файла). Единый диалог зависших рендеров
+ * (SLW1.6) берёт отсюда же `retrying` / `stopped`. Тип не начинается с `audio_` — отдельный обработчик, тоже без
+ * состояния (стор берётся в момент события).
+ */
+export function handleRenderStatusEvent(event: AudioServerEvent): boolean {
+  if (event.type !== 'render_status') {
+    return false
+  }
+  if (event.state === 'cleared') {
+    getSoloLevelsStore().handleRenderCleared(event)
+  }
+  return true
 }
 
 /**

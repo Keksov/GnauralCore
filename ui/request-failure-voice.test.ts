@@ -339,6 +339,13 @@ const CALLER_SITES: readonly CallerSite[] = [
     voice: 'запись failed / флаг routeMissing + одна подсказка audio.soloLevelsRouteMissing (PCV-D21)',
     guard: ['composables/solo-levels-store.test.ts', 'старый сервер — признак, одна весть, дальше запросов нет'],
   },
+  // score-levels-wait SLW1.5 (F-0144): замороженная копия стора SLW1.2 (3d1e9c5) — клиент старой сборки для замка
+  // совместимости; в продакшен её никто не импортирует. Голос тот же, что у стора SLW1.2: отказ — запись failed.
+  {
+    site: 'composables/solo-levels-store.slw12-copy.ts:fetchSoloLevels',
+    voice: 'запись failed (копия стора SLW1.2 — только для замка совместимости, SLW-D13)',
+    guard: ['composables/solo-levels-stopped.test.ts', '409 render-stopped на первый запрос — запись failed, запрос один (не повторяется), не «старый сервер»'],
+  },
   // analysis-memory AMS1.3 (F-0131): форма памяти анализов — отказ строкой на месте (memoryFailure), без тоста.
   {
     site: 'settings/GnauralSettingsTab.vue:fetchAnalysisMemory',

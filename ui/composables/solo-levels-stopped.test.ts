@@ -1,15 +1,23 @@
 // ЗАМОК score-levels-wait SLW1.4 (F-0144; SLW-D13): «остановлено пользователем» доходит до стора уровней ОТКАЗОМ.
 //
 // Сервер на «Остановить всё» отвечает ручке уровней не 2xx (409) с телом `{ error, code: "render-stopped", key }`.
-// Стор SLW1.2 (solo-levels-store.ts, не тронут с GnauralCore 3d1e9c5) обязан положить запись в `failed` — и при
-// первом же ответе, и посреди переспроса «ещё считается», — а не в «готово» и не в вечный переспрос. Настоящие
+// Клиент, уже открытый до обновления (кэш окна), — это стор SLW1.2: его точная копия из GnauralCore 3d1e9c5 лежит в
+// solo-levels-store.slw12-copy.ts (байт в байт, sha256 сверяется ниже; в работе её не импортирует никто). Он обязан
+// положить запись в `failed` — и при первом же ответе, и посреди переспроса «ещё считается», — а не в «готово» и не в
+// вечный переспрос. Новый стор (SLW1.5) кладёт `stopped` — это замок solo-levels-store.test.ts. Настоящие
 // `audioApi.fetchSoloLevels`, `requestJson` и обёртка повторов; подменён только `fetch`, и только для своего пути
 // (чужой трафик соседних файлов уходит в прежний `fetch` нетронутым).
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 
 import { audioApi } from '../audio-api'
 import { RENDER_STOPPED_CODE, type AudioSoloLevelsPending, type RenderStoppedRefusal } from '../protocol'
-import { createSoloLevelsStore } from './solo-levels-store'
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+
+import { createSoloLevelsStore } from './solo-levels-store.slw12-copy'
+
+/** sha256 файла ui/composables/solo-levels-store.ts в GnauralCore 3d1e9c5 (SLW1.2). */
+const SLW12_STORE_SHA256 = '71ee200ce87d9f913b88735af8d28cc08cf4e45182ad42d3f4d6b09fbeed9b6e'
 
 const PATH = 'C:\\slw14-stopped\\a.gnaural'
 const ours = (aInput: unknown): boolean => String(aInput instanceof Request ? aInput.url : aInput).includes(encodeURIComponent(PATH))
@@ -56,7 +64,12 @@ const makeStore = () => {
   return { store, missing: () => missing }
 }
 
-describe('SLW-D13: отказ «остановлено» в сторе уровней', () => {
+describe('SLW-D13: отказ «остановлено» в сторе уровней SLW1.2 (клиент старой сборки)', () => {
+  test('копия — байт в байт стор SLW1.2 (3d1e9c5)', () => {
+    const bytes = readFileSync(new URL('./solo-levels-store.slw12-copy.ts', import.meta.url))
+    expect(createHash('sha256').update(bytes).digest('hex')).toBe(SLW12_STORE_SHA256)
+  })
+
   test('409 render-stopped на первый запрос — запись failed, запрос один (не повторяется), не «старый сервер»', async () => {
     const s = makeStore()
     answers.push(stopped())
@@ -77,5 +90,40 @@ describe('SLW-D13: отказ «остановлено» в сторе уров�
     expect(asked).toBe(3)
     await settle()
     expect(asked).toBe(3)
+  })
+})
+
+// SLW-D10 (SLW1.5): удержание сервера ≤ 1 с ≪ срока попытки, и `fetchSoloLevels` идёт с ОБЫЧНЫМИ сроками обёртки —
+// первая попытка 10 000, повторы 3 000 (в SLW1.2 повторы шли со сроком 10 000). Наблюдается на настоящем вызове: каждая
+// попытка «истекает» сразу (TimeoutError от fetch), а сроки, которые обёртка ставит своим таймером попытки, пишутся
+// перехватом setTimeout ТОЛЬКО внутри этого вызова (AsyncLocalStorage) — ждать настоящие 16 с не нужно.
+describe('SLW-D10: сроки попытки уровней — обычные', () => {
+  test('первая попытка — FIRST_ATTEMPT_TIMEOUT_MS, повторы — RETRY_TIMEOUT_MS', async () => {
+    const { AsyncLocalStorage } = await import('node:async_hooks')
+    const { FIRST_ATTEMPT_TIMEOUT_MS, RETRY_TIMEOUT_MS } = await import('../resilient-request')
+    const inCall = new AsyncLocalStorage<true>()
+    const deadlines: number[] = []
+    const originalSetTimeout = globalThis.setTimeout
+    let arrivals = 0
+    globalThis.fetch = (async (aInput: unknown, aInit?: RequestInit): Promise<Response> => {
+      if (!ours(aInput)) return await originalFetch(aInput as Request, aInit)
+      arrivals += 1
+      if (arrivals < 3) throw new DOMException('срок вышел', 'TimeoutError')
+      return pending()
+    }) as typeof fetch
+    globalThis.setTimeout = ((aHandler: (...aArgs: unknown[]) => void, aMs?: number, ...aArgs: unknown[]) => {
+      // Таймеры попыток — не короче секунды; пауза между попытками (150 мс) сюда не попадает.
+      if (inCall.getStore() === true && (aMs ?? 0) >= 1_000) deadlines.push(aMs ?? 0)
+      return originalSetTimeout(aHandler, aMs, ...aArgs)
+    }) as typeof setTimeout
+    try {
+      const answer = await inCall.run(true, () => audioApi.fetchSoloLevels(PATH, [1]))
+      expect(answer.pending).toBe(true)
+    } finally {
+      globalThis.setTimeout = originalSetTimeout
+    }
+    expect(arrivals).toBe(3)
+    expect(deadlines).toEqual([FIRST_ATTEMPT_TIMEOUT_MS, RETRY_TIMEOUT_MS, RETRY_TIMEOUT_MS])
+    expect([FIRST_ATTEMPT_TIMEOUT_MS, RETRY_TIMEOUT_MS]).toEqual([10_000, 3_000])
   })
 })

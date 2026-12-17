@@ -17,7 +17,7 @@ import { stat } from "node:fs/promises"
 
 import { isRecord } from "../../SharedPasCore/ts/json-line"
 import { errorResponse, jsonResponse, parseBooleanQuery, parseJsonBody } from "../../HostKitCore/server/http"
-import { resolveAllowedAudioFilePath } from "./audio-file-utils"
+import { resolveAllowedAudioFilePath, type ResolvedAudioFile } from "./audio-file-utils"
 import { ensureFile, parseRequestedAudioFormat, type AudioRenderer, type LocalAudioFileKind } from "./audio-render"
 import type { AudioCacheManifest } from "./audio-cache-manifest"
 import type { ClipSummaryService } from "./clip-summary"
@@ -38,6 +38,19 @@ import { perfLog, perfNow } from "./undo-log-perf-log"
 import { isVersionLogError, type VersionLogCommitInput, type VersionLogGcPolicy, type VersionLogRefsPatch, type VersionLogStore } from "./version-log-store"
 import { userDataRootFenceProblem } from "./write-fence"
 import type { AudioVoiceMuteItem, AudioVoiceMuteResponse, RenderStoppedRefusal, ProjectListResponse, ProjectSectionResponse, ProjectSettingsResponse, ProjectShadowPutResponse, ProjectShadowResponse, ProjectUndoLogAppendResponse, ProjectUndoLogBranchesResponse, ProjectUndoLogChainResponse, ProjectUndoLogDeleteBranchResponse, ProjectUndoLogRefsResponse } from "./protocol"
+import { SOLO_LEVELS_POLL_MS } from "./protocol"
+
+/** SLW-D6: запас срока ответа опроса уровней сверх P — здоровый полный путь (удержание P) укладывается в него. */
+export const SOLO_LEVELS_DEADLINE_SLACK_MS = 250
+
+/** SLW-D6: строка следа опроса уровней — след не имеет права уронить ответ (каталог диагностики не задан и т. п.). */
+const traceSoloLevels = (aLine: string): void => {
+  try {
+    uiDiagAppend([`${new Date().toISOString()} server | ${aLine}`])
+  } catch {
+    // без следа
+  }
+}
 
 /**
  * score-levels-wait SLW-D13: отказ «рендер остановлен пользователем» — не 2xx (409) с кодом и ключом содержимого:
@@ -184,6 +197,10 @@ export const requestPathSegments = (aUrl: URL): string[] => aUrl.pathname.split(
 
 /** Разбор `/api/*` компонента: ответ — или `null`, «не моя ручка» (дальше — другие модули, хвост каркаса). */
 export const createGnauralApiHandler = (aDeps: GnauralApiHandlerDeps): ((aRequest: Request) => Promise<Response | null>) => {
+  // score-levels-wait SLW-D6: запрошенный путь расписания → проверенный (доступ, тип, существование) — для ответа опроса
+  // уровней из памяти по сроку P (ветка solo-levels ниже). Пополняется только успешной проверкой.
+  const soloLevelsCheckedPaths = new Map<string, string>()
+  const soloLevelsResolvedPaths = new Map<string, ResolvedAudioFile>()
   const {
     gnauralSession,
     gnauralSettings,
@@ -1072,22 +1089,77 @@ export const createGnauralApiHandler = (aDeps: GnauralApiHandlerDeps): ((aReques
       if (solo.length === 0 || solo.some((aId) => !Number.isInteger(aId) || aId < 0)) {
         return errorResponse(400, "solo query parameter must be a non-empty list of voice ids")
       }
-      const resolvedFile = resolveAllowedAudioFilePath(requestedPath, await getAudioAccessRoots())
-      if (resolvedFile === null) {
-        return errorResponse(403, "Requested audio file is outside the allowed roots or has an unsupported type")
-      }
-      if (resolvedFile.fileKind !== "gnaural") {
-        return errorResponse(400, "solo levels are for schedules (.gnaural)")
-      }
-      if (!(await ensureFile(resolvedFile.filePath))) {
-        return errorResponse(404, "Audio file not found")
+      // score-levels-wait SLW-D6: ответ обещан не позже P (+ доставка); ответ дольше P + 500 мс — строка следа с
+      // разбивкой по фазам (корни доступа, путь, файл, работа службы): что держало опрос, когда диск занят рендерами.
+      // Пробник A2 (SLW1.5) мерил до 13 с: чтение расписания для ключа работы и проверки файла ждали диск, занятый
+      // тремя рендерами по 2,5 ГБ. Поэтому опрос пары, чей файл уже проверен (`soloLevelsCheckedPaths`), ограничен
+      // сроком P (+ `SOLO_LEVELS_DEADLINE_SLACK_MS`: на здоровом диске полный путь сам отвечает в P и этот срок не
+      // срабатывает): не уложился — ответ «ещё считается» из памяти службы (`pendingNow`), полный путь доходит в
+      // фоне. Первый запрос пары (идущей работы нет) ждёт полный путь, как прежде.
+      const checkedPath = soloLevelsCheckedPaths.get(requestedPath)
+      const full = handleSoloLevels(requestedPath, solo)
+      if (checkedPath === undefined || soloLevels.pendingNow === undefined) return await full
+      let deadlineTimer: ReturnType<typeof setTimeout> | undefined
+      const deadline = new Promise<null>((aResolve) => {
+        deadlineTimer = setTimeout(() => aResolve(null), SOLO_LEVELS_POLL_MS + SOLO_LEVELS_DEADLINE_SLACK_MS)
+      })
+      const first = await Promise.race([full, deadline])
+      clearTimeout(deadlineTimer)
+      if (first !== null) return first
+      const now = soloLevels.pendingNow(checkedPath, solo)
+      if (now === null) return await full
+      // Полный путь доходит в фоне; его отказ уже некому отдавать — не дать ему стать необработанным.
+      full.catch(() => undefined)
+      traceSoloLevels(`solo-levels ответ из памяти по сроку P solo=${solo.join(",")}`)
+      return jsonResponse(now)
+    }
+
+    async function handleSoloLevels(requestedPath: string, solo: readonly number[]): Promise<Response> {
+      const startedAt = Date.now()
+      const phases: string[] = []
+      const mark = (aName: string, aSince: number): number => {
+        const at = Date.now()
+        phases.push(`${aName}=${at - aSince}`)
+        return at
       }
       try {
-        return jsonResponse(await soloLevels.get(resolvedFile.filePath, solo))
-      } catch (error) {
-        if (error instanceof RenderStoppedError) return renderStoppedResponse(error)
-        const message = error instanceof Error ? error.message : "Failed to measure the voice levels"
-        return errorResponse(500, message)
+        const roots = await getAudioAccessRoots()
+        let at = mark("корни", startedAt)
+        // Проверка пути с ограниченными корнями зовёт realpathSync (audio-file-utils.ts) — СИНХРОННО: при диске, занятом
+        // рендерами, она стояла до секунды и держала весь цикл событий сервера. Опрос раз в P проверенного пути при тех
+        // же корнях берёт результат прошлой проверки; другие корни (Настройки) — проверка заново.
+        const checkKey = `${JSON.stringify(roots)}\u0000${requestedPath}`
+        const checked = soloLevelsResolvedPaths.get(checkKey)
+        const resolvedFile = checked ?? resolveAllowedAudioFilePath(requestedPath, roots)
+        at = mark("путь", at)
+        if (resolvedFile === null) {
+          return errorResponse(403, "Requested audio file is outside the allowed roots or has an unsupported type")
+        }
+        if (resolvedFile.fileKind !== "gnaural") {
+          return errorResponse(400, "solo levels are for schedules (.gnaural)")
+        }
+        const exists = await ensureFile(resolvedFile.filePath)
+        at = mark("файл", at)
+        if (!exists) {
+          return errorResponse(404, "Audio file not found")
+        }
+        soloLevelsCheckedPaths.set(requestedPath, resolvedFile.filePath)
+        soloLevelsResolvedPaths.set(checkKey, resolvedFile)
+        try {
+          const answer = await soloLevels.get(resolvedFile.filePath, solo)
+          mark("работа", at)
+          return jsonResponse(answer)
+        } catch (error) {
+          mark("работа", at)
+          if (error instanceof RenderStoppedError) return renderStoppedResponse(error)
+          const message = error instanceof Error ? error.message : "Failed to measure the voice levels"
+          return errorResponse(500, message)
+        }
+      } finally {
+        const total = Date.now() - startedAt
+        if (total > SOLO_LEVELS_POLL_MS + 500) {
+          traceSoloLevels(`solo-levels медленный ответ ms=${total} ${phases.join(" ")} solo=${solo.join(",")}`)
+        }
       }
     }
 

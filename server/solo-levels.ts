@@ -100,6 +100,13 @@ export interface SoloLevelsService {
    * `RenderStoppedError`, ручка отвечает им не 2xx.
    */
   get(aFilePath: string, aSoloVoiceIds: readonly number[]): Promise<AudioSoloLevelsResponse>
+  /**
+   * SLW-D6 (SLW1.5, замер пробника A2): ответ «ещё считается» ИЗ ПАМЯТИ — без диска: у пары «путь + набор» идёт работа
+   * → её ход (и зритель продлён); нет идущей работы → `null`. Ручка отвечает им, когда полный путь (проверки файла,
+   * ключ работы — чтение расписания) не уложился в P: занятый рендерами диск держал их до 9 с, и опрос с повтором 3 с
+   * терял ответы (SLW-D10).
+   */
+  pendingNow?(aFilePath: string, aSoloVoiceIds: readonly number[]): AudioSoloLevelsResponse | null
 }
 
 /** SLW-D11: одна работа службы на ключ «путь | набор | отпечаток содержимого». */
@@ -143,6 +150,23 @@ export const createSoloLevelsService = (aDeps: {
   // он только продлевает зрителя и забирает ход. Работа уходит из карты, кончившись (уровни или отказ) — следующий
   // опрос после отказа (в том числе «завис без зрителя») заводит новую.
   const works = new Map<string, LevelsWork>()
+  // SLW-D6: самая свежая идущая работа пары «путь + набор» — для ответа из памяти (`pendingNow`), и ОДНО вычисление
+  // ключа работы на пару: опросы раз в P, пришедшие, пока диск держит чтение расписания, ждут то же чтение, а не
+  // заводят своё (иначе занятый диск получал бы по чтению на каждый опрос).
+  const latest = new Map<string, LevelsWork>()
+  const keysInFlight = new Map<string, Promise<string>>()
+  const workKeyOnce = (aFilePath: string, aSolo: readonly number[], aPairKey: string): Promise<string> | null => {
+    if (aDeps.workKey === undefined) return null
+    const known = keysInFlight.get(aPairKey)
+    if (known !== undefined) return known
+    const computing = aDeps.workKey(aFilePath, aSolo)
+    keysInFlight.set(aPairKey, computing)
+    const done = (): void => {
+      if (keysInFlight.get(aPairKey) === computing) keysInFlight.delete(aPairKey)
+    }
+    computing.then(done, done)
+    return computing
+  }
 
   const say = (aLine: string): void => {
     try {
@@ -205,8 +229,10 @@ export const createSoloLevelsService = (aDeps: {
     })()
     const work: LevelsWork = { promise, state }
     works.set(aKey, work)
+    latest.set(aPairKey, work)
     const forget = (): void => {
       if (works.get(aKey) === work) works.delete(aKey)
+      if (latest.get(aPairKey) === work) latest.delete(aPairKey)
     }
     // Отказ после ответа «ещё считается» не должен стать необработанным: его сообщит следующий опрос — новой работой.
     promise.then(forget, forget)
@@ -218,7 +244,10 @@ export const createSoloLevelsService = (aDeps: {
       const solo = [...new Set(aSoloVoiceIds)].sort((a, b) => a - b)
       if (solo.length === 0) throw new Error("solo-levels: an empty voice set would render the whole mix")
       const pairKey = `${aFilePath}|${solo.join(",")}`
-      const hash = aDeps.workKey === undefined ? null : await aDeps.workKey(aFilePath, solo)
+      const keyStart = now()
+      const hash = await workKeyOnce(aFilePath, solo, pairKey)
+      // SLW-D6: ключ работы читает расписание с диска — при занятом диске это и есть задержка ответа сверх P.
+      if (now() - keyStart > pollMs) say(`solo-levels ключ работы медленно файл=${basename(aFilePath)} solo=${solo.join(",")} ms=${now() - keyStart}`)
       if (hash !== null) {
         const known = memo.get(pairKey)
         if (known !== undefined && known.revision === hash) return known
@@ -236,6 +265,13 @@ export const createSoloLevelsService = (aDeps: {
       } finally {
         clearTimeout(timer)
       }
+      return { ok: true, pending: true, filePath: aFilePath, solo, progress: work.state.progress }
+    },
+    pendingNow(aFilePath, aSoloVoiceIds) {
+      const solo = [...new Set(aSoloVoiceIds)].sort((a, b) => a - b)
+      const work = latest.get(`${aFilePath}|${solo.join(",")}`)
+      if (work === undefined) return null
+      work.state.lastPollAt = now()
       return { ok: true, pending: true, filePath: aFilePath, solo, progress: work.state.progress }
     },
   }

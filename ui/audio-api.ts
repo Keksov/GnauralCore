@@ -11,7 +11,6 @@ import type {
   AudioScheduleVoicePatchResponse,
   GnauralScheduleData,
 } from './protocol'
-import { SOLO_LEVELS_ATTEMPT_TIMEOUT_MS } from './protocol'
 
 // GT6.2 (GT-D11): mirrors the server's CacheSummary (server/audio-cache-manifest.ts).
 export interface AudioCacheEntry {
@@ -78,11 +77,17 @@ import { CALLER_TELLS, idempotent, longWork, NO_EDIT, resilientFetch, type Resil
  */
 export class AudioApiError extends Error {
   public readonly status: number
+  /** score-levels-wait SLW-D13: код отказа из тела ответа (`{ error, code, key }`), например `render-stopped`. */
+  public readonly code: string | null
+  /** SLW-D13/D14: ключ содержимого рендера, на котором стоит отметка «остановлено». */
+  public readonly key: string | null
 
-  public constructor(aStatus: number, aMessage: string) {
+  public constructor(aStatus: number, aMessage: string, aDetails: { readonly code?: string; readonly key?: string } = {}) {
     super(aMessage)
     this.name = 'AudioApiError'
     this.status = aStatus
+    this.code = aDetails.code ?? null
+    this.key = aDetails.key ?? null
   }
 }
 
@@ -128,7 +133,10 @@ async function requestJson<T>(path: string, init?: RequestInit, aResilience?: Re
 
   if (!response.ok) {
     if (isRecord(payload) && typeof payload.error === 'string') {
-      throw new AudioApiError(response.status, payload.error)
+      throw new AudioApiError(response.status, payload.error, {
+        ...(typeof payload.code === 'string' ? { code: payload.code } : {}),
+        ...(typeof payload.key === 'string' ? { key: payload.key } : {}),
+      })
     }
 
     throw new AudioApiError(response.status, `Request failed with status ${response.status}`)
@@ -189,16 +197,16 @@ export const audioApi = {
   },
   // pcm-viz PCV3.3 (PCV-D21): уровни набора голосов расписания по рендеру движка — слои партитуры; об отказе
   // говорит solo-levels-store.ts. score-levels-wait SLW-D3 (F-0144): НЕ долгая работа — сервер не держит запрос
-  // дольше своего срока ожидания и отвечает «ещё считается» (`pending`), стор переспрашивает. Попытка поэтому
-  // укладывается в срок протокола, и молчание сверх него — снова мёртвое соединение: обычные повторы, но каждый с
-  // тем же сроком (сервер вправе держать и повтор), а не с коротким сроком повтора (вывод — protocol/audio.ts).
+  // дольше `SOLO_LEVELS_POLL_MS` (1 с, SLW-D6) и отвечает «ещё считается» (`pending`) с ходом работы, стор
+  // переспрашивает. SLW-D10: удержание ≪ срока первой попытки (10 000 мс), поэтому сроки обычные — первая попытка
+  // 10 000, повтор 3 000: молчание сверх срока — мёртвое соединение, и повтор находит его втрое быстрее.
   fetchSoloLevels(filePath: string, solo: readonly number[], signal?: AbortSignal): Promise<AudioSoloLevelsResponse> {
     const query = `path=${encodeURIComponent(filePath)}&solo=${encodeURIComponent(solo.join(','))}`
     return requestJson<AudioSoloLevelsResponse>(`/api/audio/solo-levels?${query}`, {
       method: 'GET',
       cache: 'no-store',
       signal,
-    }, idempotent({ ...CALLER_TELLS, firstTimeoutMs: SOLO_LEVELS_ATTEMPT_TIMEOUT_MS, retryTimeoutMs: SOLO_LEVELS_ATTEMPT_TIMEOUT_MS }))
+    }, idempotent(CALLER_TELLS))
   },
 
   // GT6.2 (owner req. 13, GT-D11): audio output cache management.

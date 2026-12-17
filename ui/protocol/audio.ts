@@ -12,7 +12,6 @@
 // больше не означает «аудио-команда компонента», и предикат лгал бы на ЭЭГ-типах.
 
 import { isNonNegativeNumber, isNumber, isRecord } from '../../../SharedPasCore/ts/json-line'
-import { FIRST_ATTEMPT_TIMEOUT_MS } from '../resilient-request'
 import type { GnauralScheduleData } from './schedule'
 
 export type AudioFileKind = "wav" | "flac" | "gnaural"
@@ -241,8 +240,8 @@ export interface AudioSoloLevels {
 
 /**
  * score-levels-wait SLW-D2 (F-0144): ответ «ещё считается». Рендер набора идёт на всю длину расписания (у 4-часового
- * — около минуты); сервер ждёт его не дольше `SOLO_LEVELS_SERVER_WAIT_MS` и, не дождавшись, отвечает этим, а рендер
- * продолжается. Клиент спрашивает тот же набор снова — повтор присоединяется к идущему рендеру или берёт готовый.
+ * — около минуты); сервер ждёт его не дольше `SOLO_LEVELS_POLL_MS` (SLW-D6) и, не дождавшись, отвечает этим, а
+ * рендер продолжается. Клиент спрашивает тот же набор снова — повтор присоединяется к идущему рендеру или берёт готовый.
  * Сервер старой сборки этого ответа не шлёт (SLW-D4).
  */
 export interface AudioSoloLevelsPending {
@@ -284,13 +283,6 @@ export interface WorkProgress {
 
 /** SLW-D6 (владелец, треб. 3: P = 1 с): сервер держит запрос уровней до готовности, но не дольше этого. */
 export const SOLO_LEVELS_POLL_MS = 1_000
-
-/**
- * SLW-D2: срок попытки клиента ручки уровней — обычный срок первой попытки (`FIRST_ATTEMPT_TIMEOUT_MS`). Срок ожидания
- * сервера SLW-D2 заменён удержанием `SOLO_LEVELS_POLL_MS` (SLW-D6); клиент возвращается к обычным срокам в SLW1.5
- * (SLW-D10), тогда уйдёт и эта константа.
- */
-export const SOLO_LEVELS_ATTEMPT_TIMEOUT_MS = FIRST_ATTEMPT_TIMEOUT_MS
 
 /** SLW-D13: код отказа «рендер остановлен пользователем» (HTTP — тело `RenderStoppedRefusal`, ws — поле `code`). */
 export const RENDER_STOPPED_CODE = "render-stopped"

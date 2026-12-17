@@ -18,7 +18,6 @@ import { join } from "node:path"
 
 import { CLIP_SUMMARY_BUCKET_FRAMES } from "./clip-summary"
 import {
-  SOLO_LEVELS_ATTEMPT_TIMEOUT_MS,
   SOLO_LEVELS_POLL_MS,
   decodeClipSummaryPeaks,
   type AudioSoloLevels,
@@ -267,10 +266,9 @@ describe("SLW-D2 (F-0144): рендер дольше срока ожидания
     expect(src.released()).toBe(0) // рендера не было — отпускать нечего
   })
 
-  test("SLW-D6: удержание P = 1 000 мс (выбор владельца) — строго меньше срока попытки клиента", () => {
+  test("SLW-D6/D10: удержание P = 1 000 мс (выбор владельца) — много меньше обычного срока первой попытки клиента", () => {
     expect(SOLO_LEVELS_POLL_MS).toBe(1_000)
-    expect(SOLO_LEVELS_ATTEMPT_TIMEOUT_MS).toBe(FIRST_ATTEMPT_TIMEOUT_MS)
-    expect(SOLO_LEVELS_ATTEMPT_TIMEOUT_MS).toBeGreaterThan(SOLO_LEVELS_POLL_MS)
+    expect(FIRST_ATTEMPT_TIMEOUT_MS).toBeGreaterThanOrEqual(5 * SOLO_LEVELS_POLL_MS)
   })
 })
 

@@ -13,6 +13,7 @@ import {
   SPECTROGRAM_MESSAGE_PREFIX,
   handleAudioEvent,
   handleConnectionState,
+  handleRenderStatusEvent,
 } from './ws-routes'
 
 export type GnauralConnectionState = 'connecting' | 'connected' | 'disconnected'
@@ -107,6 +108,8 @@ export function createGnauralPlugin(options: GnauralPluginOptions): Plugin {
       // одна функция на модуль, а транспорт хранит обработчики и отвечаемые типы множествами и отдаёт
       // тот же канал на тот же префикс, — повторная установка на тот же транспорт ничего не меняет.
       ws.registerHandler(handleAudioEvent)
+      // score-levels-wait SLW-D15: состояние зависших рендеров (`render_status`) — свой обработчик, сразу за аудио.
+      ws.registerHandler(handleRenderStatusEvent)
       ws.registerAnsweredTypes(GNAURAL_ANSWERED_MESSAGE_TYPES)
       // SLS-D2 (F-0091): «состояние движка известно» относится к ТЕКУЩЕМУ подключению. `sync` — чтобы
       // сброс случился в самый момент перехода, раньше любого сообщения нового сокета (снимок

@@ -994,6 +994,7 @@
               :selection="gtracks.selection.value"
               :drag-api="gtracks"
               :layer-levels="scoreLayerLevels"
+              :levels-notice="scoreLevelsNotices"
               @pointerdown.capture="() => { setFocusedStop(OVERALL_SCORE_STOP); nudgeGraph = null }"
               @select-point="onScoreSelectPoint"
               @seek="handleSeek"
@@ -1275,6 +1276,7 @@ import { watchFileConflictPrompt } from '../composables/editor-tab-conflict'
 // pcm-viz PCV2.3 (PCV-D8, owner п. 11): the clip summaries of the WHOLE project give the timbre scale.
 import { getClipSummaryStore } from '../composables/clip-summary-store'
 import { getSoloLevelsStore, soloLevelsSetKey } from '../composables/solo-levels-store'
+import { scoreLevelsLayerNotice, type ScoreLevelsLayerNotice } from '../composables/score-levels-notice'
 import { scoreLayerSets } from '../composables/pcm-score'
 import { pcmTimbreScale } from '../composables/pcm-timbre'
 import { PCM_TYPE_INDEX } from '../composables/voice-types'
@@ -4109,6 +4111,20 @@ const scoreLayerLevels = computed(() => {
     others: others?.rms ?? null,
     bucketSec: any === null ? 0 : any.levels.bucketFrames / any.levels.sampleRate,
   }
+})
+// score-levels-wait SLW-D8 (F-0144): the line under the score — per layer, the progress of the first load, a stalled
+// render being retried, or «stopped by the user» (the rules: scoreLevelsLayerNotice).
+const scoreLevelsNotices = computed<readonly ScoreLevelsLayerNotice[]>(() => {
+  const path = panelFilePath.value
+  if (path === null || !scoreVisible.value) return []
+  const sets = scoreLayerVoiceSets.value
+  const notices: ScoreLevelsLayerNotice[] = []
+  for (const [layer, ids] of [['pcm', sets.pcm], ['others', sets.others]] as const) {
+    if (ids.length === 0) continue
+    const notice = scoreLevelsLayerNotice(layer, soloLevelsStore.entry(path, ids), soloLevelsStore.work(path, ids))
+    if (notice !== null) notices.push(notice)
+  }
+  return notices
 })
 
 // --- pcm-viz PCV-D22 (владелец пп. 19–20): Ctrl+стрелки --------------------------------------------------------------
