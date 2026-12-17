@@ -20,7 +20,7 @@ import { basename } from "node:path"
 import { SOLO_LEVELS_POLL_MS, type AudioSoloLevels, type AudioSoloLevelsResponse, type WorkProgress } from "./protocol"
 import { FIRST_ATTEMPT_TIMEOUT_MS } from "../ui/resilient-request"
 import { CLIP_SUMMARY_BUCKET_FRAMES, CLIP_SUMMARY_SAMPLE_RATE } from "./clip-summary"
-import type { RenderProgress } from "./render-pass"
+import { RenderAbortedError, type RenderProgress } from "./render-pass"
 import { readWavDataRegion } from "./wav-splice"
 import { projectIdentityKey } from "./project-store"
 
@@ -269,6 +269,20 @@ export const createSoloLevelsService = (aDeps: {
       try {
         const levels = await Promise.race([work.promise, held])
         if (levels !== null) return levels
+      } catch (error) {
+        // SLW-D19: работу погасило «Перерисовать всё» — уровни считаются заново, это не сбой: ответ тот же, что у любой
+        // незаконченной работы, ход с нуля. Погашенная работа уже ушла из карт (её отказ снял её), память уровней файла
+        // забыта (SLW1.6) — следующий опрос заведёт новую работу. Прочие отказы — как были.
+        if (error instanceof RenderAbortedError && error.reason === "redraw") {
+          return {
+            ok: true,
+            pending: true,
+            filePath: aFilePath,
+            solo,
+            progress: { phase: "rendering", done: null, total: null, serial: null, attempt: 1, stall: null },
+          }
+        }
+        throw error
       } finally {
         clearTimeout(timer)
       }

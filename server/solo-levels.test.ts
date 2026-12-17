@@ -26,6 +26,7 @@ import {
 import { FIRST_ATTEMPT_TIMEOUT_MS } from "../ui/resilient-request"
 import { gnauralExeLocksEnabled } from "./gnaural-exe-locks"
 import { resolveGnauralExecutablePath } from "./gnaural-path"
+import { RenderAbortedError } from "./render-pass"
 import { createSoloLevelsService, soloLevelsFromWav, type SoloLevelsAcquire } from "./solo-levels"
 import { SpectrogramAudioSource } from "./spectrogram-audio-source"
 
@@ -159,6 +160,36 @@ describe("PCV-D21: служба уровней", () => {
     await service.get("C:/p/a.gnaural", [2])
     await service.get("C:/p/b.gnaural", [1])
     expect(calls).toEqual(["C:/p/a.gnaural|1", "C:/p/a.gnaural|2", "C:/p/b.gnaural|1", "C:/p/a.gnaural|1", "C:/p/a.gnaural|2"])
+  })
+
+  test("SLW-D19: работа погашена «Перерисовать всё» (RenderAbortedError, причина redraw) — «ещё считается» с ходом с нуля, а не отказ; следующий опрос заводит новую работу", async () => {
+    let calls = 0
+    const service = createSoloLevelsService({
+      acquire: async (aFile) => {
+        calls += 1
+        if (calls === 1) throw new RenderAbortedError(aFile, "redraw")
+        return { wavPath: wav, contentHash: "h1", release: async () => undefined }
+      },
+      workKey: async () => "h1",
+    })
+    const first = await service.get("C:/p/a.gnaural", [1])
+    expect(first).toEqual({
+      ok: true, pending: true, filePath: "C:/p/a.gnaural", solo: [1],
+      progress: { phase: "rendering", done: null, total: null, serial: null, attempt: 1, stall: null },
+    })
+    const second = ready(await service.get("C:/p/a.gnaural", [1]))
+    expect(second.bucketCount).toBe(4)
+    expect(calls).toBe(2)
+  })
+
+  test("SLW-D19: прочие обрывы (брошенный рендер) — отказ, как был", async () => {
+    const service = createSoloLevelsService({
+      acquire: async (aFile) => {
+        throw new RenderAbortedError(aFile)
+      },
+      workKey: async () => "h1",
+    })
+    await expect(service.get("C:/p/a.gnaural", [1])).rejects.toThrow(/render aborted: abandoned/)
   })
 
   test("пустой набор — отказ: у рендера пустой набор означает весь микс", async () => {

@@ -88,9 +88,12 @@ export type RenderPriority = "idle" | "normal"
  * форма у рендеров, погашенных «Перерисовать всё» (причина `redraw`) — их потребители спросят заново по `cleared`.
  */
 export class RenderAbortedError extends Error {
+  /** SLW-D19: причина обрыва — поле, а не только текст: опрос уровней, погашенный перерисовкой, отвечает «ещё считается». */
+  readonly reason: string
   constructor(aLabel: string, aReason = "abandoned") {
     super(`render aborted: ${aReason} (${aLabel})`)
     this.name = "RenderAbortedError"
+    this.reason = aReason
   }
 }
 
