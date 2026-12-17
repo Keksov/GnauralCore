@@ -21,6 +21,7 @@ import type { HostServerModuleWs, HostSocket } from "../../HostKitCore/server/st
 import { randomUUID } from "node:crypto"
 import { isLoopbackAddress } from "../../HostKitCore/server/loopback"
 import { resolveAllowedAudioFilePath } from "./audio-file-utils"
+import type { RenderStatusControl } from "./audio-render"
 import type { GnauralSession } from "./gnaural-session"
 import { isSpectrogramClientMessage, isValidAudioBrowserMessage } from "./protocol"
 import { projectIdentityKey } from "./project-store"
@@ -86,6 +87,9 @@ export interface GnauralWsContext {
   // zero-anchor-chunks ZAC-D7 (F-0133): тот же пропуск для рендера КУСКОВ графика (заплатка, прогрев). Нет — кусок
   // запускает движок напрямую, как до ZAC2.1.
   readonly chunkRenderPass?: Pick<RenderPass, "renderOnce">
+  // score-levels-wait SLW-D15, D18: команды единого диалога зависших рендеров и снимок их состояния (открытие сокета).
+  // Нет — команды принимаются и ничего не делают, снимка нет (контексты, собранные вручную в тестах хоста).
+  readonly renderStatus?: RenderStatusControl
   // wave-spectrum-cache WC2.3 (WC-D5/WC-D6): directory for the worker's persistent coarse-tile disk
   // cache; passed to each SpectrogramSession so re-opens serve the coarse overview from disk.
   readonly spectrogramTileCacheDir: string
@@ -254,6 +258,11 @@ export const createGnauralWsHandler = (aContext: GnauralWsContext): GnauralWsHan
     aSocket.send(
       JSON.stringify(aContext.audioSession.getStatus())
     )
+    // SLW-D15: снимок зависших и остановленных рендеров — после `audio_status`, до снимков реплея MindWave (GCY-D12:
+    // порядок модулей в каркасе). Нет состояний — ни одного сообщения: порядок открытия прежний байт в байт.
+    for (const event of aContext.renderStatus?.snapshot() ?? []) {
+      aSocket.send(JSON.stringify(event))
+    }
   }
 
   const handleUiMessage = async (
@@ -372,6 +381,27 @@ export const createGnauralWsHandler = (aContext: GnauralWsContext): GnauralWsHan
 
       if (parsed.type === "audio_unsubscribe_schedule") {
         unwatchSocketPath(aSocket, parsed.filePath)
+        return
+      }
+
+      // SLW-D15: «Остановить всё» / «Запустить снова» единого диалога зависших рендеров.
+      if (parsed.type === "render_stop_all") {
+        aContext.renderStatus?.stopAll()
+        return
+      }
+
+      if (parsed.type === "render_restart_all") {
+        aContext.renderStatus?.restartAll()
+        return
+      }
+
+      // SLW-D18: «Перерисовать всё» активного файла — путь проходит ту же проверку корней доступа, что и открытие.
+      if (parsed.type === "render_redraw") {
+        const resolved = resolveAllowedAudioFilePath(parsed.filePath, await aContext.getAudioAccessRoots())
+        if (resolved === null) {
+          throw new Error("audio file is not allowed or has an unsupported type")
+        }
+        await aContext.renderStatus?.redraw(resolved.filePath)
         return
       }
     } catch (error) {

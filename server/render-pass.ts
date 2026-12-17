@@ -26,13 +26,51 @@
 // отзыва не ждёт никто, — брошенный (idle, потолок); другой ждущий того же рендера свой спрос сохраняет. До SRD1.1
 // пять смен соло при открытой вкладке давали пять «живых» рендеров без потолка (в T-05 — до 19 одновременно).
 //
+// score-levels-wait SLW1.4 (F-0144; SLW-D9, D11, D13–D15, D18): ЗАСТОЙ, ПОВТОР И ОСТАНОВКА.
+//   * Ход. Движок (SLW1.3) печатает раз в секунду строку пульса `Pulse: stage=… done=… total=… serial=… what=…`;
+//     производитель отдаёт каждую строку stdout заданию (`onStdoutLine`, общий читатель `readRenderStdout`), пропуск
+//     разбирает пульс и раздаёт ход ВСЕМ ждущим задания (`RenderRequest.onProgress`, присоединившимся тоже).
+//   * Застой. `serial` (или стадия) не менялся `RENDER_STALL_MS`; проверка — таймером раз в `STALL_CHECK_MS`, так что
+//     и вставший целиком процесс (строки не приходят вовсе) — застой. Судится ТОЛЬКО рендер с живым спросом (обычный
+//     приоритет; стал обычным — отсчёт с этого момента), только в стадиях `load` и `synth` (у `generator` свой срок в
+//     движке, после `end` судить нечего), и никогда — процесс без единой строки пульса (движок старой сборки, SLW-D4).
+//   * Повтор. Застой гасит дерево процесса по PID и удаляет временный файл; если хоть один ждущий — живой ЗРИТЕЛЬ
+//     (`RenderRequest.viewer` истинен, а у вкладки ещё и спрос не «закрыта»), то после выхода процесса тот же рендер
+//     запускается заново: новый вызов производителя с новым контекстом (новая попытка), ждущие ждут дальше, отказ
+//     погашенной попытки поглощается. Без предела (треб. 6). Зрителя нет — рендер гасится без повтора, задание
+//     кончается отказом `RenderStalledError` (его никто не показывает).
+//   * Состояние. Застой с повтором — событие `render_status` `retrying` (вся диагностика SLW-D15); рендер дошёл или
+//     отказал — `cleared`. «Остановить всё» (`stopAll`) гасит все рендеры в `retrying`, кладёт на их КЛЮЧ СОДЕРЖИМОГО
+//     (`RenderRequest.contentKey`) отметку «остановлено» и отвергает их ждущих `RenderStoppedError`; пока отметка
+//     стоит, тот же ключ отказывается сразу, без запуска. Снимают отметки «Запустить снова» (`restartAll`), правка
+//     файла (запрос с новой ревизией исходника снимает отметки этого файла с прежней ревизией) и перезапуск сервера.
+//     «Перерисовать всё» (`redrawFile`) гасит все рендеры файла, снимает его отметки и удаляет его кэш.
+//
 // Без побочных эффектов при импорте. Всё, что трогает ОС (`os.setPriority`, `taskkill`), приходит
 // зависимостями с умолчаниями — тесты подставляют свои.
 
 import { spawn } from "node:child_process"
-import { unlink } from "node:fs/promises"
+import { stat, unlink } from "node:fs/promises"
 import { constants, setPriority as osSetPriority } from "node:os"
 import { basename } from "node:path"
+
+import { projectIdentityKey } from "./project-store"
+import {
+  RENDER_STOPPED_CODE,
+  type RenderStallDiagnostics,
+  type RenderStatusEvent,
+  type RenderStatusKind,
+  type WorkStall,
+} from "./protocol"
+
+/**
+ * SLW-D9 (владелец, треб. 4: «когда счётчик замер 10 с»): счётчик жизни движка не менялся столько — рендер завис.
+ * Своя константа сервера, со сроками клиента не связана: правка `FIRST_ATTEMPT_TIMEOUT_MS` порог гашения не сдвигает.
+ */
+export const RENDER_STALL_MS = 10_000
+
+/** SLW-D9: период проверки застоя — тот же, что у строк пульса движка (`PULSE_PERIOD_MS`, GnauralPulse.pas). */
+export const STALL_CHECK_MS = 1_000
 
 /** Состояние спроса вкладки на файл в пропуске («закрыта» — спроса нет). */
 export type FileDemandState = "active" | "background" | "closed"
@@ -45,10 +83,13 @@ export type RenderDemand =
 /** Приоритет, который пропуск просит у ОС для процесса рендера. */
 export type RenderPriority = "idle" | "normal"
 
-/** Отказ ждущим оборванного рендера (SWR-D5): не ошибка рендера, клиент такие открытия игнорирует. */
+/**
+ * Отказ ждущим оборванного рендера (SWR-D5): не ошибка рендера, клиент такие открытия игнорирует. SLW-D18: та же
+ * форма у рендеров, погашенных «Перерисовать всё» (причина `redraw`) — их потребители спросят заново по `cleared`.
+ */
 export class RenderAbortedError extends Error {
-  constructor(aLabel: string) {
-    super(`render aborted: abandoned (${aLabel})`)
+  constructor(aLabel: string, aReason = "abandoned") {
+    super(`render aborted: ${aReason} (${aLabel})`)
     this.name = "RenderAbortedError"
   }
 }
@@ -58,6 +99,29 @@ export class RenderWithdrawnError extends Error {
   constructor(aLabel: string) {
     super(`render wait withdrawn (${aLabel})`)
     this.name = "RenderWithdrawnError"
+  }
+}
+
+/**
+ * SLW-D13: рендер остановлен пользователем («Остановить всё») — ЕДИНСТВЕННЫЙ отказ, который застой доводит до
+ * ждущих. Код `render-stopped` и ключ содержимого (SLW-D14) доезжают до клиента: HTTP — телом
+ * `RenderStoppedRefusal`, ws — полями `code`/`key` у `spectrogram:error`.
+ */
+export class RenderStoppedError extends Error {
+  readonly code: typeof RENDER_STOPPED_CODE = RENDER_STOPPED_CODE
+  readonly key: string
+  constructor(aKey: string, aLabel: string) {
+    super(`render stopped by the user (${aLabel})`)
+    this.name = "RenderStoppedError"
+    this.key = aKey
+  }
+}
+
+/** SLW-D9: застой без живого зрителя — погашен без повтора. Внутренний отказ: его никто не показывает. */
+export class RenderStalledError extends Error {
+  constructor(aLabel: string) {
+    super(`render stalled with no viewer (${aLabel})`)
+    this.name = "RenderStalledError"
   }
 }
 
@@ -98,16 +162,126 @@ export const formatRenderStatsFields = (aStats: RenderStats): string => {
     : `peakPrivateMB=${(aStats.peakPrivateBytes / (1024 * 1024)).toFixed(1)} ${pcm}`
 }
 
+/** SLW-D7: стадия движка в строке пульса; `end` — итоговая строка перед `Range:` / `Render stats` / `Done.`. */
+export type RenderPulseStage = "load" | "generator" | "synth" | "end"
+
+/** SLW-D7: одна строка пульса движка (GnauralPulse.pas). */
+export interface RenderPulse {
+  readonly stage: RenderPulseStage
+  /** Кадров записано. */
+  readonly done: number
+  /** Кадров всего; null — неизвестно (движок печатает -1). */
+  readonly total: number | null
+  /** Счётчик жизни: законченные единицы работы, монотонен в пределах запуска. */
+  readonly serial: number
+  /** Что движок делает сейчас; пусто — движок напечатал `-`. */
+  readonly what: string
+}
+
+const PULSE_RE = /^Pulse: stage=(load|generator|synth|end) done=(\d+) total=(-?\d+) serial=(\d+) what=(.*?)\r?$/
+
+/** SLW-D7: строка пульса движка; null — это не строка пульса. Разбор — здесь, рядом с `parseRenderStats`. */
+export const parsePulseLine = (aLine: string): RenderPulse | null => {
+  const match = PULSE_RE.exec(aLine)
+  if (match === null) return null
+  const total = Number(match[3])
+  const what = match[5] ?? ""
+  return {
+    stage: match[1] as RenderPulseStage,
+    done: Number(match[2]),
+    total: total >= 0 ? total : null,
+    serial: Number(match[4]),
+    what: what === "-" ? "" : what,
+  }
+}
+
+/**
+ * SLW1.4: ОБЩИЙ читатель stdout процесса рендера. Возвращает ВЕСЬ текст (как прежнее `new Response(stdout).text()` —
+ * для `parseRenderStats` и `Range:`), а каждую законченную строку по мере прихода отдаёт `aOnLine` — так пульс
+ * движка доходит до задания пропуска, пока процесс ещё работает. Без `aOnLine` — прежнее чтение целиком.
+ */
+export const readRenderStdout = async (
+  aStream: ReadableStream<Uint8Array> | null | undefined,
+  aOnLine?: (aLine: string) => void,
+): Promise<string> => {
+  if (aStream === null || aStream === undefined) return ""
+  if (aOnLine === undefined) return await new Response(aStream).text()
+  const emit = (aLine: string): void => {
+    try {
+      aOnLine(aLine.endsWith("\r") ? aLine.slice(0, -1) : aLine)
+    } catch {
+      // разбор строки не имеет права оборвать чтение канала: непрочитанный канал остановил бы движок
+    }
+  }
+  const decoder = new TextDecoder()
+  const reader = aStream.getReader()
+  let text = ""
+  let pending = ""
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    const chunk = decoder.decode(value, { stream: true })
+    text += chunk
+    pending += chunk
+    let newline = pending.indexOf("\n")
+    while (newline >= 0) {
+      emit(pending.slice(0, newline))
+      pending = pending.slice(newline + 1)
+      newline = pending.indexOf("\n")
+    }
+  }
+  const tail = decoder.decode()
+  text += tail
+  pending += tail
+  if (pending !== "") emit(pending)
+  return text
+}
+
+/**
+ * SLW-D14: ревизия исходника для отметок «остановлено» — размер и время изменения файла. Правка меняет ревизию, и
+ * запрос с новой ревизией снимает отметки этого файла с прежней. Файла нет — пустая строка (отметки не трогаются).
+ */
+export const sourceRevision = async (aSourcePath: string): Promise<string> => {
+  try {
+    const info = await stat(aSourcePath)
+    return `${info.size}:${info.mtimeMs}`
+  } catch {
+    return ""
+  }
+}
+
+/** SLW-D5/D9: ход рендера для ждущих — из последней строки пульса текущей попытки. */
+export interface RenderProgress {
+  /** null — строк пульса этой попытки ещё не было (или движок старой сборки). */
+  readonly stage: RenderPulseStage | null
+  readonly done: number | null
+  readonly total: number | null
+  readonly serial: number | null
+  /** Номер попытки (1 — первая; после застоя — следующая). */
+  readonly attempt: number
+  /** Последний застой этого рендера; null — не было. */
+  readonly stall: WorkStall | null
+}
+
 /** Что пропуск даёт замыканию рендера: узнать PID процесса и путь временного WAV, спросить про обрыв. */
 export interface RenderJobContext {
   /** Рендер породил процесс: пропуск применит к нему текущий приоритет (а при обрыве — погасит дерево). */
   readonly onSpawn: (aPid: number) => void
   /** Путь временного WAV, который пропуск удалит при обрыве. */
   readonly setTempWav: (aPath: string) => void
-  /** Рендер оборван: завершать его нужно без переименования в кэш. */
+  /** Рендер оборван (брошенный, застой этой попытки, остановка): завершать его нужно без переименования в кэш. */
   readonly isAborted: () => boolean
   /** EPM2.1: итоговая строка процесса рендера (parseRenderStats) — в строку следа «render завершён». */
   readonly reportStats: (aStats: RenderStats) => void
+  /** SLW1.4: строка stdout процесса по мере прихода (`readRenderStdout`) — пропуск берёт из неё пульс движка. */
+  readonly onStdoutLine: (aLine: string) => void
+  /** SLW-D9: номер этой попытки (1 — первая). */
+  readonly attempt: number
+  /**
+   * SLW-D16: итог ВСЕГО задания (всех попыток), после выхода процесса последней: исполнен — рендер дошёл, отвергнут —
+   * его отказом. Окно куска разрешается им, а не первой упавшей попыткой.
+   */
+  readonly finished: Promise<void>
 }
 
 /** Узкая часть пропуска, которой пользуются сессии спектрограммы (через источник звука сокета). */
@@ -130,6 +304,12 @@ export interface RenderPassDeps {
   readonly now?: () => number
   /** Потолок брошенных рендеров (SWR-D5). */
   readonly maxAbandoned?: number
+  /** SLW-D15: публикация `render_status` в ws-тему `"ui"`; нет — состояние видно только снимком. */
+  readonly publish?: (aEvent: RenderStatusEvent) => void
+  /** SLW-D9: порог застоя (тесты); по умолчанию `RENDER_STALL_MS`. */
+  readonly stallMs?: number
+  /** SLW-D9: период проверки застоя (тесты); по умолчанию `STALL_CHECK_MS`. */
+  readonly stallCheckMs?: number
 }
 
 export interface RenderRequest {
@@ -141,6 +321,26 @@ export interface RenderRequest {
    * `RenderWithdrawnError`; сработал до вызова — рендер не запускается и к идущему никто не присоединяется.
    */
   readonly signal?: AbortSignal
+  /**
+   * SLW-D9: ждёт ли этот ждущий результат ПРЯМО СЕЙЧАС (пользователь смотрит). Повтор после застоя запускается,
+   * только если хоть один предикат истинен (у вкладки — ещё и её спрос не «закрыта»). Нет — не зритель (фоновый
+   * рендер, прогрев).
+   */
+  readonly viewer?: () => boolean
+  /** SLW-D14: ключ содержимого для отметки «остановлено»; по умолчанию — `aCachePath`. Берётся у создавшего задание. */
+  readonly contentKey?: string
+  /** SLW-D15: вид рендера для диалога и следа; по умолчанию `full`. */
+  readonly kind?: RenderStatusKind
+  /** SLW-D15: набор голосов (`mix` или `solo:<id,…>`); по умолчанию `mix`. */
+  readonly set?: string
+  /** SLW-D14/D18: исходник рендера — для снятия отметок правкой и для «Перерисовать всё». */
+  readonly sourcePath?: string
+  /** SLW-D14: ревизия исходника (`sourceRevision`); новая снимает отметки файла с прежней. */
+  readonly revision?: string
+  /** SLW-D15: запрошенный интервал куска, секунды. */
+  readonly rangeSec?: readonly [number, number]
+  /** SLW-D11: ход рендера этому ждущему (и присоединившемуся — сразу текущий). */
+  readonly onProgress?: (aProgress: RenderProgress) => void
 }
 
 export interface RenderPass {
@@ -158,12 +358,48 @@ export interface RenderPass {
   readonly stats: () => { readonly inFlight: number; readonly abandoned: number }
   /** Для тестов: сколько ждущих сейчас у всех идущих рендеров вместе. */
   readonly waiterCount: () => number
+  /** SLW-D15: «Остановить всё» — сколько рендеров остановлено. */
+  readonly stopAll: () => number
+  /** SLW-D15: «Запустить снова» — сколько отметок снято. */
+  readonly restartAll: () => number
+  /** SLW-D18: «Перерисовать всё» файла — погасить его рендеры, снять отметки, удалить кэш (`aDeleteCache`), `cleared`. */
+  readonly redrawFile: (aSourcePath: string, aDeleteCache: () => Promise<void>) => Promise<void>
+  /** SLW-D15: снимок текущих `retrying` и `stopped` — для открытия сокета. */
+  readonly statusSnapshot: () => RenderStatusEvent[]
+  /** SLW-D9: одна проверка застоя (её же зовёт таймер раз в `stallCheckMs`). */
+  readonly checkStalls: () => void
 }
 
 type JobLevel = "normal" | "background" | "abandoned"
 
 interface Waiter {
   readonly demand: RenderDemand
+  readonly viewer: (() => boolean) | undefined
+  readonly onProgress: ((aProgress: RenderProgress) => void) | undefined
+}
+
+/** SLW-D9: одна попытка задания — один процесс движка. */
+interface Attempt {
+  readonly n: number
+  pid: number | null
+  tempWav: string | null
+  /** Погашена (застой, остановка, перерисовка): её отказ не доходит до ждущих. */
+  killed: boolean
+  /** Последняя строка пульса этой попытки; null — строк не было. */
+  pulse: RenderPulse | null
+  /** Когда `serial` или стадия менялись в последний раз (или спрос стал живым) — от этого считается застой. */
+  lastMoveAt: number
+}
+
+interface JobMeta {
+  readonly contentKey: string
+  readonly kind: RenderStatusKind
+  readonly set: string
+  readonly sourcePath: string | null
+  /** Идентичность исходника (`projectIdentityKey`); null — исходник не назван. */
+  readonly fileId: string | null
+  readonly revision: string | null
+  readonly rangeSec: readonly [number, number] | null
 }
 
 interface Job {
@@ -172,16 +408,38 @@ interface Job {
   readonly startedAt: number
   readonly seq: number
   readonly waiters: Set<Waiter>
+  readonly meta: JobMeta
+  readonly produce: (aContext: RenderJobContext) => Promise<void>
   level: JobLevel
-  pid: number | null
-  tempWav: string | null
+  attempt: Attempt
   /** EPM2.1: что процесс сказал о себе (reportStats); null — не сказал (подставной рендер, сборка, exe старше). */
   stats: RenderStats | null
+  /** Оборван брошенным (SWR-D5). */
   aborted: boolean
+  /** Остановлен пользователем или перерисовкой (SLW-D14, D18): ждущим отказано, повтора нет. */
+  stopped: boolean
+  /** Отказ, которым кончилось оборванное или остановленное задание (для `finished`). */
+  abortError: unknown
   settled: boolean
+  /** SLW-D9: решение, принятое при застое текущей попытки: повторить после выхода процесса. */
+  retryAfterExit: boolean
+  /** SLW-D15: опубликовано `retrying` (строка диалога есть). */
+  retrying: boolean
+  lastStall: WorkStall | null
   readonly result: Promise<string>
   readonly resolveResult: (aPath: string) => void
   readonly rejectResult: (aError: unknown) => void
+  readonly finished: Promise<void>
+  readonly resolveFinished: () => void
+  readonly rejectFinished: (aError: unknown) => void
+}
+
+/** SLW-D14/D15: состояние ключа содержимого — `retrying` (задание идёт) или `stopped` (отметка). */
+interface KeyStatus {
+  readonly state: "retrying" | "stopped"
+  readonly diagnostics: RenderStallDiagnostics
+  readonly fileId: string | null
+  readonly revision: string | null
 }
 
 // В типах Node нет PRIORITY_IDLE: на Windows PRIORITY_LOW (19) — это IDLE_PRIORITY_CLASS (libuv). Замерено
@@ -211,6 +469,14 @@ const stateKey = (aOwner: string, aFileKey: string): string => `${aOwner}\u0000$
 
 const levelWord = (aLevel: JobLevel): string => (aLevel === "background" ? "фон" : "брошен")
 
+const kindWord = (aKind: RenderStatusKind): string =>
+  aKind === "chunk" ? "кусок" : aKind === "export" ? "экспорт" : "полный"
+
+/** Ключ в строке следа: у пути — только имя (каталог кэша один), остальное — как есть. */
+const keyWord = (aKey: string): string => basename(aKey)
+
+const seconds = (aMs: number): number => Math.round(aMs / 100) / 10
+
 export const createRenderPass = (aDeps: RenderPassDeps = {}): RenderPass => {
   const setPriority = aDeps.setPriority ?? defaultSetPriority
   const killTree = aDeps.killTree ?? killRenderTree
@@ -218,11 +484,33 @@ export const createRenderPass = (aDeps: RenderPassDeps = {}): RenderPass => {
   const diag = aDeps.diag ?? ((): void => undefined)
   const now = aDeps.now ?? Date.now
   const maxAbandoned = aDeps.maxAbandoned ?? 2
+  const publish = aDeps.publish ?? ((): void => undefined)
+  const stallMs = aDeps.stallMs ?? RENDER_STALL_MS
+  const stallCheckMs = aDeps.stallCheckMs ?? STALL_CHECK_MS
 
   const jobs = new Map<string, Job>()
   // Состояние спроса вкладок: нет записи = «закрыта».
   const fileStates = new Map<string, FileDemandState>()
+  // SLW-D14/D15: состояние ключей содержимого — `retrying` идущих заданий и отметки `stopped`.
+  const statuses = new Map<string, KeyStatus>()
   let jobSeq = 0
+  let stallTimer: ReturnType<typeof setInterval> | null = null
+
+  const say = (aLine: string): void => {
+    try {
+      diag(aLine)
+    } catch {
+      // след не имеет права уронить рендер
+    }
+  }
+
+  const emit = (aEvent: RenderStatusEvent): void => {
+    try {
+      publish(aEvent)
+    } catch {
+      // публикация не имеет права уронить рендер
+    }
+  }
 
   const levelOf = (aJob: Job): JobLevel => {
     let background = false
@@ -235,27 +523,107 @@ export const createRenderPass = (aDeps: RenderPassDeps = {}): RenderPass => {
     return background ? "background" : "abandoned"
   }
 
-  const line = (aJob: Job, aText: string, aTail = ""): void => {
+  /** SLW-D9: живой зритель — предикат истинен, а у вкладки ещё и спрос не «закрыта» (сокет не ушёл). */
+  const isViewer = (aWaiter: Waiter): boolean => {
+    if (aWaiter.viewer === undefined) return false
+    let watching = false
     try {
-      diag(`render ${aText} файл=${aJob.label} pid=${aJob.pid ?? "—"} ms=${now() - aJob.startedAt}${aTail}`)
+      watching = aWaiter.viewer() === true
     } catch {
-      // след не имеет права уронить рендер
+      watching = false
+    }
+    if (!watching) return false
+    if (aWaiter.demand.kind === "tab") return fileStates.has(stateKey(aWaiter.demand.owner, aWaiter.demand.fileKey))
+    return true
+  }
+
+  const hasViewer = (aJob: Job): boolean => [...aJob.waiters].some(isViewer)
+
+  const line = (aJob: Job, aText: string, aTail = ""): void => {
+    say(`render ${aText} файл=${aJob.label} pid=${aJob.attempt.pid ?? "—"} ms=${now() - aJob.startedAt}${aTail}`)
+  }
+
+  const progressOf = (aJob: Job): RenderProgress => {
+    const pulse = aJob.attempt.pulse
+    return {
+      stage: pulse?.stage ?? null,
+      done: pulse?.done ?? null,
+      total: pulse?.total ?? null,
+      serial: pulse?.serial ?? null,
+      attempt: aJob.attempt.n,
+      stall: aJob.lastStall,
     }
   }
 
-  const applyPriority = (aJob: Job, aLevel: RenderPriority): void => {
-    if (aJob.pid === null) return
+  const tellWaiter = (aWaiter: Waiter, aProgress: RenderProgress): void => {
+    if (aWaiter.onProgress === undefined) return
     try {
-      setPriority(aJob.pid, aLevel)
+      aWaiter.onProgress(aProgress)
+    } catch {
+      // ход — подсказка ждущему; его сбой рендер не трогает
+    }
+  }
+
+  const notify = (aJob: Job): void => {
+    const progress = progressOf(aJob)
+    for (const waiter of aJob.waiters) tellWaiter(waiter, progress)
+  }
+
+  /** SLW-D15: диагностика задания для диалога — стадия и предмет из пульса текущей попытки (или последнего застоя). */
+  const diagnosticsOf = (aJob: Job): RenderStallDiagnostics => {
+    const attempt = aJob.attempt
+    const pulse = attempt.pulse
+    const at = now()
+    return {
+      key: aJob.meta.contentKey,
+      filePath: aJob.meta.sourcePath ?? aJob.label,
+      set: aJob.meta.set,
+      kind: aJob.meta.kind,
+      rangeSec: aJob.meta.rangeSec,
+      stage: pulse?.stage ?? aJob.lastStall?.stage ?? null,
+      what: pulse?.what ?? aJob.lastStall?.what ?? null,
+      attempt: attempt.n,
+      stalledSec: seconds(at - attempt.lastMoveAt),
+      elapsedSec: seconds(at - aJob.startedAt),
+      pid: attempt.pid,
+      serial: pulse?.serial ?? null,
+      done: pulse?.done ?? null,
+      total: pulse?.total ?? null,
+      atMs: at,
+    }
+  }
+
+  const statusEvent = (aStatus: KeyStatus): RenderStatusEvent => ({
+    type: "render_status",
+    state: aStatus.state,
+    ...aStatus.diagnostics,
+  })
+
+  /** SLW-D15: строка задания уходит из диалога — рендер дошёл, отказал, оборван, погашен без зрителя. */
+  const dropRetrying = (aJob: Job): void => {
+    if (!aJob.retrying) return
+    aJob.retrying = false
+    const status = statuses.get(aJob.meta.contentKey)
+    if (status?.state === "retrying") statuses.delete(aJob.meta.contentKey)
+    emit({
+      type: "render_status",
+      state: "cleared",
+      filePath: aJob.meta.sourcePath ?? aJob.label,
+      keys: [aJob.meta.contentKey],
+      redraw: false,
+    })
+  }
+
+  const applyPriority = (aJob: Job, aLevel: RenderPriority): void => {
+    const pid = aJob.attempt.pid
+    if (pid === null) return
+    try {
+      setPriority(pid, aLevel)
     } catch (error) {
-      try {
-        diag(
-          `render приоритет ${aLevel} НЕ ВЫСТАВЛЕН файл=${aJob.label} pid=${aJob.pid} ` +
-            `(${error instanceof Error ? error.message : String(error)})`,
-        )
-      } catch {
-        // см. line()
-      }
+      say(
+        `render приоритет ${aLevel} НЕ ВЫСТАВЛЕН файл=${aJob.label} pid=${pid} ` +
+          `(${error instanceof Error ? error.message : String(error)})`,
+      )
     }
   }
 
@@ -275,18 +643,25 @@ export const createRenderPass = (aDeps: RenderPassDeps = {}): RenderPass => {
     line(aJob, `остаётся idle: ${levelWord(aPrev)} -> ${levelWord(aNext)}`)
   }
 
+  /** Погасить текущую попытку: процесс по PID (или сразу при появлении, onSpawn) и её временный файл. */
+  const killAttempt = (aAttempt: Attempt): Promise<void> => {
+    aAttempt.killed = true
+    const kills: Promise<void>[] = []
+    if (aAttempt.pid !== null) kills.push(killTree(aAttempt.pid).catch(() => undefined))
+    if (aAttempt.tempWav !== null) kills.push(removeFile(aAttempt.tempWav).catch(() => undefined))
+    return Promise.all(kills).then(() => undefined)
+  }
+
   /** SWR-D5: обрыв брошенного — дерево по PID, временный WAV, отказ ждущим; кэш не трогается. */
   const abortJob = async (aJob: Job): Promise<void> => {
     aJob.aborted = true
     if (jobs.get(aJob.cachePath) === aJob) jobs.delete(aJob.cachePath)
     line(aJob, "ОБОРВАН брошенный (третий)")
-    if (aJob.pid !== null) {
-      await killTree(aJob.pid).catch(() => undefined)
-    }
-    if (aJob.tempWav !== null) {
-      await removeFile(aJob.tempWav).catch(() => undefined)
-    }
-    aJob.rejectResult(new RenderAbortedError(aJob.label))
+    dropRetrying(aJob)
+    const error = new RenderAbortedError(aJob.label)
+    aJob.abortError = error
+    await killAttempt(aJob.attempt)
+    aJob.rejectResult(error)
   }
 
   const enforceCap = (): void => {
@@ -301,13 +676,15 @@ export const createRenderPass = (aDeps: RenderPassDeps = {}): RenderPass => {
   }
 
   const recompute = (aJob: Job): void => {
-    if (aJob.aborted || aJob.settled) return
+    if (aJob.aborted || aJob.settled || aJob.stopped) return
     const next = levelOf(aJob)
     const prev = aJob.level
     if (next === prev) return
     aJob.level = next
+    // SLW-D9: спрос стал живым — отсчёт застоя с этого момента (в фоне Windows вправе не давать процессор вовсе).
+    if (next === "normal") aJob.attempt.lastMoveAt = now()
     // До появления процесса приоритет применять не к чему: его применит onSpawn по текущему уровню.
-    if (aJob.pid !== null) announce(aJob, prev, next)
+    if (aJob.attempt.pid !== null) announce(aJob, prev, next)
   }
 
   const recomputeAll = (): void => {
@@ -316,29 +693,181 @@ export const createRenderPass = (aDeps: RenderPassDeps = {}): RenderPass => {
   }
 
   const settle = (aJob: Job, aError: unknown, aFailed: boolean): void => {
-    if (aJob.aborted) {
-      // Рендер оборван: его процесс погашен, а замыкание дошло до конца — убрать то, что осталось.
-      if (aJob.tempWav !== null) void removeFile(aJob.tempWav).catch(() => undefined)
-      return
-    }
     aJob.settled = true
     if (jobs.get(aJob.cachePath) === aJob) jobs.delete(aJob.cachePath)
     // EPM2.1 (EPM-D6): конец рендера виден в следе — с пиком памяти процесса и счётом его PCM-голосов, когда
     // процесс их назвал; без строки (exe старше EPM1.1, сборка без процесса) — та же строка без полей.
     const tail = aJob.stats === null ? "" : ` ${formatRenderStatsFields(aJob.stats)}`
+    const attemptTail = aJob.attempt.n > 1 ? ` попытка=${aJob.attempt.n}` : ""
     if (aFailed) {
       const reason = aError instanceof Error ? aError.message : String(aError)
-      line(aJob, "ошибка", `${tail} (${reason.split(/\r?\n/)[0] ?? ""})`)
-      aJob.rejectResult(aError)
+      line(aJob, "ошибка", `${tail}${attemptTail} (${reason.split(/\r?\n/)[0] ?? ""})`)
     } else {
-      line(aJob, "завершён", tail)
-      aJob.resolveResult(aJob.cachePath)
+      line(aJob, "завершён", `${tail}${attemptTail}`)
+    }
+    // SLW-D15: строка диалога уходит — рендер дошёл (или отказал по другой причине).
+    dropRetrying(aJob)
+    if (aFailed) aJob.rejectResult(aError)
+    else aJob.resolveResult(aJob.cachePath)
+  }
+
+  /** SLW-D9: застой текущей попытки — погасить; повтор после выхода процесса, если есть живой зритель. */
+  const stall = (aJob: Job, aStillMs: number): void => {
+    const attempt = aJob.attempt
+    const pulse = attempt.pulse
+    if (pulse === null) return
+    aJob.lastStall = { attempt: attempt.n, stage: pulse.stage, what: pulse.what }
+    const retry = hasViewer(aJob)
+    aJob.retryAfterExit = retry
+    say(
+      `render рендер завис файл=${aJob.label} pid=${attempt.pid ?? "—"} serial=${pulse.serial} stage=${pulse.stage} ` +
+        `what=${pulse.what === "" ? "-" : pulse.what} attempt=${attempt.n} без движения ms=${aStillMs} ` +
+        `вид=${kindWord(aJob.meta.kind)} набор=${aJob.meta.set} ключ=${keyWord(aJob.meta.contentKey)} ` +
+        `-> ${retry ? `повтор, попытка ${attempt.n + 1}` : "погашен без повтора: зрителя нет"}`,
+    )
+    if (retry) {
+      const status: KeyStatus = {
+        state: "retrying",
+        diagnostics: diagnosticsOf(aJob),
+        fileId: aJob.meta.fileId,
+        revision: aJob.meta.revision,
+      }
+      statuses.set(aJob.meta.contentKey, status)
+      aJob.retrying = true
+      emit(statusEvent(status))
+      notify(aJob)
+    }
+    void killAttempt(attempt)
+  }
+
+  const checkStalls = (): void => {
+    if (jobs.size === 0) {
+      if (stallTimer !== null) {
+        clearInterval(stallTimer)
+        stallTimer = null
+      }
+      return
+    }
+    const at = now()
+    for (const job of [...jobs.values()]) {
+      if (job.settled || job.aborted || job.stopped) continue
+      const attempt = job.attempt
+      // Старый движок (ни одной строки пульса) не судится; погашенная попытка уже ждёт выхода процесса.
+      if (attempt.killed || attempt.pulse === null) continue
+      // `generator` — свой срок в движке (30 с); `end` — итоговые строки, судить нечего.
+      if (attempt.pulse.stage !== "load" && attempt.pulse.stage !== "synth") continue
+      // Фон не судится (треб. 6): без живого спроса Windows вправе не давать процессу процессор.
+      if (job.level !== "normal") continue
+      const still = at - attempt.lastMoveAt
+      if (still >= stallMs) stall(job, still)
+    }
+  }
+
+  const ensureStallTimer = (): void => {
+    if (stallTimer !== null) return
+    stallTimer = setInterval(checkStalls, stallCheckMs)
+    ;(stallTimer as { unref?: () => void }).unref?.()
+  }
+
+  const contextFor = (aJob: Job, aAttempt: Attempt): RenderJobContext => ({
+    attempt: aAttempt.n,
+    finished: aJob.finished,
+    onSpawn: (aPid) => {
+      aAttempt.pid = aPid
+      // SLW-D9: строка на КАЖДЫЙ запуск процесса — по ней замок SLW2.2 находит, кого заморозить.
+      say(
+        `render процесс pid=${aPid} попытка=${aAttempt.n} вид=${kindWord(aJob.meta.kind)} набор=${aJob.meta.set} ` +
+          `ключ=${keyWord(aJob.meta.contentKey)} файл=${aJob.label}`,
+      )
+      if (aJob.aborted || aJob.stopped || aAttempt.killed) {
+        // Обрыв пришёл, пока процесса ещё не было: гасим сразу, как он появился.
+        void killTree(aPid).catch(() => undefined)
+        return
+      }
+      if (aJob.level !== "normal") announce(aJob, null, aJob.level)
+    },
+    setTempWav: (aPath) => {
+      aAttempt.tempWav = aPath
+    },
+    isAborted: () => aJob.aborted || aJob.stopped || aAttempt.killed,
+    reportStats: (aStats) => {
+      aJob.stats = aStats
+    },
+    onStdoutLine: (aLine) => {
+      if (aAttempt !== aJob.attempt || aAttempt.killed) return
+      const pulse = parsePulseLine(aLine)
+      if (pulse === null) return
+      const previous = aAttempt.pulse
+      if (previous === null || previous.serial !== pulse.serial || previous.stage !== pulse.stage) {
+        aAttempt.lastMoveAt = now()
+      }
+      aAttempt.pulse = pulse
+      notify(aJob)
+    },
+  })
+
+  const newAttempt = (aN: number): Attempt => ({
+    n: aN,
+    pid: null,
+    tempWav: null,
+    killed: false,
+    pulse: null,
+    lastMoveAt: now(),
+  })
+
+  /** SLW-D9: попытки задания — каждая новым вызовом производителя; следующая — только после выхода процесса прежней. */
+  const runAttempts = async (aJob: Job): Promise<void> => {
+    let failure: { readonly error: unknown } | null = null
+    try {
+      for (;;) {
+        const attempt = aJob.attempt
+        let threw = false
+        let error: unknown
+        try {
+          await aJob.produce(contextFor(aJob, attempt))
+        } catch (caught) {
+          threw = true
+          error = caught
+        }
+        if (aJob.aborted || aJob.stopped) {
+          // Обрыв брошенного, «Остановить всё», «Перерисовать всё»: ждущим уже отказано, процесс погашен —
+          // замыкание дошло до конца, убрать то, что осталось.
+          if (attempt.tempWav !== null) await removeFile(attempt.tempWav).catch(() => undefined)
+          failure = { error: aJob.abortError }
+          return
+        }
+        if (attempt.killed) {
+          // Погашена за застой: её отказ («gnaural render failed», код 1) ждущим не отдаётся.
+          if (attempt.tempWav !== null) await removeFile(attempt.tempWav).catch(() => undefined)
+          if (aJob.retryAfterExit && hasViewer(aJob)) {
+            aJob.attempt = newAttempt(attempt.n + 1)
+            aJob.stats = null
+            notify(aJob)
+            continue
+          }
+          if (aJob.retryAfterExit) line(aJob, "повтор отменён: зрителя больше нет")
+          const stalled = new RenderStalledError(aJob.label)
+          settle(aJob, stalled, true)
+          failure = { error: stalled }
+          return
+        }
+        if (threw) {
+          settle(aJob, error, true)
+          failure = { error }
+        } else {
+          settle(aJob, undefined, false)
+        }
+        return
+      }
+    } finally {
+      if (failure === null) aJob.resolveFinished()
+      else aJob.rejectFinished(failure.error)
     }
   }
 
   /** SRD-D3: отозванный ждущий выбывает; уровень и потолок — заново. Завершённому или оборванному — ничего. */
   const withdraw = (aJob: Job, aWaiter: Waiter): void => {
-    if (aJob.settled || aJob.aborted) return
+    if (aJob.settled || aJob.aborted || aJob.stopped) return
     if (!aJob.waiters.delete(aWaiter)) return
     line(aJob, `ждущий отозван (осталось ${aJob.waiters.size})`)
     recompute(aJob)
@@ -367,11 +896,38 @@ export const createRenderPass = (aDeps: RenderPassDeps = {}): RenderPass => {
     })
   }
 
+  /** SLW-D14: запрос с новой ревизией исходника снимает отметки «остановлено» этого файла с прежней ревизией. */
+  const clearStaleMarks = (aSourcePath: string, aRevision: string): void => {
+    if (aRevision === "") return
+    const fileId = projectIdentityKey(aSourcePath)
+    const keys: string[] = []
+    for (const [key, status] of [...statuses]) {
+      if (status.state !== "stopped" || status.fileId !== fileId) continue
+      if (status.revision === null || status.revision === "" || status.revision === aRevision) continue
+      statuses.delete(key)
+      keys.push(key)
+    }
+    if (keys.length === 0) return
+    say(`render отметки «остановлено» сняты правкой файл=${basename(aSourcePath)} ключей=${keys.length}`)
+    emit({ type: "render_status", state: "cleared", filePath: aSourcePath, keys, redraw: false })
+  }
+
   const renderOnce: RenderPass["renderOnce"] = async (aCachePath, aRequest, aProduce) => {
     const signal = aRequest.signal
+    const label = aRequest.label ?? basename(aCachePath)
     // SRD-D3: открытие отозвали раньше, чем оно дошло сюда, — ни своего рендера, ни присоединения к чужому.
-    if (signal?.aborted === true) throw new RenderWithdrawnError(aRequest.label ?? basename(aCachePath))
-    const waiter: Waiter = { demand: aRequest.demand }
+    if (signal?.aborted === true) throw new RenderWithdrawnError(label)
+    const contentKey = aRequest.contentKey ?? aCachePath
+    if (aRequest.sourcePath !== undefined && aRequest.revision !== undefined) {
+      clearStaleMarks(aRequest.sourcePath, aRequest.revision)
+    }
+    // SLW-D14: ключ остановлен пользователем — отказ сразу, без запуска движка (готовый файл кэша вызывающий
+    // проверил раньше: он отдаётся и при отметке).
+    if (statuses.get(contentKey)?.state === "stopped") {
+      say(`render отказ: остановлено пользователем файл=${label} ключ=${keyWord(contentKey)}`)
+      throw new RenderStoppedError(contentKey, label)
+    }
+    const waiter: Waiter = { demand: aRequest.demand, viewer: aRequest.viewer, onProgress: aRequest.onProgress }
     const running = jobs.get(aCachePath)
     if (running !== undefined) {
       // Второй желающий ЖДЁТ первого, а не запускает свой Gnaural. Его спрос может вернуть рендер к
@@ -379,6 +935,8 @@ export const createRenderPass = (aDeps: RenderPassDeps = {}): RenderPass => {
       running.waiters.add(waiter)
       recompute(running)
       enforceCap()
+      // SLW-D11: присоединившийся сразу видит тот же ход, что и остальные ждущие.
+      if (running.attempt.pulse !== null || running.attempt.n > 1) tellWaiter(waiter, progressOf(running))
       return await waitFor(running, waiter, signal)
     }
 
@@ -388,60 +946,151 @@ export const createRenderPass = (aDeps: RenderPassDeps = {}): RenderPass => {
       resolveResult = aResolve
       rejectResult = aReject
     })
+    let resolveFinished: () => void = () => undefined
+    let rejectFinished: (aError: unknown) => void = () => undefined
+    const finished = new Promise<void>((aResolve, aReject) => {
+      resolveFinished = aResolve
+      rejectFinished = aReject
+    })
+    const sourcePath = aRequest.sourcePath ?? null
     const job: Job = {
       cachePath: aCachePath,
-      label: aRequest.label ?? basename(aCachePath),
+      label,
       startedAt: now(),
       seq: (jobSeq += 1),
       waiters: new Set([waiter]),
+      meta: {
+        contentKey,
+        kind: aRequest.kind ?? "full",
+        set: aRequest.set ?? "mix",
+        sourcePath,
+        fileId: sourcePath === null ? null : projectIdentityKey(sourcePath),
+        revision: aRequest.revision ?? null,
+        rangeSec: aRequest.rangeSec ?? null,
+      },
+      produce: aProduce,
       level: "normal",
-      pid: null,
-      tempWav: null,
+      attempt: newAttempt(1),
       stats: null,
       aborted: false,
+      stopped: false,
+      abortError: null,
       settled: false,
+      retryAfterExit: false,
+      retrying: false,
+      lastStall: null,
       result,
       resolveResult,
       rejectResult,
+      finished,
+      resolveFinished,
+      rejectFinished,
     }
     job.level = levelOf(job)
     // Отказ без ждущих (все ушли) не должен стать необработанным.
     result.catch(() => undefined)
+    finished.catch(() => undefined)
     // RS-D3: обещание в карте ДО первого await.
     jobs.set(aCachePath, job)
+    ensureStallTimer()
     // zero-anchor-chunks ZAC-D7 (F-0133): КАЖДЫЙ рендер виден в следе с рождения — и живой, у которого уровень
     // не меняется никогда (раньше такой рендер не оставлял в следе пропуска ни строки, и по следу нельзя было
     // сказать, прошёл ли кусок графика через пропуск вообще).
     line(job, `начат (${job.level === "normal" ? "обычный" : levelWord(job.level)})`)
     enforceCap()
-
-    const context: RenderJobContext = {
-      onSpawn: (aPid) => {
-        job.pid = aPid
-        if (job.aborted) {
-          // Обрыв пришёл, пока процесса ещё не было: гасим сразу, как он появился.
-          void killTree(aPid).catch(() => undefined)
-          return
-        }
-        if (job.level !== "normal") announce(job, null, job.level)
-      },
-      setTempWav: (aPath) => {
-        job.tempWav = aPath
-      },
-      isAborted: () => job.aborted,
-      reportStats: (aStats) => {
-        job.stats = aStats
-      },
-    }
-    void (async (): Promise<void> => {
-      try {
-        await aProduce(context)
-        settle(job, undefined, false)
-      } catch (error) {
-        settle(job, error, true)
-      }
-    })()
+    void runAttempts(job)
     return await waitFor(job, waiter, signal)
+  }
+
+  /** SLW-D14/D15: «Остановить всё» — погасить все рендеры в `retrying`, отметить их ключи, отказать их ждущим. */
+  const stopAll = (): number => {
+    let stopped = 0
+    for (const job of [...jobs.values()]) {
+      if (!job.retrying || job.settled || job.aborted || job.stopped) continue
+      job.stopped = true
+      job.retrying = false
+      if (jobs.get(job.cachePath) === job) jobs.delete(job.cachePath)
+      const status: KeyStatus = {
+        state: "stopped",
+        diagnostics: diagnosticsOf(job),
+        fileId: job.meta.fileId,
+        revision: job.meta.revision,
+      }
+      statuses.set(job.meta.contentKey, status)
+      say(
+        `render ОСТАНОВЛЕН пользователем файл=${job.label} pid=${job.attempt.pid ?? "—"} attempt=${job.attempt.n} ` +
+          `ключ=${keyWord(job.meta.contentKey)}`,
+      )
+      emit(statusEvent(status))
+      const error = new RenderStoppedError(job.meta.contentKey, job.label)
+      job.abortError = error
+      void killAttempt(job.attempt)
+      job.rejectResult(error)
+      stopped += 1
+    }
+    return stopped
+  }
+
+  /** SLW-D15: «Запустить снова» — снять все отметки «остановлено», `cleared` по файлам. */
+  const restartAll = (): number => {
+    const byFile = new Map<string, { readonly filePath: string; readonly keys: string[] }>()
+    for (const [key, status] of [...statuses]) {
+      if (status.state !== "stopped") continue
+      statuses.delete(key)
+      const group = status.fileId ?? status.diagnostics.filePath
+      let entry = byFile.get(group)
+      if (entry === undefined) {
+        entry = { filePath: status.diagnostics.filePath, keys: [] }
+        byFile.set(group, entry)
+      }
+      entry.keys.push(key)
+    }
+    let cleared = 0
+    for (const entry of byFile.values()) {
+      cleared += entry.keys.length
+      emit({ type: "render_status", state: "cleared", filePath: entry.filePath, keys: entry.keys, redraw: false })
+    }
+    say(`render «Запустить снова»: снято отметок=${cleared}`)
+    return cleared
+  }
+
+  /** SLW-D18: «Перерисовать всё» файла — погасить его рендеры (зависшие и здоровые), снять отметки, удалить кэш. */
+  const redrawFile = async (aSourcePath: string, aDeleteCache: () => Promise<void>): Promise<void> => {
+    const fileId = projectIdentityKey(aSourcePath)
+    const keys = new Set<string>()
+    const ends: Promise<void>[] = []
+    let killed = 0
+    for (const job of [...jobs.values()]) {
+      if (job.meta.fileId !== fileId || job.settled || job.aborted || job.stopped) continue
+      job.stopped = true
+      if (jobs.get(job.cachePath) === job) jobs.delete(job.cachePath)
+      keys.add(job.meta.contentKey)
+      if (job.retrying) {
+        job.retrying = false
+        if (statuses.get(job.meta.contentKey)?.state === "retrying") statuses.delete(job.meta.contentKey)
+      }
+      const error = new RenderAbortedError(job.label, "redraw")
+      job.abortError = error
+      ends.push(killAttempt(job.attempt))
+      // Кэш удаляется, когда движок отпустил свои файлы (замыкание задания дошло до конца).
+      ends.push(job.finished.catch(() => undefined))
+      job.rejectResult(error)
+      killed += 1
+    }
+    let marks = 0
+    for (const [key, status] of [...statuses]) {
+      if (status.fileId !== fileId) continue
+      statuses.delete(key)
+      keys.add(key)
+      marks += 1
+    }
+    say(`render «Перерисовать всё» файл=${basename(aSourcePath)} погашено=${killed} отметок снято=${marks}`)
+    await Promise.all(ends)
+    try {
+      await aDeleteCache()
+    } finally {
+      emit({ type: "render_status", state: "cleared", filePath: aSourcePath, keys: [...keys], redraw: true })
+    }
   }
 
   const control: RenderDemandControl = {
@@ -467,5 +1116,10 @@ export const createRenderPass = (aDeps: RenderPassDeps = {}): RenderPass => {
       abandoned: [...jobs.values()].filter((aJob) => aJob.level === "abandoned").length,
     }),
     waiterCount: () => [...jobs.values()].reduce((aSum, aJob) => aSum + aJob.waiters.size, 0),
+    stopAll,
+    restartAll,
+    redrawFile,
+    statusSnapshot: () => [...statuses.values()].map(statusEvent),
+    checkStalls,
   }
 }

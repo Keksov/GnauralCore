@@ -311,7 +311,7 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
   // расписания с проверкой кандидата переехали в компонент ДОСЛОВНО — GnauralCore/server/audio-render.ts
   // и schedule-dump.ts. Здесь только экземпляры: зависимости — те же переменные этого файла, что эти
   // функции видели раньше. Один экземпляр на процесс, как была одна карта rendersInFlight.
-  const { spectrogramWavCache, createAudioFileResponse, renderDemand, chunkRenderPass, convertAudioFile } = createAudioRenderer({
+  const { spectrogramWavCache, createAudioFileResponse, renderDemand, chunkRenderPass, convertAudioFile, renderStatus } = createAudioRenderer({
     gnauralExePath,
     gnauralCwd,
     audioRenderCacheDir,
@@ -320,6 +320,8 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
     projectVoiceMuteMap,
     projectTempDir,
     fallbackDurationSec,
+    // score-levels-wait SLW-D15: состояние зависших рендеров — в ws-тему `"ui"` (публикация объявлена ниже, зовётся позже).
+    publishRenderStatus: (aEvent) => publishAudioEvent(aEvent),
   })
   // pcm-viz PCV1.1 (PCV-D3): источник сводки клипа — декодер самого движка, тот же кэш конвертаций.
   const clipSummary = createClipSummaryService({
@@ -342,7 +344,14 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
     },
   })
   const soloLevels = createSoloLevelsService({
-    acquire: (aFilePath, aSoloVoiceIds) => soloLevelsSource.acquire(aFilePath, "gnaural", aSoloVoiceIds),
+    // SLW-D9, D11: живой зритель (свежий опрос) и ход рендера — до единого пропуска.
+    acquire: (aFilePath, aSoloVoiceIds, aOptions) => soloLevelsSource.acquire(aFilePath, "gnaural", aSoloVoiceIds, aOptions ?? {}),
+    // SLW-D11: ключ работы без рендера — тот же адрес содержимого, что у `contentHash` рендера набора.
+    workKey: async (aFilePath, aSoloVoiceIds) =>
+      soloLevelsSource.gnauralContentHashFor(await soloLevelsSource.peekRenderInput(aFilePath, aSoloVoiceIds), aSoloVoiceIds),
+    diag: (aLine) => {
+      uiDiagAppend([`${new Date().toISOString()} server | ${aLine}`])
+    },
   })
   const { dumpGnauralSchedule, validateGnauralCandidate } = createScheduleDumper({
     gnauralExePath,
@@ -608,6 +617,7 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
     spectrogramWavCache,
     renderDemand,
     chunkRenderPass, // ZAC-D7: куски графика — через тот же пропуск
+    renderStatus, // SLW-D15, D18: команды единого диалога и снимок состояния на открытии сокета
     spectrogramTileCacheDir,
     spectrogramChunkCacheDir,
     spectrogramChunkTempDir,

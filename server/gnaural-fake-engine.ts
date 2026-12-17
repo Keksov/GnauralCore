@@ -286,6 +286,159 @@ export const makeHarness = (): Harness => {
 }
 
 /**
+ * score-levels-wait SLW-D17: РЕЖИМ РЕНДЕРА В ФАЙЛ — фальшивый движок `<exe> <вход> -o <выход> [--range a b] …` на месте
+ * `Bun.spawn`. Подменён ровно один шов — процесс; источник звука, кэш рендеров и единый пропуск — настоящие. Тест сам
+ * печатает строки пульса (`pulse`), завершает процесс (`finish` — пишет WAV, `Range:`, `Render stats`, `Done.`) или
+ * роняет его (`fail`); гашение дерева — `killTree` стенда, подставляемый в `createRenderPass`: он сопоставляет PID с
+ * процессом стенда и роняет его кодом 1, как `taskkill /T /F` настоящий движок.
+ */
+export interface FakeRenderProcess {
+  readonly pid: number
+  readonly argv: readonly string[]
+  /** Путь после `-o`. */
+  readonly outPath: string
+  /** Окно `--range` (секунды) или null — полный рендер. */
+  readonly range: readonly [number, number] | null
+  /** Погашен `killTree` стенда. */
+  readonly killed: () => boolean
+  /** Процесс вышел (сам, отказом или погашенный). */
+  readonly exited: () => boolean
+  /** Строка stdout как есть. */
+  readonly line: (aText: string) => void
+  /** Строка пульса движка (формат GnauralPulse.pas). */
+  readonly pulse: (aFields: { readonly stage?: string; readonly done?: number; readonly total?: number; readonly serial: number; readonly what?: string }) => void
+  /** Успех: WAV на `aFrames` кадров (s16 стерео 44100) в путь вывода, итоговые строки, выход 0. */
+  readonly finish: (aFrames?: number) => Promise<void>
+  /** Отказ движка: текст в stderr, выход с кодом. */
+  readonly fail: (aExitCode: number, aStderr: string) => void
+}
+
+export interface FakeRenderEngine {
+  readonly processes: () => FakeRenderProcess[]
+  readonly byPid: (aPid: number) => FakeRenderProcess | undefined
+  /** PID, погашенные `killTree`, по порядку. */
+  readonly killedPids: () => number[]
+  /** Для `createRenderPass({ killTree })`: роняет процесс стенда с этим PID (неизвестный PID — ничего). */
+  readonly killTree: (aPid: number) => Promise<void>
+  readonly restore: () => void
+}
+
+/** WAV выхода движка: 44100 Гц, 16 бит, стерео, синус малой громкости (уровни не нулевые). */
+export const writeFakeEngineWav = async (aPath: string, aFrames: number): Promise<void> => {
+  const dataBytes = aFrames * 4
+  const buf = Buffer.alloc(44 + dataBytes)
+  buf.write("RIFF", 0); buf.writeUInt32LE(36 + dataBytes, 4); buf.write("WAVE", 8); buf.write("fmt ", 12)
+  buf.writeUInt32LE(16, 16); buf.writeUInt16LE(1, 20); buf.writeUInt16LE(2, 22); buf.writeUInt32LE(44100, 24)
+  buf.writeUInt32LE(44100 * 4, 28); buf.writeUInt16LE(4, 32); buf.writeUInt16LE(16, 34); buf.write("data", 36); buf.writeUInt32LE(dataBytes, 40)
+  for (let f = 0; f < aFrames; f += 1) {
+    const v = Math.round(3000 * Math.sin((2 * Math.PI * 440 * f) / 44100))
+    buf.writeInt16LE(v, 44 + f * 4)
+    buf.writeInt16LE(v, 44 + f * 4 + 2)
+  }
+  await Bun.write(aPath, buf)
+}
+
+export const installFakeRenderEngine = (aFirstPid = 7000): FakeRenderEngine => {
+  const originalSpawn = Bun.spawn
+  const encoder = new TextEncoder()
+  const all: FakeRenderProcess[] = []
+  const dies = new Map<number, (aCode: number, aStderr: string) => void>()
+  const killed: number[] = []
+  let nextPid = aFirstPid
+
+  const fakeSpawn = (aArgv: readonly string[]): unknown => {
+    const argv = [...aArgv]
+    const pid = (nextPid += 1)
+    const outIndex = argv.indexOf("-o")
+    const outPath = outIndex >= 0 ? argv[outIndex + 1] ?? "" : ""
+    const rangeIndex = argv.indexOf("--range")
+    const range: readonly [number, number] | null =
+      rangeIndex >= 0 ? [Number(argv[rangeIndex + 1]), Number(argv[rangeIndex + 2])] : null
+    let out: ReadableStreamDefaultController<Uint8Array> | null = null
+    let err: ReadableStreamDefaultController<Uint8Array> | null = null
+    let settleExited: (aCode: number) => void = () => undefined
+    const exitedPromise = new Promise<number>((aResolve) => {
+      settleExited = aResolve
+    })
+    let exitCode: number | null = null
+    let wasKilled = false
+    const die = (aCode: number, aStderr: string): void => {
+      if (exitCode !== null) return
+      exitCode = aCode
+      if (aStderr !== "") err?.enqueue(encoder.encode(aStderr))
+      out?.close()
+      err?.close()
+      settleExited(aCode)
+    }
+    dies.set(pid, (aCode, aStderr) => {
+      wasKilled = true
+      die(aCode, aStderr)
+    })
+    const write = (aText: string): void => {
+      if (exitCode === null) out?.enqueue(encoder.encode(`${aText}\r\n`))
+    }
+    const proc: FakeRenderProcess = {
+      pid,
+      argv,
+      outPath,
+      range,
+      killed: () => wasKilled,
+      exited: () => exitCode !== null,
+      line: write,
+      pulse: (aFields) => {
+        write(
+          `Pulse: stage=${aFields.stage ?? "synth"} done=${aFields.done ?? 0} total=${aFields.total ?? -1} ` +
+            `serial=${aFields.serial} what=${aFields.what === undefined || aFields.what === "" ? "-" : aFields.what}`,
+        )
+      },
+      finish: async (aFrames = 44100) => {
+        if (exitCode !== null) return
+        await writeFakeEngineWav(outPath, aFrames)
+        if (range !== null) write(`Range: firstFrame=${Math.round(range[0] * 44100)} frameCount=${aFrames}`)
+        write("Render stats: peakPrivateBytes=1048576 pcm=mapped:0,copied:0,skipped:0")
+        write("Done.")
+        die(0, "")
+      },
+      fail: (aExitCode, aStderr) => die(aExitCode, aStderr),
+    }
+    all.push(proc)
+    return {
+      pid,
+      get exitCode() {
+        return exitCode
+      },
+      exited: exitedPromise,
+      kill: () => die(1, ""),
+      stdout: new ReadableStream<Uint8Array>({
+        start: (aController) => {
+          out = aController
+        },
+      }),
+      stderr: new ReadableStream<Uint8Array>({
+        start: (aController) => {
+          err = aController
+        },
+      }),
+    }
+  }
+
+  Bun.spawn = fakeSpawn as unknown as typeof Bun.spawn
+
+  return {
+    processes: () => [...all],
+    byPid: (aPid) => all.find((aProcess) => aProcess.pid === aPid),
+    killedPids: () => [...killed],
+    killTree: async (aPid) => {
+      killed.push(aPid)
+      dies.get(aPid)?.(1, "killed by taskkill")
+    },
+    restore: () => {
+      Bun.spawn = originalSpawn
+    },
+  }
+}
+
+/**
  * Барьер «всё, что могло уйти в процесс, уже ушло» — БЕЗ фиксированной паузы.
  * Очередь записи в stdin строго FIFO, поэтому любая команда, поставленная в очередь раньше
  * часового, окажется в журнале раньше него. Дождались часового — значит увидели бы и `start`.

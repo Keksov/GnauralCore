@@ -326,6 +326,10 @@ export interface SpectrogramErrorMessage {
   readonly requestId: string
   readonly analysisId?: string
   readonly error: string
+  /** score-levels-wait SLW-D13: код отказа (`render-stopped` — рендер остановлен пользователем); нет — прочий сбой. */
+  readonly code?: string
+  /** SLW-D13/D14: ключ содержимого остановленного рендера — по нему клиент узнаёт свой `render_status` `cleared`. */
+  readonly key?: string
 }
 
 // SF24.1: waveform peaks response. `peaksB64` is a base64 little-endian float32 blob,

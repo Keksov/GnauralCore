@@ -32,7 +32,7 @@ import type {
   SpectrogramTile,
 } from "./protocol"
 import { SPECTROGRAM_OPEN_CANCELLED } from "./protocol"
-import { RenderWithdrawnError } from "./render-pass"
+import { RenderStoppedError, RenderWithdrawnError } from "./render-pass"
 
 /**
  * Per-connection spectrogram session (Spectrogram UI plan, U1.3).
@@ -606,6 +606,8 @@ export class SpectrogramSession {
       requestId: aMessage.requestId,
       analysisId: (aMessage as { analysisId?: string }).analysisId,
       error: aError instanceof Error ? aError.message : String(aError),
+      // score-levels-wait SLW-D13: «остановлено» доезжает до клиента кодом и ключом содержимого (SLW-D14).
+      ...(aError instanceof RenderStoppedError ? { code: aError.code, key: aError.key } : {}),
     }
   }
 
@@ -1070,6 +1072,12 @@ export class SpectrogramSession {
         this.diag(`patch solo=${solote} withdrawn: open cancelled while its chunk was rendering`)
         throw new Error(SPECTROGRAM_OPEN_CANCELLED)
       }
+      // score-levels-wait SLW-D16: кусок остановлен пользователем («Остановить всё») — отказ открытия с кодом и ключом,
+      // без отката на полный рендер: владелец остановил. Застой куска сюда не доходит — его повторяет пропуск.
+      if (error instanceof RenderStoppedError) {
+        this.diag(`patch solo=${solote} stopped by the user: ${error.message}`)
+        throw error
+      }
       // Any failure at all falls back to the full path; the graph must never be left half-patched.
       this.diag(`patch solo=${solote} FAILED: ${error instanceof Error ? error.message : String(error)}`)
       return null
@@ -1147,7 +1155,8 @@ export class SpectrogramSession {
           frameToSec(aInterval.startFrame),
           frameToSec(aInterval.endFrame),
           path,
-          { signal: producer.signal },
+          // SLW-D14: адрес содержимого куска — часть ключа отметки «остановлено» (путь куска — свежая папка).
+          { signal: producer.signal, contentHash: aContentHash },
         )
       } catch (error) {
         // ZAC-D8: ждущих отозвали, а брошенный кусок в пропуске ещё пишет в этот файл — папку удаляем, когда движок
@@ -2019,7 +2028,11 @@ export class SpectrogramSession {
       // state: the cache after a background render, the SA2.2 assembly, or a render.
       source = "reacquired"
       try {
-        wavHandle = await this.audioSource.acquire(existing.filePath, existing.fileKind, existing.soloVoiceIds)
+        // SLW-D9: переоткрытие анализа ждёт пользователь (смена параметров) — живой зритель, пока сессия жива (её
+        // закрытие снимает и спрос вкладки, `dropDemands`). Отзыва у переоткрытия нет — предикат вместо `signal`.
+        wavHandle = await this.audioSource.acquire(existing.filePath, existing.fileKind, existing.soloVoiceIds, {
+          viewer: () => !this.disposed,
+        })
       } catch (error) {
         await this.closeAnalysis(existing.analysisId)
         throw error

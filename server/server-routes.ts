@@ -29,6 +29,7 @@ import { checkAnalysisMemory, type AnalysisMemorySettings } from "../ui/settings
 import type { checkNewProjectDefaults, NewProjectDefaults } from "./noname-template"
 import { copyProjectsTree, defaultUserDataRoot, isProjectStoreError, type ProjectStore, type ProjectsMigrationSummary } from "./project-store"
 import { resolveVoiceMuteTargets } from "./project-voice-state"
+import { RenderStoppedError } from "./render-pass"
 import type { ScheduleDumper } from "./schedule-dump"
 import { clearScheduleShadow, readScheduleShadow, writeScheduleShadow } from "./schedule-shadow"
 import { sweepStaleRenderTemps } from "./stale-render-temps"
@@ -36,7 +37,16 @@ import { uiDiagAppend, uiDiagReset } from "./ui-diag-log"
 import { perfLog, perfNow } from "./undo-log-perf-log"
 import { isVersionLogError, type VersionLogCommitInput, type VersionLogGcPolicy, type VersionLogRefsPatch, type VersionLogStore } from "./version-log-store"
 import { userDataRootFenceProblem } from "./write-fence"
-import type { AudioVoiceMuteItem, AudioVoiceMuteResponse, ProjectListResponse, ProjectSectionResponse, ProjectSettingsResponse, ProjectShadowPutResponse, ProjectShadowResponse, ProjectUndoLogAppendResponse, ProjectUndoLogBranchesResponse, ProjectUndoLogChainResponse, ProjectUndoLogDeleteBranchResponse, ProjectUndoLogRefsResponse } from "./protocol"
+import type { AudioVoiceMuteItem, AudioVoiceMuteResponse, RenderStoppedRefusal, ProjectListResponse, ProjectSectionResponse, ProjectSettingsResponse, ProjectShadowPutResponse, ProjectShadowResponse, ProjectUndoLogAppendResponse, ProjectUndoLogBranchesResponse, ProjectUndoLogChainResponse, ProjectUndoLogDeleteBranchResponse, ProjectUndoLogRefsResponse } from "./protocol"
+
+/**
+ * score-levels-wait SLW-D13: отказ «рендер остановлен пользователем» — не 2xx (409) с кодом и ключом содержимого:
+ * клиент кладёт запись в отказ (а не в «готово») и узнаёт по ключу свой `render_status` `cleared`.
+ */
+const renderStoppedResponse = (aError: RenderStoppedError): Response => {
+  const body: RenderStoppedRefusal = { error: aError.message, code: aError.code, key: aError.key }
+  return jsonResponse(body, 409)
+}
 
 const ensureDirectory = async (aPath: string): Promise<boolean> => {
   try {
@@ -997,8 +1007,10 @@ export const createGnauralApiHandler = (aDeps: GnauralApiHandlerDeps): ((aReques
 
       const singleLoop = parseBooleanQuery(url.searchParams.get("singleLoop"))
       try {
-        return await createAudioFileResponse(resolvedFile.filePath, resolvedFile.fileKind, requestedFormat, singleLoop)
+        // SLW-D9, D12: обрыв запроса — предикат зрителя рендера (застой без зрителя гасится без повтора).
+        return await createAudioFileResponse(resolvedFile.filePath, resolvedFile.fileKind, requestedFormat, singleLoop, aRequest.signal)
       } catch (error) {
+        if (error instanceof RenderStoppedError) return renderStoppedResponse(error)
         const message = error instanceof Error ? error.message : "Failed to load audio file"
         return errorResponse(500, message)
       }
@@ -1044,8 +1056,9 @@ export const createGnauralApiHandler = (aDeps: GnauralApiHandlerDeps): ((aReques
     // pcm-viz PCV3.3 (PCV-D21, владелец п. 18): уровни набора голосов расписания по рендеру движка — для кривых
     // слоёв партитуры, без анализа спектрограммы. Доступ — как у сводки клипа (корни доступа 403, существование
     // 404, loopback-охранник модуля). Только расписание (400), набор — непустой список id (400): пустой набор у
-    // рендера означает ВЕСЬ микс, и пустой слой молча стал бы «всем». score-levels-wait SLW-D2 (F-0144): рендер
-    // не готов за срок ожидания службы — 200 `{ ok: true, pending: true }`, рендер продолжается (solo-levels.ts).
+    // рендера означает ВЕСЬ микс, и пустой слой молча стал бы «всем». score-levels-wait SLW-D2/D6 (F-0144): уровни
+    // не готовы за `SOLO_LEVELS_POLL_MS` — 200 `{ ok: true, pending: true, progress }`, работа идёт дальше
+    // (solo-levels.ts); рендер остановлен пользователем — 409 `{ error, code: "render-stopped", key }` (SLW-D13).
     if (segments.length === 3 && segments[1] === "audio" && segments[2] === "solo-levels") {
       if (aRequest.method !== "GET") {
         return errorResponse(405, "Method not allowed")
@@ -1072,6 +1085,7 @@ export const createGnauralApiHandler = (aDeps: GnauralApiHandlerDeps): ((aReques
       try {
         return jsonResponse(await soloLevels.get(resolvedFile.filePath, solo))
       } catch (error) {
+        if (error instanceof RenderStoppedError) return renderStoppedResponse(error)
         const message = error instanceof Error ? error.message : "Failed to measure the voice levels"
         return errorResponse(500, message)
       }

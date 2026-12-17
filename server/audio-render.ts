@@ -29,9 +29,18 @@ import { applyVoiceMuteMap } from "./gnaural-solo-render"
 // одинаково, иначе их общая запись кэша расколется надвое.
 import { endRuleDiscriminator, fallbackDurationArgs, fallbackDurationDiscriminator } from "./gnaural-fallback-duration"
 import { writeScheduleWorkCopy, type ScheduleTempDirFn } from "./gnaural-schedule-refs"
-import { RenderAbortedError, createRenderPass, parseRenderStats, type RenderDemandControl, type RenderPass } from "./render-pass"
+import {
+  RenderAbortedError,
+  createRenderPass,
+  parseRenderStats,
+  readRenderStdout,
+  sourceRevision,
+  type RenderDemandControl,
+  type RenderJobContext,
+  type RenderPass,
+} from "./render-pass"
 import type { SpectrogramWavCacheFn } from "./spectrogram-audio-source"
-import type { AudioFileKind } from "./protocol"
+import type { AudioFileKind, RenderStatusEvent } from "./protocol"
 import { uiDiagAppend } from "./ui-diag-log"
 
 export const ensureFile = async (aPath: string): Promise<boolean> => {
@@ -112,6 +121,17 @@ export interface AudioRendererDeps {
   /** ET4.3: единый пропуск с учётом спроса (тесты подставляют свой с заглушками `setPriority` и обрыва);
    *  нет — свой, с настоящими `os.setPriority`/`taskkill` и следом в ui-diag.log. */
   readonly renderPass?: RenderPass
+  /** score-levels-wait SLW-D15: публикация `render_status` своего пропуска (нет — без публикации; с `renderPass` не нужна). */
+  readonly publishRenderStatus?: (aEvent: RenderStatusEvent) => void
+}
+
+/** SLW-D15, D18: команды единого диалога зависших рендеров и снимок их состояния. */
+export interface RenderStatusControl {
+  readonly stopAll: () => number
+  readonly restartAll: () => number
+  /** «Перерисовать всё» файла: погасить его рендеры, снять отметки, удалить его кэш рендеров (как `DELETE /api/audio/cache?source=`). */
+  readonly redraw: (aSourcePath: string) => Promise<void>
+  readonly snapshot: () => RenderStatusEvent[]
 }
 
 export interface AudioRenderer {
@@ -123,6 +143,8 @@ export interface AudioRenderer {
     aFileKind: AudioFileKind,
     aRequestedFormat: LocalAudioFileKind | null,
     aSingleLoop?: boolean,
+    /** SLW-D9, D12: обрыв HTTP-запроса — ТОЛЬКО предикат зрителя рендера (не отзыв ждущего). */
+    aRequestSignal?: AbortSignal,
   ) => Promise<Response>
   /** ET4.3 (ET-D8): учёт спроса вкладок в едином пропуске — состояние файла у сокета и снятие сокета. */
   readonly renderDemand: RenderDemandControl
@@ -132,6 +154,8 @@ export interface AudioRenderer {
   /** pcm-viz PCV1.1 (PCV-D3): декодер движка (`--convert-audio`) с кэшем конвертаций — источник сводки
    *  клипа (clip-summary.ts): wav 44100/16/стерео, ровно то, что движок играет; отказ — throw его текстом. */
   readonly convertAudioFile: (aSourceFilePath: string, aTargetFileKind: LocalAudioFileKind) => Promise<string>
+  /** SLW-D15, D18: «Остановить всё» / «Запустить снова» / «Перерисовать всё» и снимок состояния для открытия сокета. */
+  readonly renderStatus: RenderStatusControl
 }
 
 export const createAudioRenderer = (aDeps: AudioRendererDeps): AudioRenderer => {
@@ -155,6 +179,8 @@ export const createAudioRenderer = (aDeps: AudioRendererDeps): AudioRenderer => 
         // хост без каталога диагностики (тест): след пропадает, рендер идёт
       }
     },
+    // SLW-D15: состояние зависших рендеров — в ws-тему `"ui"` (модуль передаёт свою публикацию).
+    ...(aDeps.publishRenderStatus === undefined ? {} : { publish: aDeps.publishRenderStatus }),
   })
 
   /** NP-D19: хвост argv для ЛЮБОГО вызова `-o`. Пуст, когда умолчания не присланы. Подставляется во
@@ -176,7 +202,7 @@ export const createAudioRenderer = (aDeps: AudioRendererDeps): AudioRenderer => 
   // вторым видел пусто, потому что первый ещё не дошёл до записи.
   // ET4.3: карта и ожидание — в renderPass.renderOnce (render-pass.ts); ключ и «обещание до await» те же.
 
-  const renderGnauralSpectrogramWav = async (aSourceFilePath: string): Promise<string> => {
+  const renderGnauralSpectrogramWav = async (aSourceFilePath: string, aViewer?: () => boolean): Promise<string> => {
     const muteMap = await projectVoiceMuteMap(aSourceFilePath)
     const muteFingerprint = voiceMuteFingerprint(muteMap)
     // wave-spectrum-cache WC1.1 (WC-D2): key the render on the .gnaural CONTENT (read once, reused for
@@ -209,7 +235,17 @@ export const createAudioRenderer = (aDeps: AudioRendererDeps): AudioRenderer => 
     // спектр с проигрывателем — защита в одном месте оставила бы дыру.
     // ET4.3 (ET-D8): HTTP-рендер — проигрыватель, он ВСЕГДА живой спрос: держит обычный приоритет, даже
     // когда все вкладки рендера освобождены.
-    return await renderPass.renderOnce(cachePath, { demand: { kind: "player" }, label: basename(aSourceFilePath) }, async (aJob) => {
+    // SLW-D12: этот путь судится заодно (тот же пропуск); зритель — неразорванный HTTP-запрос.
+    const revision = await sourceRevision(aSourceFilePath)
+    return await renderPass.renderOnce(cachePath, {
+      demand: { kind: "player" },
+      label: basename(aSourceFilePath),
+      kind: "full",
+      set: muteFingerprint === "" ? "mix" : `mix|${muteFingerprint}`,
+      sourcePath: aSourceFilePath,
+      revision,
+      ...(aViewer === undefined ? {} : { viewer: aViewer }),
+    }, async (aJob) => {
       const singleLoopContent = applyVoiceMuteMap(original.replace(GNAURAL_LOOPS_TAG, "<loops>1</loops>"), muteMap)
       // PTF2.1 (владелец 2026-08-10): копия уезжает в папку проекта, а ссылки в ней переписываются в
       // абсолютные. Ограничение GT10.11 (требование № 59) при этом не нарушено: Gnaural резолвит
@@ -236,7 +272,7 @@ export const createAudioRenderer = (aDeps: AudioRendererDeps): AudioRenderer => 
         })
         aJob.onSpawn(child.pid) // ET4.3: PID — в единый пропуск, приоритет и обрыв целятся в этот процесс
         ;[stdoutText, stderrText, exitCode] = await Promise.all([
-          new Response(child.stdout).text(),
+          readRenderStdout(child.stdout, aJob.onStdoutLine), // SLW1.4: пульс движка — по ходу
           new Response(child.stderr).text(),
           child.exited,
         ])
@@ -275,7 +311,7 @@ export const createAudioRenderer = (aDeps: AudioRendererDeps): AudioRenderer => 
   // owns the transform (single-loop + solo), supplied as the `render` closure and only run on a miss.
   // The key layout matches renderGnauralSpectrogramWav, so an unchanged full-mix schedule shares one
   // WAV with the HTTP audio player/export.
-  const spectrogramWavCache: SpectrogramWavCacheFn = async ({ sourcePath, fingerprint, discriminator, render, demand, signal }) => {
+  const spectrogramWavCache: SpectrogramWavCacheFn = async ({ sourcePath, fingerprint, discriminator, render, demand, signal, viewer, onProgress, set }) => {
     const cachePath = await getAudioOutputCachePath(sourcePath, "wav", audioRenderCacheDir, discriminator, fingerprint)
     if (await ensureFile(cachePath)) {
       return cachePath
@@ -286,11 +322,23 @@ export const createAudioRenderer = (aDeps: AudioRendererDeps): AudioRenderer => 
     // чтобы запустить второй Gnaural на те же 264 МБ.
     // ET4.3 (ET-D8): без `demand` вызывающий считается проигрывателем (живой спрос) — прежнее поведение.
     // SRD-D4 (F-0130): `signal` — отзыв ожидания отменённого открытия; рендер без ждущих становится брошенным.
-    return await renderPass.renderOnce(cachePath, { demand: demand ?? { kind: "player" }, label: basename(sourcePath), signal }, async (aJob) => {
+    // SLW-D9, D11, D14: зритель и ход — от ждущего; ключ содержимого — путь кэша (в нём отпечаток и набор).
+    const revision = await sourceRevision(sourcePath)
+    return await renderPass.renderOnce(cachePath, {
+      demand: demand ?? { kind: "player" },
+      label: basename(sourcePath),
+      signal,
+      ...(viewer === undefined ? {} : { viewer }),
+      ...(onProgress === undefined ? {} : { onProgress }),
+      kind: "full",
+      set: set ?? "mix",
+      sourcePath,
+      revision,
+    }, async (aJob) => {
       const tempWavPath = join(audioRenderCacheDir, `.sp-${process.pid}-${randomUUID()}.wav`)
       aJob.setTempWav(tempWavPath)
       try {
-        await render(tempWavPath, { onSpawn: aJob.onSpawn, onStats: aJob.reportStats })
+        await render(tempWavPath, { onSpawn: aJob.onSpawn, onStats: aJob.reportStats, onStdoutLine: aJob.onStdoutLine })
       } catch (error) {
         await unlink(tempWavPath).catch(() => undefined)
         throw error
@@ -335,6 +383,11 @@ export const createAudioRenderer = (aDeps: AudioRendererDeps): AudioRenderer => 
       // <сек>`. Отдельным полем, а не внутри aCommandArgs: там путь исходника подменяется рабочей
       // копией по совпадению строки, и флаг в том же списке попал бы под ту же замену.
       readonly extraArgs?: readonly string[]
+      /**
+       * score-levels-wait SLW-D12: полный экспорт — под единым пропуском (спрос «проигрыватель»): PID, пульс, застой,
+       * повтор, остановка. Нет — запуск мимо пропуска (`--convert-audio`, вне охвата).
+       */
+      readonly pass?: { readonly label: string; readonly viewer?: () => boolean }
     },
   ): Promise<string> => {
     await mkdir(aCacheDir, { recursive: true })
@@ -345,88 +398,117 @@ export const createAudioRenderer = (aDeps: AudioRendererDeps): AudioRenderer => 
     }
 
     const targetExt = extname(targetFilePath)
-    const tempFilePath = join(
-      dirname(targetFilePath),
-      `${basename(targetFilePath, targetExt)}.${process.pid}.${randomUUID()}.tmp${targetExt}`,
-    )
+    // SLW-D9: одна попытка = свой временный файл и свой процесс (под пропуском попыток может быть несколько).
+    const produce = async (aJob: RenderJobContext | null): Promise<void> => {
+      const tempFilePath = join(
+        dirname(targetFilePath),
+        `${basename(targetFilePath, targetExt)}.${process.pid}.${randomUUID()}.tmp${targetExt}`,
+      )
+      aJob?.setTempWav(tempFilePath)
 
-    const stagedContent = aOptions?.stagedGnauralContent ?? null
-    const stagedInputPath = stagedContent === null
-      ? null
-      : await writeScheduleWorkCopy(aSourceFilePath, stagedContent, "pm", projectTempDir) // PTF2.1
-    const effectiveArgs = stagedInputPath === null
-      ? aCommandArgs
-      : aCommandArgs.map((aArg) => (aArg === aSourceFilePath ? stagedInputPath : aArg))
+      const stagedContent = aOptions?.stagedGnauralContent ?? null
+      const stagedInputPath = stagedContent === null
+        ? null
+        : await writeScheduleWorkCopy(aSourceFilePath, stagedContent, "pm", projectTempDir) // PTF2.1
+      const effectiveArgs = stagedInputPath === null
+        ? aCommandArgs
+        : aCommandArgs.map((aArg) => (aArg === aSourceFilePath ? stagedInputPath : aArg))
 
-    let child: Subprocess<"ignore", "pipe", "pipe">
-    try {
-      child = Bun.spawn([
-        gnauralExePath,
-        ...effectiveArgs,
-        tempFilePath,
-        ...(aOptions?.extraArgs ?? []),
-      ], {
-        cwd: gnauralCwd,
-        stdin: "ignore",
-        stdout: "pipe",
-        stderr: "pipe",
-      })
-    } catch (error) {
-      if (stagedInputPath !== null) {
-        await unlink(stagedInputPath).catch(() => undefined)
-      }
-      const message = error instanceof Error ? error.message : aSpawnFailureMessage
-      throw new Error(message)
-    }
-
-    let stdoutText: string
-    let stderrText: string
-    let exitCode: number
-
-    try {
-      [stdoutText, stderrText, exitCode] = await Promise.all([
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-        child.exited,
-      ])
-    } catch (error) {
-      await unlink(tempFilePath).catch(() => undefined)
-      const message = error instanceof Error ? error.message : aReadFailureMessage
-      throw new Error(message)
-    } finally {
-      if (stagedInputPath !== null) {
-        await unlink(stagedInputPath).catch(() => undefined)
-      }
-    }
-
-    if (exitCode !== 0) {
-      await unlink(tempFilePath).catch(() => undefined)
-      throw new Error(stderrText.trim() || stdoutText.trim() || `Audio conversion failed with exit code ${exitCode}`)
-    }
-
-    if (!(await ensureFile(tempFilePath))) {
-      throw new Error(aMissingOutputMessage)
-    }
-
-    try {
-      await rename(tempFilePath, targetFilePath)
-    } catch (error) {
-      if (!(await ensureFile(targetFilePath))) {
-        const message = error instanceof Error ? error.message : "Failed to finalize converted audio output"
+      let child: Subprocess<"ignore", "pipe", "pipe">
+      try {
+        child = Bun.spawn([
+          gnauralExePath,
+          ...effectiveArgs,
+          tempFilePath,
+          ...(aOptions?.extraArgs ?? []),
+        ], {
+          cwd: gnauralCwd,
+          stdin: "ignore",
+          stdout: "pipe",
+          stderr: "pipe",
+        })
+      } catch (error) {
+        if (stagedInputPath !== null) {
+          await unlink(stagedInputPath).catch(() => undefined)
+        }
+        const message = error instanceof Error ? error.message : aSpawnFailureMessage
         throw new Error(message)
       }
-    } finally {
-      await unlink(tempFilePath).catch(() => undefined)
+      aJob?.onSpawn(child.pid)
+
+      let stdoutText: string
+      let stderrText: string
+      let exitCode: number
+
+      try {
+        [stdoutText, stderrText, exitCode] = await Promise.all([
+          readRenderStdout(child.stdout, aJob?.onStdoutLine), // SLW1.4: пульс экспорта — по ходу
+          new Response(child.stderr).text(),
+          child.exited,
+        ])
+      } catch (error) {
+        await unlink(tempFilePath).catch(() => undefined)
+        const message = error instanceof Error ? error.message : aReadFailureMessage
+        throw new Error(message)
+      } finally {
+        if (stagedInputPath !== null) {
+          await unlink(stagedInputPath).catch(() => undefined)
+        }
+      }
+      if (aJob !== null) {
+        const stats = parseRenderStats(stdoutText)
+        if (stats !== null) aJob.reportStats(stats)
+        if (aJob.isAborted()) {
+          // SLW-D9: попытка погашена (застой, остановка) — в кэш ничего, временный файл убираем.
+          await unlink(tempFilePath).catch(() => undefined)
+          throw new RenderAbortedError(aOptions?.pass?.label ?? basename(aSourceFilePath))
+        }
+      }
+
+      if (exitCode !== 0) {
+        await unlink(tempFilePath).catch(() => undefined)
+        throw new Error(stderrText.trim() || stdoutText.trim() || `Audio conversion failed with exit code ${exitCode}`)
+      }
+
+      if (!(await ensureFile(tempFilePath))) {
+        throw new Error(aMissingOutputMessage)
+      }
+
+      try {
+        await rename(tempFilePath, targetFilePath)
+      } catch (error) {
+        if (!(await ensureFile(targetFilePath))) {
+          const message = error instanceof Error ? error.message : "Failed to finalize converted audio output"
+          throw new Error(message)
+        }
+      } finally {
+        await unlink(tempFilePath).catch(() => undefined)
+      }
+
+      // GT6.1: record provenance — 'convert' for the conversion cache, else a gnaural 'render'.
+      await audioCacheManifest.record(
+        targetFilePath,
+        aSourceFilePath,
+        aTargetFileKind,
+        aCacheDir === audioConversionCacheDir ? "convert" : "render",
+      )
     }
 
-    // GT6.1: record provenance — 'convert' for the conversion cache, else a gnaural 'render'.
-    await audioCacheManifest.record(
-      targetFilePath,
-      aSourceFilePath,
-      aTargetFileKind,
-      aCacheDir === audioConversionCacheDir ? "convert" : "render",
-    )
-    return targetFilePath
+    const pass = aOptions?.pass
+    if (pass === undefined) {
+      await produce(null)
+      return targetFilePath
+    }
+    // SLW-D12, D14: ключ содержимого экспорта — путь его кэша (размер + время изменения исходника и формат).
+    return await renderPass.renderOnce(targetFilePath, {
+      demand: { kind: "player" },
+      label: pass.label,
+      kind: "export",
+      set: "mix",
+      sourcePath: aSourceFilePath,
+      revision: await sourceRevision(aSourceFilePath),
+      ...(pass.viewer === undefined ? {} : { viewer: pass.viewer }),
+    }, produce)
   }
 
   const convertAudioFile = async (
@@ -447,6 +529,7 @@ export const createAudioRenderer = (aDeps: AudioRendererDeps): AudioRenderer => 
   const renderGnauralAudioFile = async (
     aSourceFilePath: string,
     aTargetFileKind: LocalAudioFileKind,
+    aViewer?: () => boolean,
   ): Promise<string> => {
     // project-store PR2.4: honour the project's mute overrides in the full render too.
     const muteMap = await projectVoiceMuteMap(aSourceFilePath)
@@ -477,6 +560,11 @@ export const createAudioRenderer = (aDeps: AudioRendererDeps): AudioRenderer => 
         ].filter((aPart) => aPart !== "").join("|"),
         stagedGnauralContent,
         extraArgs: renderFallbackDurationArgs(),
+        // SLW-D12: экспорт — под единым пропуском; зритель — неразорванный HTTP-запрос (не отзыв ждущего).
+        pass: {
+          label: `${basename(aSourceFilePath)} экспорт ${aTargetFileKind}`,
+          ...(aViewer === undefined ? {} : { viewer: aViewer }),
+        },
       },
     )
   }
@@ -486,7 +574,11 @@ export const createAudioRenderer = (aDeps: AudioRendererDeps): AudioRenderer => 
     aFileKind: AudioFileKind,
     aRequestedFormat: LocalAudioFileKind | null,
     aSingleLoop = false,
+    aRequestSignal?: AbortSignal,
   ): Promise<Response> => {
+    // SLW-D9: обрыв HTTP — только предикат зрителя; в `RenderRequest.signal` он не идёт, и здоровый рендер после
+    // ухода клиента доходит до кэша на обычном приоритете.
+    const viewer = aRequestSignal === undefined ? undefined : (): boolean => !aRequestSignal.aborted
     if (aRequestedFormat === null || aRequestedFormat === aFileKind) {
       return new Response(Bun.file(aFilePath), {
         headers: {
@@ -501,8 +593,8 @@ export const createAudioRenderer = (aDeps: AudioRendererDeps): AudioRenderer => 
       // GT2.6 fix: the spectrogram fetch caps the render to one loop (small WAV that decodes);
       // the export/download path renders every loop as before.
       const renderedFilePath = aRequestedFormat === "wav" && aSingleLoop
-        ? await renderGnauralSpectrogramWav(aFilePath)
-        : await renderGnauralAudioFile(aFilePath, aRequestedFormat)
+        ? await renderGnauralSpectrogramWav(aFilePath, viewer)
+        : await renderGnauralAudioFile(aFilePath, aRequestedFormat, viewer)
       return new Response(Bun.file(renderedFilePath), {
         headers: {
           "content-type": getAudioFileMimeType(aRequestedFormat),
@@ -522,5 +614,23 @@ export const createAudioRenderer = (aDeps: AudioRendererDeps): AudioRenderer => 
     })
   }
 
-  return { spectrogramWavCache, createAudioFileResponse, renderDemand: renderPass.control, chunkRenderPass: { renderOnce: renderPass.renderOnce }, convertAudioFile }
+  const renderStatus: RenderStatusControl = {
+    stopAll: () => renderPass.stopAll(),
+    restartAll: () => renderPass.restartAll(),
+    // SLW-D18: кэш рендеров файла удаляется тем же путём, что `DELETE /api/audio/cache?source=…`.
+    redraw: (aSourcePath) =>
+      renderPass.redrawFile(aSourcePath, async () => {
+        await audioCacheManifest.deleteBySource(aSourcePath)
+      }),
+    snapshot: () => renderPass.statusSnapshot(),
+  }
+
+  return {
+    spectrogramWavCache,
+    createAudioFileResponse,
+    renderDemand: renderPass.control,
+    chunkRenderPass: { renderOnce: renderPass.renderOnce },
+    convertAudioFile,
+    renderStatus,
+  }
 }

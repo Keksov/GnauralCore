@@ -12,7 +12,7 @@
 // больше не означает «аудио-команда компонента», и предикат лгал бы на ЭЭГ-типах.
 
 import { isNonNegativeNumber, isNumber, isRecord } from '../../../SharedPasCore/ts/json-line'
-import { FIRST_ATTEMPT_TIMEOUT_MS, RETRY_TIMEOUT_MS } from '../resilient-request'
+import { FIRST_ATTEMPT_TIMEOUT_MS } from '../resilient-request'
 import type { GnauralScheduleData } from './schedule'
 
 export type AudioFileKind = "wav" | "flac" | "gnaural"
@@ -72,6 +72,28 @@ export interface AudioUnsubscribeScheduleRequest {
   readonly filePath: string
 }
 
+/**
+ * score-levels-wait SLW-D15 (F-0144): «Остановить всё» единого диалога зависших рендеров — гасит все рендеры в состоянии
+ * `retrying`, ставит на их ключи содержимого отметку «остановлено» (SLW-D14) и публикует `render_status` `stopped`.
+ */
+export interface RenderStopAllRequest {
+  readonly type: "render_stop_all"
+}
+
+/** SLW-D15: «Запустить снова» — снимает все отметки «остановлено» и публикует `render_status` `cleared`. */
+export interface RenderRestartAllRequest {
+  readonly type: "render_restart_all"
+}
+
+/**
+ * SLW-D18: «Перерисовать всё» — для файла `filePath`: гасит его идущие рендеры (зависшие и здоровые), снимает его
+ * отметки, удаляет его кэш рендеров и публикует `render_status` `cleared` с `redraw: true`.
+ */
+export interface RenderRedrawRequest {
+  readonly type: "render_redraw"
+  readonly filePath: string
+}
+
 export type AudioBrowserMessage =
   | AudioStartRequest
   | AudioStopRequest
@@ -81,6 +103,9 @@ export type AudioBrowserMessage =
   | AudioSetVolumeRequest
   | AudioSubscribeScheduleRequest
   | AudioUnsubscribeScheduleRequest
+  | RenderStopAllRequest
+  | RenderRestartAllRequest
+  | RenderRedrawRequest
 
 /**
  * ET-D20. Кто запустил движок: `client` — пользователь (`audio_start` клиента по вебсокету),
@@ -226,21 +251,101 @@ export interface AudioSoloLevelsPending {
   readonly filePath: string
   /** Набор голосов — как его понял сервер (отсортирован, без повторов). */
   readonly solo: readonly number[]
+  /** SLW-D5: ход работы; нет — сервер SLW1.1/SLW1.2 (надпись без процента и без застоя, SLW-D4). */
+  readonly progress?: WorkProgress
 }
 
 export type AudioSoloLevelsResponse = AudioSoloLevels | AudioSoloLevelsPending
 
+/** SLW-D9: где стоял движок, когда пропуск счёл рендер зависшим (стадия и предмет — из строки пульса движка). */
+export interface WorkStall {
+  /** Номер попытки, которая зависла (следующая — `attempt` хода). */
+  readonly attempt: number
+  readonly stage: string
+  readonly what: string
+}
+
 /**
- * SLW-D2: сроки ручки уровней — из ОДНОГО места, числа выведены из сроков `resilient-request.ts`, а не подобраны.
- *   * Срок попытки клиента — обычный срок первой попытки (`FIRST_ATTEMPT_TIMEOUT_MS`): бюджет, в который запросный
- *     слой уже ждёт ответа «живого, но занятого» сервера. Повторы этой ручки — с тем же сроком: сервер вправе
- *     держать ЛЮБУЮ попытку до срока ожидания, и короткий срок повтора (`RETRY_TIMEOUT_MS`) живой сервер проиграл бы.
- *   * Срок ожидания сервера — срок попытки минус `RETRY_TIMEOUT_MS`: перестав ждать, сервер отвечает ответом без
- *     работы, а такому ответу запросный слой отводит именно `RETRY_TIMEOUT_MS` (срок, по которому он отличает живое
- *     соединение от мёртвого). Попытка поэтому строго дольше ожидания — ровно на этот бюджет.
+ * score-levels-wait SLW-D5 (F-0144): ход долгой работы — сигнал жизни в ответе «ещё считается».
+ *   * `rendering` — движок рендерит набор: `done`/`total` — кадры (из строки пульса движка, SLW-D7), `serial` —
+ *     счётчик жизни движка; до первой строки пульса (и у движка старой сборки) — `null`;
+ *   * `reading` — сервер читает готовый WAV в уровни: `done`/`total` — вёдра, `serial` — прочитанные вёдра.
+ * `serial` монотонен в пределах попытки; `attempt` — номер попытки рендера (после застоя — следующий, SLW-D9);
+ * `stall` — последний застой этой работы (повтор идёт сам), `null` — застоя не было.
+ */
+export interface WorkProgress {
+  readonly phase: "rendering" | "reading"
+  readonly done: number | null
+  readonly total: number | null
+  readonly serial: number | null
+  readonly attempt: number
+  readonly stall: WorkStall | null
+}
+
+/** SLW-D6 (владелец, треб. 3: P = 1 с): сервер держит запрос уровней до готовности, но не дольше этого. */
+export const SOLO_LEVELS_POLL_MS = 1_000
+
+/**
+ * SLW-D2: срок попытки клиента ручки уровней — обычный срок первой попытки (`FIRST_ATTEMPT_TIMEOUT_MS`). Срок ожидания
+ * сервера SLW-D2 заменён удержанием `SOLO_LEVELS_POLL_MS` (SLW-D6); клиент возвращается к обычным срокам в SLW1.5
+ * (SLW-D10), тогда уйдёт и эта константа.
  */
 export const SOLO_LEVELS_ATTEMPT_TIMEOUT_MS = FIRST_ATTEMPT_TIMEOUT_MS
-export const SOLO_LEVELS_SERVER_WAIT_MS = SOLO_LEVELS_ATTEMPT_TIMEOUT_MS - RETRY_TIMEOUT_MS
+
+/** SLW-D13: код отказа «рендер остановлен пользователем» (HTTP — тело `RenderStoppedRefusal`, ws — поле `code`). */
+export const RENDER_STOPPED_CODE = "render-stopped"
+
+/** SLW-D13: тело HTTP-отказа «остановлено» (`/api/audio/file`, `/api/audio/solo-levels`) — не 2xx. */
+export interface RenderStoppedRefusal {
+  readonly error: string
+  readonly code: typeof RENDER_STOPPED_CODE
+  /** Ключ содержимого (SLW-D14): по нему клиент узнаёт свой `cleared`. */
+  readonly key: string
+}
+
+/** SLW-D15: вид рендера в диалоге («волны» или «спектр» пропуск не различает — задание у них общее). */
+export type RenderStatusKind = "full" | "chunk" | "export"
+
+/** SLW-D15: диагностика зависшего или остановленного рендера — строка единого диалога (все четыре группы). */
+export interface RenderStallDiagnostics {
+  /** Ключ содержимого (SLW-D14). */
+  readonly key: string
+  readonly filePath: string
+  /** Набор: `mix` — микс, иначе `solo:<id,id,…>`. */
+  readonly set: string
+  readonly kind: RenderStatusKind
+  /** Запрошенный интервал куска, секунды; у полного рендера и экспорта — `null`. */
+  readonly rangeSec: readonly [number, number] | null
+  /** Где застрял движок — стадия и предмет из последней строки пульса. */
+  readonly stage: string | null
+  readonly what: string | null
+  /** Номер зависшей попытки. */
+  readonly attempt: number
+  readonly stalledSec: number
+  readonly elapsedSec: number
+  readonly pid: number | null
+  readonly serial: number | null
+  readonly done: number | null
+  readonly total: number | null
+  /** Время события на сервере (мс эпохи). */
+  readonly atMs: number
+}
+
+/**
+ * SLW-D15: состояние рендеров с застоем в ws-теме `"ui"`. `retrying` — завис, повтор идёт сам; `stopped` — погашен
+ * «Остановить всё», отметка стоит (SLW-D14). `cleared` — строки с ключами `keys` больше нет (рендер дошёл или
+ * отказал, отметку сняли «Запустить снова» или правка файла); `redraw: true` — «Перерисовать всё» файла `filePath`:
+ * его потребители спрашивают всё, что показано, заново.
+ */
+export type RenderStatusEvent =
+  | ({ readonly type: "render_status"; readonly state: "retrying" | "stopped" } & RenderStallDiagnostics)
+  | {
+    readonly type: "render_status"
+    readonly state: "cleared"
+    readonly filePath: string
+    readonly keys: readonly string[]
+    readonly redraw: boolean
+  }
 
 /** Чисел на ведро в `AudioClipSummary.peaksB64`: `[minL, maxL, rmsL, minR, maxR, rmsR]`. */
 export const CLIP_SUMMARY_PEAK_STRIDE = 6
@@ -262,6 +367,7 @@ export type AudioServerEvent =
   | AudioRenderDoneEvent
   | AudioScheduleLoadedEvent
   | AudioScheduleChangedEvent
+  | RenderStatusEvent
 
 const isUnitInterval = (value: unknown): value is number => {
   return isNumber(value) && value >= 0 && value <= 1
@@ -308,6 +414,15 @@ export const isValidAudioBrowserMessage = (value: unknown): value is AudioBrowse
   }
 
   if (value.type === "audio_unsubscribe_schedule") {
+    return typeof value.filePath === "string" && value.filePath.trim() !== ""
+  }
+
+  // SLW-D15, SLW-D18: команды единого диалога зависших рендеров.
+  if (value.type === "render_stop_all" || value.type === "render_restart_all") {
+    return true
+  }
+
+  if (value.type === "render_redraw") {
     return typeof value.filePath === "string" && value.filePath.trim() !== ""
   }
 

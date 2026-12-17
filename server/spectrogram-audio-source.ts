@@ -11,7 +11,20 @@ import { resolveGnauralExecutablePath } from "./gnaural-path"
 import { applyVoiceMuteMap, muteNonSoloVoices } from "./gnaural-solo-render"
 import { spliceWavFromRecipe, type WavSpliceRecipe } from "./wav-splice"
 import { projectIdentityKey } from "./project-store"
-import { RenderAbortedError, RenderWithdrawnError, parseRenderStats, type FileDemandState, type RenderDemand, type RenderDemandControl, type RenderPass, type RenderStats } from "./render-pass"
+import {
+  RenderAbortedError,
+  RenderWithdrawnError,
+  parseRenderStats,
+  readRenderStdout,
+  sourceRevision,
+  type FileDemandState,
+  type RenderDemand,
+  type RenderDemandControl,
+  type RenderPass,
+  type RenderProgress,
+  type RenderRequest,
+  type RenderStats,
+} from "./render-pass"
 import type { AudioFileKind } from "./protocol"
 
 /**
@@ -50,6 +63,8 @@ export interface RenderSpawnHooks {
   readonly onSpawn?: (aPid: number) => void
   /** engine-pcm-memory EPM2.1 (EPM-D6): итоговая строка процесса рендера (пик памяти, счёт PCM-голосов). */
   readonly onStats?: (aStats: RenderStats) => void
+  /** score-levels-wait SLW1.4 (SLW-D7, D9): строка stdout процесса по мере прихода — пульс движка в задание пропуска. */
+  readonly onStdoutLine?: (aLine: string) => void
 }
 /** IR8.2: null = this schedule does not support ranged rendering; otherwise the ACTUAL window used.
  *  zero-anchor-chunks ZAC-D7: `aHooks.onSpawn` — PID процесса куска для единого пропуска (приоритет, обрыв),
@@ -81,6 +96,12 @@ export type SpectrogramWavCacheFn = (aRequest: {
   readonly demand?: RenderDemand
   /** SRD-D3/D4 (F-0130): отзыв этого ожидания — открытие отменено клиентом (`RenderRequest.signal` пропуска). */
   readonly signal?: AbortSignal
+  /** SLW-D9: предикат живого зрителя этого ожидания (`RenderRequest.viewer`); нет — не зритель. */
+  readonly viewer?: () => boolean
+  /** SLW-D11: ход рендера этому ожиданию (`RenderRequest.onProgress`). */
+  readonly onProgress?: (aProgress: RenderProgress) => void
+  /** SLW-D15: набор голосов для диалога и следа: `mix` или `solo:<id,…>`. */
+  readonly set?: string
 }) => Promise<string>
 
 export interface SpectrogramAudioSourceOptions {
@@ -161,6 +182,14 @@ export interface SpectrogramAcquireOptions {
    * `acquire` отвергается `RenderWithdrawnError` и ссылку на запись кэша не берёт.
    */
   readonly signal?: AbortSignal
+  /**
+   * score-levels-wait SLW-D9: ждёт ли этот вызов результат прямо сейчас — повтор зависшего рендера запускается, только
+   * если хоть один ждущий — живой зритель. Нет — зритель, пока `signal` не отозван; нет и `signal` — не зритель
+   * (фоновый рендер после заплатки, прогрев).
+   */
+  readonly viewer?: () => boolean
+  /** SLW-D11: ход рендера, если он случится (присоединившийся к идущему получает тот же ход). */
+  readonly onProgress?: (aProgress: RenderProgress) => void
 }
 
 export interface SpectrogramWavHandle {
@@ -272,7 +301,7 @@ const defaultRenderGnaural =
       })
       aHooks?.onSpawn?.(child.pid) // ET4.3: PID — в единый пропуск (приоритет, обрыв брошенного)
       const [stdoutText, stderrText, exitCode] = await Promise.all([
-        new Response(child.stdout).text(),
+        readRenderStdout(child.stdout, aHooks?.onStdoutLine), // SLW1.4: пульс движка — по ходу
         new Response(child.stderr).text(),
         child.exited,
       ])
@@ -327,7 +356,7 @@ const defaultRenderGnauralRange =
       )
       aHooks?.onSpawn?.(child.pid) // ZAC-D7: PID куска — в единый пропуск, приоритет и обрыв целятся в этот процесс
       const [stdoutText, stderrText, exitCode] = await Promise.all([
-        new Response(child.stdout).text(),
+        readRenderStdout(child.stdout, aHooks?.onStdoutLine), // SLW1.4: пульс куска — по ходу
         new Response(child.stderr).text(),
         child.exited,
       ])
@@ -378,6 +407,12 @@ export class SpectrogramAudioSource {
   private readonly renderPass: Pick<RenderPass, "renderOnce"> | undefined
   /** ZAC-D7: идущие рендеры кусков по ключу пропуска (путь куска) — окно, которое получат все ждущие этого куска. */
   private readonly rangeRenders = new Map<string, Promise<{ readonly firstFrame: number; readonly frameCount: number } | null>>()
+  /**
+   * score-levels-wait SLW1.4: ключ содержимого и ревизия куска считаются асинхронно (чтение файла, stat), а потолок
+   * брошенных обрывает СТАРЕЙШИЙ по приходу в пропуск (SWR-D5). Очередь FIFO держит порядок прихода кусков в пропуск
+   * таким же, как порядок вызовов, — как было, когда кусок шёл в пропуск сразу.
+   */
+  private chunkKeyQueue: Promise<unknown> = Promise.resolve()
   /** NP2.5 (NP-D20): источник длительности для расписания без собственного конца; null — умолчания
    *  клиентом не присланы (NP-D16), флаг не подставляется. */
   private readonly fallbackDurationSec: () => number | null
@@ -545,7 +580,10 @@ export class SpectrogramAudioSource {
         ` fp=${(audibleFingerprint ?? contentHash).slice(0, 10)} live=${live ? 1 : 0}`,
     )
     if (entry === undefined) {
-      entry = await this.createEntry(resolvedPath, aFileKind, solo, audibleFingerprint, fallbackDiscriminator, aOptions.signal)
+      // SLW-D9: зритель — явный предикат или, по умолчанию, неотозванный `signal` открытия.
+      const signal = aOptions.signal
+      const viewer = aOptions.viewer ?? (signal === undefined ? undefined : () => !signal.aborted)
+      entry = await this.createEntry(resolvedPath, aFileKind, solo, audibleFingerprint, fallbackDiscriminator, signal, viewer, aOptions.onProgress)
       this.cache.set(key, entry)
     }
     entry.refs += 1
@@ -648,6 +686,9 @@ export class SpectrogramAudioSource {
     aFallbackDiscriminator = "",
     // SRD-D4: отзыв ожидания открытия — до единого пропуска (кэш WAV передаёт его в renderOnce).
     aSignal?: AbortSignal,
+    // SLW-D9, D11: живой зритель и ход — тем же путём до пропуска.
+    aViewer?: () => boolean,
+    aOnProgress?: (aProgress: RenderProgress) => void,
   ): Promise<CacheEntry> {
     // ET4.3 (ET-D8): чей это спрос на рендер, если он случится; без учёта спроса — проигрыватель.
     const demand: RenderDemand | undefined =
@@ -694,6 +735,9 @@ export class SpectrogramAudioSource {
           discriminator,
           ...(demand === undefined ? {} : { demand }),
           ...(aSignal === undefined ? {} : { signal: aSignal }),
+          ...(aViewer === undefined ? {} : { viewer: aViewer }),
+          ...(aOnProgress === undefined ? {} : { onProgress: aOnProgress }),
+          set: aSoloVoiceIds.length > 0 ? `solo:${aSoloVoiceIds.join(",")}` : "mix",
           render: async (aOutWavPath, aHooks) => {
             // SA2.2 (SA-D1/SA-D8): промах кэша, и у сессии есть рецепт этой ревизии — СОБРАТЬ файл
             // из прошлого WAV + кусков вместо второго синтеза той же правки. Сборка идёт внутри
@@ -814,7 +858,14 @@ export class SpectrogramAudioSource {
     aStartSec: number,
     aEndSec: number,
     aOutWavPath: string,
-    aOptions: { readonly signal?: AbortSignal } = {},
+    aOptions: {
+      readonly signal?: AbortSignal
+      /**
+       * score-levels-wait SLW-D14: адрес содержимого куска (`gnauralContentHashFor` текста рендера и набора) — часть
+       * ключа отметки «остановлено»; нет — посчитать здесь (лишнее чтение файла).
+       */
+      readonly contentHash?: string
+    } = {},
   ): Promise<{ readonly firstFrame: number; readonly frameCount: number } | null> {
     const resolvedPath = resolve(aFilePath)
     const solo = [...new Set(aSoloVoiceIds)].sort((a, b) => a - b)
@@ -828,11 +879,23 @@ export class SpectrogramAudioSource {
     const pass = this.renderPass
     if (pass === undefined) return run()
 
+    const set = solo.length > 0 ? `solo:${solo.join(",")}` : "mix"
     const label = `${basename(resolvedPath)} кусок ${aStartSec.toFixed(3)}-${aEndSec.toFixed(3)}с solo=${solo.join(",") || "mix"}`
     const signal = aOptions.signal
     // Отозван до прихода — ни своего рендера, ни присоединения (как renderOnce, но до заведения общего окна:
     // иначе окно, которое никто не произведёт, ждали бы следующие).
     if (signal?.aborted === true) throw new RenderWithdrawnError(label)
+    // SLW-D14: отметка «остановлено» куска — на содержимом, ЗАПРОШЕННОМ интервале и наборе, а не на пути куска (путь —
+    // свежая папка на каждое открытие). Ревизия исходника — для снятия отметок правкой.
+    const keyed = this.chunkKeyQueue.then(async () => ({
+      contentHash: aOptions.contentHash ?? this.gnauralContentHashFor(await this.readRenderInput(resolvedPath, solo), solo),
+      revision: await sourceRevision(resolvedPath),
+    }))
+    this.chunkKeyQueue = keyed.catch(() => undefined)
+    const { contentHash, revision } = await keyed
+    const contentKey = `chunk|${contentHash}|${aStartSec.toFixed(6)}-${aEndSec.toFixed(6)}|${set}`
+    // Отзыв мог прийти, пока считались ключ и ревизия: то же правило, что и выше.
+    if ((signal as AbortSignal | undefined)?.aborted === true) throw new RenderWithdrawnError(label)
     const demand: RenderDemand =
       this.renderDemand === undefined
         ? { kind: "player" }
@@ -840,6 +903,10 @@ export class SpectrogramAudioSource {
     const key = resolve(aOutWavPath)
     let shared = this.rangeRenders.get(key)
     let produce: Parameters<RenderPass["renderOnce"]>[2]
+    // SLW-D14: пропуск может отказать сразу (ключ остановлен) — окно, заведённое этим вызовом, тогда отвергается здесь,
+    // иначе присоединившиеся и `rangeRenderSettled` ждали бы его вечно.
+    let refuseOwnWindow: ((aError: unknown) => void) | null = null
+    let produced = false
     if (shared === undefined) {
       let resolveWindow: (aWindow: { readonly firstFrame: number; readonly frameCount: number } | null) => void = () => undefined
       let rejectWindow: (aError: unknown) => void = () => undefined
@@ -853,16 +920,17 @@ export class SpectrogramAudioSource {
         if (this.rangeRenders.get(key) === created) this.rangeRenders.delete(key)
       }).catch(() => undefined)
       shared = created
+      refuseOwnWindow = rejectWindow
       produce = async (aJob) => {
-        try {
-          const window = await run({ onSpawn: aJob.onSpawn, onStats: aJob.reportStats })
-          // Процесс куска погашен обрывом брошенного: окна нет, ждущие получат отказ пропуска.
-          if (aJob.isAborted()) throw new RenderAbortedError(label)
-          resolveWindow(window)
-        } catch (error) {
-          rejectWindow(error)
-          throw error
-        }
+        produced = true
+        // SLW-D16: окно куска — итог ЗАДАНИЯ, а не попытки. Отказ попытки, погашенной за застой, пропуск поглощает и
+        // запускает следующую; окно отвергается только отказом всего задания — после выхода процесса последней попытки
+        // (ZAC-D8: папку куска удаляют, когда движок отпустил файл).
+        aJob.finished.catch((aError: unknown) => rejectWindow(aError))
+        const window = await run({ onSpawn: aJob.onSpawn, onStats: aJob.reportStats, onStdoutLine: aJob.onStdoutLine })
+        // Процесс куска погашен (брошенный, застой, остановка): окна у этой попытки нет.
+        if (aJob.isAborted()) throw new RenderAbortedError(label)
+        resolveWindow(window)
       }
     } else {
       // Тот же кусок уже идёт: этот вызов — только ещё один ждущий в пропуске (свой спрос, свой отзыв).
@@ -871,7 +939,23 @@ export class SpectrogramAudioSource {
         await running
       }
     }
-    await pass.renderOnce(key, { demand, label, ...(signal === undefined ? {} : { signal }) }, produce)
+    const request: RenderRequest = {
+      demand,
+      label,
+      ...(signal === undefined ? {} : { signal, viewer: () => !signal.aborted }),
+      contentKey,
+      kind: "chunk",
+      set,
+      sourcePath: resolvedPath,
+      revision,
+      rangeSec: [aStartSec, aEndSec] as const,
+    }
+    try {
+      await pass.renderOnce(key, request, produce)
+    } catch (error) {
+      if (refuseOwnWindow !== null && !produced) refuseOwnWindow(error)
+      throw error
+    }
     return await shared
   }
 

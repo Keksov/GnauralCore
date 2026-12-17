@@ -8,7 +8,9 @@
 //   * score-levels-wait SLW-D2 (F-0144): рендер дольше срока ожидания — ответ «ещё считается», рендер продолжается
 //     и не повторяется (переспрос присоединяется к идущему или берёт его готовые уровни); готовый рендер — уровни с
 //     первого ответа; сбой рендера после ответа «ещё считается» не падает необработанным, его сообщает переспрос;
-//     сроки ручки выведены из сроков запросного слоя (попытка = первая попытка, ожидание = попытка − срок повтора).
+//   * score-levels-wait SLW-D6 (SLW1.4): удержание — `SOLO_LEVELS_POLL_MS` = 1 000 мс (выбор владельца), ответ
+//     «ещё считается» несёт ход работы (SLW-D5); ход, застой, одна работа на ключ и «остановлено» по настоящей цепочке
+//     пропуска — score-levels-wait-render-pass.test.ts.
 import { afterAll, describe, expect, test } from "bun:test"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -17,12 +19,12 @@ import { join } from "node:path"
 import { CLIP_SUMMARY_BUCKET_FRAMES } from "./clip-summary"
 import {
   SOLO_LEVELS_ATTEMPT_TIMEOUT_MS,
-  SOLO_LEVELS_SERVER_WAIT_MS,
+  SOLO_LEVELS_POLL_MS,
   decodeClipSummaryPeaks,
   type AudioSoloLevels,
   type AudioSoloLevelsResponse,
 } from "./protocol"
-import { FIRST_ATTEMPT_TIMEOUT_MS, RETRY_TIMEOUT_MS } from "../ui/resilient-request"
+import { FIRST_ATTEMPT_TIMEOUT_MS } from "../ui/resilient-request"
 import { gnauralExeLocksEnabled } from "./gnaural-exe-locks"
 import { resolveGnauralExecutablePath } from "./gnaural-path"
 import { createSoloLevelsService, soloLevelsFromWav, type SoloLevelsAcquire } from "./solo-levels"
@@ -197,11 +199,18 @@ describe("SLW-D2 (F-0144): рендер дольше срока ожидания
 
   test("первый ответ — «ещё считается» к сроку ожидания; рендер доходит до конца в фоне; повтор — уровни того же рендера, рендер не повторён", async () => {
     const src = makeSlowSource()
-    const service = createSoloLevelsService({ acquire: src.acquire, waitMs: WAIT_MS })
+    const service = createSoloLevelsService({ acquire: src.acquire, pollMs: WAIT_MS })
     const t0 = Date.now()
     const first = await service.get("C:/p/long.gnaural", [7, 3, 7])
     const firstMs = Date.now() - t0
-    expect(first).toEqual({ ok: true, pending: true, filePath: "C:/p/long.gnaural", solo: [3, 7] })
+    // SLW-D5: ход — фаза рендера; у подставного источника хода нет (ни строк пульса, ни попыток) — нули и попытка 1.
+    expect(first).toEqual({
+      ok: true,
+      pending: true,
+      filePath: "C:/p/long.gnaural",
+      solo: [3, 7],
+      progress: { phase: "rendering", done: null, total: null, serial: null, attempt: 1, stall: null },
+    })
     expect(firstMs).toBeGreaterThanOrEqual(WAIT_MS - 5)
     expect(firstMs).toBeLessThan(RENDER_MS) // ответил, не дожидаясь рендера
     // Рендер не брошен: фоновая работа дочитала WAV и отпустила рендер.
@@ -217,7 +226,7 @@ describe("SLW-D2 (F-0144): рендер дольше срока ожидания
 
   test("переспрос во время рендера присоединяется к нему: «ещё считается», «ещё считается», уровни — рендер один", async () => {
     const src = makeSlowSource()
-    const service = createSoloLevelsService({ acquire: src.acquire, waitMs: WAIT_MS })
+    const service = createSoloLevelsService({ acquire: src.acquire, pollMs: WAIT_MS })
     const answers: AudioSoloLevelsResponse[] = []
     const t0 = Date.now()
     while (answers.length < 10) {
@@ -234,35 +243,34 @@ describe("SLW-D2 (F-0144): рендер дольше срока ожидания
     await until(() => src.released() === src.acquires(), "все запросы отпустили рендер")
   })
 
-  test("готовый рендер — уровни с первого ответа, без «ещё считается» (срок по умолчанию — срок протокола)", async () => {
+  test("готовый рендер — уровни с первого ответа, без «ещё считается» (удержание по умолчанию — SOLO_LEVELS_POLL_MS)", async () => {
     const src = makeSlowSource()
     // Рендер уже в кэше: прогнать его заранее и дождаться.
-    const warm = createSoloLevelsService({ acquire: src.acquire, waitMs: RENDER_MS * 4 })
+    const warm = createSoloLevelsService({ acquire: src.acquire, pollMs: RENDER_MS * 4 })
     ready(await warm.get("C:/p/long.gnaural", [2]))
     const service = createSoloLevelsService({ acquire: src.acquire })
     const t0 = Date.now()
     const levels = ready(await service.get("C:/p/long.gnaural", [2]))
-    expect(Date.now() - t0).toBeLessThan(SOLO_LEVELS_SERVER_WAIT_MS)
+    expect(Date.now() - t0).toBeLessThan(SOLO_LEVELS_POLL_MS)
     expect(levels.revision).toBe("slow-1")
     expect(src.renders()).toBe(1)
   })
 
   test("сбой рендера после «ещё считается» не падает необработанным; переспрос сообщает отказ", async () => {
     const src = makeSlowSource(new Error("engine died"))
-    const service = createSoloLevelsService({ acquire: src.acquire, waitMs: WAIT_MS })
+    const service = createSoloLevelsService({ acquire: src.acquire, pollMs: WAIT_MS })
     expect((await service.get("C:/p/long.gnaural", [4])).pending).toBe(true)
     await sleep(RENDER_MS + 20) // рендер упал в фоне — тест-раннер необработанного отказа не видит
     // Повтор запускает рендер заново (первый упал) и, дождавшись, получает тот же отказ.
-    const again = createSoloLevelsService({ acquire: src.acquire, waitMs: RENDER_MS * 4 })
+    const again = createSoloLevelsService({ acquire: src.acquire, pollMs: RENDER_MS * 4 })
     await expect(again.get("C:/p/long.gnaural", [4])).rejects.toThrow(/engine died/)
     expect(src.released()).toBe(0) // рендера не было — отпускать нечего
   })
 
-  test("сроки выведены из сроков запросного слоя: попытка = первая попытка, ожидание = попытка − срок повтора", () => {
+  test("SLW-D6: удержание P = 1 000 мс (выбор владельца) — строго меньше срока попытки клиента", () => {
+    expect(SOLO_LEVELS_POLL_MS).toBe(1_000)
     expect(SOLO_LEVELS_ATTEMPT_TIMEOUT_MS).toBe(FIRST_ATTEMPT_TIMEOUT_MS)
-    expect(SOLO_LEVELS_SERVER_WAIT_MS).toBe(FIRST_ATTEMPT_TIMEOUT_MS - RETRY_TIMEOUT_MS)
-    expect(SOLO_LEVELS_SERVER_WAIT_MS).toBe(7_000)
-    expect(SOLO_LEVELS_ATTEMPT_TIMEOUT_MS).toBeGreaterThan(SOLO_LEVELS_SERVER_WAIT_MS)
+    expect(SOLO_LEVELS_ATTEMPT_TIMEOUT_MS).toBeGreaterThan(SOLO_LEVELS_POLL_MS)
   })
 })
 
