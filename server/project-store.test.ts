@@ -9,6 +9,7 @@ import {
   DEFAULT_PROJECT_FILE_NAME,
   DOCUMENTS_DIR_NAME,
   PROJECT_FILE_NAME,
+  PROJECT_DISK_CONCURRENCY,
   PROJECTS_DIR_NAME,
   SerialQueues,
   TEMP_DIR_NAME,
@@ -30,7 +31,7 @@ import {
   resolveProjectDir,
   writeProjectFile,
 } from "./project-store"
-import type { ProjectInfo } from "./project-store"
+import type { ProjectInfo, ProjectStoreDiskAccess } from "./project-store"
 import { NONAME_TITLE, buildNonameTemplateXml } from "./noname-template"
 import { SHADOW_FILE_NAME, readScheduleShadow, writeScheduleShadow } from "./schedule-shadow"
 import { createVersionLogStore, type VersionLogStore } from "./version-log-store"
@@ -2838,4 +2839,108 @@ describe("QF13: запрет чтения project.scp.json (ACL) — 403 «не�
     expect(describeWriteFailure(new ProjectApiError(open.message, 403)).kind).toBe("failed")
     expect((await store.openProject(source)).id).toBe(info.id)
   }, 20_000)
+})
+
+describe("список проектов под задержкой диска — без последовательного обхода (light-routes-load LRL2.1, LRL-D3, LRL-D6, F-0148)", () => {
+  // Форма корня владельца (замер 2026-12-17, %LOCALAPPDATA%\KKSoundCore\projects): 29 проектов; у каждого
+  // project.scp.json и tmp/, у 27 — schedule-shadow.json, у 8 — undo-log/ (16 файлов), ещё 12 файлов в tmp/ —
+  // 66 папок, 84 файла.
+  const PROJECTS = 29
+  const L = 20
+  // Обращения одного обхода: readdir корня 1 + на проект project.json, exists исходника, readdir папки (29 × 3) +
+  // readdir подпапок 37 (tmp 29 + undo-log 8) + stat каждого файла 84 = 209. Прежний код — 254 подряд (undo-log
+  // обходился второй раз, а readdir undo-log пробовался у всех 29).
+  const CALLS = 1 + PROJECTS * 3 + (PROJECTS + 8) + 84
+  // Глубина обхода: readdir корня → project.json → readdir папки проекта → readdir подпапки → stat файла.
+  const DEPTH = 5
+  // Граница — из правила LRL-D3 «параллельно с ограничением PROJECT_DISK_CONCURRENCY»: ⌈обращений / ограничение⌉
+  // волн плюс глубина плюс 2 (запас LRL-D6). Прежний код — не меньше 254 × L.
+  const boundMs = (Math.ceil(CALLS / PROJECT_DISK_CONCURRENCY) + DEPTH + 2) * L
+
+  test("29 проектов формы корня владельца при задержке L на каждое обращение — ≤ (⌈209/8⌉ + глубина + 2) × L, один обход, не больше 8 одновременно, размеры прежние", async () => {
+    const root = await makeFixtureDir()
+    const sourceDir = await makeFixtureDir()
+    const projectsRoot = join(root, PROJECTS_DIR_NAME)
+    const expected = new Map<string, { projectBytes: number; undoJournalBytes: number | null }>()
+    for (let i = 0; i < PROJECTS; i += 1) {
+      const source = join(sourceDir, `p${i}.gnaural`)
+      await writeFile(source, "<gnaural/>")
+      const id = projectDirName(source)
+      const dir = join(projectsRoot, id)
+      await mkdir(join(dir, TEMP_DIR_NAME), { recursive: true })
+      const data = createProjectFileData({ path: normalizeSourcePath(source), sizeBytes: 10, modifiedAtMs: 0 })
+      await writeProjectFile(dir, { ...data, updatedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString() })
+      if (i < 27) await writeFile(join(dir, SHADOW_FILE_NAME), "s".repeat(100 + i))
+      if (i < 12) await writeFile(join(dir, TEMP_DIR_NAME, "work.gnaural"), "t".repeat(1000 + i))
+      let undo: number | null = null
+      if (i < 8) {
+        await mkdir(join(dir, UNDO_LOG_DIR_NAME))
+        await writeFile(join(dir, UNDO_LOG_DIR_NAME, "seg-00000001.jsonl"), "u".repeat(500 + i))
+        await writeFile(join(dir, UNDO_LOG_DIR_NAME, "refs.json"), "r".repeat(50))
+        undo = 550 + i
+      }
+      let total = 0
+      const sizeOf = async (aDir: string): Promise<void> => {
+        for (const entry of await readdir(aDir, { withFileTypes: true })) {
+          if (entry.isDirectory()) await sizeOf(join(aDir, entry.name))
+          else total += (await stat(join(aDir, entry.name))).size
+        }
+      }
+      await sizeOf(dir)
+      expected.set(id, { projectBytes: total, undoJournalBytes: undo })
+    }
+    // Предусловие — форма та, что заявлена (66 папок, 84 файла).
+    let dirs = 0
+    let files = 0
+    const countTree = async (aDir: string): Promise<void> => {
+      for (const entry of await readdir(aDir, { withFileTypes: true })) {
+        if (entry.isDirectory()) {
+          dirs += 1
+          await countTree(join(aDir, entry.name))
+        } else {
+          files += 1
+        }
+      }
+    }
+    await countTree(projectsRoot)
+    expect({ dirs, files }).toEqual({ dirs: 66, files: 84 })
+
+    // Обращения к диску — настоящие, но каждое ждёт L до вызова; счёт и пик одновременных.
+    const counts = { calls: 0, readdir: 0, inFlight: 0, maxInFlight: 0 }
+    const delayed = <A, R>(aKind: string, aFn: (aArg: A) => Promise<R>) => async (aArg: A): Promise<R> => {
+      counts.calls += 1
+      if (aKind === "readdir") counts.readdir += 1
+      counts.inFlight += 1
+      counts.maxInFlight = Math.max(counts.maxInFlight, counts.inFlight)
+      try {
+        await Bun.sleep(L)
+        return await aFn(aArg)
+      } finally {
+        counts.inFlight -= 1
+      }
+    }
+    const diskAccess: ProjectStoreDiskAccess = {
+      readFile: delayed("readFile", (aPath: string) => readFile(aPath, "utf8")),
+      readdir: delayed("readdir", (aPath: string) => readdir(aPath, { withFileTypes: true })),
+      stat: delayed("stat", (aPath: string) => stat(aPath)),
+      exists: delayed("exists", (aPath: string) => Bun.file(aPath).exists()),
+    }
+    const store = createProjectStore({ resolveUserDataRoot: () => root, diskAccess })
+
+    const started = performance.now()
+    const listed = await store.listProjects()
+    const elapsedMs = performance.now() - started
+    console.log(`[LRL2.1] список ${PROJECTS} проектов при L=${L} мс: ${Math.round(elapsedMs)} мс (граница ${boundMs} мс = ${boundMs / L} × L), обращений ${counts.calls}, одновременно ≤ ${counts.maxInFlight}`)
+
+    expect({ projects: listed.length, calls: counts.calls, readdir: counts.readdir }).toEqual({ projects: PROJECTS, calls: CALLS, readdir: 1 + PROJECTS + PROJECTS + 8 })
+    expect(counts.maxInFlight).toBeLessThanOrEqual(PROJECT_DISK_CONCURRENCY)
+    expect(counts.maxInFlight).toBe(PROJECT_DISK_CONCURRENCY)
+    expect(Math.round(elapsedMs)).toBeLessThanOrEqual(boundMs)
+    // Ответ — тот же, что дал бы прежний код: порядок по updatedAt (убывание), размеры проекта и журнала.
+    expect(listed.map((aInfo) => aInfo.updatedAt)).toEqual([...listed.map((aInfo) => aInfo.updatedAt)].sort().reverse())
+    for (const info of listed) {
+      expect({ id: info.id, projectBytes: info.projectBytes, undoJournalBytes: info.undoJournalBytes, sourceStatus: info.sourceStatus })
+        .toEqual({ id: info.id, ...expected.get(info.id)!, sourceStatus: "ok" })
+    }
+  }, 30_000)
 })

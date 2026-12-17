@@ -221,14 +221,68 @@ const errorCodeOf = (aError: unknown): string =>
 const FILE_ABSENT_CODES = new Set(["ENOENT", "ENOTDIR"])
 
 /**
+ * light-routes-load LRL2.1 (LRL-D3, LRL-D6, F-0148): обращения к диску, которыми список проектов и сведения о
+ * проекте (buildInfo) читают папки проектов. Параметр стора (`ProjectStoreOptions.diskAccess`) с умолчанием —
+ * настоящими функциями; юнит-замок подставляет свои с задержкой и счётом (не mock.module: модули в bun test
+ * общие для файлов). Ошибки — как у настоящих: readdir отсутствующей папки и stat пропавшего файла бросают.
+ */
+export interface ProjectStoreDiskAccess {
+  readonly readFile: (aPath: string) => Promise<string>
+  readonly readdir: (aPath: string) => Promise<Dirent[]>
+  readonly stat: (aPath: string) => Promise<{ readonly size: number }>
+  readonly exists: (aPath: string) => Promise<boolean>
+}
+
+const realDiskAccess: ProjectStoreDiskAccess = {
+  readFile: (aPath) => readFile(aPath, "utf8"),
+  readdir: (aPath) => readdir(aPath, { withFileTypes: true }),
+  stat: (aPath) => stat(aPath),
+  exists: (aPath) => Bun.file(aPath).exists(),
+}
+
+/**
+ * LRL2.1 (LRL-D3): сколько обращений к диску одного списка (или одних сведений) идут одновременно. Замер LRL1.1
+ * (под рецептом «три рендера A2 + лавина запусков Git Bash», прототип с ограничением 1, 2, 4, 8, 16, три прогона):
+ * максимум времени списка при 8 — 113 / 1 812 / 2 541 мс, при 16 — 74 / 2 050 / 4 269 мс, медиана от 8 к 16 почти
+ * не падает (5→4, 9→8 мс в двух прогонах из трёх). 8 — наименьшее, при котором время под нагрузкой перестаёт падать.
+ * Не подогнанное число: при другом пуле или другой машине — новый замер, а не правка на глаз.
+ */
+export const PROJECT_DISK_CONCURRENCY = 8
+
+/** Обращения `aDisk`, из которых одновременно идут не больше `aLimit` (общая очередь на все четыре вида). */
+const limitDiskAccess = (aDisk: ProjectStoreDiskAccess, aLimit: number): ProjectStoreDiskAccess => {
+  let active = 0
+  const waiting: (() => void)[] = []
+  // Освободившееся место передаётся ожидающему из рук в руки (active не убывает): иначе между освобождением и
+  // пробуждением его успел бы занять новый вызов, и одновременно шло бы больше aLimit.
+  const limited = <A, R>(aFn: (aArg: A) => Promise<R>) => async (aArg: A): Promise<R> => {
+    if (active < aLimit) active += 1
+    else await new Promise<void>((aResolve) => waiting.push(aResolve))
+    try {
+      return await aFn(aArg)
+    } finally {
+      const next = waiting.shift()
+      if (next === undefined) active -= 1
+      else next()
+    }
+  }
+  return {
+    readFile: limited(aDisk.readFile),
+    readdir: limited(aDisk.readdir),
+    stat: limited(aDisk.stat),
+    exists: limited(aDisk.exists),
+  }
+}
+
+/**
  * QF8 (F-0082): чтение с тем же ограниченным повтором занятости, что и rename (PROJECT_FILE_RENAME_RETRY_DELAYS_MS).
  * Держатель без общего чтения — антивирус, индексатор, чужая программа — обычно отпускает файл за доли
  * секунды, и чтение просто дожидается его. Дольше 635 мс — отказ с кодом наверх (readJsonFileTolerant).
  */
-const readFileRetryingBusy = async (aFilePath: string): Promise<string> => {
+const readFileRetryingBusy = async (aFilePath: string, aRead: (aPath: string) => Promise<string> = realDiskAccess.readFile): Promise<string> => {
   for (let attempt = 0; ; attempt += 1) {
     try {
-      const text = await readFile(aFilePath, "utf8")
+      const text = await aRead(aFilePath)
       if (attempt > 0) {
         console.warn(`[project-store] read of a busy file succeeded on attempt ${attempt + 1}: ${aFilePath}`)
       }
@@ -268,12 +322,13 @@ const readJsonFileTolerant = async (
   aFileName: string,
   aIsValid: (aValue: unknown) => boolean,
   aRecoverBroken: boolean,
+  aRead?: (aPath: string) => Promise<string>,
 ): Promise<unknown | null> => {
   const filePath = join(aDir, aFileName)
   let text: string
 
   try {
-    text = await readFileRetryingBusy(filePath)
+    text = await readFileRetryingBusy(filePath, aRead)
   } catch (error) {
     // QF8 (F-0082): «файла нет» — ТОЛЬКО когда его нет. До QF8 любой отказ чтения был null, то есть
     // «проекта нет»: держатель без общего чтения (FileShare.None) превращал существующий проект в
@@ -425,8 +480,12 @@ const writeJsonFileAtomic = async (aDir: string, aFileName: string, aValue: unkn
  *  window, no access) is NOT null — it throws ProjectStoreError(503) so no caller mistakes it for a
  *  missing project. Callers that scan many projects skip such a folder (readProjectFileOrSkip).
  *  QF13: no access (EPERM/EACCES, an ACL deny) is 403, not 503 — it is not a holder and never clears. */
-export const readProjectFile = async (aProjectDir: string, aRecoverBroken = true): Promise<ProjectFileData | null> => {
-  const parsed = await readJsonFileTolerant(aProjectDir, PROJECT_FILE_NAME, isProjectFileData, aRecoverBroken)
+export const readProjectFile = async (
+  aProjectDir: string,
+  aRecoverBroken = true,
+  aRead?: (aPath: string) => Promise<string>,
+): Promise<ProjectFileData | null> => {
+  const parsed = await readJsonFileTolerant(aProjectDir, PROJECT_FILE_NAME, isProjectFileData, aRecoverBroken, aRead)
   if (parsed === null) {
     return null
   }
@@ -438,9 +497,9 @@ export const readProjectFile = async (aProjectDir: string, aRecoverBroken = true
 /** QF8 (F-0082): для списка проектов (listProjects). Нечитаемый чужой файл не имеет права сорвать
  *  список — обход его просто пропускает. Запасной поиск locateProject так НЕ делает (QF13, F-0087):
  *  там пропуск занятого кандидата и есть решение «проекта нет» — см. readLocateCandidate. */
-const readProjectFileOrSkip = async (aProjectDir: string): Promise<ProjectFileData | null> => {
+const readProjectFileOrSkip = async (aProjectDir: string, aRead?: (aPath: string) => Promise<string>): Promise<ProjectFileData | null> => {
   try {
-    return await readProjectFile(aProjectDir, false)
+    return await readProjectFile(aProjectDir, false, aRead)
   } catch (error) {
     if (!isProjectFileUnreadable(error)) throw error
     console.warn(`[project-store] skipping an unreadable project file: ${String((error as Error).message)}`)
@@ -807,6 +866,8 @@ export interface ProjectStoreOptions {
    *  можно только внутрь забора (PATCH /api/project-settings, userDataRootFenceProblem в
    *  write-fence.ts). */
   readonly writeFenceRoot?: string
+  /** LRL2.1 (LRL-D6): обращения к диску списка проектов и сведений о проекте; по умолчанию — настоящие. */
+  readonly diskAccess?: ProjectStoreDiskAccess
 }
 
 export interface ProjectStore {
@@ -975,6 +1036,11 @@ class ProjectStoreImpl implements ProjectStore {
   private readonly queues = new SerialQueues()
 
   public constructor(private readonly options: ProjectStoreOptions) {}
+
+  /** LRL2.1: обращения к диску одного вызова — с общим ограничением PROJECT_DISK_CONCURRENCY на весь вызов. */
+  private limitedDisk(): ProjectStoreDiskAccess {
+    return limitDiskAccess(this.options.diskAccess ?? realDiskAccess, PROJECT_DISK_CONCURRENCY)
+  }
 
   public async openProject(aSourcePath: string): Promise<ProjectInfo> {
     // F-0011: a temp render input is never a project. The render pipeline writes its working copy
@@ -1564,32 +1630,33 @@ class ProjectStoreImpl implements ProjectStore {
     return data === null ? null : this.buildInfo(aProjectId, dir, data)
   }
 
+  /**
+   * light-routes-load LRL2.1 (LRL-D3, F-0148): проекты — параллельно, с общим ограничением одновременных обращений
+   * к диску на весь список (PROJECT_DISK_CONCURRENCY). Прежде всё шло строго подряд: для корня владельца (29
+   * проектов, 66 папок, 84 файла) — 254 последовательных обращения, и под нагрузкой ЦП (LRL1.1: три рендера плюс
+   * чужая нагрузка) ожидание каждого умножалось на 254 — список отвечал 20–49 с. Ответ прежний байт в байт: тот же
+   * порядок папок до сортировки (Promise.all сохраняет порядок readdir), та же устойчивая сортировка, те же размеры.
+   */
   public async listProjects(): Promise<readonly ProjectInfo[]> {
     const projectsRoot = await this.projectsRoot()
+    const disk = this.limitedDisk()
     let entries: Dirent[]
 
     try {
-      entries = await readdir(projectsRoot, { withFileTypes: true })
+      entries = await disk.readdir(projectsRoot)
     } catch {
       return []
     }
 
-    const infos: ProjectInfo[] = []
-    for (const entry of entries) {
-      if (!entry.isDirectory()) {
-        continue
-      }
+    const infos = await Promise.all(entries.filter((aEntry) => aEntry.isDirectory()).map(async (aEntry) => {
+      const dir = join(projectsRoot, aEntry.name)
+      const data = await readProjectFileOrSkip(dir, disk.readFile)
+      return data === null ? null : this.buildInfo(aEntry.name, dir, data, disk)
+    }))
 
-      const dir = join(projectsRoot, entry.name)
-      const data = await readProjectFileOrSkip(dir)
-      if (data === null) {
-        continue
-      }
-
-      infos.push(await this.buildInfo(entry.name, dir, data))
-    }
-
-    return infos.sort((aLeft, aRight) => aRight.updatedAt.localeCompare(aLeft.updatedAt))
+    return infos
+      .filter((aInfo): aInfo is ProjectInfo => aInfo !== null)
+      .sort((aLeft, aRight) => aRight.updatedAt.localeCompare(aLeft.updatedAt))
   }
 
   public async getSection(aProjectId: string, aSectionName: string): Promise<unknown> {
@@ -1844,44 +1911,37 @@ class ProjectStoreImpl implements ProjectStore {
     }
   }
 
-  private async buildInfo(aProjectId: string, aDir: string, aData: ProjectFileData): Promise<ProjectInfo> {
-    const sourceExists = await Bun.file(aData.source.path)
-      .exists()
-      .catch(() => false)
-
-    // undo-global-journal UG4.2 (req 6) + undo-versioned-log VL3.1 (VL-D8): one number for the
-    // project's undo footprint — the undo-log/ folder alone (legacy undo.json is dead and
-    // uncounted, undo-legacy-removal UR-D3).
-    let undoLogBytes = 0
-    const addDirBytes = async (aLogDir: string): Promise<void> => {
-      try {
-        for (const entry of await readdir(aLogDir, { withFileTypes: true })) {
-          if (entry.isFile()) {
-            undoLogBytes += await stat(join(aLogDir, entry.name))
-              .then((s) => s.size)
-              .catch(() => 0)
-          }
-        }
-      } catch {
-        // The folder does not exist yet.
-      }
-    }
-    await addDirBytes(join(aDir, UNDO_LOG_DIR_NAME))
-    const undoJournalBytes = undoLogBytes === 0 ? null : undoLogBytes
-
+  private async buildInfo(aProjectId: string, aDir: string, aData: ProjectFileData, aDisk = this.limitedDisk()): Promise<ProjectInfo> {
     // PTF3.1: сколько проект занимает на диске ЦЕЛИКОМ — журнал, тень, секции и рабочие копии
     // расписания, которые с PTF2.1 живут в его tmp/. Рекурсивно, потому что и журнал, и tmp — папки.
-    const dirBytes = async (aTarget: string): Promise<number> => {
-      let total = 0
-      for (const entry of await readdir(aTarget, { withFileTypes: true }).catch(() => [] as Dirent[])) {
-        const path = join(aTarget, entry.name)
-        total += entry.isDirectory()
-          ? await dirBytes(path)
-          : await stat(path).then((s) => s.size).catch(() => 0)
-      }
-      return total
+    // undo-global-journal UG4.2 (req 6) + undo-versioned-log VL3.1 (VL-D8): one number for the
+    // project's undo footprint — the undo-log/ folder alone (legacy undo.json is dead and
+    // uncounted, undo-legacy-removal UR-D3): its direct FILES.
+    // LRL2.1 (LRL-D3): обе суммы — из ОДНОГО обхода (прежде undo-log/ обходился второй раз), и обход параллельный
+    // под ограничением aDisk; исходник проверяется одновременно с обходом. Слагаемые собираются и складываются
+    // после (`total += await …` читал бы total ДО ожидания и терял бы параллельные слагаемые).
+    interface Tree { readonly total: number; readonly directFiles: number; readonly undo: number }
+    const sum = (aParts: readonly Tree[], aKey: keyof Tree): number => aParts.reduce((aSum, aPart) => aSum + aPart[aKey], 0)
+    const walk = async (aTarget: string): Promise<Tree> => {
+      const entries = await aDisk.readdir(aTarget).catch(() => [] as Dirent[])
+      const parts = await Promise.all(entries.map(async (aEntry): Promise<Tree> => {
+        const path = join(aTarget, aEntry.name)
+        if (aEntry.isDirectory()) {
+          const sub = await walk(path)
+          // Журнал — прямые ФАЙЛЫ папки undo-log/ в корне проекта (как прежний addDirBytes).
+          return { total: sub.total, directFiles: 0, undo: aTarget === aDir && aEntry.name === UNDO_LOG_DIR_NAME ? sub.directFiles : 0 }
+        }
+        const size = await aDisk.stat(path).then((aStat) => aStat.size).catch(() => 0)
+        return { total: size, directFiles: aEntry.isFile() ? size : 0, undo: 0 }
+      }))
+      return { total: sum(parts, "total"), directFiles: sum(parts, "directFiles"), undo: sum(parts, "undo") }
     }
-    const projectBytes = await dirBytes(aDir)
+    const [sourceExists, tree] = await Promise.all([
+      aDisk.exists(aData.source.path).catch(() => false),
+      walk(aDir),
+    ])
+    const projectBytes = tree.total
+    const undoJournalBytes = tree.undo === 0 ? null : tree.undo
 
     return {
       id: aProjectId,
