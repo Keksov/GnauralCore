@@ -28,10 +28,17 @@ implementation
 uses
     Classes,
     ctypes,
+    GnauralPulse,
     uos_libsndfile;
 
 const
     TARGET_RATE             = 44100;
+    { SLW-D7 (score-levels-wait): a compressed clip is decoded in portions, not with one read of the
+      whole clip — an hour of FLAC is seconds of work, and the pulse must see it move. A portion is
+      2^18 frames (~6 s of 44.1 kHz audio); the channel split and the resampling after the decode
+      give the pulse a unit every 2^20 frames. Neither number changes a single output byte. }
+    DECODE_PORTION_FRAMES   = 262144;
+    PULSE_EVERY_FRAMES_MASK = $FFFFF;
 
 var
     sndfileLoaded           : Boolean = False;
@@ -65,6 +72,7 @@ var
     srcL, srcR: PSmallInt;
     srcL0, srcR0, srcL1, srcR1: SmallInt;
     srcCount: Integer;
+    got, want, readNow: Int64;
 begin
     Result := nil;
 
@@ -84,13 +92,32 @@ begin
         if frames < 1 then
             raise Exception.CreateFmt('Empty audio file: %s', [aFileName]);
 
-        // Read all frames as interleaved 16-bit samples
+        // Read all frames as interleaved 16-bit samples — portion by portion (SLW-D7). The decoder
+        // reads sequentially either way, so the samples are the ones a single read gave. A short
+        // read ends the loop: what was actually read is the clip (the old single read did not look
+        // at its result and kept the unread tail of the buffer, uninitialised, as audio).
         GetMem(buf, frames * ch * SizeOf(SmallInt));
         try
-            sf_readf_short(hnd, ctypes.pcshort(buf), frames);
+            pulseWhat('decode ' + aFileName);
+            got := 0;
+            while got < frames do
+            begin
+                want := frames - got;
+                if want > DECODE_PORTION_FRAMES then
+                    want := DECODE_PORTION_FRAMES;
+                readNow := sf_readf_short(hnd, ctypes.pcshort(buf + got * ch), want);
+                pulseTick;
+                if readNow <= 0 then
+                    Break;
+                Inc(got, readNow);
+                if readNow < want then
+                    Break;
+            end;
+            if got < 1 then
+                raise Exception.CreateFmt('Failed to decode audio file: %s', [aFileName]);
 
             // Deinterleave into separate L/R buffers
-            srcCount := Integer(frames);
+            srcCount := Integer(got);
             GetMem(srcL, srcCount * SizeOf(SmallInt));
             GetMem(srcR, srcCount * SizeOf(SmallInt));
             try
@@ -100,6 +127,8 @@ begin
                     begin
                         srcL[i] := buf[i * 2];
                         srcR[i] := buf[i * 2 + 1];
+                        if (i and PULSE_EVERY_FRAMES_MASK) = PULSE_EVERY_FRAMES_MASK then
+                            pulseTick;
                     end;
                 end
                 else
@@ -108,6 +137,8 @@ begin
                     begin
                         srcL[i] := buf[i];
                         srcR[i] := buf[i];
+                        if (i and PULSE_EVERY_FRAMES_MASK) = PULSE_EVERY_FRAMES_MASK then
+                            pulseTick;
                     end;
                 end;
 
@@ -117,7 +148,11 @@ begin
                     n := srcCount;
                     SetLength(Result, n);
                     for i := 0 to n - 1 do
+                    begin
                         Result[i] := (Integer(srcL[i]) shl 16) or (Integer(srcR[i]) and $FFFF);
+                        if (i and PULSE_EVERY_FRAMES_MASK) = PULSE_EVERY_FRAMES_MASK then
+                            pulseTick;
+                    end;
                 end
                 else
                 begin
@@ -129,6 +164,8 @@ begin
 
                     for i := 0 to n - 1 do
                     begin
+                        if (i and PULSE_EVERY_FRAMES_MASK) = PULSE_EVERY_FRAMES_MASK then
+                            pulseTick;
                         srcIdx := Double(i) * ratio;
                         idx0 := Trunc(srcIdx);
                         frac := srcIdx - idx0;

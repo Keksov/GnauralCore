@@ -26,6 +26,7 @@ uses
     GnauralAudioFileReader,
     GnauralVoiceSynth,
     GnauralWavWriter,
+    GnauralPulse,
     uos_libsndfile;
 
 const
@@ -145,6 +146,9 @@ begin
     openSndfileForWrite(aFileName, aFormat, sndfileHandle, sndfileInfo);
     try
         framesLeft := aSynth.RenderLimitFrames;
+        // SLW-D7: the same total and units as the WAV writer's sequential path (pulse).
+        pulseSetTotal(aSynth.plannedRenderFrames);
+        pulseWhat('all voices (sequential)');
         if framesLeft > 0 then
         begin
             // NP-D20: то же, что в TWavWriter.renderToFile — у расписания без длительности конца
@@ -162,6 +166,8 @@ begin
                     raise Exception.CreateFmt('Failed while writing audio output: %s',
                         [aFileName]);
                 Dec(framesLeft, take);
+                pulseAddDone(take);
+                pulseTick;
             end;
         end
         else
@@ -173,6 +179,8 @@ begin
             if framesWritten <> AUDIO_RENDER_FRAMES then
                 raise Exception.CreateFmt('Failed while writing audio output: %s',
                     [aFileName]);
+            pulseAddDone(AUDIO_RENDER_FRAMES);
+            pulseTick;
         end;
 
         sf_write_sync(sndfileHandle);
@@ -189,6 +197,7 @@ var
     format: Integer;
 begin
     format := getAudioOutputFormat(aFileName);
+    pulseStage(psSynth, 'start of synthesis');
     if (format and SF_FORMAT_TYPEMASK) = SF_FORMAT_WAV then
     begin
         wavWriter := TWavWriter.Create(aSynth);
@@ -216,6 +225,7 @@ begin
         raise Exception.Create('--range renders WAV only');
     startFrame := Round(aStartSec * AUDIO_SAMPLE_RATE);
     endFrame := Round(aEndSec * AUDIO_SAMPLE_RATE);
+    pulseStage(psSynth, 'start of synthesis');
     wavWriter := TWavWriter.Create(aSynth);
     try
         Result := wavWriter.renderRangeToFile(aFileName, startFrame, endFrame,

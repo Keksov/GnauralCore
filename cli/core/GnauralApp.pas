@@ -42,6 +42,8 @@ private
     procedure   emitPlaybackProgressEvent(aPositionSec: Double; aLoop: Integer);
     procedure   emitPlaybackCompletedEvent;
     procedure   loadScheduleFile(const aFileName: string);
+    // SLW-D7: run's tail for a .gnaural file (render to a file or live playback), under the pulse.
+    function    loadAndRender(const aFileName: string): Integer;
     procedure   printInfo;
     procedure   printRenderStats;
     procedure   printUsage;
@@ -89,7 +91,8 @@ uses
     JsonLogWriter,
     GnauralVoiceSynth,
     GnauralPcmSource,
-    GnauralControlProtocol;
+    GnauralControlProtocol,
+    GnauralPulse;
 
 const
     // TP3.1: aim for this many playback_progress updates per loop, clamped to [min, max] seconds.
@@ -1121,10 +1124,10 @@ end;
 *******************************************************************************}
 procedure TGnauralApp.printRenderStats;
 begin
-    WriteLn('Render stats: peakPrivateBytes=', processPeakPrivateBytes,
-            ' pcm=mapped:', Fsynth.PcmMappedCount,
-            ',copied:', Fsynth.PcmCopiedCount,
-            ',skipped:', Fsynth.PcmSkippedCount);
+    stdoutLine('Render stats: peakPrivateBytes=' + IntToStr(processPeakPrivateBytes) +
+            ' pcm=mapped:' + IntToStr(Fsynth.PcmMappedCount) +
+            ',copied:' + IntToStr(Fsynth.PcmCopiedCount) +
+            ',skipped:' + IntToStr(Fsynth.PcmSkippedCount));
 end;
 
 {*******************************************************************************
@@ -1136,6 +1139,7 @@ var
     voice: TVoice;
     typeNames: array[TVoiceType] of string;
     mins, secs: Integer;
+    line: string;
 begin
     typeNames[vtBinaural]    := 'Binaural';
     typeNames[vtPinkNoise]   := 'PinkNoise';
@@ -1148,24 +1152,26 @@ begin
     mins := Trunc(Fschedule.TotalTime) div 60;
     secs := Trunc(Fschedule.TotalTime) mod 60;
 
-    WriteLn('Title:    ', Fschedule.Title);
-    WriteLn('Author:   ', Fschedule.Author);
-    WriteLn('Duration: ', mins, 'm ', secs, 's  (', Fschedule.LoopCount, ' loop(s))');
-    WriteLn('Voices:   ', Fschedule.VoiceCount);
+    // SLW-D7: in a render to a file the pulse is running — whole lines through the one writer.
+    stdoutLine('Title:    ' + Fschedule.Title);
+    stdoutLine('Author:   ' + Fschedule.Author);
+    stdoutLine('Duration: ' + IntToStr(mins) + 'm ' + IntToStr(secs) + 's  (' +
+        IntToStr(Fschedule.LoopCount) + ' loop(s))');
+    stdoutLine('Voices:   ' + IntToStr(Fschedule.VoiceCount));
 
     for i := 0 to Fschedule.VoiceCount - 1 do
     begin
         voice := Fschedule.getVoice(i);
-        Write('  [', i, '] ', typeNames[voice.VoiceType]);
-        Write('  entries=', voice.EntryCount);
-        if voice.Mute then Write('  MUTED');
-        if voice.Mono then Write('  mono');
-        if voice.Description <> '' then Write('  "', voice.Description, '"');
-        WriteLn;
+        line := '  [' + IntToStr(i) + '] ' + typeNames[voice.VoiceType];
+        line := line + '  entries=' + IntToStr(voice.EntryCount);
+        if voice.Mute then line := line + '  MUTED';
+        if voice.Mono then line := line + '  mono';
+        if voice.Description <> '' then line := line + '  "' + voice.Description + '"';
+        stdoutLine(line);
         if (voice.VoiceType = vtPCM) and (voice.AudioFilePath = '') then
             WriteLn(ErrOutput, '  WARNING: PCM voice has no audio file; will be silent');
     end;
-    WriteLn;
+    stdoutLine('');
 end;
 
 {*******************************************************************************
@@ -1663,7 +1669,6 @@ var
     secondsFormat: TFormatSettings;
     dumpScheduleMode: Boolean;
     validateStrictMode: Boolean;
-    rangeFirstFrame, rangeFrameCount: Int64;
     convertSourceFileName: string;
     convertTargetFileName: string;
 begin
@@ -2020,8 +2025,32 @@ begin
         Exit;
     end;
 
-    WriteLn('Loading: ', fileName);
-    loadScheduleFile(fileName);
+    { SLW-D7 (score-levels-wait, F-0144): a render to a file prints its pulse — from before the
+      schedule is read to right before its final lines (see GnauralPulse). Every exit of the render
+      stops it: the final lines of loadAndRender stop it themselves (with the closing stage=end
+      line on success), and this finally catches the rest — an exception from the load included —
+      before Gnaural.pas prints the error. Live playback (no -o) has no pulse. }
+    if FoutputFileName <> '' then
+        pulseStart('schedule ' + fileName);
+    try
+        Result := loadAndRender(fileName);
+    finally
+        pulseStop(False);
+    end;
+end;
+
+{*******************************************************************************
+* loadAndRender — the tail of run for a .gnaural file: a render to a file, or live playback.
+* Under the pulse every stdout line goes through stdoutLine, and the pulse stops BEFORE any line
+* that ends the render — the final lines on success (pulseStop(True)), the error on a failure.
+*******************************************************************************}
+function TGnauralApp.loadAndRender(const aFileName: string): Integer;
+var
+    rangeFirstFrame, rangeFrameCount: Int64;
+begin
+    Result := 0;
+    stdoutLine('Loading: ' + aFileName);
+    loadScheduleFile(aFileName);
 
     printInfo;
 
@@ -2039,6 +2068,7 @@ begin
     begin
         if FfallbackDurationSec <= 0 then
         begin
+            pulseStop(False);
             WriteLn(ErrOutput, 'ERROR: schedule has no duration; pass --fallback-duration <seconds> to render it');
             Result := 1;
             Exit;
@@ -2049,6 +2079,7 @@ begin
           которому вызывающая сторона перезапускает движок без --range (см. ветку ниже). }
         if FrangeMode then
         begin
+            pulseStop(False);
             WriteLn(ErrOutput, 'ERROR: --range is not supported for this schedule');
             Result := 2;
             Exit;
@@ -2068,13 +2099,14 @@ begin
 
     if FrangeMode then
     begin
-        WriteLn('Rendering range to audio file: ', FoutputFileName);
+        stdoutLine('Rendering range to audio file: ' + FoutputFileName);
         try
             if not renderSynthToWavRange(Fsynth, FoutputFileName, FrangeStartSec, FrangeEndSec,
                 rangeFirstFrame, rangeFrameCount) then
             begin
                 // Not an error: the schedule does not qualify (multi-loop, or a voice whose state
                 // cannot be seeded — see IR-D6). The caller re-runs without --range.
+                pulseStop(False);
                 WriteLn(ErrOutput, 'ERROR: --range is not supported for this schedule');
                 Result := 2;
                 Exit;
@@ -2082,32 +2114,37 @@ begin
         except
             on E: Exception do
             begin
+                pulseStop(False);
                 WriteLn(ErrOutput, 'ERROR: ', E.Message);
                 Result := 1;
                 Exit;
             end;
         end;
+        pulseStop(True);
         // The window is snapped to the update-tick grid and may be extended, so the caller must
         // splice by THESE numbers, not by what it asked for.
-        WriteLn('Range: firstFrame=', rangeFirstFrame, ' frameCount=', rangeFrameCount);
+        stdoutLine('Range: firstFrame=' + IntToStr(rangeFirstFrame) +
+            ' frameCount=' + IntToStr(rangeFrameCount));
         printRenderStats;
-        WriteLn('Done. ', FoutputFileName);
+        stdoutLine('Done. ' + FoutputFileName);
     end
     else if FoutputFileName <> '' then
     begin
-        WriteLn('Rendering to audio file: ', FoutputFileName);
+        stdoutLine('Rendering to audio file: ' + FoutputFileName);
         try
             renderSynthToAudioFile(Fsynth, FoutputFileName);
         except
             on E: Exception do
             begin
+                pulseStop(False);
                 WriteLn(ErrOutput, 'ERROR: ', E.Message);
                 Result := 1;
                 Exit;
             end;
         end;
+        pulseStop(True);
         printRenderStats;
-        WriteLn('Done. ', FoutputFileName);
+        stdoutLine('Done. ' + FoutputFileName);
     end
     else
     begin

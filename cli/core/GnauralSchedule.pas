@@ -196,7 +196,8 @@ implementation
 uses
     Windows,
     JsonLogWriter,
-    LogCore;
+    LogCore,
+    GnauralPulse;
 
 var
     gDotFmt: TFormatSettings;
@@ -705,7 +706,15 @@ begin
         appendArgument(generatorArgs, attrValue);
     end;
 
-    exitCode := runExternalCommand(generatorPath, generatorArgs, stdoutText, stderrText);
+    // SLW-D7 (score-levels-wait): while the generator runs the pulse says so — the stage the server
+    // does not judge (the generator has its own GENERATOR_TIMEOUT_MS); then back to the load.
+    pulseStage(psGenerator, 'generator ' + generatorPath);
+    try
+        exitCode := runExternalCommand(generatorPath, generatorArgs, stdoutText, stderrText);
+    finally
+        pulseStage(psLoad, 'schedule ' + aSourceFilePath);
+        pulseTick;
+    end;
     if exitCode <> 0 then
     begin
         stderrText := Trim(stderrText);
@@ -909,6 +918,7 @@ begin
     SetLength(Fvoices, FvoiceCount + 1);
     Fvoices[FvoiceCount] := voice;
     Inc(FvoiceCount);
+    pulseTick;      // SLW-D7: a parsed voice is a unit of the load
 end;
 
 procedure TGnauralSchedule.loadFromFile(const aFileName: string);

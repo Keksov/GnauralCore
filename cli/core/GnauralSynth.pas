@@ -8,7 +8,8 @@ uses
     SysUtils, Classes, Math, SyncObjs,
     GnauralSchedule,
     GnauralVoiceSynth,
-    GnauralPcmSource;
+    GnauralPcmSource,
+    GnauralPulse;
 
 type
 
@@ -108,6 +109,14 @@ public
     // для офлайн-рендера: живое воспроизведение такого расписания идёт до остановки.
     procedure   setRenderLimitSeconds(aSeconds: Double);
     property    RenderLimitFrames: Int64 read FrenderLimitFrames;
+
+    // SLW-D7 (score-levels-wait): how many frames a whole render to a file writes — the pulse's
+    // total. The writers stop on isCompleted after a whole 4096-frame chunk (or on the budget of
+    // --fallback-duration), so this is the chunk count up to the completion frame of the last loop,
+    // not TotalTime * 44100. -1 = no end (a schedule without duration and without a budget).
+    function    plannedRenderFrames: Int64;
+    // SLW-D7: the pulse's text for voice aV — its index, id and description (a PCM voice's clip).
+    function    pulseVoiceName(aV: Integer): string;
 
     // EPM-D6: PCM voices whose samples are a mapped WAV / a private copy / not loaded (muted).
     property    PcmMappedCount: Integer read FpcmMappedCount;
@@ -252,10 +261,14 @@ begin
             and (FpcmLoadPolicy = plpSkipMuted) then
         begin
             Inc(FpcmSkippedCount);
-            WriteLn('  PCM skipped (muted): ', voice.AudioFilePath);
+            // SLW-D7: stdout of a render to a file goes through the one writer — the pulse is
+            // already running while the clips load, and a line of it must not land inside this one.
+            stdoutLine('  PCM skipped (muted): ' + voice.AudioFilePath);
         end
         else if (voice.VoiceType = vtPCM) and (voice.AudioFilePath <> '') then
         begin
+            // SLW-D7: the clip being loaded is what the pulse names; a loaded clip is a unit of work.
+            pulseWhat('clip ' + voice.AudioFilePath);
             try
                 pcmSourceLoad(FvoiceStates[v].Fpcm, voice.AudioFilePath);
                 if FvoiceStates[v].Fpcm.FrameCount > 0 then
@@ -265,16 +278,17 @@ begin
                         Inc(FpcmMappedCount)
                     else
                         Inc(FpcmCopiedCount);
-                    WriteLn('  PCM ', pcmSourceModeName(FvoiceStates[v].Fpcm.Mode), ': ',
-                            voice.AudioFilePath,
-                            ' (', FvoiceStates[v].Fpcm.FrameCount, ' samples, ',
-                            FvoiceStates[v].Fpcm.FrameCount div BB_AUDIOSAMPLERATE, 's)');
+                    stdoutLine('  PCM ' + pcmSourceModeName(FvoiceStates[v].Fpcm.Mode) + ': ' +
+                            voice.AudioFilePath +
+                            ' (' + IntToStr(FvoiceStates[v].Fpcm.FrameCount) + ' samples, ' +
+                            IntToStr(FvoiceStates[v].Fpcm.FrameCount div BB_AUDIOSAMPLERATE) + 's)');
                 end;
             except
                 on E: Exception do
                     WriteLn(ErrOutput, '  WARNING: Failed to load PCM file "',
                             voice.AudioFilePath, '": ', E.Message);
             end;
+            pulseTick;
         end;
 
         // External stdin voice: seed state from XML initial values
@@ -348,6 +362,10 @@ end;
 * is roughly two orders of magnitude cheaper than synthesizing the skipped audio.
 *******************************************************************************}
 procedure TGnauralSynth.seedVoicePhasesAt(aStartFrame: Int64);
+const
+    { SLW-D7: a chunk at the end of a 4-hour schedule replays ~660 million frames per binaural voice
+      here before its first block; the pulse gets a unit of work every 2^16 ticks (~1 M frames). }
+    SEED_TICKS_PER_PULSE = 65536;
 var
     v, ce, j: Integer;
     csc: Cardinal;
@@ -378,8 +396,11 @@ begin
         ce := FvoiceStates[v].FcurEntry;
         if isStaticVoice then
             ce := 0;
+        pulseWhat('seed phase ' + pulseVoiceName(v));
         for tick := 0 to ticks - 1 do
         begin
+            if (tick mod SEED_TICKS_PER_PULSE) = SEED_TICKS_PER_PULSE - 1 then
+                pulseTick;
             csc := Cardinal(tick * BB_UPDATE_PERIOD);
             // NP-D40: с тика, где голос прошёл свою последнюю точку, fillBuffer его больше не
             // синтезирует — фаза замирает. Перехода петли до aStartFrame нет (ranged-путь только
@@ -412,6 +433,7 @@ begin
             end;
         end;
         FvoiceStates[v].FcurEntry := ce;
+        pulseTick;
     end;
 end;
 
@@ -472,6 +494,7 @@ begin
     end;
     if pinkCount = 0 then
         Exit;
+    pulseWhat('seed noise');
 
     warmup := WARMUP_FRAMES;
     if warmup > aStartFrame then
@@ -498,6 +521,7 @@ begin
                 bbLoPass(FvoiceStates[pink[v]].FnoiseR, SarLongInt(bbRand, 15));
             end;
     end;
+    pulseTick;
 end;
 
 {*******************************************************************************
@@ -1216,14 +1240,21 @@ end;
 * parClaimVoices — work-stealing loop over the live voices (dynamic balance: one expensive
 * binaural voice does not serialize the cheap PCM ones behind it).
 *******************************************************************************}
-procedure parClaimVoices(aCtx: PParRenderCtx);
+procedure parClaimVoices(aCtx: PParRenderCtx; aSlot: Integer);
 var
     idx: LongInt;
 begin
     repeat
         idx := TInterlocked.Increment(aCtx^.nextLive) - 1;
         if idx > High(aCtx^.live) then Break;
-        parRenderVoice(aCtx, aCtx^.live[idx]);
+        // SLW-D7: this worker's unit (voice x block) and when it took it — the pulse names the voice
+        // of the oldest unfinished one; a finished unit is the pulse's serial.
+        pulseSlotBegin(aSlot, aCtx^.live[idx]);
+        try
+            parRenderVoice(aCtx, aCtx^.live[idx]);
+        finally
+            pulseSlotEnd(aSlot);
+        end;
     until False;
 end;
 
@@ -1297,7 +1328,7 @@ begin
         // coordinator's waitDone — catch, record (first error wins), and ALWAYS signal done.
         try
             case Fctx^.phase of
-                ppSynthVoices: parClaimVoices(Fctx);
+                ppSynthVoices: parClaimVoices(Fctx, FsliceIndex);
                 ppSumFrames:   parSumFrameSlice(Fctx, FsliceIndex);
             end;
         except
@@ -1426,6 +1457,7 @@ begin
         if winEnd > FtotalSamples then winEnd := FtotalSamples;
     end;
     if winEnd <= winStart then Exit;
+    pulseSetTotal(winEnd - winStart);
 
     { The generator is global and never re-seeded during a normal render — it runs from the unit's
       initial gMcgn/gSrgn. Setting them explicitly to those same values is what makes this window
@@ -1440,6 +1472,8 @@ begin
       Setting it to 0 instead underflows the counter and the tick never fires. }
     FupdatePeriod := 1;
 
+    // SLW-D7: the window is all this writes; every chunk is a unit of work of the pulse.
+    pulseWhat('all voices (sequential)');
     SetLength(buf, CHUNK * 2);
     pos := winStart;
     while pos < winEnd do
@@ -1450,6 +1484,8 @@ begin
         fillBuffer(@buf[0], take);
         aStream.WriteBuffer(buf[0], take * 2 * SizeOf(SmallInt));
         Inc(pos, take);
+        pulseAddDone(take);
+        pulseTick;
     end;
 
     aFirstFrame := winStart;
@@ -1481,6 +1517,7 @@ var
     v, w, chunk, bulkBlocks: Integer;
     Emax, completionFrame, bulkFrames: Int64;
     pos, winStart, winEnd, bulkEnd: Int64;
+    names: array of string;
 begin
     Result := False;
     aFirstFrame := 0;
@@ -1529,6 +1566,13 @@ begin
     else
         bulkEnd := winEnd;
     aFirstFrame := winStart;
+    // SLW-D7: what this window writes. The tail starts at bulkFrames (a multiple of its 4096-frame
+    // chunk) and runs whole to the completion, so a window that reaches it ends where a whole render
+    // ends: plannedRenderFrames.
+    if needTail then
+        pulseSetTotal(plannedRenderFrames - winStart)
+    else
+        pulseSetTotal(bulkEnd - winStart);
 
     // Live voices (unmuted), ascending. fillBuffer neither synthesizes nor sums muted voices and
     // their state stays frozen — excluding them here reproduces that exactly. In offline -o mode
@@ -1559,6 +1603,14 @@ begin
     // no-op for the full render (winStart = 0).
     seedVoicePhasesAt(winStart);
 
+    // SLW-D7: the pulse names a busy worker's voice; one slot per worker, the coordinator's is 0.
+    names := nil;
+    SetLength(names, FvoiceCount);
+    for v := 0 to FvoiceCount - 1 do
+        names[v] := pulseVoiceName(v);
+    pulseSetVoiceNames(names);
+    pulseSlotsReset(aThreads);
+
     SetLength(workers, aThreads - 1);
     for w := 0 to High(workers) do
         workers[w] := nil;
@@ -1578,11 +1630,13 @@ begin
             ctx.blockStart := pos;
             ctx.frames := chunk;
             ctx.ticks := chunk div BB_UPDATE_PERIOD;
+            // Between the phases no worker holds a voice: the pulse then names the block.
+            pulseWhat('mix block at frame ' + IntToStr(pos));
             // Phase 1: per-voice control row + per-sample synth (work-stealing).
             ctx.phase := ppSynthVoices;
             ctx.nextLive := 0;
             for w := 0 to High(workers) do workers[w].kick;
-            parClaimVoices(@ctx);
+            parClaimVoices(@ctx, 0);
             for w := 0 to High(workers) do workers[w].waitDone;
             if ctx.errorFlag <> 0 then
                 raise Exception.Create('parallel render failed: ' + ctx.errorMsg);
@@ -1596,6 +1650,7 @@ begin
             aStream.WriteBuffer(ctx.outBuf[0], chunk * 2 * SizeOf(SmallInt));
             Inc(aFrameCount, chunk);
             Inc(pos, chunk);
+            pulseAddDone(chunk);
         end;
     finally
         for w := 0 to High(workers) do
@@ -1604,6 +1659,7 @@ begin
                 workers[w].shutdown;
                 workers[w].Free;
             end;
+        pulseSlotsReset(0);
     end;
 
     // Handoff: shared timeline state = bulk end; completion/wrap TAIL via the unchanged fillBuffer
@@ -1614,12 +1670,15 @@ begin
         Exit;
     FcurrentSampleCount := Cardinal(bulkFrames);
     FupdatePeriod := 1;
+    pulseWhat('tail (sequential)');
     SetLength(tailBuf, TAIL_CHUNK * 2);
     while not Fcompleted do
     begin
         fillBuffer(@tailBuf[0], TAIL_CHUNK);
         aStream.WriteBuffer(tailBuf[0], TAIL_CHUNK * 2 * SizeOf(SmallInt));
         Inc(aFrameCount, TAIL_CHUNK);
+        pulseAddDone(TAIL_CHUNK);
+        pulseTick;
     end;
 end;
 
@@ -1738,6 +1797,52 @@ begin
         FrenderLimitFrames := 0
     else
         FrenderLimitFrames := Round(aSeconds * BB_AUDIOSAMPLERATE);
+end;
+
+{*******************************************************************************
+* plannedRenderFrames (SLW-D7) — the frames a whole render to a file writes, from the same rules the
+* writers follow:
+*   - a budget of --fallback-duration is written exactly (the last chunk is cut to it);
+*   - otherwise every writer asks fillBuffer for whole 4096-frame chunks until isCompleted. A loop
+*     wraps on the first update tick whose counter is past the loop end, i.e. a loop is
+*     C = (FloopEndFrame div 16 + 1) * 16 frames, and the render completes on the frame L * C of the
+*     last loop (L = LoopCount; fillBuffer completes after one loop when LoopCount <= 0). That frame
+*     lies in chunk (L * C) div 4096, which is written whole: (that + 1) * 4096 frames. The parallel
+*     path writes the same — its bulk is whole blocks of 65536 and its tail starts there in the same
+*     chunks.
+* The lock of SLW1.3 holds it to the data of the written files (-o, --range, --fallback-duration,
+* <loops> > 1).
+*******************************************************************************}
+function TGnauralSynth.plannedRenderFrames: Int64;
+const
+    WRITER_CHUNK = 4096;
+var
+    loops: Int64;
+    loopFrames: Int64;
+begin
+    if FrenderLimitFrames > 0 then
+        Exit(FrenderLimitFrames);
+    if FfirstTimedVoice < 0 then
+        Exit(-1);
+    loops := Fschedule.LoopCount;
+    if loops < 1 then
+        loops := 1;
+    loopFrames := (Int64(FloopEndFrame) div BB_UPDATE_PERIOD + 1) * BB_UPDATE_PERIOD;
+    Result := ((loops * loopFrames) div WRITER_CHUNK + 1) * WRITER_CHUNK;
+end;
+
+{*******************************************************************************
+* pulseVoiceName (SLW-D7) — "voice #<index> id=<id> <description>"; a PCM voice's description is
+* its clip, so the pulse names the file a stalled voice reads.
+*******************************************************************************}
+function TGnauralSynth.pulseVoiceName(aV: Integer): string;
+var
+    voice: TVoice;
+begin
+    voice := Fschedule.getVoice(aV);
+    Result := 'voice #' + IntToStr(aV) + ' id=' + IntToStr(voice.Id);
+    if voice.Description <> '' then
+        Result := Result + ' ' + voice.Description;
 end;
 
 procedure TGnauralSynth.pushExternalEntry(aVoiceIndex: Integer;

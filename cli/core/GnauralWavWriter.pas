@@ -7,7 +7,8 @@ interface
 uses
     SysUtils, Classes,
     GnauralSynth,
-    GnauralVoiceSynth;
+    GnauralVoiceSynth,
+    GnauralPulse;
 
 type
     {***************************************************************************
@@ -134,8 +135,12 @@ begin
         // not the latency pain the spectrogram render is).
         threads := resolveRenderThreads;
         framesLeft := Fsynth.RenderLimitFrames;
+        // SLW-D7: what this render writes, whichever path below takes it; each chunk of a
+        // sequential path is a unit of work of the pulse (the parallel one counts its own).
+        pulseSetTotal(Fsynth.plannedRenderFrames);
         if framesLeft > 0 then
         begin
+            pulseWhat('all voices (sequential)');
             // NP-D20 (new-project, владелец 2026-09-16, п.17): у расписания без длительности своего
             // конца нет — isCompleted не наступит никогда. Длину задаёт --fallback-duration, и
             // пишется РОВНО она: цикл считает кадры, а не ждёт завершения. Последний кусок урезан
@@ -153,6 +158,8 @@ begin
                 fs.WriteBuffer(buf, chunkBytes);
                 Inc(dataSize, chunkBytes);
                 Dec(framesLeft, take);
+                pulseAddDone(take);
+                pulseTick;
             end;
         end
         else if Fsynth.renderOfflineData(fs, threads) then
@@ -160,12 +167,15 @@ begin
         else
         begin
             dataSize := 0;
+            pulseWhat('all voices (sequential)');
             while not Fsynth.isCompleted do
             begin
                 Fsynth.fillBuffer(@buf[0], RENDER_FRAMES);
                 chunkBytes := RENDER_FRAMES * WAV_BLOCK_ALIGN;
                 fs.WriteBuffer(buf, chunkBytes);
                 Inc(dataSize, chunkBytes);
+                pulseAddDone(RENDER_FRAMES);
+                pulseTick;
             end;
         end;
 
