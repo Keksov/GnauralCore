@@ -70,6 +70,39 @@ describe("SpectrogramWorkerManager lifecycle (U1.1)", () => {
     await manager.shutdown()
   })
 
+  // LAD2.3 (load-aware-deadlines, F-0151): воркер, которому не дают процессор, — не зависший.
+  test("a worker queued for the CPU is not killed: the answer that comes after the timeout still counts", async () => {
+    const starving = { on: true }
+    const fake = makeFakeWorker(async (aCommand) => {
+      await new Promise((aResolve) => setTimeout(aResolve, 2_300))
+      starving.on = false
+      return await okEcho(aCommand)
+    })
+    const manager = new SpectrogramWorkerManager({
+      requestTimeoutMs: 1_500,
+      spawn: () => ({ ...fake.worker, pid: 4242 }),
+      waiters: () => new Set(starving.on ? [4242] : []),
+    })
+    expect((await manager.send({ cmd: "ping" })).ok).toBe(true)
+    expect(fake.isClosed()).toBe(false)
+    expect(manager.spawnCount).toBe(1)
+    await manager.shutdown()
+  })
+
+  test("a hung worker is killed in the same time while other processes are queued for the CPU", async () => {
+    const fake = makeFakeWorker(() => new Promise<WorkerResponse>(() => undefined))
+    const manager = new SpectrogramWorkerManager({
+      requestTimeoutMs: 1_500,
+      spawn: () => ({ ...fake.worker, pid: 4242 }),
+      waiters: () => new Set([1, 2, 3]),
+    })
+    const from = performance.now()
+    await expect(manager.send({ cmd: "ping" })).rejects.toThrow(/timed out after 1500ms/)
+    expect(performance.now() - from).toBeLessThan(1_900)
+    expect(fake.isClosed()).toBe(true)
+    await manager.shutdown()
+  })
+
   test("auto-respawns after the worker crashes", async () => {
     const created: FakeWorker[] = []
     const manager = new SpectrogramWorkerManager({

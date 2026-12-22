@@ -2,6 +2,9 @@ import { existsSync, readFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import type { Subprocess } from "bun"
 
+import type { CpuWaiters } from "../../HostKitCore/server/process-cpu-wait"
+import { startProcessDeadline } from "../../HostKitCore/server/process-deadline"
+
 /**
  * SpectrumCore worker bridge (Spectrogram UI plan, Phase 1).
  *
@@ -14,7 +17,9 @@ import type { Subprocess } from "bun"
  * Correlation is FIFO: the worker answers commands in order and its responses
  * carry no request id, so a per-process queue is the correlation. A timeout
  * therefore *poisons* the worker (a late response would map to the wrong next
- * request) — the manager kills it and respawns clean on the next send.
+ * request) — the manager kills it and respawns clean on the next send. Killing it drops every open
+ * analysis, so the timeout counts only the time the worker had a CPU to run on (load-aware-deadlines
+ * LAD2.3, F-0151): a healthy worker queued for the CPU is waited for, a hung one is judged as before.
  *
  * The worker exe is located from config/ENV (dev-only, DU3).
  */
@@ -219,6 +224,8 @@ export interface SpectrogramWorker {
   close(): Promise<void>
   /** Resolves with the process exit code once it has terminated. */
   readonly exited: Promise<number>
+  /** The worker process; absent for an in-memory worker (tests) — its timeout is a plain clock. */
+  readonly pid?: number
 }
 
 export interface SpawnSpectrogramWorkerOptions {
@@ -317,6 +324,7 @@ export const spawnSpectrogramWorker = (
 
   return {
     exited: child.exited,
+    pid: child.pid,
     send(aCommand: Record<string, unknown>): Promise<WorkerResponse> {
       if (closed) {
         return Promise.reject(new Error("worker is closed"))
@@ -355,6 +363,8 @@ export interface SpectrogramWorkerManagerOptions {
   readonly onStderr?: (aLine: string) => void
   /** Injectable spawn for tests; defaults to the real `spawnSpectrogramWorker`. */
   readonly spawn?: SpectrogramWorkerFactory
+  /** LAD2.3: which processes are queued for the CPU (tests); defaults to the system snapshot. */
+  readonly waiters?: CpuWaiters
 }
 
 /**
@@ -369,6 +379,7 @@ export class SpectrogramWorkerManager {
   private readonly requestTimeoutMs: number
   private readonly maxConsecutiveRestarts: number
   private readonly spawnWorker: SpectrogramWorkerFactory
+  private readonly waiters: CpuWaiters | undefined
   private current: SpectrogramWorker | undefined
   private consecutiveRestarts = 0
   private totalSpawns = 0
@@ -380,6 +391,7 @@ export class SpectrogramWorkerManager {
     this.maxConsecutiveRestarts = aOptions.maxConsecutiveRestarts ?? DEFAULT_MAX_CONSECUTIVE_RESTARTS
     this.spawnWorker =
       aOptions.spawn ?? ((aPath) => spawnSpectrogramWorker(aPath, { onStderr: aOptions.onStderr }))
+    this.waiters = aOptions.waiters
   }
 
   /** Total worker processes spawned over this manager's life (test/diagnostic). */
@@ -422,15 +434,17 @@ export class SpectrogramWorkerManager {
     aTimeoutMs: number = this.requestTimeoutMs,
   ): Promise<WorkerResponse> {
     const worker = this.ensureWorker()
-    let timer: ReturnType<typeof setTimeout> | undefined
+    let cancelDeadline: (() => void) | undefined
     try {
       const response = await Promise.race<WorkerResponse>([
         worker.send(aCommand),
         new Promise<never>((_resolve, reject) => {
-          timer = setTimeout(
-            () => reject(new Error(`worker request timed out after ${aTimeoutMs}ms`)),
-            aTimeoutMs,
-          )
+          cancelDeadline = startProcessDeadline({
+            pid: worker.pid ?? null,
+            timeoutMs: aTimeoutMs,
+            onExpired: () => reject(new Error(`worker request timed out after ${aTimeoutMs}ms`)),
+            ...(this.waiters === undefined ? {} : { waiters: this.waiters }),
+          })
         }),
       ])
       this.consecutiveRestarts = 0
@@ -444,9 +458,7 @@ export class SpectrogramWorkerManager {
       }
       throw error instanceof Error ? error : new Error(String(error))
     } finally {
-      if (timer !== undefined) {
-        clearTimeout(timer)
-      }
+      cancelDeadline?.()
     }
   }
 

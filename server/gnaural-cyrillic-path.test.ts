@@ -44,7 +44,7 @@ const CORPUS_DIR = resolve(import.meta.dir, "../examples/circle")
 requireTrackedFixture(join(CORPUS_DIR, "circle.gnaural"))
 const canRun = gnauralExeLocksEnabled("gnaural-cyrillic-path.test.ts")
 
-/** Граница отказа: у самого движка таймаут генератора — 30 с (GENERATOR_TIMEOUT_MS). */
+/** Граница отказа: у самого движка таймаут генератора — 30 с (generatorTimeoutMs, GnauralSchedule.pas). */
 const WAIT_MS = 40_000
 
 interface LoadResult {

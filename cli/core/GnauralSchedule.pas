@@ -197,6 +197,7 @@ uses
     Windows,
     JsonLogWriter,
     LogCore,
+    PatientDeadline,
     GnauralPulse;
 
 var
@@ -409,6 +410,23 @@ begin
 end;
 
 {*******************************************************************************
+* generatorTimeoutMs
+*   Срок генератора. GNAURAL_GENERATOR_TIMEOUT_MS — ручка замка (gnaural-generator-deadline.test.ts):
+*   30 с в наборе не выждать. Негодное значение — умолчание, как у GNAURAL_START_CANCEL_GRACE_MS.
+*******************************************************************************}
+function generatorTimeoutMs: DWORD;
+const
+    GENERATOR_TIMEOUT_MS = 30000;
+var
+    value: Integer;
+begin
+    Result := GENERATOR_TIMEOUT_MS;
+    if TryStrToInt(Trim(SysUtils.GetEnvironmentVariable('GNAURAL_GENERATOR_TIMEOUT_MS')), value) and
+        (value > 0) then
+        Result := DWORD(value);
+end;
+
+{*******************************************************************************
 * runExternalCommand
 *
 * Граница с WinAPI здесь ОБЯЗАНА быть Unicode (F-0062, инвариант QA-I65).
@@ -432,14 +450,16 @@ end;
 * CreateFileW для 'nul' — той же однородности ради: имя устройства чисто ASCII и ни в какой кодовой
 * странице не портится, но в этой функции больше не остаётся ни одного ANSI-вызова, о котором
 * пришлось бы отдельно помнить.
+*
+* СРОК ГЕНЕРАТОРА — НА УМНЫХ ЧАСАХ (load-aware-deadlines LAD2.3, F-0151). В 30 с идёт только время,
+* когда генератору (или его потомку) было на чём работать: исправный генератор, стоящий в очереди к
+* процессору, не гасится, а вставший гасится в прежний срок (PatientDeadline.pas).
 *******************************************************************************}
 function TGnauralSchedule.runExternalCommand(
     const aExecutable: string;
     const aArguments: TStringArray;
     out aStdoutText: string;
     out aStderrText: string): Integer;
-const
-    GENERATOR_TIMEOUT_MS: DWORD = 30000;
 var
     secAttrs: TSecurityAttributes;
     startupInfo: TStartupInfoW;
@@ -455,7 +475,8 @@ var
     commandLineWide: UnicodeString;
     commandWaitResult: DWORD;
     processExitCode: DWORD;
-    startTick: DWORD;
+    deadline: TPatientDeadline;
+    timeoutMs: DWORD;
     argIndex: Integer;
     bytesAvailable: DWORD;
     bytesRead: DWORD;
@@ -535,6 +556,7 @@ begin
     nullInputHandle := INVALID_HANDLE_VALUE;
     stdoutStream := nil;
     stderrStream := nil;
+    deadline := nil;
     FillChar(processInfo, SizeOf(processInfo), 0);
 
     FillChar(secAttrs, SizeOf(secAttrs), 0);
@@ -605,7 +627,8 @@ begin
             stderrWriteHandle := 0;
         end;
 
-        startTick := GetTickCount;
+        timeoutMs := generatorTimeoutMs;
+        deadline := TPatientDeadline.Create(timeoutMs, processInfo.dwProcessId);
         while True do
         begin
             drainPipe(stdoutReadHandle, stdoutStream);
@@ -618,12 +641,12 @@ begin
                 raise Exception.CreateFmt(
                     'WaitForSingleObject failed for preparse generator (error %d)',
                     [GetLastError]);
-            if GetTickCount - startTick > GENERATOR_TIMEOUT_MS then
+            if deadline.Expired then
             begin
                 TerminateProcess(processInfo.hProcess, 1);
                 raise Exception.CreateFmt(
                     'Preparse generator timed out after %d seconds: %s',
-                    [GENERATOR_TIMEOUT_MS div 1000, aExecutable]);
+                    [timeoutMs div 1000, aExecutable]);
             end;
         end;
 
@@ -638,6 +661,7 @@ begin
         aStderrText := stderrStream.DataString;
         Result := Integer(processExitCode);
     finally
+        FreeAndNil(deadline);
         FreeAndNil(stdoutStream);
         FreeAndNil(stderrStream);
         if processInfo.hThread <> 0 then
@@ -707,7 +731,7 @@ begin
     end;
 
     // SLW-D7 (score-levels-wait): while the generator runs the pulse says so — the stage the server
-    // does not judge (the generator has its own GENERATOR_TIMEOUT_MS); then back to the load.
+    // does not judge (the generator has its own limit, generatorTimeoutMs); then back to the load.
     pulseStage(psGenerator, 'generator ' + generatorPath);
     try
         exitCode := runExternalCommand(generatorPath, generatorArgs, stdoutText, stderrText);
