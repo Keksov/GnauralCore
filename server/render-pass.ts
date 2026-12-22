@@ -34,6 +34,11 @@
 //     и вставший целиком процесс (строки не приходят вовсе) — застой. Судится ТОЛЬКО рендер с живым спросом (обычный
 //     приоритет; стал обычным — отсчёт с этого момента), только в стадиях `load` и `synth` (у `generator` свой срок в
 //     движке, после `end` судить нечего), и никогда — процесс без единой строки пульса (движок старой сборки, SLW-D4).
+//   * Нехватка процессора (load-aware-deadlines LAD2.2, F-0151; LAD-D1, LAD-D8). В `RENDER_STALL_MS` идёт только время,
+//     когда процессу было на чём работать: проверка, заставшая рендер в очереди к процессору
+//     (`HostKitCore/server/process-cpu-wait.ts`), отрезок не засчитывает; не засчитывается и время, когда стоял сам
+//     сервер. Исправный рендер ждёт сколько придётся и продолжает с того же места; зависший в очереди не стоит — его
+//     срок прежний и на занятой машине.
 //   * Повтор. Застой гасит дерево процесса по PID и удаляет временный файл; если хоть один ждущий — живой ЗРИТЕЛЬ
 //     (`RenderRequest.viewer` истинен, а у вкладки ещё и спрос не «закрыта»), то после выхода процесса тот же рендер
 //     запускается заново: новый вызов производителя с новым контекстом (новая попытка), ждущие ждут дальше, отказ
@@ -54,6 +59,8 @@ import { stat, unlink } from "node:fs/promises"
 import { constants, setPriority as osSetPriority } from "node:os"
 import { basename } from "node:path"
 
+import { cpuWaiters, type CpuWaiters } from "../../HostKitCore/server/process-cpu-wait"
+import { DEADLINE_TICK_MS } from "../../HostKitCore/server/process-deadline"
 import { projectIdentityKey } from "./project-store"
 import {
   RENDER_STOPPED_CODE,
@@ -313,6 +320,8 @@ export interface RenderPassDeps {
   readonly stallMs?: number
   /** SLW-D9: период проверки застоя (тесты); по умолчанию `STALL_CHECK_MS`. */
   readonly stallCheckMs?: number
+  /** LAD2.2: кто сейчас ждёт процессор (тесты); по умолчанию снимок потоков системы. */
+  readonly waiters?: CpuWaiters
 }
 
 export interface RenderRequest {
@@ -392,6 +401,12 @@ interface Attempt {
   pulse: RenderPulse | null
   /** Когда `serial` или стадия менялись в последний раз (или спрос стал живым) — от этого считается застой. */
   lastMoveAt: number
+  /** LAD2.2: до какого времени отрезки уже разобраны проверкой застоя. */
+  checkedAt: number
+  /** LAD2.2: сколько с последнего движения рендер стоял без процессора — в застой не идёт. */
+  starvedMs: number
+  /** LAD2.2: по обычным часам срок застоя вышел, но рендеру не хватало процессора (строка следа уже есть). */
+  held: boolean
 }
 
 interface JobMeta {
@@ -490,6 +505,7 @@ export const createRenderPass = (aDeps: RenderPassDeps = {}): RenderPass => {
   const publish = aDeps.publish ?? ((): void => undefined)
   const stallMs = aDeps.stallMs ?? RENDER_STALL_MS
   const stallCheckMs = aDeps.stallCheckMs ?? STALL_CHECK_MS
+  const waiters = aDeps.waiters ?? cpuWaiters
 
   const jobs = new Map<string, Job>()
   // Состояние спроса вкладок: нет записи = «закрыта».
@@ -617,6 +633,19 @@ export const createRenderPass = (aDeps: RenderPassDeps = {}): RenderPass => {
     })
   }
 
+  /** Отсчёт застоя — с этого момента. */
+  const restartStall = (aAttempt: Attempt): void => {
+    aAttempt.lastMoveAt = now()
+    aAttempt.starvedMs = 0
+    aAttempt.held = false
+  }
+
+  /** LAD2.2: отрезок от прошлой проверки (или движения) до `aAt` в застой не идёт. */
+  const excuse = (aAttempt: Attempt, aAt: number): void => {
+    aAttempt.starvedMs += Math.max(0, aAt - Math.max(aAttempt.lastMoveAt, aAttempt.checkedAt))
+    aAttempt.checkedAt = aAt
+  }
+
   const applyPriority = (aJob: Job, aLevel: RenderPriority): void => {
     const pid = aJob.attempt.pid
     if (pid === null) return
@@ -685,7 +714,7 @@ export const createRenderPass = (aDeps: RenderPassDeps = {}): RenderPass => {
     if (next === prev) return
     aJob.level = next
     // SLW-D9: спрос стал живым — отсчёт застоя с этого момента (в фоне Windows вправе не давать процессор вовсе).
-    if (next === "normal") aJob.attempt.lastMoveAt = now()
+    if (next === "normal") restartStall(aJob.attempt)
     // До появления процесса приоритет применять не к чему: его применит onSpawn по текущему уровню.
     if (aJob.attempt.pid !== null) announce(aJob, prev, next)
   }
@@ -725,6 +754,7 @@ export const createRenderPass = (aDeps: RenderPassDeps = {}): RenderPass => {
     say(
       `render рендер завис файл=${aJob.label} pid=${attempt.pid ?? "—"} serial=${pulse.serial} stage=${pulse.stage} ` +
         `what=${pulse.what === "" ? "-" : pulse.what} attempt=${attempt.n} без движения ms=${aStillMs} ` +
+        (attempt.starvedMs > 0 ? `и без процессора ms=${attempt.starvedMs} ` : "") +
         `вид=${kindWord(aJob.meta.kind)} набор=${aJob.meta.set} ключ=${keyWord(aJob.meta.contentKey)} ` +
         `-> ${retry ? `повтор, попытка ${attempt.n + 1}` : "погашен без повтора: зрителя нет"}`,
     )
@@ -761,14 +791,30 @@ export const createRenderPass = (aDeps: RenderPassDeps = {}): RenderPass => {
       if (attempt.pulse.stage !== "load" && attempt.pulse.stage !== "synth") continue
       // Фон не судится (треб. 6): без живого спроса Windows вправе не давать процессу процессор.
       if (job.level !== "normal") continue
-      const still = at - attempt.lastMoveAt
-      if (still >= stallMs) stall(job, still)
+      const stood = at - attempt.lastMoveAt
+      // Снимок потоков стоит ~10 мс — только рендеру, который и правда стоит, а не ждёт своей секундной строки.
+      if (stood >= 2 * stallCheckMs && attempt.pid !== null && waiters()?.has(attempt.pid) === true) excuse(attempt, at)
+      attempt.checkedAt = at
+      const still = stood - attempt.starvedMs
+      if (still >= stallMs) {
+        stall(job, still)
+      } else if (stood >= stallMs && !attempt.held) {
+        attempt.held = true
+        line(job, "ждёт процессор: застоем не считается", ` без движения ms=${stood} из них без процессора ms=${attempt.starvedMs}`)
+      }
     }
   }
 
   const ensureStallTimer = (): void => {
     if (stallTimer !== null) return
-    stallTimer = setInterval(checkStalls, stallCheckMs)
+    let tickAt = performance.now()
+    stallTimer = setInterval(() => {
+      const elapsed = performance.now() - tickAt
+      tickAt += elapsed
+      // LAD2.2: стоял сам сервер — строки пульса ещё не прочитаны, судить по ним рано (порог — как у `startProcessDeadline`).
+      if (elapsed - stallCheckMs > DEADLINE_TICK_MS) for (const job of jobs.values()) excuse(job.attempt, now())
+      checkStalls()
+    }, stallCheckMs)
     ;(stallTimer as { unref?: () => void }).unref?.()
   }
 
@@ -802,7 +848,8 @@ export const createRenderPass = (aDeps: RenderPassDeps = {}): RenderPass => {
       if (pulse === null) return
       const previous = aAttempt.pulse
       if (previous === null || previous.serial !== pulse.serial || previous.stage !== pulse.stage) {
-        aAttempt.lastMoveAt = now()
+        if (aAttempt.held) line(aJob, "дождался процессора, идёт дальше", ` стоял ms=${now() - aAttempt.lastMoveAt}`)
+        restartStall(aAttempt)
       }
       aAttempt.pulse = pulse
       notify(aJob)
@@ -816,6 +863,9 @@ export const createRenderPass = (aDeps: RenderPassDeps = {}): RenderPass => {
     killed: false,
     pulse: null,
     lastMoveAt: now(),
+    checkedAt: now(),
+    starvedMs: 0,
+    held: false,
   })
 
   /** SLW-D9: попытки задания — каждая новым вызовом производителя; следующая — только после выхода процесса прежней. */

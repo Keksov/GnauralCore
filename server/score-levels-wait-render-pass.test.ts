@@ -4,7 +4,7 @@
 // `/api/audio/*`, ws-часть модуля и сессия спектрограммы. Подставлены только процесс движка (`Bun.spawn` — стенд
 // `installFakeRenderEngine`, SLW-D17) с его гашением (`killTree` стенда) и часы пропуска; порог застоя — настоящий
 // `RENDER_STALL_MS`, проверка застоя зовётся рукой (`checkStalls` — то, что делает таймер раз в `STALL_CHECK_MS`; что
-// таймер её зовёт сам — отдельный тест).
+// таймер её зовёт сам — отдельный тест). Кто ждёт процессор — тоже подставное (`waiters`); по умолчанию никто.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -72,7 +72,7 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
-const rig = (aOptions: { readonly stallCheckMs?: number } = {}) => {
+const rig = (aOptions: { readonly stallCheckMs?: number; readonly waiters?: () => ReadonlySet<number> | null } = {}) => {
   const dir = mkdtempSync(join(tmpdir(), "slw14-"))
   dirs.push(dir)
   const clock = { t: 1_000_000 }
@@ -89,6 +89,7 @@ const rig = (aOptions: { readonly stallCheckMs?: number } = {}) => {
     publish: (aEvent) => events.push(aEvent),
     // Проверка застоя — рукой (`stall()`), кроме теста таймера.
     stallCheckMs: aOptions.stallCheckMs ?? 3_600_000,
+    waiters: aOptions.waiters ?? (() => new Set()),
   })
   const renderer = createAudioRenderer({
     gnauralExePath: "fake-gnaural.exe",
@@ -374,6 +375,111 @@ describe("SLW-D9: кого не судят", () => {
     expect(gen.killed()).toBe(false)
     await gen.finish(RATE)
     await old.finish(RATE)
+  })
+})
+
+// ЗАМОК load-aware-deadlines LAD2.2 (F-0151, QA-I122; LAD-D1, LAD-D8): исправный рендер без процессора — не зависший.
+// До правки счётчик, простоявший 10 с, означал гашение и запуск с нуля, и под нагрузкой рендер не кончался.
+describe("LAD2.2: рендеру не хватает процессора", () => {
+  /** Проверка раз в секунду подставного времени, как делает таймер; опрос держит зрителя живым. */
+  const run = async (aRig: ReturnType<typeof rig>, aPoll: () => void, aSeconds: number, aStop: () => boolean = () => false): Promise<number> => {
+    for (let i = 1; i <= aSeconds; i += 1) {
+      aRig.clock.t += STALL_CHECK_MS
+      aPoll()
+      await sleep(0) // служба уровней отмечает зрителя не в том же такте
+      aRig.pass.checkStalls()
+      if (aStop()) return i * STALL_CHECK_MS
+    }
+    return aSeconds * STALL_CHECK_MS
+  }
+  const startOne = async (aName: string, aWaiters: () => ReadonlySet<number> | null) => {
+    const r = rig({ stallCheckMs: 1_000, waiters: aWaiters })
+    // Период настоящий: по нему пропуск решает, кого спрашивать. Часы пропуска подставные, лишний тик ничего не меняет.
+    const file = r.writeSchedule(aName)
+    const levels = r.makeLevels(r.makeSource())
+    const polls: Promise<unknown>[] = []
+    const poll = (): void => void polls.push(levels.get(file, [0]).catch(() => undefined))
+    /** Довести рендер и дождаться уровней: опросы теста не должны пережить его каталог. */
+    const settle = async (aProcess: FakeRenderProcess): Promise<void> => {
+      await aProcess.finish(RATE)
+      await Promise.all(polls)
+      await until(() => !r.pass.waiterCount(), "ждущих не осталось")
+      while (isPending(await levels.get(file, [0])));
+    }
+    await levels.get(file, [0])
+    const proc = await r.spawned(1)
+    proc.pulse({ stage: "synth", serial: 1, what: "x" })
+    await drain()
+    return { r, proc, poll, settle }
+  }
+
+  test("40 с в очереди к процессору — та же попытка и тот же процесс; очередь кончилась — рендер доходит", async () => {
+    let starving: ReadonlySet<number> = new Set()
+    const { r, proc, poll, settle } = await startOne("lad1", () => starving)
+    starving = new Set([proc.pid])
+    await run(r, poll, 40)
+    expect(proc.killed()).toBe(false)
+    expect(engine.processes().length).toBe(1)
+    expect(r.events).toEqual([])
+    const held = r.lines.filter((l) => l.includes("ждёт процессор"))
+    expect(held.length).toBe(1)
+    expect(held[0]).toContain(`pid=${proc.pid} `)
+
+    starving = new Set()
+    proc.pulse({ stage: "synth", serial: 2, what: "x" })
+    await drain()
+    expect(r.lines.filter((l) => l.includes("дождался процессора") && l.includes("стоял ms=40000")).length).toBe(1)
+    await run(r, poll, 9)
+    expect(proc.killed()).toBe(false)
+    await settle(proc)
+    expect(r.lines.some((l) => l.startsWith("render завершён") && !l.includes("попытка="))).toBe(true)
+    expect(engine.processes().length).toBe(1)
+  })
+
+  test("процессор освободился, а счётчик стоит — застой в прежний срок", async () => {
+    let starving: ReadonlySet<number> = new Set()
+    const { r, proc, poll, settle } = await startOne("lad2", () => starving)
+    starving = new Set([proc.pid])
+    await run(r, poll, 30)
+    starving = new Set()
+    const judged = await run(r, poll, 30, () => proc.killed())
+    expect(proc.killed()).toBe(true)
+    // До двух первых секунд застоя засчитаны без вопроса о процессоре.
+    expect(judged).toBeGreaterThanOrEqual(RENDER_STALL_MS - 2 * STALL_CHECK_MS)
+    expect(judged).toBeLessThanOrEqual(RENDER_STALL_MS)
+    expect(r.lines.some((l) => l.includes("рендер завис") && /без процессора ms=\d{5}/u.test(l))).toBe(true)
+    await settle(await r.spawned(2))
+  })
+
+  test("ждут процессор другие, а этот — нет (завис на занятой машине): срок прежний", async () => {
+    const { r, proc, poll, settle } = await startOne("lad3", () => new Set([1, 2, 3]))
+    expect(await run(r, poll, 30, () => proc.killed())).toBe(RENDER_STALL_MS)
+    expect(r.lines.some((l) => l.includes("ждёт процессор"))).toBe(false)
+    await settle(await r.spawned(2))
+  })
+
+  test("узнать не удалось — обычные часы, а не вечное ожидание", async () => {
+    const { r, proc, poll, settle } = await startOne("lad4", () => null)
+    expect(await run(r, poll, 30, () => proc.killed())).toBe(RENDER_STALL_MS)
+    await settle(await r.spawned(2))
+  })
+
+  test("стоял сам сервер — это время рендеру не в счёт: строки пульса ещё не прочитаны", async () => {
+    const r = rig({ stallCheckMs: 10 })
+    const file = r.writeSchedule("lad5")
+    const signal = new AbortController().signal
+    const acquired = r.makeSource("socket-1").acquire(file, "gnaural", [0], { activate: true, signal })
+    const proc = await r.spawned(1)
+    proc.pulse({ stage: "synth", serial: 1, what: "x" })
+    await drain()
+    r.clock.t += RENDER_STALL_MS
+    Bun.sleepSync(1_100) // тик таймера опоздает больше чем на секунду
+    await sleep(60)
+    expect(proc.killed()).toBe(false)
+    r.clock.t += RENDER_STALL_MS
+    await until(() => proc.killed(), "дальше срок обычный")
+    await (await r.spawned(2)).finish(RATE)
+    await (await acquired).release()
   })
 })
 
