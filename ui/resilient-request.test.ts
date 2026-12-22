@@ -12,7 +12,8 @@
 // идёт одной попыткой — его свойства в конце файла.
 import { afterEach, describe, expect, test } from 'bun:test'
 
-import { idempotent, longWork, onRequestFailure, OutcomeUnknownError, resilientFetch, singleAttemptTimeoutMs } from './resilient-request'
+import { noteCpuBusy } from '../../HostKitCore/ui/app/patient-timer'
+import { idempotent, longWork, onEditWaits, onRequestFailure, OutcomeUnknownError, resilientFetch, singleAttemptTimeoutMs } from './resilient-request'
 
 const originalFetch = globalThis.fetch
 
@@ -216,5 +217,85 @@ describe('QF12 (F-0080): неидемпотентный запрос идёт о
     setTimeout(() => controller.abort(reason), 50)
     const error = await promise.then(() => null, (aError: unknown) => aError)
     expect({ calls: calls.length, unknown: error instanceof OutcomeUnknownError }).toEqual({ calls: 1, unknown: false })
+  })
+})
+
+// ЗАМОК load-aware-deadlines LAD2.4 (F-0151, QA-I122; LAD-D1, LAD-D6): пока на машине нет свободного процессора, срок запроса
+// не истекает. Сервер сообщает об этом раз в секунду (`ui_cpu_busy` → `noteCpuBusy`); здесь — чаще, сроки укорочены.
+describe('LAD2.4: на машине не хватает процессора', () => {
+  const TICK_MS = 20
+  /** Процессора нет `aMs`; возвращает остановку. */
+  const starve = (aMs: number): (() => void) => {
+    const until = performance.now() + aMs
+    let last = performance.now()
+    const timer = setInterval(() => {
+      const at = performance.now()
+      noteCpuBusy(at - last)
+      last = at
+      if (at >= until) clearInterval(timer)
+    }, TICK_MS)
+    return () => clearInterval(timer)
+  }
+  /** Отвечает через `aMs`, если его раньше не оборвут. */
+  const lateFetch = (aMs: number) => async (aInput: unknown, aInit?: RequestInit): Promise<Response> => {
+    calls.push({ url: String(aInput), signal: aInit?.signal ?? null })
+    return await new Promise<Response>((aResolve, aReject) => {
+      const timer = setTimeout(() => aResolve(new Response('{"ok":true}', { status: 200 })), aMs)
+      aInit?.signal?.addEventListener('abort', () => {
+        clearTimeout(timer)
+        aReject(new DOMException('signal timed out', 'TimeoutError'))
+      })
+    })
+  }
+  const SHORT_TERMS = { firstTimeoutMs: 200, retryTimeoutMs: 60 }
+  const watch = () => {
+    const failures: string[] = []
+    const waits: number[] = []
+    const offFailure = onRequestFailure((aFailure) => failures.push(aFailure.label))
+    const offWaits = onEditWaits((aWaiting) => waits.push(aWaiting))
+    return { failures, waits, off: () => { offFailure(); offWaits() } }
+  }
+
+  test('ответ вчетверо позже срока принят: ни отказа, ни повтора; о ждущей правке сказано, пока она ждёт', async () => {
+    globalThis.fetch = lateFetch(800) as unknown as typeof fetch
+    const seen = watch()
+    const stop = starve(5_000)
+    const response = await resilientFetch('/api/audio/editor?path=x', { method: 'POST' }, idempotent(SHORT_TERMS))
+    stop()
+    seen.off()
+    expect({ status: response.status, calls: calls.length, failures: seen.failures, waits: seen.waits }).toEqual({ status: 200, calls: 1, failures: [], waits: [1, 0] })
+  })
+
+  test('неидемпотентный выполнен ровно один раз и не «исход неизвестен»', async () => {
+    // Срок единственной попытки — вся серия: 200 + 7 × (60 + 150).
+    globalThis.fetch = lateFetch(singleAttemptTimeoutMs(SHORT_TERMS) + 600) as unknown as typeof fetch
+    const stop = starve(10_000)
+    const response = await resilientFetch('/api/projects/copy', { method: 'POST' }, { ...SHORT_TERMS, carries: 'request' })
+    stop()
+    expect({ status: response.status, calls: calls.length }).toEqual({ status: 200, calls: 1 })
+  })
+
+  test('процессор освободился, а соединение мертво — попыток столько же и отказ виден', async () => {
+    globalThis.fetch = hangingFetch as unknown as typeof fetch
+    const seen = watch()
+    const from = performance.now()
+    starve(600)
+    await expect(resilientFetch('/api/audio/editor?path=y', { method: 'POST' }, idempotent({ ...SHORT_TERMS, label: 'lad24' }))).rejects.toThrow()
+    const ms = performance.now() - from
+    seen.off()
+    expect({ calls: calls.length, failures: seen.failures, waits: seen.waits }).toEqual({ calls: 8, failures: ['lad24'], waits: [1, 0] })
+    // Обычная серия плюс голод — и не больше: отказ не откладывается навсегда.
+    expect(ms).toBeGreaterThan(600 + 200)
+    expect(ms).toBeLessThan(singleAttemptTimeoutMs(SHORT_TERMS) + 600 + 1_000)
+  })
+
+  test('чтение ждёт так же, но плашки о правке не зовёт', async () => {
+    globalThis.fetch = lateFetch(500) as unknown as typeof fetch
+    const seen = watch()
+    const stop = starve(5_000)
+    const response = await resilientFetch('/api/projects', undefined, idempotent({ ...SHORT_TERMS, carries: 'request' }))
+    stop()
+    seen.off()
+    expect({ status: response.status, calls: calls.length, waits: seen.waits }).toEqual({ status: 200, calls: 1, waits: [] })
   })
 })

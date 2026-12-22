@@ -22,7 +22,9 @@ import ru from '../i18n/ru.json'
 import type { UiTranslate } from '../i18n'
 import { projectApi } from '../project-api'
 import { resilientFetch, type RequestCarries } from '../resilient-request'
+import { noteCpuBusy } from '../../../HostKitCore/ui/app/patient-timer'
 import {
+  installEditWaitNotice,
   installProjectOpenFailureNotice,
   installRequestFailureNotice,
   projectOpenFailureText,
@@ -478,4 +480,42 @@ describe('QF9: поздний ответ устаревшего открытия
   test('поздний успех открытия A после закрытия проекта — проект не воскресает', async () => {
     expect(await race('ok', 'close')).toEqual({ current: null, error: null })
   })
+})
+
+// LAD2.4 (load-aware-deadlines, F-0151): правка ждёт записи из-за нехватки процессора — отказа нет, но и молчания тоже.
+describe('LAD2.4: плашка «правка ещё записывается»', () => {
+  for (const locale of ['ru', 'en'] as const) {
+    test(`одна на все ждущие правки, уходит с последним ответом (${locale})`, async () => {
+      const notify = Notify as unknown as { create?: (aOptions: QNotifyCreateOptions) => unknown }
+      const originalCreate = notify.create
+      const originalFetch = globalThis.fetch
+      const log: string[] = []
+      notify.create = (aOptions) => {
+        log.push(`${String(aOptions.classes)}: ${String(aOptions.message)} ${String(aOptions.caption)}`)
+        return () => log.push('снята')
+      }
+      const late = new Map([['/api/lad24/a', 300], ['/api/lad24/b', 500]])
+      globalThis.fetch = (async (aInput: unknown, aInit?: RequestInit): Promise<Response> => {
+        const ms = late.get(String(aInput))
+        if (ms === undefined) return await originalFetch(aInput as RequestInfo, aInit)
+        await new Promise((aResolve) => setTimeout(aResolve, ms))
+        return new Response('{}', { status: 200 })
+      }) as unknown as typeof fetch
+      const off = installEditWaitNotice(T[locale])
+      const starving = setInterval(() => noteCpuBusy(20), 20)
+      try {
+        const both = [...late.keys()].map((aPath) => resilientFetch(aPath, { method: 'POST' }, { idempotent: true, firstTimeoutMs: 100 }))
+        await both[0]
+        expect(log.length).toBe(1)
+        await both[1]
+        const words = (locale === 'ru' ? ru : en) as unknown as { audio: Record<string, string> }
+        expect(log).toEqual([`edit-waits-notice: ${words.audio.editWaitsForCpu} ${words.audio.editWaitsForCpuHint}`, 'снята'])
+      } finally {
+        clearInterval(starving)
+        off()
+        globalThis.fetch = originalFetch
+        notify.create = originalCreate
+      }
+    })
+  }
 })

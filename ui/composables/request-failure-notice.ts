@@ -21,7 +21,7 @@
 import { Notify } from 'quasar'
 
 import type { UiTranslate } from '../i18n'
-import { onRequestFailure, type RequestFailure } from '../resilient-request'
+import { onEditWaits, onRequestFailure, type RequestFailure } from '../resilient-request'
 import { onProjectOpenFailure, onProjectOpenNoticeWithdrawn, type ProjectOpenFailure } from './project-open-failure'
 import { describeProjectApiFailureReason, projectFileName } from './project-name-rules'
 
@@ -106,6 +106,46 @@ export function installRequestFailureNotice(t: UiTranslate): () => void {
     off()
     installed = false
     lastShownAt.clear()
+  }
+}
+
+// --- LAD2.4 (load-aware-deadlines, F-0151): правка ждёт записи, потому что компьютер занят ----------
+//
+// Пока процессора не хватает, срок записи не истекает и отказа нет — но и молчать нельзя: это было бы то же
+// «программа ведёт себя, будто всё сохранено» (IW-D5). Одна плашка на все ждущие правки; уходит сама, когда
+// все они дождались ответа. Не дождались — вместо неё обычный отказ, выше.
+
+let editWaitInstalled = false
+
+/** Ставится один раз при старте приложения (plugin.ts), рядом со свидетелем отказа. */
+export function installEditWaitNotice(t: UiTranslate): () => void {
+  if (editWaitInstalled) {
+    return () => undefined
+  }
+  editWaitInstalled = true
+  let close: (() => void) | null = null
+  const off = onEditWaits((aWaiting) => {
+    if (aWaiting === 0) {
+      close?.()
+      close = null
+    } else if (close === null) {
+      close = Notify.create({
+        type: 'warning',
+        message: t('audio.editWaitsForCpu'),
+        caption: t('audio.editWaitsForCpuHint'),
+        timeout: 0,
+        multiLine: true,
+        position: 'top',
+        group: false,
+        classes: 'edit-waits-notice',
+      }) as unknown as () => void
+    }
+  })
+  return () => {
+    off()
+    close?.()
+    close = null
+    editWaitInstalled = false
   }
 }
 

@@ -887,6 +887,8 @@
     "requestFailureSilent": "The request failed: the server was silent for {seconds} s, attempts: {attempts} ({label}).",
     "requestFailureHint": "If this message keeps appearing, restart the application.",
     "requestFailureOk": "OK",
+    "editWaitsForCpu": "The computer is busy: an edit is still being saved.",
+    "editWaitsForCpuHint": "The program is waiting for the processor. The edit is not lost.",
     "projectOpenFailed": "The project of “{file}” is not open: {reason}. Until the file is opened again, its edit history and view are not saved.",
     "projectOpenReasonFileMissing": "the file is not on disk — it was moved, renamed or deleted",
     "writeCauseBusy": "the file is busy in another program",

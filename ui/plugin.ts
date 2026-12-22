@@ -4,7 +4,7 @@ import { watch, type InjectionKey, type Plugin, type Ref } from 'vue'
 
 import type { MenuNode } from './components/app-menu/menu-node'
 import { PERF_LOG_ENABLED } from './composables/perf-log'
-import { installProjectOpenFailureNotice, installRequestFailureNotice } from './composables/request-failure-notice'
+import { installEditWaitNotice, installProjectOpenFailureNotice, installRequestFailureNotice } from './composables/request-failure-notice'
 import { installWriteRetryNotice } from './composables/write-retry-notice'
 import { installClipSummaryRouteMissingNotice } from './composables/clip-summary-notice'
 import { useAudioStore } from './stores/audio'
@@ -136,6 +136,8 @@ export function createGnauralPlugin(options: GnauralPluginOptions): Plugin {
       // потерять правку можно и на экране, где ни одного нашего компонента не смонтировано.
       // QF9 (F-0075): слова тоста — из локалей, и что не удалось, он говорит по объявлению запроса.
       installRequestFailureNotice(translate)
+      // LAD2.4 (F-0151): правка ждёт записи из-за нехватки процессора — не отказ, но и не молчание.
+      installEditWaitNotice(translate)
       // QF9 (замечание 2 критика): проект файла не открылся — история правок и вид не пишутся до
       // переоткрытия; одно сообщение на неудачное открытие, по той же причине и в том же месте.
       installProjectOpenFailureNotice(translate)

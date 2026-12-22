@@ -24,6 +24,12 @@
 // Худший случай — около 32 с (10 + 7 × (3 + 0,15)), после чего отказ становится ВИДИМЫМ (IW2.4), а не
 // тихим.
 //
+// КОГДА НА МАШИНЕ НЕ ХВАТАЕТ ПРОЦЕССОРА (load-aware-deadlines LAD2.4, F-0151; LAD-D1, LAD-D6). Сервер молчит не потому,
+// что соединение мертво, а потому что ему не на чем работать. Поэтому срок каждой попытки держит терпеливый таймер
+// оболочки (`HostKitCore/ui/app/patient-timer.ts`): время, о котором сервер сообщил «свободного процессора не было», в
+// срок не идёт. Числа сроков, число попыток и повтор на новом сокете прежние; на свободной машине не меняется ничего.
+// Долгое ожидание записи не молчит: о правке, ждущей дольше обычного срока, говорит плашка (`onEditWaits`).
+//
 // О ПОВТОРЕ (QF12, F-0080). Повтор безопасен не у всякого запроса. Прежде здесь стояло «все запросы,
 // которые сюда заведены, идемпотентны по построению», — неправда: через `requestJson` обоих объектов
 // API (project-api.ts, audio-api.ts) сюда идёт КАЖДЫЙ их метод, в том числе «Сохранить как»,
@@ -47,6 +53,8 @@
 //   * идемпотентный, но долгий (`longWork`, F-0088: чтение через процесс движка, экспорт) — попытка со
 //     сроком серии и без повтора ПО СРОКУ: повтор ему не вредит, но и не успевает. Обрыв соединения
 //     повторяется, как у всех идемпотентных (до трёх попыток). Отказ — обычный.
+
+import { startPatientTimer } from '../../HostKitCore/ui/app/patient-timer'
 
 /** Срок первой попытки: щедрый — сервер бывает занят настоящей работой. Экспортирован для замков
  *  «поздний ответ» (QF12): «позже срока» они берут отсюда, а не своим числом. */
@@ -196,6 +204,29 @@ export function onRequestFailure(aListener: FailureListener): () => void {
   return () => failureListeners.delete(aListener)
 }
 
+// LAD2.4: сколько правок ждёт записи дольше обычного срока из-за нехватки процессора. Не отказ: правка цела, запрос идёт.
+type EditWaitsListener = (aWaiting: number) => void
+
+const editWaitsListeners = new Set<EditWaitsListener>()
+let editsWaiting = 0
+
+/** Подписка на число таких правок; ноль — все дождались ответа (или получили обычный отказ). */
+export function onEditWaits(aListener: EditWaitsListener): () => void {
+  editWaitsListeners.add(aListener)
+  return () => editWaitsListeners.delete(aListener)
+}
+
+const changeEditWaits = (aDelta: 1 | -1): void => {
+  editsWaiting += aDelta
+  for (const listener of editWaitsListeners) {
+    try {
+      listener(editsWaiting)
+    } catch (error) {
+      console.warn('[resilient-request] слушатель ожидания сам упал:', error)
+    }
+  }
+}
+
 const reportFailure = (aFailure: RequestFailure): void => {
   for (const listener of failureListeners) {
     try {
@@ -239,6 +270,27 @@ export async function resilientFetch(
   aInit?: RequestInit,
   aOptions?: ResilientRequestOptions,
 ): Promise<Response> {
+  // Правка, которая ждёт из-за нехватки процессора, считается один раз на весь запрос, со всеми его повторами.
+  const carriesEdit = (aOptions?.carries ?? 'edit') === 'edit'
+  let waiting = false
+  const onHeld = (): void => {
+    if (!carriesEdit || waiting) return
+    waiting = true
+    changeEditWaits(1)
+  }
+  try {
+    return await requestSeries(aPath, aInit, aOptions, onHeld)
+  } finally {
+    if (waiting) changeEditWaits(-1)
+  }
+}
+
+async function requestSeries(
+  aPath: string,
+  aInit: RequestInit | undefined,
+  aOptions: ResilientRequestOptions | undefined,
+  aOnHeld: () => void,
+): Promise<Response> {
   const repeatable = aOptions?.idempotent === true
   // QF12: неидемпотентный — одна попытка со сроком серии. Долгий идемпотентный (F-0088) — тот же срок на
   // попытку; по сроку не повторяется (повтор переделал бы ту же долгую работу и не успел бы), а по ОБРЫВУ
@@ -277,9 +329,9 @@ export async function resilientFetch(
     // таймер этого сигнала не держит цикл событий, и в юнитах обрыв не наступает вовсе — обёртку
     // было бы нечем запереть. В браузере оба способа равны, а этот ещё и переносим.
     const controller = new AbortController()
-    const timer = setTimeout(() => {
+    const cancelTimer = startPatientTimer(() => {
       controller.abort(new DOMException(`Ответа нет ${timeoutMs} мс`, 'TimeoutError'))
-    }, timeoutMs)
+    }, timeoutMs, aOnHeld)
     const signal = callerSignal === null
       ? controller.signal
       : AbortSignal.any([callerSignal, controller.signal])
@@ -312,7 +364,7 @@ export async function resilientFetch(
     } finally {
       // Иначе таймер переживает удачный ответ и держит цикл событий до самого срока — на коротких
       // запросах это незаметно, а на щедром сроке первой попытки тянется десять секунд.
-      clearTimeout(timer)
+      cancelTimer()
     }
   }
 
