@@ -36,6 +36,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { createPinia, getActivePinia, setActivePinia } from 'pinia'
 import { computed, effectScope, nextTick, type EffectScope } from 'vue'
 
+import { installFastClock } from '../../../HostKitCore/ui/app/fast-clock.testing'
 import { AudioApiError } from '../audio-api'
 import { onRequestFailure } from '../resilient-request'
 import { useAudioStore } from '../stores/audio'
@@ -177,6 +178,8 @@ let race409 = false
 /** Значение точки 1 голоса 0 в теле КАЖДОГО POST своего файла — и отказавших, и принятых. */
 const posted: number[] = []
 let refused409 = 0
+/** Ближайшая запись своего файла отвечает не раньше этого (LAD2.5: серверу не на чем работать). */
+let heldSave: Promise<void> | null = null
 
 const externalWrite = (aV0p1: number): void => {
   const xml = DOC_XML.replace('<title>probe</title>', '<title>written by another program</title>')
@@ -224,6 +227,11 @@ beforeAll(() => {
       // Реестр модулей общий на прогон: чужой путь подтверждаем, на «диск» не кладём и не считаем.
       if (req.path !== FILE) return json({ filePath: req.path, changed: true, modifiedAtMs: 1, savedAt: '' })
       posted.push(v0p1Of(req.content))
+      if (heldSave !== null) {
+        const held = heldSave
+        heldSave = null
+        await held
+      }
       if (race409) {
         race409 = false
         externalWrite(390)
@@ -637,6 +645,28 @@ describe('QF1 (F-0070): отказавшая запись повторяется
     expect(await until(settled)).toBe(true)
     // Покой: та же операция теперь проходит.
     await gtracks().flushPendingWritesBeforeOperation()
+  }, 20_000)
+
+  // load-aware-deadlines LAD2.5 (F-0151): идущую запись операция и выход ждут 2 с. Когда серверу не хватает процессора, запись
+  // идёт дольше, и прежде «Сохранить как» отказывало «write still pending», а выход закрывал программу без неё.
+  test('идущая запись ждёт процессор 30 с — операция дожидается её, а не отказывает', async () => {
+    await calm()
+    const clock = installFastClock()
+    try {
+      heldSave = clock.sleep(30_000)
+      edit(392)
+      const from = posted.length
+      const saving = gtracks().saveEdits()
+      expect(await until(() => posted.length === from + 1)).toBe(true)
+      const operation = gtracks().flushPendingWritesBeforeOperation().then(() => 'ok', (aError: unknown) => String(aError))
+      await clock.starve(32_000)
+      await saving
+      expect(await operation).toBe('ok')
+      expect(v0p1Of(disk.content)).toBe(392)
+    } finally {
+      clock.restore()
+    }
+    await calm()
   }, 20_000)
 
   test('серия, брошенная без записи (сменили файл), не исчезает молча: событие «правки не записаны»', async () => {

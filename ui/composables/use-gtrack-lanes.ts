@@ -119,7 +119,11 @@ import {
   GTRACK_MIX_EXCLUDED_KEY_NAME,
 } from './gtrack-storage-keys'
 import { viewKey } from '../view-keys'
+import { startPatientTimer } from '../../../HostKitCore/ui/app/patient-timer'
 import { laneOwnColor } from './gtrack-voice-color'
+
+/** Сколько выход и операция над файлом ждут уже идущую запись, прежде чем признать её зависшей. */
+const SAVING_WAIT_MS = 2_000
 
 // AH2.4 (AH-D14): focus-stop keys. A stop is either a lane or one of the two overall graphs, so the
 // stack's focus order can mix them; TracksPanel builds the full ordered list.
@@ -2375,9 +2379,13 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     // выход и донёс правку до диска, когда повтора не было).
     cancelAutoWriteTimer()
     // Ждём уже идущее сохранение, потом дописываем то, что не успело начаться.
-    for (let attempt = 0; attempt < 40 && saving.value; attempt += 1) {
+    // Срок — терпеливый (LAD2.5): запись, которой не хватает процессора, — не зависшая.
+    let patience = true
+    const stopWaiting = startPatientTimer(() => { patience = false }, SAVING_WAIT_MS)
+    while (patience && saving.value) {
       await new Promise((aResolve) => setTimeout(aResolve, 50))
     }
+    stopWaiting()
     if (!dirty.value) return null
     if (saving.value || fileConflict.value !== null) {
       // Запись идёт дольше ожидания или файл в арбитраже: правки в файле нет, и сказать это обязаны.

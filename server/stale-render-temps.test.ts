@@ -16,6 +16,8 @@ afterEach(async () => {
 
 const UUID = "f6caf737-1efa-4605-b534-993bdae0b789"
 const NOW = 1_800_000_000_000
+/** Такого процесса нет: номера Windows до миллиардов не доходят. */
+const DEAD_PID = 4_000_000_000
 
 const makeDir = async (aNames: readonly string[], aAgeMs = STALE_RENDER_TEMP_MS * 2): Promise<string> => {
   const dir = await mkdtemp(join(tmpdir(), "render-temps-"))
@@ -32,10 +34,10 @@ const makeDir = async (aNames: readonly string[], aAgeMs = STALE_RENDER_TEMP_MS 
 describe("sweepStaleRenderTemps (F-0011)", () => {
   test("осиротевшие рабочие копии рендера удаляются", async () => {
     const dir = await makeDir([
-      `.solo-664-${UUID}.gnaural`,
-      `.solor-39716-${UUID}.gnaural`,
-      `.sl-1192-${UUID}.gnaural`,
-      `.pm-14880-${UUID}.gnaural`,
+      `.solo-${DEAD_PID}-${UUID}.gnaural`,
+      `.solor-${DEAD_PID}-${UUID}.gnaural`,
+      `.sl-${DEAD_PID}-${UUID}.gnaural`,
+      `.pm-${DEAD_PID}-${UUID}.gnaural`,
       "ForestMeditation.gnaural",
     ])
     const swept = await sweepStaleRenderTemps(join(dir, "ForestMeditation.gnaural"), NOW)
@@ -44,7 +46,7 @@ describe("sweepStaleRenderTemps (F-0011)", () => {
   })
 
   test("НЕГАТИВНЫЙ: свежая копия не трогается — рендер может быть в полёте", async () => {
-    const dir = await makeDir([`.solo-664-${UUID}.gnaural`, "ForestMeditation.gnaural"], 1000)
+    const dir = await makeDir([`.solo-${DEAD_PID}-${UUID}.gnaural`, "ForestMeditation.gnaural"], 1000)
     const swept = await sweepStaleRenderTemps(join(dir, "ForestMeditation.gnaural"), NOW)
     expect(swept.removed).toBe(0)
     expect((await readdir(dir)).length).toBe(2)
@@ -62,7 +64,7 @@ describe("sweepStaleRenderTemps (F-0011)", () => {
     const names = [
       ".hidden-notes.gnaural",           // чужой скрытый файл
       ".solo-backup.gnaural",            // похоже на наш префикс, но без pid+uuid
-      `.solo-664-${UUID}.wav`,           // не расписание
+      `.solo-${DEAD_PID}-${UUID}.wav`,           // не расписание
       "ForestMeditation.gnaural",
       "solo-664.gnaural",                 // без точки — обычный файл
     ]
@@ -70,6 +72,21 @@ describe("sweepStaleRenderTemps (F-0011)", () => {
     const swept = await sweepStaleRenderTemps(join(dir, "ForestMeditation.gnaural"), NOW)
     expect(swept.removed).toBe(0)
     expect((await readdir(dir)).sort()).toEqual([...names].sort())
+  })
+
+  // LAD2.5: на машине без свободного процессора рендер стоит минутами; его копию удалять нельзя, сколько бы ей ни было.
+  test("НЕГАТИВНЫЙ: копия живого сервера не трогается и старой — движок мог её ещё не прочесть", async () => {
+    const dir = await makeDir([`.solo-${process.pid}-${UUID}.gnaural`, "ForestMeditation.gnaural"])
+    const swept = await sweepStaleRenderTemps(join(dir, "ForestMeditation.gnaural"), NOW)
+    expect(swept.removed).toBe(0)
+    expect((await readdir(dir)).length).toBe(2)
+  })
+
+  test("номер достался другому процессу: он рождён ПОСЛЕ копии — копия брошенная, удаляется", async () => {
+    // Копия на час старше этого процесса.
+    const dir = await makeDir([`.solo-${process.pid}-${UUID}.gnaural`, "ForestMeditation.gnaural"], NOW - (Date.now() - process.uptime() * 1000 - 3_600_000))
+    const swept = await sweepStaleRenderTemps(join(dir, "ForestMeditation.gnaural"), NOW)
+    expect(swept.removed).toBe(1)
   })
 
   test("несуществующий каталог не роняет вызов", async () => {

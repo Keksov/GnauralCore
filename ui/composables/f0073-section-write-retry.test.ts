@@ -31,6 +31,7 @@ import { createI18n } from 'vue-i18n'
 import en from '../i18n/en.json'
 import ru from '../i18n/ru.json'
 import type { UiTranslate } from '../i18n'
+import { installFastClock } from '../../../HostKitCore/ui/app/fast-clock.testing'
 import { projectApi } from '../project-api'
 import { onRequestFailure } from '../resilient-request'
 import {
@@ -83,6 +84,8 @@ const heldOpens = new Map<string, Promise<void>>()
 /** reset-default ждёт сигнала. */
 let heldReset: Promise<void> | null = null
 let inFlight = 0
+/** Ближайшая запись секции отвечает не раньше этого (LAD2.5: серверу не на чем работать). */
+let heldSection: Promise<void> | null = null
 
 const json = (aBody: unknown, aStatus = 200): Response =>
   new Response(JSON.stringify(aBody), { status: aStatus, headers: { 'content-type': 'application/json' } })
@@ -208,6 +211,11 @@ beforeAll(() => {
       if (path === '/api/projects/section' && aInit?.method === 'POST') {
         const post = { id: body.id as string, name: body.name as string, value: body.value }
         sectionPosts.push(post)
+        if (heldSection !== null) {
+          const held = heldSection
+          heldSection = null
+          await held
+        }
         if (goneProjects.has(post.id)) return json({ error: 'Project not found' }, 404)
         const refusal = sectionRefusals.shift()
         if (refusal === 'network') throw new TypeError('Failed to fetch')
@@ -379,6 +387,32 @@ describe('QF8 (F-0073): отказавшая запись секции повт�
     await flushPendingProjectWritesAwaited(2000)
     expect(sectionPosts.length - before).toBe(2)
     expect(timers.length).toBe(0)
+    expect(pendingSectionRetryCount()).toBe(0)
+  })
+
+  test('выход ждёт недописанное, пока на машине нет свободного процессора (LAD2.5, F-0151); мёртвый сервер выход не держит', async () => {
+    const path = `C:\\${TAG}\\starved.gnaural`
+    const clock = installFastClock()
+    try {
+      const busyExit = async (): Promise<number> => {
+        sectionRefusals.push(BUSY)
+        await writeProjectSectionNowFor(path, 'laneSpectrum', { on: true })
+        await settled()
+        heldSection = clock.sleep(30_000)
+        const from = performance.now()
+        return await flushPendingProjectWritesAwaited().then(() => performance.now() - from)
+      }
+      const starving = clock.starve(32_000)
+      expect(await busyExit()).toBeGreaterThan(25_000)
+      expect(pendingSectionRetryCount()).toBe(0)
+      await starving
+      // Процессор свободен, а сервер молчит — выход уходит в прежние 5 с.
+      expect(await busyExit()).toBeLessThan(10_000)
+      await clock.sleep(30_000)
+      await settled()
+    } finally {
+      clock.restore()
+    }
     expect(pendingSectionRetryCount()).toBe(0)
   })
 

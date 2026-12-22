@@ -434,6 +434,7 @@ import { voiceDisplayName } from '../composables/track-editor-model'
 import { writeTrackEditorTargetMemo } from '../composables/track-editor-target-memo'
 import { useSpectrogramStore } from '../stores/spectrogram'
 import { viewKey } from '../view-keys'
+import { settledWithin } from '../../../HostKitCore/ui/app/patient-timer'
 
 type ExportAudioFileKind = Exclude<AudioFileKind, 'gnaural'>
 
@@ -1057,10 +1058,7 @@ function exitApp(): void {
     if (undoJournalSettingsForExit.value.clearOnClose) {
       const paths = audio.userTabs.map((aTab) => aTab.path)
       for (const path of paths) discardPendingUndoLogFor(path)
-      await Promise.race([
-        Promise.allSettled(paths.map((aPath) => clearProjectUndoLogFor(aPath))),
-        new Promise((aResolve) => setTimeout(aResolve, 3000)),
-      ])
+      await settledWithin(Promise.allSettled(paths.map((aPath) => clearProjectUndoLogFor(aPath))), 3000)
     }
     editorTabsRestore.markCleanExit()
     // Страховка на случай путей, которые не проходят через ожидание выше (детач-окна и т. п.).

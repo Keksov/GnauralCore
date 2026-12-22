@@ -25,6 +25,7 @@ import {
   onProjectLifecycle,
   projectApi,
 } from '../project-api'
+import { settledWithin } from '../../../HostKitCore/ui/app/patient-timer'
 import { CALLER_TELLS, NO_EDIT, type ResilientRequestOptions } from '../resilient-request'
 import { reportProjectOpenFailure, reportProjectOpenNoticeWithdrawn } from './project-open-failure'
 import {
@@ -1344,11 +1345,9 @@ export async function flushPendingProjectWritesAwaited(aTimeoutMs = 5000): Promi
   }
 
   if (inFlight.length === 0) return
-  // Ограничение по времени: выход не должен зависнуть навсегда из-за недоступного сервера.
-  await Promise.race([
-    Promise.all(inFlight),
-    new Promise((aResolve) => setTimeout(aResolve, aTimeoutMs)),
-  ])
+  // Ограничение по времени: выход не должен зависнуть навсегда из-за недоступного сервера. Время, когда записи не хватало
+  // процессора, в него не идёт (LAD2.5): недописанное пропало бы вместе с программой.
+  await settledWithin(Promise.all(inFlight), aTimeoutMs)
 }
 
 export function flushPendingProjectWrites(): void {

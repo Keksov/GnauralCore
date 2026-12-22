@@ -7,6 +7,7 @@ import { defineStore } from 'pinia'
 import type { AudioFileKind, FsEntry, FsEntryKind, FsInfoResponse, FsRoot, ListDirResult } from '../protocol'
 import { classifyCreateFolderFailure, fsBrowserApi, type FsCreateFolderFailure } from '../fs-browser-api'
 import { viewKey } from '../view-keys'
+import { startPatientTimer } from '../../../HostKitCore/ui/app/patient-timer'
 
 export type FsViewMode = 'table' | 'list' | 'icons' | 'tree'
 export type FsIconSize = 'sm' | 'md' | 'lg'
@@ -191,6 +192,9 @@ const fsClientBeacon = (baseUrl: string | null, message: string): void => {
 // Attempt 1 is short: a healthy local listing returns in ~20ms, so the only thing a 2.5s cap ever
 // aborts is a STALLED request that would never respond — the retry then succeeds almost immediately.
 // Attempt 2 is generous in case that retry hits a genuinely slow (but working) path.
+//
+// load-aware-deadlines LAD2.5 (LAD-D1): the timers are patient — time when the machine had no free processor does not
+// count, so a listing that is merely waiting for its turn is not called dead.
 const FS_ATTEMPT_TIMEOUTS_MS = [2500, 12000] as const
 
 const listDirWithTimeout = async (
@@ -204,7 +208,7 @@ const listDirWithTimeout = async (
     const timeoutMs = FS_ATTEMPT_TIMEOUTS_MS[attempt - 1] ?? 12000
     const controller = new AbortController()
     let timedOut = false
-    const timer = setTimeout(() => {
+    const cancelTimer = startPatientTimer(() => {
       timedOut = true
       controller.abort()
     }, timeoutMs)
@@ -222,7 +226,7 @@ const listDirWithTimeout = async (
       }
       throw err
     } finally {
-      clearTimeout(timer)
+      cancelTimer()
     }
   }
   // Unreachable — the loop always returns, continues, or throws — but satisfies the return type.
@@ -642,7 +646,7 @@ export const useFsBrowserStore = defineStore('fs-browser', () => {
     }
     const controller = new AbortController()
     let timedOut = false
-    const timer = setTimeout(() => {
+    const cancelTimer = startPatientTimer(() => {
       timedOut = true
       controller.abort()
     }, FS_CREATE_TIMEOUT_MS)
@@ -656,7 +660,7 @@ export const useFsBrowserStore = defineStore('fs-browser', () => {
       fsClientLog(`createFolder FAILED failure=${failure} parent=${JSON.stringify(aParent)} name=${JSON.stringify(aName)} error=${JSON.stringify(message)}`)
       return { ok: false, failure }
     } finally {
-      clearTimeout(timer)
+      cancelTimer()
     }
   }
 

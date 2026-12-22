@@ -35,6 +35,7 @@ import {
 } from '../fs-browser-api'
 import en from '../i18n/en.json'
 import ru from '../i18n/ru.json'
+import { installFastClock } from '../../../HostKitCore/ui/app/fast-clock.testing'
 import { useFsBrowserStore } from './fs-browser'
 
 // --- 1. правило имени ---------------------------------------------------------------------------
@@ -259,6 +260,43 @@ describe('NP7.16: подписи «Создать папку» живут в О�
         expect({ problem, locale, resolved: text !== key }).toEqual({ problem, locale, resolved: true })
       }
       expect(T.ru(key, { detail: 'X' })).not.toMatch(/проект|Имя файла/)
+    }
+  })
+})
+
+// ЗАМОК load-aware-deadlines LAD2.5 (F-0151): серверу обзора не на чем работать — это не «сервер не ответил».
+describe('LAD2.5: обзор папок ждёт, пока на машине нет свободного процессора', () => {
+  /** Отвечает через `aMs` ускоренных часов, если раньше не оборвут. */
+  const late = (aMs: number, aBody: unknown, aCalls: string[]) => (async (aInput: string, aInit?: RequestInit): Promise<Response> => {
+    aCalls.push(new URL(aInput).pathname)
+    return await new Promise<Response>((aResolve, aReject) => {
+      const timer = setTimeout(() => aResolve(new Response(JSON.stringify(aBody), { status: 200 })), aMs)
+      aInit?.signal?.addEventListener('abort', () => {
+        clearTimeout(timer)
+        aReject(new DOMException('The operation was aborted.', 'AbortError'))
+      })
+    })
+  }) as unknown as typeof fetch
+
+  test('папка, перечисленная через 30 с, открыта с первой попытки; «Создать папку» дождалась ответа', async () => {
+    const clock = installFastClock()
+    const previous = globals.fetch
+    const calls: string[] = []
+    try {
+      globals.fetch = late(30_000, { provider: 'local', path: PARENT, parent: null, entries: [] }, calls)
+      const opening = store.openDir(PARENT)
+      await clock.starve(32_000)
+      await opening
+      expect({ error: store.error, path: store.currentPath, lists: calls.filter((aPath) => aPath === '/fs/list').length }).toEqual({ error: null, path: PARENT, lists: 1 })
+
+      const entry = { name: 'x', path: `${PARENT}\\x`, isDir: true, isSymlink: false, size: 0, mtimeMs: 5, ext: '', kind: 'dir' }
+      globals.fetch = late(30_000, entry, calls)
+      const creating = store.createFolder(PARENT, 'x')
+      await clock.starve(32_000)
+      expect((await creating).ok).toBe(true)
+    } finally {
+      globals.fetch = previous
+      clock.restore()
     }
   })
 })
