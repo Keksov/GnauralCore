@@ -596,6 +596,7 @@
     "scoreLevelsWaitRendering": "rendering",
     "scoreLevelsWaitReading": "reading",
     "scoreLevelsWaitPending": "computing",
+    "scoreLevelsWaitCpu": "waiting for the CPU",
     "scoreLevelsWaitPercent": "{phase} {percent}%",
     "scoreLevelsWaitStall": "render stalled, retry #{retry}",
     "scoreLevelsWaitStallAt": "render stalled, retry #{retry} ({what})",

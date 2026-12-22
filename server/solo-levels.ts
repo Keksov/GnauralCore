@@ -199,6 +199,7 @@ export const createSoloLevelsService = (aDeps: {
         serial: aProgress.serial,
         attempt: aProgress.attempt,
         stall: aProgress.stall,
+        ...(aProgress.waitsForCpu ? { waitsForCpu: true } : {}),
       }
     }
     const promise = (async (): Promise<AudioSoloLevels> => {

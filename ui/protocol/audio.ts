@@ -279,6 +279,8 @@ export interface WorkProgress {
   readonly serial: number | null
   readonly attempt: number
   readonly stall: WorkStall | null
+  /** load-aware-deadlines LAD-D10: рендер стоит, потому что ему не дают процессор; поля нет — идёт (или сервер старой сборки). */
+  readonly waitsForCpu?: boolean
 }
 
 /** SLW-D6 (владелец, треб. 3: P = 1 с): сервер держит запрос уровней до готовности, но не дольше этого. */

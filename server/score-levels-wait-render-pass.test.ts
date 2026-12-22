@@ -436,6 +436,54 @@ describe("LAD2.2: рендеру не хватает процессора", () =
     expect(engine.processes().length).toBe(1)
   })
 
+  test("LAD-D10: ход говорит «ждёт процессор», пока рендер стоит без него, и перестаёт, когда рендер пошёл", async () => {
+    let starving: ReadonlySet<number> = new Set()
+    const { r, proc, poll, settle } = await startOne("lad6", () => starving)
+    const levels = r.makeLevels(r.makeSource("socket-2")) // второй ждущий того же рендера
+    const file = join(r.dir, "lad6.gnaural")
+    const waits = async (): Promise<boolean | undefined> => {
+      const answer = await levels.get(file, [0])
+      if (!isPending(answer)) throw new Error("ожидалось «ещё считается»")
+      return answer.progress?.waitsForCpu
+    }
+    expect(await waits()).toBeUndefined()
+    starving = new Set([proc.pid])
+    await run(r, poll, 1) // стоит секунду — это обычный промежуток между строками пульса
+    expect(await waits()).toBeUndefined()
+    await run(r, poll, 1)
+    expect(await waits()).toBe(true)
+    // Строка пульса без движения ничего не снимает, движение — снимает сразу, не дожидаясь проверки.
+    proc.pulse({ stage: "synth", serial: 1, what: "x" })
+    await drain()
+    expect(await waits()).toBe(true)
+    proc.pulse({ stage: "synth", serial: 2, what: "x" })
+    await drain()
+    expect(await waits()).toBeUndefined()
+    // Процессор дали, а счётчик ещё стоит — надпись уходит по проверке.
+    await run(r, poll, 3)
+    expect(await waits()).toBe(true)
+    starving = new Set()
+    await run(r, poll, 1)
+    expect(await waits()).toBeUndefined()
+    await settle(proc)
+  })
+
+  test("LAD-D10: процессора не дали с самого начала, ни одной строки пульса — «ждёт процессор»", async () => {
+    let starving: ReadonlySet<number> = new Set()
+    const r = rig({ stallCheckMs: 1_000, waiters: () => starving })
+    const levels = r.makeLevels(r.makeSource())
+    const file = r.writeSchedule("lad7")
+    await levels.get(file, [0])
+    const proc = await r.spawned(1)
+    starving = new Set([proc.pid])
+    r.clock.t += 2 * STALL_CHECK_MS
+    r.pass.checkStalls()
+    const answer = await levels.get(file, [0])
+    expect(isPending(answer) && answer.progress?.waitsForCpu).toBe(true)
+    await proc.finish(RATE)
+    while (isPending(await levels.get(file, [0])));
+  })
+
   test("процессор освободился, а счётчик стоит — застой в прежний срок", async () => {
     let starving: ReadonlySet<number> = new Set()
     const { r, proc, poll, settle } = await startOne("lad2", () => starving)

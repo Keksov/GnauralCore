@@ -18,7 +18,8 @@ import { describe, expect, test } from 'bun:test'
 import { AudioApiError } from '../audio-api'
 import { API_ROUTE_NOT_FOUND_MESSAGE } from '../project-api'
 import { RENDER_STOPPED_CODE, type AudioSoloLevels, type AudioSoloLevelsPending, type AudioSoloLevelsResponse, type WorkProgress } from '../protocol'
-import { scoreLevelsLayerNotice, workPercent } from './score-levels-notice'
+import ru from '../i18n/ru.json'
+import { scoreLevelsLayerNotice, scoreLevelsNoticeText, workPercent } from './score-levels-notice'
 import { createSoloLevelsStore, soloLevelsSetKey } from './solo-levels-store'
 
 const levelsOf = (aValue: number, aRevision: string): AudioSoloLevels => {
@@ -239,6 +240,30 @@ describe('SLW-D5/D8: ход работы набора', () => {
     expect(s.store.entry(P, [1])?.state).toBe('ready')
     expect(s.store.work(P, [1])).toBeUndefined()
     expect(scoreLevelsLayerNotice('pcm', s.store.entry(P, [1]), s.store.work(P, [1]))).toBeNull()
+  })
+
+  test('LAD-D10: рендер стоит без процессора — «ждёт процессор» вместо доли; пошёл — снова доля; при прежних кривых молча', async () => {
+    const text = (aEntry: ReturnType<ReturnType<typeof makeServer>['store']['entry']>, aProgress: WorkProgress): string | null => {
+      const notice = scoreLevelsLayerNotice('pcm', aEntry, { state: 'pending', reloadKey: 1, progress: aProgress })
+      return notice === null ? null : scoreLevelsNoticeText(notice, (aKey, aParams) =>
+        Object.entries(aParams ?? {}).reduce((aText, [name, value]) => aText.replace(`{${name}}`, String(value)),
+          (ru.audio as Record<string, unknown>)[aKey.replace('audio.', '')] as string))
+    }
+    const s = makeServer()
+    s.store.request(P, [1], 1, () => true)
+    s.pending[0]!.resolve(pendingWith(progressOf({ done: 430, waitsForCpu: true })))
+    await tick()
+    const starved = s.store.work(P, [1])
+    if (starved?.state !== 'pending' || starved.progress === null) throw new Error('ожидался ход')
+    expect(text(undefined, starved.progress)).toBe('клипы — ждёт процессор')
+    s.pending[1]!.resolve(pendingWith(progressOf({ done: 440 })))
+    await tick()
+    const moving = s.store.work(P, [1])
+    if (moving?.state !== 'pending' || moving.progress === null) throw new Error('ожидался ход')
+    expect(text(undefined, moving.progress)).toBe('клипы — рендер 44\u00a0%')
+    s.pending[2]!.resolve(levelsOf(0.5, 'r1'))
+    await tick()
+    expect(text(s.store.entry(P, [1]), progressOf({ waitsForCpu: true }))).toBeNull()
   })
 
   test('SLW-D4: «ещё считается» без хода (сервер SLW1.1/1.2) — строка без фазы, без процента и без застоя', async () => {

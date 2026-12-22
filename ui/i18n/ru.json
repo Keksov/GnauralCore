@@ -596,6 +596,7 @@
     "scoreLevelsWaitRendering": "рендер",
     "scoreLevelsWaitReading": "чтение",
     "scoreLevelsWaitPending": "считается",
+    "scoreLevelsWaitCpu": "ждёт процессор",
     "scoreLevelsWaitPercent": "{phase} {percent} %",
     "scoreLevelsWaitStall": "рендер завис, повтор №{retry}",
     "scoreLevelsWaitStallAt": "рендер завис, повтор №{retry} ({what})",

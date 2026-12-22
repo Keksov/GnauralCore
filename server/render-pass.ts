@@ -271,6 +271,8 @@ export interface RenderProgress {
   readonly attempt: number
   /** Последний застой этого рендера; null — не было. */
   readonly stall: WorkStall | null
+  /** LAD-D10: рендер стоит, потому что ему не дают процессор; пошёл или больше не ждёт — `false`. */
+  readonly waitsForCpu: boolean
 }
 
 /** Что пропуск даёт замыканию рендера: узнать PID процесса и путь временного WAV, спросить про обрыв. */
@@ -407,6 +409,8 @@ interface Attempt {
   starvedMs: number
   /** LAD2.2: по обычным часам срок застоя вышел, но рендеру не хватало процессора (строка следа уже есть). */
   held: boolean
+  /** LAD-D10: по последней проверке рендер стоит в очереди к процессору — это показывается в окне. */
+  waitsForCpu: boolean
 }
 
 interface JobMeta {
@@ -571,6 +575,7 @@ export const createRenderPass = (aDeps: RenderPassDeps = {}): RenderPass => {
       serial: pulse?.serial ?? null,
       attempt: aJob.attempt.n,
       stall: aJob.lastStall,
+      waitsForCpu: aJob.attempt.waitsForCpu,
     }
   }
 
@@ -785,15 +790,22 @@ export const createRenderPass = (aDeps: RenderPassDeps = {}): RenderPass => {
     for (const job of [...jobs.values()]) {
       if (job.settled || job.aborted || job.stopped) continue
       const attempt = job.attempt
-      // Старый движок (ни одной строки пульса) не судится; погашенная попытка уже ждёт выхода процесса.
-      if (attempt.killed || attempt.pulse === null) continue
+      if (attempt.killed) continue // уже ждёт выхода процесса
+      const stood = at - attempt.lastMoveAt
+      // Снимок потоков стоит ~10 мс — только рендеру, который и правда стоит, а не ждёт своей секундной строки. Фон не
+      // спрашивается: процессор ему и не обещан.
+      const starved = job.level === "normal" && stood >= 2 * stallCheckMs && attempt.pid !== null && waiters()?.has(attempt.pid) === true
+      if (attempt.waitsForCpu !== starved) {
+        attempt.waitsForCpu = starved
+        notify(job)
+      }
+      // Старый движок (ни одной строки пульса) не судится.
+      if (attempt.pulse === null) continue
       // `generator` — свой срок в движке (30 с); `end` — итоговые строки, судить нечего.
       if (attempt.pulse.stage !== "load" && attempt.pulse.stage !== "synth") continue
       // Фон не судится (треб. 6): без живого спроса Windows вправе не давать процессу процессор.
       if (job.level !== "normal") continue
-      const stood = at - attempt.lastMoveAt
-      // Снимок потоков стоит ~10 мс — только рендеру, который и правда стоит, а не ждёт своей секундной строки.
-      if (stood >= 2 * stallCheckMs && attempt.pid !== null && waiters()?.has(attempt.pid) === true) excuse(attempt, at)
+      if (starved) excuse(attempt, at)
       attempt.checkedAt = at
       const still = stood - attempt.starvedMs
       if (still >= stallMs) {
@@ -850,6 +862,7 @@ export const createRenderPass = (aDeps: RenderPassDeps = {}): RenderPass => {
       if (previous === null || previous.serial !== pulse.serial || previous.stage !== pulse.stage) {
         if (aAttempt.held) line(aJob, "дождался процессора, идёт дальше", ` стоял ms=${now() - aAttempt.lastMoveAt}`)
         restartStall(aAttempt)
+        aAttempt.waitsForCpu = false
       }
       aAttempt.pulse = pulse
       notify(aJob)
@@ -866,6 +879,7 @@ export const createRenderPass = (aDeps: RenderPassDeps = {}): RenderPass => {
     checkedAt: now(),
     starvedMs: 0,
     held: false,
+    waitsForCpu: false,
   })
 
   /** SLW-D9: попытки задания — каждая новым вызовом производителя; следующая — только после выхода процесса прежней. */

@@ -53,8 +53,9 @@
         :data-score-levels-wait-phase="notice.phase ?? undefined"
         :data-score-levels-wait-percent="notice.percent ?? undefined"
         :data-score-levels-wait-retry="notice.retry ?? undefined"
+        :data-score-levels-wait-cpu="notice.waitsForCpu === true ? '' : undefined"
         @click="notice.kind === 'stopped' && openRenderStallDialog()"
-      >{{ index > 0 ? ', ' : ' ' }}{{ levelsNoticeText(notice) }}</span>
+      >{{ index > 0 ? ', ' : ' ' }}{{ scoreLevelsNoticeText(notice, t) }}</span>
     </div>
     <app-tooltip :at="hoverAnchor" class="overall-score__tooltip">
       <template v-if="hoverTooltip !== null">
@@ -85,7 +86,7 @@ import { pcmClipLaunches } from '../composables/pcm-clip-events'
 import { CLIP_LABEL_FONT, CLIP_LABEL_PAD_PX, clipFileName, clipLabelMeasure, drawClipHatching, drawClipNameLabels, measureClipRowHeight } from '../composables/pcm-clip-draw'
 import { CLIP_NAME_GAP_PX, clipNameLabelAt, rowClipNameLabels, type ClipNameLabel } from '../composables/clip-name-labels'
 import { pcmClipTooltip } from '../composables/pcm-clip-tooltip'
-import type { ScoreLevelsLayerNotice } from '../composables/score-levels-notice'
+import { scoreLevelsNoticeText, type ScoreLevelsLayerNotice } from '../composables/score-levels-notice'
 import { openRenderStallDialog } from '../composables/render-stall-state'
 import { TIMBRE_LIGHTNESS_PCT, TIMBRE_SATURATION_PCT, pcmTimbreHue, type PcmTimbreScale } from '../composables/pcm-timbre'
 import {
@@ -159,21 +160,6 @@ const concurrency = computed(() => scoreConcurrency(rowVoices.value.map(({ voice
 })))
 /** PCV3.3: the levels band's floor (dBFS) from the data itself — null: no sound in either layer, no band. */
 const levelsFloorDb = computed(() => scoreLevelsFloorDb([props.layerLevels.pcm, props.layerLevels.others]))
-/** SLW-D8: one layer's part of the line — «клипы — рендер 43 %», «прочие — рендер завис, повтор №1 (…)». */
-function levelsNoticeText(aNotice: ScoreLevelsLayerNotice): string {
-  const layer = aNotice.layer === 'pcm' ? t('audio.scoreLevelsWaitLayerPcm') : t('audio.scoreLevelsWaitLayerOthers')
-  const phase = aNotice.phase === 'rendering'
-    ? t('audio.scoreLevelsWaitRendering')
-    : aNotice.phase === 'reading' ? t('audio.scoreLevelsWaitReading') : t('audio.scoreLevelsWaitPending')
-  const state = aNotice.kind === 'stopped'
-    ? t('audio.scoreLevelsWaitStopped')
-    : aNotice.kind === 'stall'
-      ? (aNotice.what !== null && aNotice.what !== ''
-        ? t('audio.scoreLevelsWaitStallAt', { retry: aNotice.retry ?? 1, what: aNotice.what })
-        : t('audio.scoreLevelsWaitStall', { retry: aNotice.retry ?? 1 }))
-      : aNotice.percent !== null ? t('audio.scoreLevelsWaitPercent', { phase, percent: aNotice.percent }) : phase
-  return t('audio.scoreLevelsWaitItem', { layer, state })
-}
 /** For probes: which layers have levels — 'pcm+others', 'pcm', 'others' or 'none'. */
 const levelsState = computed(() =>
   [props.layerLevels.pcm !== null ? 'pcm' : '', props.layerLevels.others !== null ? 'others' : ''].filter((x) => x !== '').join('+') || 'none')
