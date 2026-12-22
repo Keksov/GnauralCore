@@ -35,7 +35,7 @@ import {
 } from '../fs-browser-api'
 import en from '../i18n/en.json'
 import ru from '../i18n/ru.json'
-import { installFastClock } from '../../../HostKitCore/ui/app/fast-clock.testing'
+import { FAST_CLOCK_TEST_MS, installFastClock } from '../../../HostKitCore/ui/app/fast-clock.testing'
 import { useFsBrowserStore } from './fs-browser'
 
 // --- 1. правило имени ---------------------------------------------------------------------------
@@ -298,5 +298,5 @@ describe('LAD2.5: обзор папок ждёт, пока на машине н�
       globals.fetch = previous
       clock.restore()
     }
-  })
+  }, FAST_CLOCK_TEST_MS)
 })

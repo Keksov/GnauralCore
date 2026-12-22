@@ -36,7 +36,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { createPinia, getActivePinia, setActivePinia } from 'pinia'
 import { computed, effectScope, nextTick, type EffectScope } from 'vue'
 
-import { installFastClock } from '../../../HostKitCore/ui/app/fast-clock.testing'
+import { FAST_CLOCK_TEST_MS, installFastClock } from '../../../HostKitCore/ui/app/fast-clock.testing'
 import { AudioApiError } from '../audio-api'
 import { onRequestFailure } from '../resilient-request'
 import { useAudioStore } from '../stores/audio'
@@ -667,7 +667,7 @@ describe('QF1 (F-0070): отказавшая запись повторяется
       clock.restore()
     }
     await calm()
-  }, 20_000)
+  }, FAST_CLOCK_TEST_MS)
 
   test('серия, брошенная без записи (сменили файл), не исчезает молча: событие «правки не записаны»', async () => {
     await calm()

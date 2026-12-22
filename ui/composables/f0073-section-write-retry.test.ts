@@ -31,7 +31,7 @@ import { createI18n } from 'vue-i18n'
 import en from '../i18n/en.json'
 import ru from '../i18n/ru.json'
 import type { UiTranslate } from '../i18n'
-import { installFastClock } from '../../../HostKitCore/ui/app/fast-clock.testing'
+import { FAST_CLOCK_TEST_MS, installFastClock } from '../../../HostKitCore/ui/app/fast-clock.testing'
 import { projectApi } from '../project-api'
 import { onRequestFailure } from '../resilient-request'
 import {
@@ -414,7 +414,7 @@ describe('QF8 (F-0073): отказавшая запись секции повт�
       clock.restore()
     }
     expect(pendingSectionRetryCount()).toBe(0)
-  })
+  }, FAST_CLOCK_TEST_MS)
 
   test('выход: «занят» дописывается в бюджете QF1 (паузы 250, 500, 1000), дальше серия ждёт своего повтора', async () => {
     // Замечание 7 критика: одна попытка на выходе теряла секцию без слова — повтора после выхода нет.
