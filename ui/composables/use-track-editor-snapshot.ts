@@ -16,6 +16,8 @@ import {
 } from './track-editor-model'
 import { useSharedGtrackLanes } from './use-gtrack-lanes'
 import { useTrackEditor } from './use-track-editor'
+import { injectPendingVoiceState } from './pending-voice-state'
+import { voiceMutedWithPending } from './voice-state-model'
 import { useTrackEditorTarget } from '../stores/track-editor-panel'
 import { useTrackHistoryPanelState } from '../stores/track-history-panel'
 import { useAudioStore } from '../stores/audio'
@@ -27,6 +29,7 @@ export function useTrackEditorSnapshot(): ComputedRef<TrackEditorSnapshot> {
   const targetLaneId = useTrackEditorTarget()
   const historyPanel = useTrackHistoryPanelState()
   const audio = useAudioStore()
+  const pendingVoiceState = injectPendingVoiceState()
 
   const lane = computed(() => {
     const id = targetLaneId.value
@@ -60,8 +63,15 @@ export function useTrackEditorSnapshot(): ComputedRef<TrackEditorSnapshot> {
   // Mute is read from the schedule dump; the project's voiceState is merged into that dump
   // SERVER-side — server.ts::dumpGnauralSchedule via project-voice-state.ts::applyVoiceStateToDump
   // (VSD2.1, F-0037/QA-I44). Two names to grep, so this line can be checked instead of believed.
+  // On top of the dump — the page's PENDING voice commands (TMW-D1/TMW-D2, F-0147, QA-I117): the toggle
+  // follows the same «written + pending» rule as the lane's mute button, so a second click made while the
+  // autosave is running undoes the first. A dropped command returns the toggle to the dump by itself.
   const isVoiceMuted = (voiceId: number): boolean =>
-    audio.gnauralSchedule?.voices.find((v) => v.id === voiceId)?.muted ?? false
+    voiceMutedWithPending(
+      pendingVoiceState.value,
+      voiceId,
+      audio.gnauralSchedule?.voices.find((v) => v.id === voiceId)?.muted ?? false,
+    )
 
   return computed<TrackEditorSnapshot>(() => {
     const voices: TrackEditorVoiceSnapshot[] = staging.voices.value.map((voice) => ({

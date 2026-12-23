@@ -358,6 +358,7 @@ import {
   settleVoiceCommands,
   type PendingVoiceCommand,
 } from '../composables/voice-state-model'
+import { providePendingVoiceState } from '../composables/pending-voice-state'
 import { documentDirectory } from '../composables/audio-file-ref'
 import {
   applyPickedAudioFile,
@@ -1605,8 +1606,10 @@ function handleTracksTogglePlay(): void {
  * выбрасываются, а уходят следом — для того же файла.
  */
 const voiceCommandQueue = shallowRef<readonly PendingVoiceCommand[]>([])
-/** VCW-D6: ждущее состояние показанного файла — его читает панель дорожек поверх дампа. */
+/** VCW-D6: ждущее состояние показанного файла — его читает панель дорожек (проп) и снимок «Редактора трека»
+ *  (инъекция, TMW-D2/F-0147) поверх дампа. */
 const pendingVoiceState = computed(() => pendingVoiceStateOf(voiceCommandQueue.value, audio.displayFilePath))
+providePendingVoiceState(pendingVoiceState)
 
 /**
  * VCW-D4 (F-0143, QA-I117): команда над голосом, которую применить уже нельзя — её файл сменился, пока она
