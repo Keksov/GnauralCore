@@ -449,6 +449,8 @@ export class SpectrogramSession {
   // первой части и сверяет перед регистрацией: изменился — файл освободили, пока шёл рендер, и анализ
   // регистрировать некому (иначе освобождённое вернулось бы третьим путём F-0107 — поздним открытием).
   private readonly releaseEpochs = new Map<string, number>()
+  // background-tab-render BTR-D6 (F-0161): файлы, чья проверка предела памяти после заплатки ещё ждёт тишины.
+  private readonly budgetChecks = new Set<string>()
   // F-0029 (TW2.1): анализы с идущей фоновой достройкой тайлового кэша -> просит ли новая правка ещё круг.
   private readonly tileWarms = new Map<string, boolean>()
   // IR8.8: edited stretches already synthesized for the CURRENT revision, shared across analyses.
@@ -786,7 +788,8 @@ export class SpectrogramSession {
   }
 
   /**
-   * Evict least-recently-used analyses past the count / byte caps (never aKeepId).
+   * Evict least-recently-used analyses past the count / byte caps (never aKeepId; null — no analysis is being
+   * registered, the check after a patch: scheduleBudgetCheck).
    *
    * F-0107 (SWR-D14): the bytes are the worker's decoded copies, and analyses of one content share
    * one copy (`samplesKey`) — counted per analysis, a 73-minute file's four graphs (778 MB each) did
@@ -796,7 +799,7 @@ export class SpectrogramSession {
    * (`openCount`); the ones its client closed — the previous solo set, the previous window — go by the budget,
    * oldest first. Measured before: 40 solo swaps on a 25-minute track kept 41 analyses, ≈10 GB.
    */
-  private async evictLru(aKeepId: string): Promise<void> {
+  private async evictLru(aKeepId: string | null): Promise<void> {
     const decodedBytes = (): number => {
       const copies = new Map<string, number>()
       for (const entry of this.analyses.values()) {
@@ -1052,6 +1055,7 @@ export class SpectrogramSession {
       patchSucceeded = true // подготовку доведёт фоновый рендер: гасить объявление здесь нечем
       // F-0029 (TW2.1): и достроить диск тем, что заплатка оставила жить только в памяти.
       this.scheduleTileDiskWarm(live.analysisId, solote)
+      this.scheduleBudgetCheck(aSource.filePath) // F-0161: куски заплатки — это память, а новой регистрации не будет
 
       this.diag(
         `patch solo=${solote} ms=${Date.now() - started} ranges=${patchedRanges.join(",")} ` +
@@ -1375,6 +1379,39 @@ export class SpectrogramSession {
       if (idleFor >= aQuietMs || this.disposed) return
       await new Promise((resolve) => setTimeout(resolve, aQuietMs - idleFor))
     }
+  }
+
+  /**
+   * background-tab-render BTR-D5/D6 (F-0161): предел памяти анализов держится и после правки. Заплатка увеличивает
+   * память живого анализа, а `evictLru` звали только регистрация открытия и `reconfigure`: предел 3 ГБ превышался
+   * (измерено 3,6 ГБ) до следующего открытия файла.
+   *
+   * Проверка — когда файл затих, а не сразу: «Сохранить» закрывает и заново открывает все графики файла, и пока
+   * залатан левый канал, правый ещё закрыт (`openCount` 0) — бюджет забрал бы его, и вместо заплатки шёл бы полный
+   * рендер. Очередь сессии держит тот же порядок: файл, занятый к её шагу, ждут дальше. Одна на файл: заплатка,
+   * пришедшая, пока проверка ждёт, отодвигает её своей активностью, второй не заводит.
+   */
+  private scheduleBudgetCheck(aFilePath: string): void {
+    const fileKey = projectIdentityKey(aFilePath)
+    if (this.budgetChecks.has(fileKey)) return
+    this.budgetChecks.add(fileKey)
+    const run = async (): Promise<void> => {
+      for (;;) {
+        await this.waitQuiet(BACKGROUND_RENDER_QUIET_MS, aFilePath)
+        const settled = await this.enqueue(async () => {
+          if (this.disposed) return true
+          if (Date.now() - (this.fileActivity.get(fileKey) ?? 0) < BACKGROUND_RENDER_QUIET_MS) return false
+          this.budgetChecks.delete(fileKey)
+          await this.evictLru(null)
+          return true
+        })
+        if (settled) return
+      }
+    }
+    // Заплатка уже отвечена: сбой проверки остаётся в следе, предел догонит следующая проверка или открытие.
+    void run().catch((aError: unknown) => {
+      this.diag(`budget check after patch FAILED: ${aError instanceof Error ? aError.message : String(aError)}`)
+    })
   }
 
   /**
@@ -2234,7 +2271,8 @@ export class SpectrogramSession {
     // SF7.3: keep the analysis WARM (LRU) instead of freeing, so returning to this
     // file reuses it. Eviction happens on later opens past the caps; dispose frees all.
     // AMS-D3 (F-0131): one graph fewer holds it; at zero it is «closed by the client» and the budget may take it
-    // (on the next registration — not here: a Save closes and re-opens, and the patch path needs it alive).
+    // (on the next registration, or once the file is quiet after a patch — scheduleBudgetCheck; not here: a Save closes
+    // and re-opens, and the patch path needs it alive).
     // Its age is the close, so of the closed ones it goes last.
     const entry = this.analyses.get(aMessage.analysisId)
     if (entry !== undefined) {
