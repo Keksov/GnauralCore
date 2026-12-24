@@ -132,7 +132,7 @@ export interface UseSpectrogram {
   readonly errorFailure: Readonly<Ref<RenderFailure>>
   /** SF24.1: backend waveform peaks (min/max/rms) over a time range at `buckets` resolution. */
   getPeaks(aTimeStartSec: number, aTimeEndSec: number, aBuckets: number): Promise<AudioPeak[]>
-  open(aParams: SpectrogramAnalysisParams & { readonly filePath?: string; readonly soloVoiceIds?: readonly number[] }): Promise<SpectrogramAnalysisInfo>
+  open(aParams: OpenParams): Promise<SpectrogramAnalysisInfo>
   reconfigure(aParams: SpectrogramAnalysisParams): Promise<SpectrogramAnalysisInfo>
   setView(aView: SpectrogramView): void
   pointQuery(aTimeSec: number, aFrequencyHz: number): Promise<SpectrogramPointResult | null>
@@ -171,6 +171,33 @@ export interface UseSpectrogram {
 interface PendingTile {
   readonly key: string
   readonly seq: number
+}
+
+type OpenParams = SpectrogramAnalysisParams & { readonly filePath?: string; readonly soloVoiceIds?: readonly number[] }
+
+/** Открытие, на которое сервер ещё не ответил. */
+interface OpenInFlight {
+  /** Что просили: файл, набор соло и параметры (`openContentKey`). */
+  readonly content: string
+  /** SRD-D5: `spectrogram:cancel-open` уже ушла — по одной на открытие. */
+  cancelled: boolean
+  /**
+   * background-tab-render BTR-D2 (F-0158): график ушёл в фон, не дождавшись ответа. Рендер вкладки в фоне доходит до
+   * кэша (ET-D8), поэтому такое открытие не отменяют ни уход, ни размонтирование фоновой панели, ни возврат на то же
+   * содержимое: его спрос держит рендер живым, пока возвратное открытие ждёт в очереди сервера.
+   */
+  leftToBackground: boolean
+  /** Возврат уже переоткрыл то же содержимое: следующее закрытие (Save, смена параметров) отменяет и это открытие. */
+  reopened: boolean
+}
+
+/** Одно ли и то же просят два открытия: порядок полей и поля `undefined` не важны. */
+function openContentKey(aParams: OpenParams): string {
+  return JSON.stringify(
+    Object.entries(aParams)
+      .filter(([, aValue]) => aValue !== undefined)
+      .sort(([aA], [aB]) => (aA < aB ? -1 : 1)),
+  )
 }
 
 export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectrogram {
@@ -231,11 +258,11 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
   // бюджета только анализ со счётом больше нуля. Каждый ответ `opened` — это +1 на сервере, поэтому ответ,
   // который экземпляр не взял себе (открытие перебито закрытием или новым открытием, экземпляр размонтирован
   // с открытием в полёте), обязан вернуть свой +1 закрытием — иначе анализ стал бы невытесняемым навсегда.
-  const openRequests = new Set<string>()
-  // solo-render-demand SRD-D5 (F-0130): открытия из openRequests, которым уже ушла `spectrogram:cancel-open` — по
-  // одной отмене на открытие. Пока рендер идёт, анализа нет и закрывать нечего, а спрос перебитого открытия держал
-  // бы его рендер «живым» (обычный приоритет, без потолка) до закрытия вкладки — в T-05 до 19 полных рендеров.
-  const cancelledOpens = new Set<string>()
+  //
+  // solo-render-demand SRD-D5 (F-0130): перебитое открытие ещё и отменяется (`spectrogram:cancel-open`). Пока рендер
+  // идёт, анализа нет и закрывать нечего, а спрос перебитого открытия держал бы его рендер «живым» (обычный
+  // приоритет, без потолка) до закрытия вкладки — в T-05 до 19 полных рендеров. Исключение — `leftToBackground`.
+  const openRequests = new Map<string, OpenInFlight>()
   let disposed = false
   let listening = true
 
@@ -335,24 +362,34 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
   }
 
   /**
-   * SRD-D5 (F-0130): все открытия в полёте перебиты (новое открытие, закрытие, размонтирование) — сказать серверу,
+   * SRD-D5 (F-0130): открытия в полёте перебиты (новое открытие, закрытие, размонтирование) — сказать серверу,
    * что их ответ не нужен: он отзовёт их спрос на рендер. Ответ, который всё же придёт (`opened` — гонка с
    * регистрацией, `spectrogram:error` «отменено»), обрабатывается как прежде: `opened` закрывается (AMS-D3).
    * Старый сервер отмену не знает (MindWave ответит `invalid-message`, Gnauralcity отбросит) — молча (SRD-D6).
+   * `aSpare` — какие открытия оставить (BTR-D2: оставленные фону).
    */
-  function cancelOpensInFlight(aWhy: string): void {
-    for (const requestId of openRequests) {
-      if (cancelledOpens.has(requestId)) continue
-      cancelledOpens.add(requestId)
+  function cancelOpensInFlight(aWhy: string, aSpare: (aOpen: OpenInFlight) => boolean): void {
+    for (const [requestId, inFlight] of openRequests) {
+      if (inFlight.cancelled || aSpare(inFlight)) continue
+      inFlight.cancelled = true
       resynthDiag(diagId, 'open superseded -> cancel-open', { why: aWhy })
       ws.sendSpectrogram({ type: 'spectrogram:cancel-open', requestId })
     }
   }
 
-  /** Открытие отвечено (или отказано) — учёт в полёте и отмен снят. */
+  /** BTR-D2 (F-0158): панель уходит в фон — её открытия в полёте остаются дорисовываться. */
+  function leaveOpensToBackground(): void {
+    for (const inFlight of openRequests.values()) {
+      if (inFlight.cancelled) continue
+      inFlight.leftToBackground = true
+      inFlight.reopened = false
+      resynthDiag(diagId, 'open left to background (not cancelled)')
+    }
+  }
+
+  /** Открытие отвечено (или отказано) — учёт в полёте снят. */
   function forgetOpen(aRequestId: string): void {
     openRequests.delete(aRequestId)
-    cancelledOpens.delete(aRequestId)
   }
 
   /** AMS-D3: вернуть серверу +1 ответа `opened`, который этому экземпляру больше не нужен. */
@@ -508,9 +545,7 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
     tiles.value = []
   }
 
-  async function open(
-    aParams: SpectrogramAnalysisParams & { readonly filePath?: string; readonly soloVoiceIds?: readonly number[] },
-  ): Promise<SpectrogramAnalysisInfo> {
+  async function open(aParams: OpenParams): Promise<SpectrogramAnalysisInfo> {
     await untilActive() // ET4.1: фоновая панель не открывает анализы (см. panelActive)
     error.value = null
     errorFailure.value = NO_RENDER_FAILURE
@@ -532,8 +567,11 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
     const requestId = nextRequestId()
     let resp: SpectrogramServerMessage
     // SRD-D5: это открытие перебивает все прежние, ещё не отвеченные (смена набора соло у графика полосы).
-    cancelOpensInFlight('new open')
-    openRequests.add(requestId) // AMS-D3: до ответа — на случай размонтирования (см. handleServerMessage)
+    // BTR-D2/D3: оставленное фону остаётся, пока график просит то же самое; другой файл, набор или параметры — отмена.
+    const content = openContentKey(aParams)
+    cancelOpensInFlight('new open', (aOpen) => aOpen.leftToBackground && aOpen.content === content)
+    for (const kept of openRequests.values()) if (!kept.cancelled) kept.reopened = true
+    openRequests.set(requestId, { content, cancelled: false, leftToBackground: false, reopened: false }) // AMS-D3: до ответа — на случай размонтирования (см. handleServerMessage)
     try {
       resp = await sendControl({ type: 'spectrogram:open', requestId, ...aParams }, requestId)
       forgetOpen(requestId)
@@ -840,8 +878,9 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
     // IR8.5: a close supersedes any open still in flight — its response must not resurrect state on
     // an instance the caller has just torn down (or is about to re-open from scratch).
     openSeq += 1
-    // SRD-D5: и серверу — рендер перебитого открытия больше никто здесь не ждёт.
-    cancelOpensInFlight('close')
+    // SRD-D5: и серверу — рендер перебитого открытия больше никто здесь не ждёт. Оставленное фону пережидает и сам
+    // уход, и закрытие, с которого начинается возврат: то же ли просит график, видно только по новому открытию.
+    cancelOpensInFlight('close', (aOpen) => aOpen.leftToBackground && !aOpen.reopened)
     // IR8.5: blank BEFORE the "nothing open" early return. With an open in flight analysisId is
     // already null, and a real close (a file switch, an unmount) still has to clear the frame — the
     // early return used to skip that and leave the previous file's picture up.
@@ -884,8 +923,10 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
       debounceTimer = null
     }
     disposed = true
-    // SRD-D5: размонтирован с открытием в полёте — его рендер больше не нужен этому графику.
-    cancelOpensInFlight('unmount')
+    // SRD-D5: размонтирован с открытием в полёте — его рендер больше не нужен этому графику. BTR-D2: в фоновой панели
+    // («Выгружать» размонтирует её вслед за уходом) рендер вкладки дорисовывается, отмен нет.
+    if (panelActive.value) cancelOpensInFlight('unmount', () => false)
+    else leaveOpensToBackground()
     // AMS-D3: открытие в полёте — подписка живёт до его ответа (handleServerMessage закроет открытое).
     if (openRequests.size === 0) stopListening()
     controlWaiters.clear()
@@ -897,6 +938,7 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
   watch(panelActive, (aActive) => {
     if (!aActive) {
       resynthDiag(diagId, 'panel -> background (close KEEPING frame)', { tiles: tiles.value.length })
+      leaveOpensToBackground() // BTR-D2: до закрытия — оно отменяет всё, что не оставлено
       void close({ keepFrame: true })
       return
     }
