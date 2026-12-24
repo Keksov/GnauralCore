@@ -91,6 +91,9 @@ const SINKS: readonly SinkSpec[] = [
   { tree: "ui", definedIn: "ui/composables/use-project.ts", fn: "sectionTargetOf", param: "aName" },
   // Окно спектрограммы файла: имя секции — свойство опций.
   { tree: "ui", definedIn: "ui/composables/use-project-view-state.ts", fn: "bindProjectViewState", param: "options", key: "sectionName" },
+  // Настройки дорожек (GAF3.1): имя секции — свойство описания настройки.
+  { tree: "ui", definedIn: "ui/composables/lane-settings-store.ts", fn: "storedSetting", param: "aSpec", key: "section" },
+  { tree: "ui", definedIn: "ui/composables/lane-settings-store.ts", fn: "laneMap", param: "aSpec", key: "section" },
   // HTTP-клиент `/api/projects/section`.
   { tree: "ui", definedIn: "ui/project-api.ts", fn: "fetchSection", param: "name" },
   { tree: "ui", definedIn: "ui/project-api.ts", fn: "putSection", param: "request", key: "name" },
@@ -114,6 +117,7 @@ const SECTION_PARAMS: Readonly<Record<string, readonly string[]>> = {
 const PLUMBING: Readonly<Record<string, string>> = {
   "ui/composables/use-project.ts": "клиентское API секций: имя — вызывающего",
   "ui/composables/use-project-view-state.ts": "bindProjectViewState: имя — из опций вызывающего",
+  "ui/composables/lane-settings-store.ts": "storedSetting: имя — из описания настройки (его читают SINKS)",
   "server/project-store.ts": "хранилище: проверяет имя, которое ему дали",
   "server/routes/projects.ts": "HTTP-зеркало /api/projects/section: имя — из запроса",
 }
@@ -321,6 +325,9 @@ describe("а) имена секций в коде компонента ⇔ ре�
     expect(realScan.uses.get("voiceState")).toContain("server/server-module.ts: getSection")
     // Форма-объект прочитана: имя окна спектрограммы — свойство `sectionName` опций bindProjectViewState.
     expect(realScan.uses.get("viewTracks")).toContain("ui/components/TracksPanel.vue: bindProjectViewState")
+    // GAF3.1: и имена настроек дорожек — свойство `section` описания настройки.
+    expect(realScan.uses.get("laneSpectrum")).toContain("ui/composables/lane-settings-store.ts: laneMap")
+    expect(realScan.uses.get("mixExcluded")).toContain("ui/composables/lane-settings-store.ts: storedSetting")
     // ET-D18: секции окна AudioPage больше нет — ни в коде, ни в реестре.
     expect(realScan.uses.has("viewAudio")).toBe(false)
   })

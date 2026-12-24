@@ -16,9 +16,8 @@ import { GTrackModel, SCHEDULE_META_FIELDS, clampPointTime, createGTrackHistory,
 import { useUndoJournalSettings } from './use-undo-journal-settings'
 import { GTRACK_MODES, pointValue, valuePatchForMode, voicePlottedInMode, type GTrackBaseScale, type GTrackMode } from './gtrack-render'
 import { extractVoiceBlockLine, findPreparseVoiceIds, patchGnauralXml } from './gtrack-xml'
-import { applyEndClickFix, applyLoopClickFix, applyLoopClickFixReverse, applyZeroRunFix, clipUnloadableDiagnostics, filterIgnored, isGTrackLintRule, lintSchedule, mergeDiagnostics, type ClipEntryLike, type GTrackDiagnostic, type GTrackLintIgnore, type GTrackLintRule } from './gtrack-lint'
+import { applyEndClickFix, applyLoopClickFix, applyLoopClickFixReverse, applyZeroRunFix, clipUnloadableDiagnostics, filterIgnored, lintSchedule, mergeDiagnostics, type ClipEntryLike, type GTrackDiagnostic } from './gtrack-lint'
 import { getClipSummaryStore } from './clip-summary-store'
-import { mergeStoredSettings, type SpectrogramSettings } from './spectrogram-settings'
 import { PCM_TYPE_INDEX } from './voice-types'
 import { pointTimeWithinEngineLimit } from './voice-duration-limit'
 import { applyLaneAudioView, giveClipsToNewAudioLanes, laneIsAudioOnly, laneModesShowClips, type LaneAudioView } from './lane-audio-view'
@@ -29,7 +28,6 @@ import {
   discardPendingUndoLogFor,
   flushPendingProjectWritesAwaited,
   flushProjectUndoLogFor,
-  followProjectSection,
   queueProjectUndoLogCommitsFor,
   queueProjectUndoLogRefsFor,
   readProjectShadowFor,
@@ -38,10 +36,7 @@ import {
   onProjectGone,
   onUndoLogAppendResult,
   UNDO_PUT_DEBOUNCE_MS,
-  writeProjectSectionFor,
   writeProjectShadowFor,
-  type SectionFollow,
-  type SectionRead,
 } from './use-project'
 import {
   commitToStep,
@@ -87,9 +82,6 @@ import {
   historyMovesBetween,
   journalPositionOf,
   readLanesSection,
-  readMixSection,
-  stampLanesSection,
-  stampMixSection,
   voicesDisappearingOn,
   type LifecycleMove,
 } from './lifecycle-section-stamp'
@@ -110,16 +102,8 @@ import {
   type WriteRetryNotice,
 } from './write-retry'
 import { withDeltaIdMismatchReporter, type DeltaIdMismatchReporter, type GTrackVoiceProjectRecord } from './gtrack-model'
-// NP2.4 (NP-D5): ключи-карты `Record<путь, …>` объявлены в отдельном чистом модуле — их читает ещё
-// и перенос состояния при переименовании (per-path-storage.ts), и второй список литералов там
-// разошёлся бы с этим файлом при первом же добавлении ключа.
-import {
-  GTRACK_LANES_KEY_NAME,
-  GTRACK_LANE_SPECTRUM_KEY_NAME,
-  GTRACK_LANE_SPECTRUM_RANGE_KEY_NAME,
-  GTRACK_LANE_SPECTRUM_WINDOW_KEY_NAME,
-  GTRACK_MIX_EXCLUDED_KEY_NAME,
-} from './gtrack-storage-keys'
+// GAF3.1: секция проекта и локальная копия каждой настройки дорожек — отдельным модулем.
+import { SECTION_LANES, SECTION_MIX_EXCLUDED, createLaneSettingsStore, readLocalLanes, writeStoredLanes } from './lane-settings-store'
 import { viewKey } from '../view-keys'
 import { startPatientTimer } from '../../../HostKitCore/ui/app/patient-timer'
 import { laneOwnColor } from './gtrack-voice-color'
@@ -384,30 +368,11 @@ export interface StoredLane {
   spectrumAutoRange?: boolean
 }
 
-// NP2.4 (NP-D5): пять ключей-КАРТ `Record<путь, …>` объявлены теперь в gtrack-storage-keys.ts —
-// вместе с их описаниями и с общим списком, по которому переименование переносит состояние на новый
-// путь. Здесь за ними оставлены прежние короткие имена: места использования от переезда не меняются.
-// GCY4.3 (GCY-D22): полное имя — хоста (`viewKey`, у MindWave побайтно прежнее `mindwave-gtrack-…`), и
-// строится оно в момент обращения, внутри того же try, что и само обращение к localStorage.
-const STORAGE_KEY = (): string => viewKey(GTRACK_LANES_KEY_NAME)
-const STORAGE_SPECTRUM_KEY = (): string => viewKey(GTRACK_LANE_SPECTRUM_KEY_NAME)
-const STORAGE_MIX_KEY = (): string => viewKey(GTRACK_MIX_EXCLUDED_KEY_NAME)
-const STORAGE_SPECTRUM_RANGE_KEY = (): string => viewKey(GTRACK_LANE_SPECTRUM_RANGE_KEY_NAME)
-const STORAGE_SPECTRUM_WINDOW_KEY = (): string => viewKey(GTRACK_LANE_SPECTRUM_WINDOW_KEY_NAME)
-// А этот — НЕ карта и потому НЕ per-path: под ним лежит ОДНО число на редактор (setLaneHeight пишет
-// `String(laneHeight.value)`), общее для всех документов. Переименовывать в нём нечего, поэтому он
-// остаётся здесь и в список переноса не входит.
+// НЕ карта по путям (те — в gtrack-storage-keys.ts и lane-settings-store.ts): под этим ключом лежит ОДНО
+// число на редактор (setLaneHeight пишет `String(laneHeight.value)`), общее для всех документов.
+// Переименовывать в нём нечего, поэтому он остаётся здесь и в список переноса не входит.
+// GCY4.3 (GCY-D22): полное имя — хоста, и строится оно в момент обращения, внутри того же try.
 const STORAGE_HEIGHT_KEY = (): string => viewKey('gtrack-lane-height')
-// project-store PR2.1 (PR-D11): the per-file lane state now lives in project sections; the
-// localStorage keys above stay as a transition safety net + one-time migration seed.
-const SECTION_LANES = 'gtrackLanes'
-const SECTION_LANE_SPECTRUM = 'laneSpectrum'
-const SECTION_MIX_EXCLUDED = 'mixExcluded'
-// LP3.2 (LP-D10): скрытые пользователем диагностики линта — per file, per voice, per rule.
-// Страховки в localStorage у секции НЕТ намеренно: данные новые, мигрировать нечего (PR-D13).
-const SECTION_LINT_IGNORES = 'lintIgnores'
-const SECTION_LANE_SPECTRUM_RANGE = 'laneSpectrumRange'
-const SECTION_LANE_SPECTRUM_WINDOW = 'laneSpectrumWindow'
 
 /** QF2 (QF-D7): какие следы шага жизненного цикла переигрывать (`applyLifecycleStep`). Жест и журнал
  *  в сеансе — все три; открытие — только секцию, чья пометка отстала, и никогда `voiceState`. */
@@ -418,22 +383,6 @@ const LIFECYCLE_TRACE_MIX: ReadonlySet<LifecycleTrace> = new Set<LifecycleTrace>
 /** Живой жест: дорожки он раскладывает сам (снимок ДО транзакции, вставка запланированной дорожки). */
 const LIFECYCLE_TRACE_PROJECT: ReadonlySet<LifecycleTrace> = new Set<LifecycleTrace>(['voiceState', 'mix'])
 
-/** SA2.1 (SA-D2 rev): per-lane manual Y-range — only the fields the owner actually entered.
- *  A present field beats the auto range for that field; an absent one lets auto (or the
- *  inherited settings) through. */
-export interface LaneSpectrumRange {
-  startHz?: number
-  stopHz?: number
-}
-
-function sanitizeLaneSpectrumRange(raw: unknown): LaneSpectrumRange | null {
-  if (typeof raw !== 'object' || raw === null) return null
-  const o = raw as Record<string, unknown>
-  const out: LaneSpectrumRange = {}
-  if (typeof o.startHz === 'number' && Number.isFinite(o.startHz) && o.startHz >= 0) out.startHz = o.startHz
-  if (typeof o.stopHz === 'number' && Number.isFinite(o.stopHz) && o.stopHz > 0) out.stopHz = o.stopHz
-  return out.startHz !== undefined || out.stopHz !== undefined ? out : null
-}
 const LANE_HEIGHT_DEFAULT = 120
 const LANE_HEIGHT_MIN = 60
 const LANE_HEIGHT_MAX = 600
@@ -582,16 +531,6 @@ export function allModesForVoice(aVoice: Pick<GTrackVoice, 'typeIndex'>): GTrack
   return GTRACK_MODES.filter((m) => voicePlottedInMode(aVoice, m))
 }
 
-function loadAllStored(): Record<string, StoredLane[]> {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY())
-    const parsed = raw === null ? null : (JSON.parse(raw) as unknown)
-    return typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, StoredLane[]>) : {}
-  } catch {
-    return {}
-  }
-}
-
 function toMode(v: unknown): GTrackMode {
   return typeof v === 'string' && (GTRACK_MODES as readonly string[]).includes(v) ? (v as GTrackMode) : 'base'
 }
@@ -709,25 +648,6 @@ export function templateLanesFor(
   return aVoiceIds.map((aVoiceId, aIndex) => ({ ...laneFromConfigWithId(aFirstLaneId + aIndex, aConfig), voiceIds: [aVoiceId] }))
 }
 
-/** Записать раскладку пути по ОБОИМ адресам — per-path запись localStorage (первая краска,
- *  страховка) и секция проекта (источник правды). Одна пара на `persist()` и на запись заготовки мимо
- *  экрана: разъехавшиеся адреса — это ровно «секция говорит одно, первая краска — другое».
- *
- *  QF2 (QF-D7): `aJournalAt` — позиция журнала, которой раскладка соответствует (null — не знаем, см.
- *  lifecycle-section-stamp.ts). Пометку несёт только секция: localStorage — первая краска до журнала,
- *  ей сверять не с чем, и её форма (массив под ключом пути) остаётся прежней. */
-function writeStoredLanes(aPath: string, aSnapshot: StoredLane[], aJournalAt: string | null): void {
-  try {
-    const all = loadAllStored()
-    all[aPath] = aSnapshot
-    localStorage.setItem(STORAGE_KEY(), JSON.stringify(all))
-  } catch {
-    // ignore
-  }
-  // PR2.1: the project section is the source of truth; localStorage above is the safety net.
-  writeProjectSectionFor(aPath, SECTION_LANES, stampLanesSection(aSnapshot, aJournalAt))
-}
-
 /**
  * NP7.15 (NP-D44): раскладка заготовки для документа, который НЕ на экране, — записью в его хранилища.
  *
@@ -817,91 +737,29 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   // pcm-viz PCV2.2 (PCV-D7): плюс «движок не загрузит файл» из стора сводок — отдельным источником
   // (composeScheduleDiagnostics), чтобы приход сводки не пересчитывал синхронный линт.
   const allDiagnostics = composeScheduleDiagnostics(scheduleRef, (path) => getClipSummaryStore().entry(path))
-  // LP3.2 (LP-D10, бывший BK5-в): «эту проблему больше не показывать» — решение пользователя про
-  // конкретный файл, живущее в секции проекта. Правкой модели оно НЕ является и в журнал отмены не
-  // пишется (как навигация, PN-D4): отменять здесь нечего, а «вернуть» стоит рядом в самой панели.
-  const lintIgnores = ref<GTrackLintIgnore[]>([])
+  // GAF3.1: спектр, диапазон, окно, микс, скрытия линта и запись раскладки — на обоих адресах, с чтением
+  // секций (F-0167). Разбор раскладки и след шагов журнала остались здесь.
+  const settings = createLaneSettingsStore({
+    filePath,
+    journalAt: () => currentJournalAt(),
+    onLanesRead: (aStored) => applyStoredLanes(aStored),
+    onMixRead: (aJournalAt) => {
+      const moves = movesSinceJournalStamp(aJournalAt)
+      replaySectionLifecycle(SECTION_MIX_EXCLUDED, moves, LIFECYCLE_TRACE_MIX, aJournalAt)
+      return moves.length > 0
+    },
+  })
+  const { lintIgnores, ignoreDiagnostic, unignoreDiagnostic } = settings
+  const { laneSpectrum, getLaneSpectrum, ensureLaneSpectrum, setLaneSpectrum, clearLaneSpectrum } = settings
+  const { laneSpectrumRange, getLaneSpectrumRange, setLaneSpectrumRangeField, clearLaneSpectrumRange } = settings
+  const { laneSpectrumWindow, getLaneSpectrumWindow, setLaneSpectrumWindow } = settings
+  const { excludedFromMix, isVoiceInMix, setVoiceInMix } = settings
   /** То, что видят бейдж и список: находки за вычетом скрытых. */
   const diagnostics = computed<GTrackDiagnostic[]>(() => filterIgnored(allDiagnostics.value, lintIgnores.value))
   /** Скрытые прямо сейчас — для тумблера «показать скрытые» и кнопок «вернуть». */
   const ignoredDiagnostics = computed<GTrackDiagnostic[]>(
     () => allDiagnostics.value.filter((d) => !diagnostics.value.includes(d)),
   )
-  // ---- GAF1.1 (F-0167): секции дорожек, пока они не прочитаны -----------------------------------------
-  // Непрочитанная секция — не «секции нет»: на экране локальная копия, в проект она не пишется, а секция
-  // читается снова (followProjectSection). Правка владельца за это время (GAF-D4) у карт (спектр, диапазон,
-  // окно, микс, скрытия линта) ложится по тронутым записям поверх записанного, у раскладки — целиком.
-  const sectionFollows = new Map<string, SectionFollow>()
-  /** Карта, какой её видели в последний раз (восстановление или запись), — чтобы узнать тронутое. */
-  const seenEntries = new Map<string, ReadonlyMap<string, string>>()
-  /** Что тронуто, пока секция не прочитана: запись → её значение (undefined — убрана). */
-  const touchedEntries = new Map<string, Map<string, unknown>>()
-  const entriesOf = (aRecord: Readonly<Record<string, unknown>>): Map<string, string> =>
-    new Map(Object.entries(aRecord).map(([id, value]) => [id, JSON.stringify(value)]))
-  function stopSectionFollows(): void {
-    for (const follow of sectionFollows.values()) follow.stop()
-    sectionFollows.clear()
-  }
-  /**
-   * Записать секцию-карту. Прочитана — целиком (`aWriteWhole`), как всегда; нет — только то, что
-   * изменилось с прошлого раза: `aPatch` кладёт запись `aId` (undefined — убрать) поверх записанного.
-   */
-  function writeSectionMap(
-    aName: string,
-    aRecord: Readonly<Record<string, unknown>>,
-    aPatch: (aStored: unknown, aId: string, aValue: unknown) => unknown,
-    aWriteWhole: () => void,
-  ): void {
-    const seen = seenEntries.get(aName)
-    const now = entriesOf(aRecord)
-    seenEntries.set(aName, now)
-    const follow = sectionFollows.get(aName)
-    if (follow === undefined || !follow.unread()) {
-      aWriteWhole()
-      return
-    }
-    const touched = touchedEntries.get(aName) ?? new Map<string, unknown>()
-    touchedEntries.set(aName, touched)
-    for (const id of new Set([...(seen?.keys() ?? []), ...now.keys()])) {
-      if (seen?.get(id) === now.get(id)) continue
-      const text = now.get(id)
-      const value: unknown = text === undefined ? undefined : JSON.parse(text)
-      touched.set(id, value)
-      follow.edit(id, (aStored) => aPatch(aStored, id, value))
-    }
-  }
-  /** Правка карты `Record<id дорожки, …>`; секции нет — локальная копия с этой правкой, как у переноса. */
-  const patchLaneMap = (aWhole: Readonly<Record<string, unknown>>) => (aStored: unknown, aId: string, aValue: unknown): unknown => {
-    const next: Record<string, unknown> = { ...(typeof aStored === 'object' && aStored !== null ? aStored : aWhole) }
-    if (aValue === undefined) delete next[aId]
-    else next[aId] = aValue
-    return next
-  }
-
-  const lintIgnoreKey = (i: GTrackLintIgnore): string => `${i.voiceId}|${i.rule}`
-  const lintIgnoreRecord = (): Record<string, GTrackLintIgnore> =>
-    Object.fromEntries(lintIgnores.value.map((i) => [lintIgnoreKey(i), { voiceId: i.voiceId, rule: i.rule }]))
-  function persistLintIgnores(): void {
-    const key = filePath.value
-    if (key === null) return
-    writeSectionMap(SECTION_LINT_IGNORES, lintIgnoreRecord(), (aStored, aId, aValue) => {
-      const rest = (Array.isArray(aStored) ? aStored : []).filter((raw) => lintIgnoreKey((raw ?? {}) as GTrackLintIgnore) !== aId)
-      return aValue === undefined ? rest : [...rest, aValue]
-    }, () => writeProjectSectionFor(key, SECTION_LINT_IGNORES, lintIgnores.value.map((i) => ({ voiceId: i.voiceId, rule: i.rule }))))
-  }
-  function ignoreDiagnostic(d: GTrackDiagnostic): void {
-    if (lintIgnores.value.some((i) => i.voiceId === d.voiceId && i.rule === d.rule)) return
-    lintIgnores.value = [...lintIgnores.value, { voiceId: d.voiceId, rule: d.rule }]
-    persistLintIgnores()
-  }
-  function unignoreDiagnostic(voiceId: number, rule: GTrackLintRule): void {
-    const next = lintIgnores.value.filter((i) => !(i.voiceId === voiceId && i.rule === rule))
-    if (next.length === lintIgnores.value.length) return
-    lintIgnores.value = next
-    // Опустевший список пишется пустым массивом — как и у соседних секций: «ничего не скрыто» это
-    // осознанное состояние файла, а не отсутствие ответа.
-    persistLintIgnores()
-  }
 
   // GT3.1/3.2: the selected vertex (ephemeral). Declared before the immediate schedule watch (which
   // clears the selection) to avoid a temporal-dead-zone reference.
@@ -1118,179 +976,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   }
 
   // --- persistence ---
-  function storedLanesSnapshot(): StoredLane[] {
-    return lanes.value.map((l) => storedLaneSnapshot(l))
-  }
   function persist(): void {
-    const key = filePath.value
-    if (key === null) return
-    sectionFollows.get(SECTION_LANES)?.stop() // GAF-D4: раскладка цельная — позднее чтение правку не сменит
-    writeStoredLanes(key, storedLanesSnapshot(), currentJournalAt())
-  }
-
-  // GT8.1 (GT-D19): per-lane spectrum-settings override, persisted per file. Absent -> the lane's
-  // solo spectrum uses the global settings; present -> an independent SpectrogramSettings.
-  const laneSpectrum = ref<Record<number, SpectrogramSettings>>({})
-  function loadAllSpectrum(): Record<string, Record<number, unknown>> {
-    try {
-      const raw = localStorage.getItem(STORAGE_SPECTRUM_KEY())
-      const parsed = raw === null ? null : (JSON.parse(raw) as unknown)
-      return typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, Record<number, unknown>>) : {}
-    } catch {
-      return {}
-    }
-  }
-  function restoreSpectrum(): void {
-    const key = filePath.value
-    const stored = key === null ? undefined : loadAllSpectrum()[key]
-    const out: Record<number, SpectrogramSettings> = {}
-    if (stored !== undefined && stored !== null && typeof stored === 'object') {
-      for (const [idStr, raw] of Object.entries(stored)) out[Number(idStr)] = mergeStoredSettings(raw)
-    }
-    laneSpectrum.value = out
-  }
-  function persistSpectrum(): void {
-    const key = filePath.value
-    if (key === null) return
-    try {
-      const all = loadAllSpectrum()
-      all[key] = laneSpectrum.value
-      localStorage.setItem(STORAGE_SPECTRUM_KEY(), JSON.stringify(all))
-    } catch {
-      // ignore
-    }
-    writeSectionMap(SECTION_LANE_SPECTRUM, laneSpectrum.value, patchLaneMap(laneSpectrum.value),
-      () => writeProjectSectionFor(key, SECTION_LANE_SPECTRUM, laneSpectrum.value))
-  }
-  function getLaneSpectrum(laneId: number): SpectrogramSettings | null {
-    return laneSpectrum.value[laneId] ?? null
-  }
-  /** Create a lane override (seeded from `seed`, usually the global settings) if absent; return it. */
-  function ensureLaneSpectrum(laneId: number, seed: SpectrogramSettings): SpectrogramSettings {
-    const existing = laneSpectrum.value[laneId]
-    if (existing !== undefined) return existing
-    const created: SpectrogramSettings = { ...seed }
-    laneSpectrum.value = { ...laneSpectrum.value, [laneId]: created }
-    persistSpectrum()
-    return created
-  }
-  function setLaneSpectrum(laneId: number, settings: SpectrogramSettings): void {
-    laneSpectrum.value = { ...laneSpectrum.value, [laneId]: { ...settings } }
-    persistSpectrum()
-  }
-  function clearLaneSpectrum(laneId: number): void {
-    if (laneSpectrum.value[laneId] === undefined) return
-    const next = { ...laneSpectrum.value }
-    delete next[laneId]
-    laneSpectrum.value = next
-    persistSpectrum()
-  }
-
-  // SA2.1 (SA-D2 rev): the narrow per-field slot of the owner's manual start/stop, persisted like
-  // laneSpectrum (localStorage safety net + project section; only set fields are stored).
-  const laneSpectrumRange = ref<Record<number, LaneSpectrumRange>>({})
-  function loadAllSpectrumRange(): Record<string, Record<number, unknown>> {
-    try {
-      const raw = localStorage.getItem(STORAGE_SPECTRUM_RANGE_KEY())
-      const parsed = raw === null ? null : (JSON.parse(raw) as unknown)
-      return typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, Record<number, unknown>>) : {}
-    } catch {
-      return {}
-    }
-  }
-  function restoreSpectrumRange(): void {
-    const key = filePath.value
-    const stored = key === null ? undefined : loadAllSpectrumRange()[key]
-    const out: Record<number, LaneSpectrumRange> = {}
-    if (stored !== undefined && stored !== null && typeof stored === 'object') {
-      for (const [idStr, raw] of Object.entries(stored)) {
-        const r = sanitizeLaneSpectrumRange(raw)
-        if (r !== null) out[Number(idStr)] = r
-      }
-    }
-    laneSpectrumRange.value = out
-  }
-  function persistSpectrumRange(): void {
-    const key = filePath.value
-    if (key === null) return
-    try {
-      const all = loadAllSpectrumRange()
-      all[key] = laneSpectrumRange.value
-      localStorage.setItem(STORAGE_SPECTRUM_RANGE_KEY(), JSON.stringify(all))
-    } catch {
-      // ignore
-    }
-    writeSectionMap(SECTION_LANE_SPECTRUM_RANGE, laneSpectrumRange.value, patchLaneMap(laneSpectrumRange.value),
-      () => writeProjectSectionFor(key, SECTION_LANE_SPECTRUM_RANGE, laneSpectrumRange.value))
-  }
-  function getLaneSpectrumRange(laneId: number): LaneSpectrumRange | null {
-    return laneSpectrumRange.value[laneId] ?? null
-  }
-  /** Record (value) or clear (null) ONE manually entered bound. An empty record is dropped —
-   *  a lane without an entry has no manual bounds at all. */
-  function setLaneSpectrumRangeField(laneId: number, field: 'startHz' | 'stopHz', value: number | null): void {
-    const cur: LaneSpectrumRange = { ...(laneSpectrumRange.value[laneId] ?? {}) }
-    if (value === null) delete cur[field]
-    else cur[field] = value
-    const next = { ...laneSpectrumRange.value }
-    if (cur.startHz === undefined && cur.stopHz === undefined) delete next[laneId]
-    else next[laneId] = cur
-    laneSpectrumRange.value = next
-    persistSpectrumRange()
-  }
-  function clearLaneSpectrumRange(laneId: number): void {
-    if (laneSpectrumRange.value[laneId] === undefined) return
-    const next = { ...laneSpectrumRange.value }
-    delete next[laneId]
-    laneSpectrumRange.value = next
-    persistSpectrumRange()
-  }
-
-  // SA3.1 (SA-D7): the auto-window seed slot, persisted like laneSpectrumRange. A lane with a
-  // whole-object laneSpectrum override ignores the seed (the override's window is the owner's).
-  const laneSpectrumWindow = ref<Record<number, number>>({})
-  function loadAllSpectrumWindow(): Record<string, Record<number, unknown>> {
-    try {
-      const raw = localStorage.getItem(STORAGE_SPECTRUM_WINDOW_KEY())
-      const parsed = raw === null ? null : (JSON.parse(raw) as unknown)
-      return typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, Record<number, unknown>>) : {}
-    } catch {
-      return {}
-    }
-  }
-  function restoreSpectrumWindow(): void {
-    const key = filePath.value
-    const stored = key === null ? undefined : loadAllSpectrumWindow()[key]
-    const out: Record<number, number> = {}
-    if (stored !== undefined && stored !== null && typeof stored === 'object') {
-      for (const [idStr, raw] of Object.entries(stored)) {
-        if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) out[Number(idStr)] = raw
-      }
-    }
-    laneSpectrumWindow.value = out
-  }
-  function persistSpectrumWindow(): void {
-    const key = filePath.value
-    if (key === null) return
-    try {
-      const all = loadAllSpectrumWindow()
-      all[key] = laneSpectrumWindow.value
-      localStorage.setItem(STORAGE_SPECTRUM_WINDOW_KEY(), JSON.stringify(all))
-    } catch {
-      // ignore
-    }
-    writeSectionMap(SECTION_LANE_SPECTRUM_WINDOW, laneSpectrumWindow.value, patchLaneMap(laneSpectrumWindow.value),
-      () => writeProjectSectionFor(key, SECTION_LANE_SPECTRUM_WINDOW, laneSpectrumWindow.value))
-  }
-  function getLaneSpectrumWindow(laneId: number): number | null {
-    return laneSpectrumWindow.value[laneId] ?? null
-  }
-  function setLaneSpectrumWindow(laneId: number, window: number | null): void {
-    const next = { ...laneSpectrumWindow.value }
-    if (window === null) delete next[laneId]
-    else next[laneId] = window
-    laneSpectrumWindow.value = next
-    persistSpectrumWindow()
+    settings.persistLanes(lanes.value.map((l) => storedLaneSnapshot(l)))
   }
 
   /** SA2.0/SA2.1 (SA-D5): the «Авто-диапазон Y» toggle. Enabling returns the lane to the tri-state
@@ -1303,54 +990,6 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     if (on) clearLaneSpectrumRange(id)
   }
 
-  // owner 2026-07-13: per-voice inclusion in the OVERALL (combined) wave/spectrum — independent of the
-  // eye (curve-lane display) and mute (audio). Persisted per file like the lane config, so a same-file
-  // reload (Save / mute) keeps it while a file switch loads the new file's set.
-  const excludedFromMix = ref<Set<number>>(new Set())
-  function loadAllMix(): Record<string, number[]> {
-    try {
-      const raw = localStorage.getItem(STORAGE_MIX_KEY())
-      const parsed = raw === null ? null : (JSON.parse(raw) as unknown)
-      return typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, number[]>) : {}
-    } catch {
-      return {}
-    }
-  }
-  function restoreMix(): void {
-    const key = filePath.value
-    const stored = key === null ? undefined : loadAllMix()[key]
-    excludedFromMix.value = new Set(Array.isArray(stored) ? stored : [])
-  }
-  function persistMix(): void {
-    const key = filePath.value
-    if (key === null) return
-    try {
-      const all = loadAllMix()
-      all[key] = [...excludedFromMix.value]
-      localStorage.setItem(STORAGE_MIX_KEY(), JSON.stringify(all))
-    } catch {
-      // ignore
-    }
-    const whole = stampMixSection([...excludedFromMix.value], currentJournalAt())
-    writeSectionMap(SECTION_MIX_EXCLUDED, mixRecord(), (aStored, aId, aValue) => {
-      const stored = readMixSection(aStored)
-      if (stored.excluded === null) return whole
-      // Пометка остаётся прежней: она говорит о записанном множестве, а правка — об одном голосе.
-      const rest = stored.excluded.filter((id): id is number => typeof id === 'number' && id !== Number(aId))
-      return stampMixSection(aValue === undefined ? rest : [...rest, Number(aId)], stored.journalAt)
-    }, () => writeProjectSectionFor(key, SECTION_MIX_EXCLUDED, whole))
-  }
-  const mixRecord = (): Record<string, true> => Object.fromEntries([...excludedFromMix.value].map((id) => [String(id), true as const]))
-  function isVoiceInMix(voiceId: number): boolean {
-    return !excludedFromMix.value.has(voiceId)
-  }
-  function setVoiceInMix(voiceId: number, inMix: boolean): void {
-    const next = new Set(excludedFromMix.value)
-    if (inMix) next.delete(voiceId)
-    else next.add(voiceId)
-    excludedFromMix.value = next
-    persistMix()
-  }
   // Voice ids feeding the overall wave/spectrum. Empty = full mix (no solo) when NOTHING is excluded;
   // otherwise the explicit included subset. `hasMixVoices` gates the graph when EVERYTHING is excluded
   // (an empty solo set would otherwise be interpreted as "full mix" by the views).
@@ -1451,7 +1090,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       return
     }
     const key = filePath.value
-    const restored = key === null ? null : mapStoredLanes(loadAllStored()[key])
+    const restored = key === null ? null : mapStoredLanes(readLocalLanes(key))
     lanes.value = restored !== null ? restored : defaultLanes()
   }
 
@@ -1521,30 +1160,11 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     // GAF1.1 (F-0167): шесть секций — придержанными: разбираются они после журнала (ниже, release), а
     // не прочитавшаяся приходит сама, когда прочтётся, — тоже не раньше него.
     const current = (): boolean => !layerDisposed && reqId === projectRestoreReqId && key === filePath.value
-    const land = (aApply: (aStored: unknown) => void) => (aRead: SectionRead): void => {
-      if (current() && aRead.state !== 'failed') aApply(aRead.state === 'value' ? aRead.value : null)
-    }
-    stopSectionFollows()
-    seenEntries.clear()
-    touchedEntries.clear()
-    seenEntries.set(SECTION_LANE_SPECTRUM, entriesOf(laneSpectrum.value))
-    seenEntries.set(SECTION_LANE_SPECTRUM_RANGE, entriesOf(laneSpectrumRange.value))
-    seenEntries.set(SECTION_LANE_SPECTRUM_WINDOW, entriesOf(laneSpectrumWindow.value))
-    seenEntries.set(SECTION_MIX_EXCLUDED, entriesOf(mixRecord()))
-    seenEntries.set(SECTION_LINT_IGNORES, entriesOf(lintIgnoreRecord()))
     // NP5.6 (NP-D9): документ родился из заготовки — её раскладка УЖЕ на экране и уже записана
     // (restoreOrDefault). Секция описывает ПРОШЛОЕ этого пути: вчерашнюю работу владельца, а после
     // «Очистить» её и вовсе нет, и засев из localStorage подставил бы ту же вчерашнюю дорожку в секцию
-    // нового документа. Поэтому прочитанное не разбирается вовсе.
-    sectionFollows.set(SECTION_LANES, followProjectSection(key, SECTION_LANES, land((aStored) => {
-      if (aTemplate === null) applyStoredLanes(key, aStored)
-    }), true))
-    sectionFollows.set(SECTION_LANE_SPECTRUM, followProjectSection(key, SECTION_LANE_SPECTRUM, land((aStored) => applyStoredSpectrum(key, aStored)), true))
-    sectionFollows.set(SECTION_LANE_SPECTRUM_RANGE, followProjectSection(key, SECTION_LANE_SPECTRUM_RANGE, land((aStored) => applyStoredRange(key, aStored)), true))
-    sectionFollows.set(SECTION_LANE_SPECTRUM_WINDOW, followProjectSection(key, SECTION_LANE_SPECTRUM_WINDOW, land((aStored) => applyStoredWindow(key, aStored)), true))
-    sectionFollows.set(SECTION_MIX_EXCLUDED, followProjectSection(key, SECTION_MIX_EXCLUDED, land((aStored) => applyStoredMix(key, aStored)), true))
-    sectionFollows.set(SECTION_LINT_IGNORES, followProjectSection(key, SECTION_LINT_IGNORES, land(applyStoredLintIgnores), true))
-    const follows = [...sectionFollows.values()]
+    // нового документа. Поэтому прочитанная раскладка не разбирается вовсе.
+    const reads = settings.startReads(key, current, aTemplate !== null)
     const [undoChain, shadow] = await Promise.all([
       // VL5.2 fix: adopt from MAIN, not head — main moves atomically with every append, while
       // head is a debounced ref that can lag (races its own append; a save snapshot is a CHILD
@@ -1565,7 +1185,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       // shadow-model SM3.1: тень расписания — единственный источник, про который ТОЧНО известно,
       // что он описывает лежащий сейчас на диске файл: сервер сверяет хеш байтов.
       readProjectShadowFor(key),
-      ...follows.map((aFollow) => aFollow.ready),
+      ...reads.ready,
     ])
     // QF2 (замечание 3 критика): экземпляр, чья область уже остановлена, не восстанавливает ничего —
     // его ответы приходят из чужого времени (в общем прогоне bun — от стаба следующего файла).
@@ -1866,111 +1486,23 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       console.warn('[undo-diag] undo-log chain fetch failed; history sync stays off for this file until reopen')
     }
 
-    // Порядок разбора — прежний: дорожки, спектр, диапазон, окно, микс, скрытия.
-    for (const follow of follows) follow.release()
+    reads.release()
   }
 
-  // GAF1.1: разбор прочитанной секции. `null` — секции НЕТ (и только это: не прочитавшаяся сюда не приходит).
-  function applyStoredLanes(key: string, storedLanes: unknown): void {
-    if (storedLanes === null) {
-      // No section yet -> one-time migration seeded from localStorage (already applied on screen).
-      // QF2 (QF-D7): засев — без пометки позиции журнала: localStorage её не знает.
-      const local = loadAllStored()[key]
-      if (Array.isArray(local) && local.length > 0) writeProjectSectionFor(key, SECTION_LANES, stampLanesSection(local, null))
-    } else {
-      // QF2 (F-0068, QF-D7): секция сказала, какой позиции журнала она соответствует. Отстала от
-      // показанной (крах между отправкой журнала и отправкой секции — измерено) — её догоняет след тех
-      // же шагов, что прошёл курсор; совпала или пометки нет — поведение прежнее.
-      const stored = readLanesSection(storedLanes)
-      const moves = movesSinceJournalStamp(stored.journalAt)
-      const mappedLanes = mapStoredLanes(stored.lanes, voicesDisappearingOn(moves))
-      // An existing-but-empty section means "no lanes stored": keep the defaults, do NOT reseed.
-      // QF2 (замечание 2 критика): след догоняет только раскладку, взятую ИЗ ЭТОЙ секции, — пометка
-      // говорит о ней, а не об умолчании или первой краске. Пустая/битая секция — как прежде: умолчание
-      // на экране, секция не перезаписывается (PR-D13: умолчания в проект не сеем).
-      if (mappedLanes !== null) {
-        lanes.value = mappedLanes
-        replaySectionLifecycle(SECTION_LANES, moves, LIFECYCLE_TRACE_LANES, stored.journalAt)
-      }
-    }
-  }
-  function applyStoredSpectrum(key: string, storedSpectrum: unknown): void {
-    if (storedSpectrum !== null && typeof storedSpectrum === 'object') {
-      const out: Record<number, SpectrogramSettings> = {}
-      for (const [idStr, raw] of Object.entries(storedSpectrum)) out[Number(idStr)] = mergeStoredSettings(raw)
-      laneSpectrum.value = out
-    } else {
-      const local = loadAllSpectrum()[key]
-      if (local !== undefined && local !== null && Object.keys(local).length > 0) {
-        writeProjectSectionFor(key, SECTION_LANE_SPECTRUM, local)
-      }
-    }
-  }
-  function applyStoredRange(key: string, storedRange: unknown): void {
-    if (storedRange !== null && typeof storedRange === 'object') {
-      const out: Record<number, LaneSpectrumRange> = {}
-      for (const [idStr, raw] of Object.entries(storedRange)) {
-        const r = sanitizeLaneSpectrumRange(raw)
-        if (r !== null) out[Number(idStr)] = r
-      }
-      laneSpectrumRange.value = out
-    } else {
-      const local = loadAllSpectrumRange()[key]
-      if (local !== undefined && local !== null && Object.keys(local).length > 0) {
-        writeProjectSectionFor(key, SECTION_LANE_SPECTRUM_RANGE, local)
-      }
-    }
-  }
-  function applyStoredWindow(key: string, storedWindow: unknown): void {
-    if (storedWindow !== null && typeof storedWindow === 'object') {
-      const out: Record<number, number> = {}
-      for (const [idStr, raw] of Object.entries(storedWindow)) {
-        if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) out[Number(idStr)] = raw
-      }
-      laneSpectrumWindow.value = out
-    } else {
-      const local = loadAllSpectrumWindow()[key]
-      if (local !== undefined && local !== null && Object.keys(local).length > 0) {
-        writeProjectSectionFor(key, SECTION_LANE_SPECTRUM_WINDOW, local)
-      }
-    }
-  }
-  function applyStoredMix(key: string, storedMix: unknown): void {
-    if (storedMix === null) {
-      const local = loadAllMix()[key]
-      if (Array.isArray(local) && local.length > 0) writeProjectSectionFor(key, SECTION_MIX_EXCLUDED, stampMixSection(local, null))
-    } else {
-      // QF2 (QF-D7): то же, что у дорожек выше, — своей пометкой: секции пишутся порознь и отстают порознь.
-      const stored = readMixSection(storedMix)
-      if (stored.excluded !== null) {
-        excludedFromMix.value = new Set(stored.excluded.filter((n): n is number => typeof n === 'number'))
-        const moves = movesSinceJournalStamp(stored.journalAt)
-        replaySectionLifecycle(SECTION_MIX_EXCLUDED, moves, LIFECYCLE_TRACE_MIX, stored.journalAt)
-        // GAF-D4: шаги, переигранные по пометке, могли быть сделаны ДО правки владельца, пока секция не
-        // читалась (добавил голос, исключил его из микса), — последнее слово за правкой.
-        const touched = touchedEntries.get(SECTION_MIX_EXCLUDED)
-        if (moves.length > 0 && touched !== undefined && touched.size > 0) {
-          const next = new Set(excludedFromMix.value)
-          for (const [id, value] of touched) {
-            if (value === undefined) next.delete(Number(id))
-            else next.add(Number(id))
-          }
-          excludedFromMix.value = next
-          persistMix()
-        }
-      }
-    }
-  }
-  function applyStoredLintIgnores(storedLintIgnores: unknown): void {
-    // LP3.2: скрытия линта. Санитайзер строгий — правило сверяется со списком известных: файл
-    // проекта переживает версии редактора, и неизвестное правило иначе висело бы мёртвым скрытием.
-    if (Array.isArray(storedLintIgnores)) {
-      lintIgnores.value = storedLintIgnores.flatMap((raw): GTrackLintIgnore[] => {
-        if (typeof raw !== 'object' || raw === null) return []
-        const { voiceId, rule } = raw as { voiceId?: unknown; rule?: unknown }
-        return typeof voiceId === 'number' && isGTrackLintRule(rule) ? [{ voiceId, rule }] : []
-      })
-    }
+  // QF2 (F-0068, QF-D7): секция раскладки сказала, какой позиции журнала она соответствует. Отстала от
+  // показанной (крах между отправкой журнала и отправкой секции — измерено) — её догоняет след тех
+  // же шагов, что прошёл курсор; совпала или пометки нет — поведение прежнее.
+  function applyStoredLanes(aStored: unknown): void {
+    const stored = readLanesSection(aStored)
+    const moves = movesSinceJournalStamp(stored.journalAt)
+    const mappedLanes = mapStoredLanes(stored.lanes, voicesDisappearingOn(moves))
+    // An existing-but-empty section means "no lanes stored": keep the defaults, do NOT reseed.
+    // QF2 (замечание 2 критика): след догоняет только раскладку, взятую ИЗ ЭТОЙ секции, — пометка
+    // говорит о ней, а не об умолчании или первой краске. Пустая/битая секция — как прежде: умолчание
+    // на экране, секция не перезаписывается (PR-D13: умолчания в проект не сеем).
+    if (mappedLanes === null) return
+    lanes.value = mappedLanes
+    replaySectionLifecycle(SECTION_LANES, moves, LIFECYCLE_TRACE_LANES, stored.journalAt)
   }
 
   // Edit state (dirty / undo / redo). Declared BEFORE the immediate schedule watch so that watch can
@@ -2280,7 +1812,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       // gone»): плашка «повторяю…» не висит за ушедшим слоем, и брошенная правка не исчезает молча.
       endWriteRetrySeries('owner gone', true)
       layerDisposed = true
-      stopSectionFollows()
+      settings.stopReads()
       cancelAutoWriteTimer()
     })
   }
@@ -3425,14 +2957,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     focusedStop.value = null // AH2.1: a fresh file (or a rebuild) starts with no focus
     syncSchedule()
     refreshEditState(false) // reset dirty/undo/redo to the freshly-loaded (saved) baseline
-    restoreSpectrum() // GT8.1: per-lane spectrum overrides are per file
-    restoreSpectrumRange() // SA2.1: manual Y-range fields are per file too
-    restoreSpectrumWindow() // SA3.1: the auto-window seeds are per file too
-    restoreMix() // owner 2026-07-13: per-voice overall-mix exclusions are per file
-    // LP3.2: скрытия — тоже per file. Сбрасываем СРАЗУ (страховки в localStorage у них нет), а
-    // настоящее значение приедет из секции проекта ниже; иначе чужие скрытия пережили бы смену файла.
-    lintIgnores.value = []
-    stopSectionFollows() // GAF1.1: секции прежнего файла (и прежнего восстановления) больше не ждём
+    settings.restoreLocal() // настройки дорожек — тоже per file (спектр, диапазон, окно, микс, скрытия)
+    settings.stopReads() // GAF1.1: секции прежнего файла (и прежнего восстановления) больше не ждём
     const reqId = ++projectRestoreReqId
     if (model.value === null) {
       lanes.value = []
@@ -3995,13 +3521,11 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   /**
    * NP7.6 (NP-D29): след шага жизненного цикла в секции `mixExcluded` — то же, что выше для
    * `voiceState`, по правилу-двойнику (voice-state-model.ts). Множество живёт в памяти, поэтому
-   * решение синхронное; запись секции — прежним `persistMix` (дебаунс и сброс на смене файла).
+   * решение синхронное; запись секции — та же, что у жеста (дебаунс и сброс на смене файла).
    */
   function applyLifecycleMix(aStep: GTrackUndoStep | undefined, aSide: LifecycleSide): void {
     const next = mixExcludedAfterLifecycleStep(excludedFromMix.value, aStep, aSide)
-    if (next === null) return
-    excludedFromMix.value = next
-    persistMix()
+    if (next !== null) settings.setExcludedFromMix(next)
   }
 
   /**

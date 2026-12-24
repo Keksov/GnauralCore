@@ -22,16 +22,16 @@
 
 /** Every section the component reads or writes, with what it holds and who writes it. The order is the guide's table. */
 export const PROJECT_SECTIONS = {
-  gtrackLanes: 'the track editor\'s lanes, stamped with the journal position (composables/use-gtrack-lanes.ts)',
-  laneSpectrum: 'per-lane spectrum settings overrides (composables/use-gtrack-lanes.ts)',
-  mixExcluded: 'voices excluded from the overall mix, stamped with the journal position (composables/use-gtrack-lanes.ts)',
+  gtrackLanes: 'the track editor\'s lanes, stamped with the journal position (composables/use-gtrack-lanes.ts via composables/lane-settings-store.ts)',
+  laneSpectrum: 'per-lane spectrum settings overrides (composables/lane-settings-store.ts)',
+  mixExcluded: 'voices excluded from the overall mix, stamped with the journal position (composables/lane-settings-store.ts)',
   waveform: 'the Tracks tab\'s display preferences (components/TracksPanel.vue)',
   viewTracks: 'the Tracks tab\'s spectrogram time/frequency window (components/TracksPanel.vue via composables/use-project-view-state.ts)',
   voiceState: 'voice colour / hidden / muted (composables/use-voice-state.ts; the server render reads it, server/server-module.ts)',
   panelLayout: 'the panel dock layout tree (composables/use-project-panel-layout.ts)',
-  lintIgnores: 'lint diagnostics the owner hid (composables/use-gtrack-lanes.ts)',
-  laneSpectrumRange: 'per-lane manual spectrum bounds (composables/use-gtrack-lanes.ts)',
-  laneSpectrumWindow: 'per-lane seed of the automatic spectrum window (composables/use-gtrack-lanes.ts)',
+  lintIgnores: 'lint diagnostics the owner hid (composables/lane-settings-store.ts)',
+  laneSpectrumRange: 'per-lane manual spectrum bounds (composables/lane-settings-store.ts)',
+  laneSpectrumWindow: 'per-lane seed of the automatic spectrum window (composables/lane-settings-store.ts)',
   graphLayout: 'drag-bar orders of blocks, channels and lane graphs (composables/use-graph-layout.ts)',
   overallGraphs: 'the overall wave/spectrum blocks folded and hidden (composables/use-overall-graphs.ts)',
 } as const
