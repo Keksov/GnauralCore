@@ -15,7 +15,7 @@ import { takeJournalWipeOnOpen } from './journal-wipe-on-open'
 import { GTrackModel, SCHEDULE_META_FIELDS, clampPointTime, createGTrackHistory, normalizeScheduleData, sameScheduleContent, scheduleContentSignature, trimUndoJournal, type GTrackPoint, type GTrackRebaseReport, type GTrackSchedule, type GTrackScheduleMeta, type GTrackUndoJournal, type GTrackUndoStep, type GTrackVoice, type GTrackVoiceDuplicateOverrides, type GTrackVoiceLaneRef,type GTrackVoiceLaneSnapshot, type GTrackVoiceSpec } from './gtrack-model'
 import { useUndoJournalSettings } from './use-undo-journal-settings'
 import { GTRACK_MODES, pointValue, valuePatchForMode, voicePlottedInMode, type GTrackBaseScale, type GTrackMode } from './gtrack-render'
-import { extractVoiceBlockLine, findPreparseVoiceIds, patchGnauralXml } from './gtrack-xml'
+import { findPreparseVoiceIds } from './gtrack-xml'
 import { applyEndClickFix, applyLoopClickFix, applyLoopClickFixReverse, applyZeroRunFix, clipUnloadableDiagnostics, filterIgnored, lintSchedule, mergeDiagnostics, type ClipEntryLike, type GTrackDiagnostic } from './gtrack-lint'
 import { getClipSummaryStore } from './clip-summary-store'
 import { PCM_TYPE_INDEX } from './voice-types'
@@ -26,7 +26,6 @@ import {
   clearProjectUndoLogFor,
   deleteProjectUndoLogBranchFor,
   discardPendingUndoLogFor,
-  flushPendingProjectWritesAwaited,
   flushProjectUndoLogFor,
   queueProjectUndoLogCommitsFor,
   queueProjectUndoLogRefsFor,
@@ -35,7 +34,6 @@ import {
   readProjectUndoLogChainFor,
   onProjectGone,
   onUndoLogAppendResult,
-  UNDO_PUT_DEBOUNCE_MS,
   writeProjectShadowFor,
 } from './use-project'
 import {
@@ -60,6 +58,7 @@ import { addPointAfter as addPointAfterOp, type NewPointDefaults } from './point
 // NP6.2 (NP-D14): правило режима Free Hand — какую кривую взял клик и что с ней делать. Тоже чистое.
 import { curvePointAt, planFreeHandPoint } from './free-hand-point'
 import { useNewProjectDefaultsStore } from '../stores/new-project-defaults'
+import { createLaneFileWrite } from './lane-file-write'
 import { createLaneSelection, multiSelectionKey } from './lane-selection'
 import { captureStepSelection, resolveStepSelection } from './step-selection'
 import {
@@ -86,31 +85,15 @@ import {
 } from './lifecycle-section-stamp'
 import { baseSharesPointIdentity, type IdentitySchedule } from './undo-log-sync'
 import { journalDiag, journalTripwire, resetJournalTripwire, sigDiff } from './journal-diag'
-// QF1 (F-0070, QF-D1): правило повтора отказавшей записи документа и плашки о ней — чистое, отдельно.
-import {
-  EXIT_BUSY_RETRY_BUDGET_MS,
-  UnwrittenEditsError,
-  describeWriteFailure,
-  emitWriteRetryEvent,
-  realWriteRetryClock,
-  writeRetryDelayMs,
-  writeRetryNoticeDue,
-  type WriteFailure,
-  type WriteFailureCause,
-  type WriteRetryClock,
-  type WriteRetryNotice,
-} from './write-retry'
+import { realWriteRetryClock, type WriteRetryClock } from './write-retry'
 import { withDeltaIdMismatchReporter, type DeltaIdMismatchReporter, type GTrackVoiceProjectRecord } from './gtrack-model'
 // GAF3.1: секция проекта и локальная копия каждой настройки дорожек — отдельным модулем.
 import { SECTION_LANES, SECTION_MIX_EXCLUDED, createLaneSettingsStore, readLocalLanes, writeStoredLanes } from './lane-settings-store'
 import { viewKey } from '../view-keys'
-import { startPatientTimer } from '../../../HostKitCore/ui/app/patient-timer'
 import { laneOwnColor } from './gtrack-voice-color'
 
+export type { GTrackFileConflict } from './lane-file-write'
 export { laneFocusStop, laneIdOfFocusStop } from './lane-focus'
-
-/** Сколько выход и операция над файлом ждут уже идущую запись, прежде чем признать её зависшей. */
-const SAVING_WAIT_MS = 2_000
 
 /** VL5.1 (undo-versioned-log): a pre-window history row for the panel — a commit older than the
  *  in-memory undo window, living only in the log. Delta rows carry the mapped step (tooltips). */
@@ -281,13 +264,6 @@ export interface GTrackFreeHandPoint {
  *    голос заперт генератором (GT3.7, у него свой разговор «сделать редактируемым»).
  */
 export type GTrackFreeHandOutcome = 'added' | 'before-first' | 'on-point' | 'blocked'
-
-/** JF1.2 (JF-D9): a detected external change to the current file, awaiting the owner's arbitration. */
-export interface GTrackFileConflict {
-  readonly path: string
-  /** The external schedule held back by buildModel; null when detected at save time (mtime moved). */
-  readonly pendingData: GnauralScheduleData | null
-}
 
 export interface ResolvedGTrackLane {
   readonly id: number
@@ -664,9 +640,6 @@ export function templateLanesFor(
 export function storeTemplateLanesFor(aPath: string, aVoiceIds: readonly number[], aConfig: GTrackNewLaneConfig): void {
   writeStoredLanes(aPath, templateLanesFor(aVoiceIds, aConfig, 1).map(storedLaneSnapshot), null)
 }
-
-/** QF1 (F-0070): запросы записи документа не зовут тост IW2.4 — их отказ говорит плашка серии повторов. */
-const WRITE_REQUEST_OPTIONS = { reportFailure: false } as const
 
 /** QF1: необязательные зависимости слоя — только для замков; продакшен зовёт без них. */
 export interface GtrackLanesOptions {
@@ -1525,309 +1498,32 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     perfLogVerbose('refreshEditState', perfStart, m === null ? {} : scheduleSize(m.schedule))
   }
 
-  // JF1.2 (JF-D9): arbitration for an EXTERNAL change to the current file. Two detectors feed one
-  // state: buildModel holds a same-path reload that would drop unwritten edits, and saveEdits
-  // refuses to overwrite a file whose mtime moved outside our own writes. While a conflict is
-  // pending the auto-write stays suspended; the dialog (TracksPanel) calls resolveFileConflict.
-  const fileConflict = shallowRef<GTrackFileConflict | null>(null)
-  let lastKnownFileMtime: number | null = null
-  let adoptExternalReload = false
-  // NP7.13 (владелец: «Файл изменён снаружи … Хотя никто не трогал этот файл»). Оба детектора выше
-  // узнавали о НАШЕЙ записи только из ОТВЕТА на неё: saveEdits сдвигал базу mtime из ответа, а
-  // buildModel считал перезагрузку своей по флагу post-save, который взводится тоже после ответа.
-  // Запись, дошедшая до диска с потерянным ответом (обрыв после rename; повтор POST получает 409,
-  // потому что первый экземпляр уже сдвинул mtime), и уведомление сервера, обогнавшее ответ, обе
-  // выглядели внешней правкой. Теперь «своя» — это то, что ЛЕЖИТ НА ДИСКЕ: запись помнит своё
-  // содержимое, пока её судьба не выяснена, и сверяется с диском, когда ответ не пришёл или пришёл
-  // позже перезагрузки. Внешняя правка — всё ещё то, чего мы не писали: её ловят те же два детектора.
-  interface OwnWrite {
-    readonly path: string
-    /** Ровно то, что ушло в POST: сверка с диском — побайтная, без допусков. */
-    readonly content: string
-    /** Флаги post-save (JF7.4 / F-0004) для перезагрузки, которую эта запись вызвала. */
-    readonly stepId: string | null
-    readonly cursor: number
-    /** LER-D1 (F-0134): подпись содержимого модели, ушедшего в эту запись, — третья половина того же теста. */
-    readonly signature: string
-    /** true — судьбу записи ещё выясняет сам saveEdits; false — ответ потерян и диск молчал:
-     *  выяснять будет следующий контакт (перезагрузка или запись). */
-    inFlight: boolean
-  }
-  let ownWrite: OwnWrite | null = null
+  // GAF3.3: запись в файл — дебаунс, повтор отказа, конфликт с внешней правкой, своя запись с потерянным
+  // ответом, дописывание перед выходом и операцией — отдельным модулем (lane-file-write.ts). Модель перестраивает
+  // слой (buildModel): он же спрашивает у модуля, чья это перезагрузка. Строится ДО немедленного наблюдателя.
+  const fileWrite = createLaneFileWrite({
+    filePath,
+    schedule,
+    model,
+    dirty,
+    dragging: () => dragging,
+    settleLiveEdit: () => settleLiveEdit(),
+    rebuild: (aData) => buildModel(aData),
+    clock: aOptions.writeRetryClock ?? realWriteRetryClock,
+    publishNotices: aOptions.publishNotices === true,
+  })
+  const {
+    saving, saveEdits, fileConflict, resolveFileConflict, writeRetryNotice, writeRetryAbandoned,
+    scheduleAutoWrite, knownFileBlockOf, flushPendingWritesBeforeExit, flushPendingWritesBeforeOperation,
+  } = fileWrite
 
-  // voice-block-restore VBR-D3 (F-0137): текст файла, который клиент знает как ТЕКУЩИЙ, — источник блока, который
-  // удаление голоса кладёт в свой шаг (fileBlock), чтобы отмена вернула в файл прежний блок, а не новый из модели.
-  // Удаление — один синхронный жест без сети, поэтому текст держится заранее. Что его даёт:
-  //  * документ, который запись (saveEdits) прочитала перед патчем, — это и есть диск в эту минуту; легла запись —
-  //    ровно отправленный текст;
-  //  * свежее чтение после КАЖДОЙ перестройки/выдачи расписания, кроме перезагрузки своей записи (её текст уже
-  //    записан выше): открытие, смена файла, внешняя правка, повторная выдача стора. Внешняя правка, меняющая только
-  //    незнакомые модели теги, приходит как повторная выдача с той же подписью («dump equals the model BASE») —
-  //    без перечтения здесь остался бы устаревший блок, а устаревший блок хуже никакого: возвращает чужое.
-  // Поколение: любая более поздняя запись или чтение вытесняет летящее чтение. Пока чтение летит (и когда диск не
-  // ответил), текста нет — удаление идёт шагом без поля и говорит об этом строкой следа, а не догадкой.
-  // Документ до летящей записи и после неё годятся оба: блок этого голоса в них различается только тем, что проход 1
-  // перепишет при возврате (записи, entrycount, description, mono).
-  let knownDocument: { readonly path: string; readonly content: string } | null = null
-  let knownDocumentGen = 0
-  function establishKnownDocument(aPath: string, aContent: string): void {
-    knownDocumentGen += 1
-    knownDocument = { path: aPath, content: aContent }
-  }
-  function refreshKnownDocument(aPath: string | null): void {
-    const gen = ++knownDocumentGen
-    knownDocument = null
-    if (aPath === null || !aPath.toLowerCase().endsWith('.gnaural')) return
-    void audioApi
-      .fetchEditorDocument(aPath)
-      .then((doc) => {
-        if (gen !== knownDocumentGen || filePath.value !== aPath || typeof doc.content !== 'string') return
-        knownDocument = { path: aPath, content: doc.content }
-      })
-      .catch(() => {
-        /* текста нет — удаление скажет об этом строкой следа (VBR-D3) */
-      })
-  }
-  /** VBR-D3: блок голоса в известном тексте файла — или null и строка следа с причиной. */
-  function knownFileBlockOf(aVoiceId: number): string | null {
-    const path = filePath.value
-    const doc = knownDocument
-    const reason = doc === null
-      ? 'текст файла неизвестен (чтение не пришло или не удалось)'
-      : doc.path !== path
-        ? 'известный текст — другого файла'
-        : null
-    const block = reason === null ? extractVoiceBlockLine(doc!.content, aVoiceId) : null
-    if (block === null) {
-      journalDiag('voice-remove: шаг без fileBlock — отмена запишет блок из модели (VBR-D3)', {
-        voice: aVoiceId,
-        reason: reason ?? 'голоса нет в известном тексте файла (ещё не записан)',
-      })
-    }
-    return block
-  }
-  /** Перезагрузка того же файла, пришедшая, пока своя запись не выяснена, — ждёт её исхода. */
-  let parkedReload: GnauralScheduleData | null = null
-  function resolveFileConflict(choice: 'reload' | 'keepMine'): void {
-    const conflict = fileConflict.value
-    if (conflict === null) return
-    fileConflict.value = null
-    lastKnownFileMtime = null // both outcomes adopt a fresh baseline at the next contact
-    ownWrite = null // NP7.13: арбитраж решил судьбу файла — прежняя запись больше не «своя»
-    parkedReload = null
-    if (choice === 'reload') {
-      adoptExternalReload = true
-      if (conflict.pendingData !== null) {
-        buildModel(conflict.pendingData)
-      } else {
-        void useAudioStore().loadGnauralSchedule(conflict.path, true, 'conflict-reload')
-      }
-      return
-    }
-    // keepMine: the next write deliberately overwrites the external version. The patch runs over
-    // the freshly fetched document, so external changes OUTSIDE the model's voices still survive.
-    scheduleAutoWrite()
-  }
-
-  // JF1.1 (JF-D2): the write-through scheduler. Runs the SAME saveEdits path as the manual button
-  // (fetch document → patch → optimistic-mtime save → post-save reload through the buildModel
-  // guards) on the undo-log tick. Declared here, right after refreshEditState which calls it —
-  // everything it reads at RUN time (saving, dragging, saveEdits) is declared later in this
-  // factory, but the timer only fires after setup completes (see setup-order TDZ, TE4.8).
-  // QF1 (F-0070): таймер один на дебаунс и на повтор отказавшей записи — второго цикла не бывает по
-  // построению. Часы приходят параметром (замок задаёт паузы явно), в продакшене — настоящие.
-  const retryClock = aOptions.writeRetryClock ?? realWriteRetryClock
-  let autoWriteTimer: unknown = null
-  /** true — в таймере стоит ПОВТОР отказавшей записи, а не дебаунс правки. */
-  let autoWriteRetryArmed = false
-  /** QF1: выход/операция дописывают сами (writePendingNow); автозапись тем временем ждёт их. */
-  let flushInProgress = false
-  let scheduleAfterFlush = false
-  function cancelAutoWriteTimer(): void {
-    if (autoWriteTimer !== null) retryClock.clearTimeout(autoWriteTimer)
-    autoWriteTimer = null
-    autoWriteRetryArmed = false
-  }
-  function scheduleAutoWrite(): void {
-    // QF1: пока ждём повтора «занят», новая правка своего таймера не заводит и паузу не сокращает:
-    // держатель лечится только временем, долбить файл на каждый жест незачем, а повтор и так запишет
-    // ТЕКУЩЕЕ состояние модели. Прочий отказ (сервер отверг содержимое, сервер вернулся) от правки
-    // зависеть МОЖЕТ — там правка пробует сразу, обычным дебаунсом; серия при этом та же.
-    if (autoWriteRetryArmed && writeRetrySeries?.failure.kind === 'busy') return
-    // QF1: выход/операция дописывают сами (writePendingNow) — запомнить и завести после них.
-    if (flushInProgress) {
-      scheduleAfterFlush = true
-      return
-    }
-    cancelAutoWriteTimer()
-    autoWriteTimer = retryClock.setTimeout(() => {
-      autoWriteTimer = null
-      void runAutoWrite()
-    }, UNDO_PUT_DEBOUNCE_MS)
-  }
-
-  // QF1 (F-0070, QF-D1): серия отказов записи текущего файла. Правило (паузы, порог плашки, какие
-  // отказы «занят») — в write-retry.ts; здесь только состояние. Отказ записи на Windows бывает
-  // мгновенным (кто-то читает документ в миг rename) и затяжным (программа держит его открытым), и до
-  // этой правки он ждал СЛЕДУЮЩЕЙ правки — без неё файл не догонял редактор вовсе (18 с в находке).
-  interface WriteRetrySeries {
-    readonly path: string
-    /** Время первого отказа серии — от него меряется порог плашки. */
-    readonly since: number
-    readonly failures: number
-    /** Последний отказ серии — его вид решает паузу и подпись. */
-    readonly failure: WriteFailure
-  }
-  let writeRetrySeries: WriteRetrySeries | null = null
-  /** Плашка: null — молчим (записано, или занятость ещё не дольше порога). Одна на всю серию. */
-  const writeRetryNotice = shallowRef<WriteRetryNotice | null>(null)
-  /** Последняя серия, брошенная без записи (для замка и следа; показчик получает событие). */
-  const writeRetryAbandoned = shallowRef<{ readonly path: string; readonly cause: WriteFailureCause } | null>(null)
-  /** QF1: только общий синглтон говорит с глобальной плашкой; экземпляры замков молчат. */
-  const publishNotices = aOptions.publishNotices === true
-  function setWriteRetryNotice(aNotice: WriteRetryNotice | null): void {
-    // ET2.4: плашка ведётся по файлу — и снятие называет файл, чью плашку снимает (прежняя плашка слоя).
-    const path = aNotice?.path ?? writeRetryNotice.value?.path
-    writeRetryNotice.value = aNotice
-    if (publishNotices) emitWriteRetryEvent(path === undefined ? { type: 'notice', notice: aNotice } : { type: 'notice', notice: aNotice, path })
-  }
-
-  /** Запись не удалась: завести повтор с растущей паузой и, если пора, показать плашку. */
-  function noteWriteFailure(aPath: string, aError: unknown): void {
-    const failure = describeWriteFailure(aError)
-    const { kind } = failure
-    const now = retryClock.now()
-    const series: WriteRetrySeries = writeRetrySeries !== null && writeRetrySeries.path === aPath
-      ? { path: aPath, since: writeRetrySeries.since, failures: writeRetrySeries.failures + 1, failure }
-      : { path: aPath, since: now, failures: 1, failure }
-    writeRetrySeries = series
-    const delayMs = writeRetryDelayMs(kind, series.failures)
-    const shown = writeRetryNotice.value
-    const noticeDue = shown !== null || writeRetryNoticeDue(kind, now - series.since)
-    // Обновляется только при смене смысла: одинаковый повтор не трогает плашку вовсе.
-    if (noticeDue && (shown === null || shown.kind !== kind || shown.cause !== failure.cause || shown.path !== aPath || shown.code !== failure.code)) {
-      setWriteRetryNotice({ kind, cause: failure.cause, path: aPath, code: failure.code })
-    }
-    journalDiag('file write FAILED — повтор', {
-      kind,
-      cause: failure.cause,
-      failures: series.failures,
-      sinceMs: now - series.since,
-      retryInMs: delayMs,
-      notice: writeRetryNotice.value !== null,
-      error: failure.message,
-    })
-    cancelAutoWriteTimer()
-    autoWriteRetryArmed = true
-    autoWriteTimer = retryClock.setTimeout(() => {
-      autoWriteTimer = null
-      autoWriteRetryArmed = false
-      if (!writeRetryStillOwned()) {
-        endWriteRetrySeries('owner gone', true)
-        return
-      }
-      void runAutoWrite()
-    }, delayMs)
-  }
-
-  /**
-   * QF1: повтор пишет только файл, который этот слой ещё ведёт И который приложение ещё держит открытым.
-   * Первая отказавшая попытка — ответ на правку; повтор же идёт сам, через секунды, и обязан убедиться,
-   * что его хозяин жив: область слоя не остановлена, путь тот же, а стор аудио АКТИВНОЙ пинии
-   * держит этот файл в какой-нибудь вкладке. ET2.4 (ET-D2): прежде условием было «файл ПОКАЗАН»
-   * (`displayFilePath`) — пока вкладка одна, это одно и то же; когда вкладок несколько, повтор файла
-   * открытой, но не активной вкладки обязан жить, пока вкладка открыта (закрыта — серия кончается как
-   * «owner gone», с событием «правки не записаны»). В приложении пиния одна. Во всём прогоне `bun test`
-   * модули общие: экземпляр, брошенный прошлым файлом (общий синглтон держит свою давно не активную
-   * пинию), без этой проверки повторял бы запись в стаб `fetch` СЛЕДУЮЩЕГО файла — поймано на
-   * `new-project-defaults.test.ts` первым же полным прогоном.
-   */
-  function writeRetryStillOwned(): boolean {
-    const series = writeRetrySeries
-    if (series === null) return true
-    if (layerDisposed || filePath.value !== series.path) return false
-    try {
-      return useAudioStore().editorTabs.some((aTab) => isSameProjectPath(aTab.path, series.path))
-    } catch {
-      return false // активной пинии нет — держать файл открытым некому
-    }
-  }
-  /** Область слоя остановлена: таймеры дебаунса и повтора уходят вместе с ней. */
+  /** Область слоя остановлена. */
   let layerDisposed = false
   if (getCurrentScope() !== undefined) {
     onScopeDispose(() => {
-      // ET2.2: слой уходит вместе со своей вкладкой (её заменили или закрыли). Ждущий повтор хозяина
-      // больше не найдёт — серия кончается здесь же и так же, как кончил бы её сам повтор («owner
-      // gone»): плашка «повторяю…» не висит за ушедшим слоем, и брошенная правка не исчезает молча.
-      endWriteRetrySeries('owner gone', true)
       layerDisposed = true
       settings.stopReads()
-      cancelAutoWriteTimer()
     })
-  }
-
-  /**
-   * Серия кончилась: записано, писать больше нечего, файл сменили или поднят конфликт.
-   * `aAbandoned` — кончилась БЕЗ записи, а правки в файл так и не легли (сменили файл, слой ушёл):
-   * плашка при этом не имеет права просто исчезнуть — «после успеха плашка уходит», и молчаливое
-   * исчезновение прочиталось бы как «записано». Вместо неё — разовое сообщение (показчик плашки).
-   */
-  function endWriteRetrySeries(aWhy: string, aAbandoned = false): void {
-    const series = writeRetrySeries
-    if (series === null && writeRetryNotice.value === null && !autoWriteRetryArmed) return
-    journalDiag('file write: серия отказов закрыта', { why: aWhy, failures: series?.failures ?? 0, abandoned: aAbandoned })
-    writeRetrySeries = null
-    if (writeRetryNotice.value !== null) setWriteRetryNotice(null)
-    if (autoWriteRetryArmed) cancelAutoWriteTimer()
-    if (aAbandoned && series !== null) {
-      writeRetryAbandoned.value = { path: series.path, cause: series.failure.cause }
-      if (publishNotices) emitWriteRetryEvent({ type: 'abandoned', path: series.path, cause: series.failure.cause })
-    }
-  }
-
-  /**
-   * LWW-D3 (F-0136): «середина жеста» — открытая транзакция модели (живая правка поля PCV-D18, групповая
-   * правка) или тяга точки. ОДНО условие на обе точки записи: автозапись до старта (runAutoWrite) и
-   * сама запись после ожидания документа (saveEdits), — чтобы правило не разошлось при следующей правке.
-   * `dragging` объявлен ниже (тяга); читается только во время записи, не при создании слоя.
-   */
-  function gestureOpen(aModel: LiveGTrackModel): boolean {
-    return aModel.inTransaction || dragging
-  }
-
-  async function runAutoWrite(): Promise<void> {
-    const m = model.value
-    if (m === null || filePath.value === null || !dirty.value) {
-      // Писать нечего (отменили до сохранённого, сменили файл): занятый файл больше никому не нужен.
-      endWriteRetrySeries('nothing to write')
-      return
-    }
-    if (fileConflict.value !== null) {
-      // JF1.2: suspended until the owner arbitrates. QF1: и серия повторов кончилась — дальше решает
-      // диалог, а «повторяю…» под ним было бы неправдой.
-      endWriteRetrySeries('conflict')
-      return
-    }
-    // Mid-gesture states never reach the file: a save inside an open transaction or a point drag
-    // would persist a half-state, and the post-save reload could race the drag's model reference.
-    if (saving.value || gestureOpen(m)) {
-      journalDiag('auto-write postponed', { saving: saving.value, inTxn: m.inTransaction, dragging })
-      scheduleAutoWrite()
-      return
-    }
-    try {
-      journalDiag('auto-write fires', { steps: m.historySteps.length, cursor: m.historyCursor, retry: writeRetrySeries?.failures ?? 0 })
-      // LWW-D1: 'deferred' — жест открылся, пока запись ждала документ; ждём его конца тем же таймером.
-      const outcome = await saveEdits()
-      if (outcome === 'skip' || outcome === 'deferred') scheduleAutoWrite()
-    } catch (error) {
-      // QF1 (F-0070): повтор уже заведён самим saveEdits (noteWriteFailure) — для любого вызывающего,
-      // не только для автозаписи. Здесь только след и консоль.
-      console.error('[gtrack] auto-write failed; retry scheduled', error)
-      // NP7.13: до этой строки отказ записи уходил ТОЛЬКО в консоль, а у WebView2 консоли не видно:
-      // в следе владельца за «auto-write fires» не шло ничего, и почему — сказать было нельзя.
-      journalDiag('auto-write FAILED', { error: error instanceof Error ? error.message : String(error) })
-    }
   }
 
   // UG4.1 (req 5) + VL-D6: the bounds come from the settings dialog; the default is «хранить
@@ -1914,16 +1610,6 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   }
 
   /**
-   * JF7.2 (owner, 2026-08-02: «Я удалил проект wakeup через диалог в настройках и открыл wakeup
-   * снова. Откуда взялись данные для панели "Отменённые ветки (12)"?»): the project — and with it
-   * the whole server log — can vanish under a running client. Nothing told us: the file did not
-   * change, so the model is not rebuilt and restoreFromProject never re-runs, leaving the branch
-   * list, deep rows, tags and the position map describing a log that no longer exists.
-   *
-   * This drops every piece of state that MIRRORS the server log, keeping the model and its
-   * in-memory history: the next edit re-bootstraps the log from a fresh baseline.
-   */
-  /**
    * F-0013 (владелец, 2026-08-10): «если мы удаляем проект у открытого файла, то нужно
    * предупреждать пользователя, что вся текущая история будет удалена и, если он с этим согласен,
    * то удалять текущий журнал из памяти и UI».
@@ -1933,98 +1619,6 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
    * лог уже удалён вместе с проектом, поэтому сюда не входит ни один сетевой вызов (иначе он ушёл
    * бы в мёртвый id и вернулся 404).
    */
-  /**
-   * F-0014 (владелец, 2026-08-10): «если в момент закрытия программы не закончилась запись журнала
-   * на диск, то надо дождаться окончания записи и только потом выйти из программы».
-   *
-   * Довести до диска ВСЁ, что осталось незаписанным: сам файл (write-through идёт своим дебаунсом
-   * в 250 мс — при мгновенном закрытии правка теряется вместе с журналом, измерено) и очередь
-   * журнала. Ждать выход обязан обоих: запись файла тянет за собой теневую запись и журнальный
-   * коммит, поэтому порядок здесь — файл, потом флаш очередей.
-   */
-  async function flushPendingWritesBeforeExit(): Promise<void> {
-    await writePendingNow('exit')
-    await flushPendingProjectWritesAwaited()
-  }
-
-  /**
-   * QF1 (F-0070, замечание критика 5): то же доведение до диска перед ОПЕРАЦИЕЙ над файлом
-   * («Сохранить как», «Переименовать»), но отказ не глотается. Копия читает ДИСК: незаписанная правка
-   * в неё не попала бы, а редактор затем открыл бы копию — правки не осталось бы ни в копии, ни в
-   * исходнике (только в журнале), и молча. Поэтому — `UnwrittenEditsError` с причиной, и операция
-   * отказывает с понятной подписью (stores/project-name.ts).
-   */
-  async function flushPendingWritesBeforeOperation(): Promise<void> {
-    const failure = await writePendingNow('operation')
-    await flushPendingProjectWritesAwaited()
-    if (failure !== null) throw new UnwrittenEditsError(failure.cause, failure.message)
-  }
-
-  /**
-   * Дописать незаписанное СЕЙЧАС (выход, операция над файлом). null — файл догнал модель или писать
-   * нечего; иначе — отказ последней попытки. «Занят» повторяется в пределах первых трёх пауз правила
-   * (EXIT_BUSY_RETRY_BUDGET_MS, см. write-retry.ts — в бюджете выхода AppCore 7 с); прочее — нет: сеть
-   * уже отработала свои попытки в resilient-request. Если не вышло, серия повторов продолжается
-   * обычным порядком (её таймер оставлен заведённым последним отказом).
-   */
-  async function writePendingNow(aFor: 'exit' | 'operation'): Promise<WriteFailure | null> {
-    // QF1: и дебаунс, и ждущий повтор отказавшей записи — дописываем сами, сейчас (F-0070: именно
-    // выход и донёс правку до диска, когда повтора не было).
-    cancelAutoWriteTimer()
-    // Ждём уже идущее сохранение, потом дописываем то, что не успело начаться.
-    // Срок — терпеливый (LAD2.5): запись, которой не хватает процессора, — не зависшая.
-    let patience = true
-    const stopWaiting = startPatientTimer(() => { patience = false }, SAVING_WAIT_MS)
-    while (patience && saving.value) {
-      await new Promise((aResolve) => setTimeout(aResolve, 50))
-    }
-    stopWaiting()
-    if (!dirty.value) return null
-    if (saving.value || fileConflict.value !== null) {
-      // Запись идёт дольше ожидания или файл в арбитраже: правки в файле нет, и сказать это обязаны.
-      return { kind: 'failed', cause: fileConflict.value !== null ? 'conflict' : 'internal', code: null, message: 'write still pending' }
-    }
-    journalDiag(aFor === 'exit' ? 'exit: незаписанная правка — дописываю файл перед выходом' : 'operation: незаписанная правка — дописываю файл перед операцией', {})
-    // Пока дописываем здесь, автозапись не заводит параллельной попытки: правка, пришедшая в паузу,
-    // будет записана следующей же попыткой этого цикла или, если он кончился, — дебаунсом после него.
-    flushInProgress = true
-    try {
-      return await writePendingLoop(aFor)
-    } finally {
-      flushInProgress = false
-      if (scheduleAfterFlush) {
-        scheduleAfterFlush = false
-        if (dirty.value && fileConflict.value === null) scheduleAutoWrite()
-      }
-    }
-  }
-  async function writePendingLoop(aFor: 'exit' | 'operation'): Promise<WriteFailure | null> {
-    const startedAt = retryClock.now()
-    for (let attempt = 1; ; attempt += 1) {
-      let failure: WriteFailure | null = null
-      try {
-        const outcome = await saveEdits()
-        if (outcome === 'conflict') failure = { kind: 'failed', cause: 'conflict', code: null, message: 'conflict' }
-        else if (outcome === 'skip' && dirty.value) failure = { kind: 'failed', cause: 'internal', code: null, message: 'write skipped' }
-        // LWW-D2 (F-0136): правка поля открылась, пока запись ждала документ, — запись её не закрывает
-        // (это закрыло бы набор на середине), и операция над файлом отказывает с причиной, а не идёт
-        // дальше на устаревшем файле. Выход: правку закроет штатный путь закрытия, отказ лишь в след.
-        else if (outcome === 'deferred' && dirty.value) failure = { kind: 'failed', cause: 'internal', code: null, message: 'write deferred: a field edit is open' }
-      } catch (error) {
-        failure = describeWriteFailure(error)
-      }
-      if (failure === null) return null
-      const pause = writeRetryDelayMs('busy', attempt)
-      if (failure.kind !== 'busy' || retryClock.now() - startedAt + pause > EXIT_BUSY_RETRY_BUDGET_MS) return failure
-      journalDiag('flush: файл занят — короткий повтор', { for: aFor, attempt, pauseMs: pause })
-      // Пауза — на часах слоя (замок задаёт её явно); повтор серии, заведённый отказом, снимается:
-      // дописываем здесь, одним циклом.
-      cancelAutoWriteTimer()
-      await new Promise<void>((aResolve) => { retryClock.setTimeout(aResolve, pause) })
-      if (!dirty.value) return null
-    }
-  }
-
   function forgetJournalAfterProjectDelete(): void {
     settleLiveEdit()
     const m = model.value
@@ -2033,6 +1627,16 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     forgetServerJournalState()
   }
 
+  /**
+   * JF7.2 (owner, 2026-08-02: «Я удалил проект wakeup через диалог в настройках и открыл wakeup
+   * снова. Откуда взялись данные для панели "Отменённые ветки (12)"?»): the project — and with it
+   * the whole server log — can vanish under a running client. Nothing told us: the file did not
+   * change, so the model is not rebuilt and restoreFromProject never re-runs, leaving the branch
+   * list, deep rows, tags and the position map describing a log that no longer exists.
+   *
+   * This drops every piece of state that MIRRORS the server log, keeping the model and its
+   * in-memory history: the next edit re-bootstraps the log from a fresh baseline.
+   */
   function forgetServerJournalState(): void {
     const key = filePath.value
     if (key !== null) discardPendingUndoLogFor(key)
@@ -2624,23 +2228,10 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
 
   // UG2.1 (undo-global-journal, UG-D1): the undo history container SURVIVES model rebuilds — one
   // container per file, passed into every model built for it; a genuine content change resets it.
-  // postSaveReloadPath marks the reload that follows OUR OWN save: the dump differs from the edited
-  // state only by float formatting, so the history is carried over and the dump becomes the base.
+  // The reload that follows OUR OWN save is marked by lane-file-write.ts (takePostSaveMark): the dump differs
+  // from the edited state only by float formatting, so the history is carried over and the dump becomes the base.
   let history = createGTrackHistory()
   let modelPath: string | null = null
-  let postSaveReloadPath: string | null = null
-  // JF7.4: the id of the model's last history step when the save request went out — the honest test
-  // for «did the model move on while the save was in flight» (see the postSave branch below).
-  let postSaveStepId: string | null = null
-  // F-0004 (USR-D1): …and the CURSOR at that same moment. Undo/redo move the cursor WITHOUT touching
-  // the step list, so the step-id test alone lets a reload that raced a run of undos rebase the model
-  // onto a state the cursor has already left. Both halves together define «the model has not moved».
-  let postSaveCursor: number | null = null
-  // LER-D1 (F-0134): …and the CONTENT at that same moment. A live field edit (PCV-D18) or a drag holds
-  // an open transaction — the model moves with no step and no cursor change — and any other path that
-  // changes the model without a step looks the same. The content test is the general rule; the open
-  // transaction is named on its own because it is the case T-05 measured (67 REBASE out of 67).
-  let postSaveSignature: string | null = null
 
   // pcm-viz PCV-D18: the anchor of the OPEN live edit — what the field addressed when its typing began.
   // Every later value of the same field is applied to the state before the edit (GTrackModel.liveEdit),
@@ -2669,17 +2260,11 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     const prev = model.value
     const samePath = prev !== null && path !== null && path === modelPath
     modelPath = path
-    const postSave = samePath && postSaveReloadPath !== null && postSaveReloadPath === path
-    const postSaveStep = postSaveStepId
-    const postSaveCur = postSaveCursor
-    const postSaveSig = postSaveSignature
-    postSaveReloadPath = null
-    postSaveStepId = null
-    postSaveCursor = null
-    postSaveSignature = null
+    const mark = fileWrite.takePostSaveMark()
+    const postSave = samePath && mark !== null && mark.path === path ? mark : null
     // VBR-D3: всякая выдача расписания, кроме перезагрузки своей записи, может нести чужую правку файла — текст,
-    // из которого удаление берёт блок голоса, перечитывается (см. knownDocument).
-    if (!postSave) refreshKnownDocument(data === null ? null : path)
+    // из которого удаление берёт блок голоса, перечитывается (см. knownDocument в lane-file-write.ts).
+    if (postSave === null) fileWrite.refreshKnownDocument(data === null ? null : path)
 
     // NP7.4 (NP-D30): документ по этому пути ТОЛЬКО ЧТО написан заготовкой («Очистить», старт с
     // `created === true`) — значит, приехавшее содержимое не «то же самое, что было», а новый документ,
@@ -2738,7 +2323,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       // but KEEP the history (UG-D4: the in-memory carry-over needs no signature gate — same file,
       // same session; steps swap whole voices, so they stay applicable). refreshEditState() then
       // re-persists the journal signed against the dump, so it survives a session restart too.
-      if (postSave) {
+      if (postSave !== null) {
         // JF7.4 (owner, 2026-08-02: «подвигал точку, вышел, открыл заново — в журнале ничего нет»).
         // The auto-write (JF1.1) fires every 250 ms, so the model can move WHILE a save is in
         // flight; the reload then carries a document BEHIND the model. Rebuilding on it silently
@@ -2771,10 +2356,10 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
         // The live edit then goes on on the same model, and its step reaches the file with the next
         // auto-write (the self-healing below).
         const lastStepId = prev.historySteps[prev.historySteps.length - 1]?.id ?? null
-        const stepsMoved = lastStepId !== postSaveStep
-        const cursorMoved = postSaveCur !== null && prev.historyCursor !== postSaveCur
+        const stepsMoved = lastStepId !== postSave.stepId
+        const cursorMoved = prev.historyCursor !== postSave.cursor
         const txnOpen = prev.inTransaction
-        const contentMoved = postSaveSig !== null && !sameScheduleContent(prev.currentSignature, postSaveSig) // VCH-D2
+        const contentMoved = !sameScheduleContent(prev.currentSignature, postSave.signature) // VCH-D2
         if (stepsMoved || cursorMoved || txnOpen || contentMoved) {
           const reasons = [
             stepsMoved ? 'шаги' : '',
@@ -2785,9 +2370,9 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
           journalDiag('buildModel: post-save reload BEHIND the model — model kept, base rebased to the dump (JF7.4/F-0004/F-0005/LER-D1)', {
             reasons,
             liveKey: prev.liveEditKey,
-            savedAtStep: String(postSaveStep),
+            savedAtStep: String(postSave.stepId),
             lastStep: String(lastStepId),
-            savedAtCursor: postSaveCur,
+            savedAtCursor: postSave.cursor,
             cursor: prev.historyCursor,
             dirtyAfter: !sameScheduleContent(newSig, prev.currentSignature),
           })
@@ -2837,47 +2422,10 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       }
     }
 
-    // NP7.13: наша запись в этот файл ещё не выяснена (ответ в пути или потерян), а перезагрузка
-    // уже здесь — это почти наверняка уведомление о НАШЕЙ записи, обогнавшее ответ. Решать по ней
-    // «своя/чужая» сейчас нечем: флаг post-save взводит только ответ, а дамп с моделью, ушедшей
-    // вперёд, не совпадает ни с базой, ни с текущим — и уходил в HELD (ложный диалог), а без правок
-    // в полёте — в полную перестройку с потерей истории. Перезагрузка паркуется до исхода записи:
-    // дошёл ответ — её заменит перезагрузка post-save; ответа нет — решает сверка с диском.
-    if (data !== null && prev !== null && samePath && !adoptExternalReload && ownWrite !== null && ownWrite.path === path) {
-      parkedReload = data
-      journalDiag('buildModel: PARKED — своя запись в этот файл ещё не выяснена', {
-        inFlight: ownWrite.inFlight,
-        steps: prev.historySteps.length,
-        cursor: prev.historyCursor,
-      })
-      if (!ownWrite.inFlight) void settleUnansweredWrite()
-      return
-    }
-
-    // JF1.2 (JF-D9): a same-path reload with EXTERNAL content while the model holds unwritten
-    // edits — rebuilding would drop them, and the pending auto-write would then overwrite the
-    // external version. Hold the reload (keep the model, stash the data) until the owner
-    // arbitrates; «перечитать» re-enters through adoptExternalReload.
-    //
-    // LER-D3 (F-0134): an OPEN transaction is an unwritten edit too — a live field edit (or a drag)
-    // commits, and only then recomputes dirty, at its end; until then `isDirty` describes the state
-    // before it. Rebuilding here dropped the typed value, and the form went on with its target's index
-    // on the new model — a foreign point (the F-0134 mechanism by the other replacement site).
-    if (data !== null && prev !== null && samePath && (prev.isDirty || prev.inTransaction) && !adoptExternalReload) {
-      fileConflict.value = { path: path!, pendingData: data }
-      journalDiag('buildModel: HELD — external change vs unwritten edits (conflict raised)', { steps: prev.historySteps.length, inTxn: prev.inTransaction })
-      endWriteRetrySeries('conflict') // QF1: дальше решает диалог, повторять нечего
-      return
-    }
-    adoptExternalReload = false
-    fileConflict.value = null // a rebuild supersedes any pending arbitration (file switch / clean adopt)
-    lastKnownFileMtime = null
-    // NP7.13: перестройка (другой файл или принятая внешняя версия) — прежняя запись больше не
-    // «своя» для новой модели, и припаркованное относится к прошлой.
-    ownWrite = null
-    parkedReload = null
-    // QF1: новая модель (другой файл или принятая внешняя версия) — серия отказов прежней кончилась.
-    endWriteRetrySeries('rebuild', prev !== null && prev.isDirty)
+    // Своя запись ещё не выяснена (NP7.13) — перезагрузка ждёт её исхода; внешняя правка против
+    // незаписанных правок (JF1.2) — держится до решения владельца.
+    if (data !== null && prev !== null && samePath && (fileWrite.parkReload(path!, data) || fileWrite.holdExternalChange(path!, data))) return
+    fileWrite.startOver(prev !== null && prev.isDirty)
 
     // Genuine content change (file switch / external edit / preparse or voiceState overlay):
     // full rebuild. UG1.1: log what is lost; the disk journal may still be re-adopted below.
@@ -4565,252 +4113,6 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     }
     journalTripwire(m.schedule, `rollbackToCursor(${clamped})`)
     return moved
-  }
-
-  // PW5.6: persist unsaved gtrack curve edits back to the .gnaural (extracted from TracksPanel so the
-  // AudioPage voice-patch guard can reuse it). Throws on a server error; on success reloads the
-  // schedule (rebuilds the model at the saved baseline). useAudioStore is read at CALL time so the
-  // pure composable stays creatable without an active Pinia (the unit tests do exactly that).
-  const saving = ref(false)
-  async function saveEdits(): Promise<'saved' | 'unchanged' | 'nochange' | 'skip' | 'deferred' | 'conflict'> {
-    settleLiveEdit() // PCV-D18: the file never gets the middle of a typed edit (the auto-write waits for it)
-    const m = model.value
-    const fp = filePath.value
-    // 2026-08-13: у КАЖДОГО выхода без записи теперь своя строка следа. Дважды подряд разбор упирался
-    // в одно и то же место: «auto-write fires» есть, «file written» нет, и почему — не сказать. Ветвей
-    // четыре, и они означают разное (нечего писать / переключили файл / файл тронули снаружи), а
-    // молчали одинаково. Строка стоит ноль, пока след включён, и отвечает на вопрос сразу.
-    if (m === null || fp === null || saving.value) {
-      journalDiag('file NOT written: нечем или занято', { hasModel: m !== null, hasPath: fp !== null, saving: saving.value })
-      return 'skip'
-    }
-    if (!dirty.value) {
-      journalDiag('file NOT written: модель не считает себя грязной', { cursor: m.historyCursor, steps: m.historySteps.length })
-      endWriteRetrySeries('nothing to write')
-      return 'nochange'
-    }
-    saving.value = true
-    // QF1: легла ли запись. Отказ ПОСЛЕ этого (перезагрузка post-save) — не отказ записи, его не повторяем.
-    let landed = false
-    try {
-      // QF1: об отказе записи говорит плашка серии повторов — тост IW2.4 здесь был бы вторым сообщением.
-      const doc = await audioApi.fetchEditorDocument(fp, undefined, WRITE_REQUEST_OPTIONS)
-      // JF1.1: the auto-write fires 250 ms after the last edit, so the file can be SWITCHED while
-      // the fetch is in flight — patching the new model into the old document would cross files.
-      if (model.value !== m || filePath.value !== fp) {
-        journalDiag('file NOT written: файл переключили, пока летел запрос', { was: fp, now: String(filePath.value) })
-        return 'skip'
-      }
-      establishKnownDocument(fp, doc.content) // VBR-D3: это и есть диск в эту минуту (в том числе при конфликте ниже)
-      // JF1.2 (JF-D9): the mtime moved outside our own writes — the file was changed externally.
-      // Overwriting it silently is the one forbidden outcome; hold the write, raise the dialog.
-      if (lastKnownFileMtime !== null && doc.modifiedAtMs !== lastKnownFileMtime) {
-        // NP7.13: …или его сдвинула НАША прошлая запись, чей ответ потерян. Своя она ровно тогда, когда
-        // на диске лежит байт в байт то, что мы отправили; всё остальное — по-прежнему внешняя правка.
-        const unanswered = ownWrite
-        if (unanswered !== null && unanswered.path === fp && doc.content === unanswered.content) {
-          journalDiag('own write FOUND on disk — its answer was lost; baseline moved', {
-            was: lastKnownFileMtime,
-            now: doc.modifiedAtMs,
-            atStep: String(unanswered.stepId),
-          })
-          ownWrite = null
-        } else {
-          journalDiag('file NOT written: mtime разошёлся — поднят диалог конфликта', {
-            expected: lastKnownFileMtime,
-            actual: doc.modifiedAtMs,
-            cursor: m.historyCursor,
-          })
-          ownWrite = null
-          parkedReload = null // «перечитать» диалога берёт свежий файл сам
-          fileConflict.value = { path: fp, pendingData: null }
-          // QF1: настоящая внешняя правка — по-прежнему конфликт, и повтор здесь не решает ничего:
-          // дальше решает владелец в диалоге, а «повторяю…» на плашке было бы неправдой.
-          endWriteRetrySeries('conflict')
-          return 'conflict'
-        }
-      }
-      // NP7.13: документ, на котором строится эта запись, И ЕСТЬ известное состояние файла. До этой
-      // строки база бралась только из ответа, и первая запись после открытия с потерянным ответом
-      // оставляла её пустой: следующая запись затирала чужую правку, не сверяясь ни с чем.
-      lastKnownFileMtime = doc.modifiedAtMs
-      // LWW-D1 (F-0136, владелец 2026-12-06: «Файл никогда не получает недонабранное значение»): за время
-      // ожидания документа открылся жест — живая правка поля, групповая правка, тяга. settleLiveEdit выше
-      // закрыл лишь правку, начатую ДО записи; эту запись не закрывает (LWW-D2: недонабранное стало бы
-      // шагом журнала) и в файл не несёт — ни набираемое, ни состояние «до правки». Запись откладывается
-      // до конца жеста: конец правки делает модель грязной и заводит автозапись (refreshEditState).
-      // Стоит ПОСЛЕ сдвига базы mtime: документ прочитан и есть диск в эту минуту (в том числе когда
-      // выше нашлась своя запись с потерянным ответом — иначе следующая запись сочла бы её чужой).
-      if (gestureOpen(m)) {
-        journalDiag('file NOT written: открылась правка, пока ждали документ — запись отложена до её конца', {
-          inTxn: m.inTransaction,
-          liveKey: String(m.liveEditKey),
-          dragging,
-        })
-        return 'deferred'
-      }
-      const patched = patchGnauralXml(doc.content, m.schedule, {
-        preserveVoiceIds: findPreparseVoiceIds(doc.content),
-        // VBR-D4 (F-0137): голос, вернувшийся отменой удаления, идёт в файл прежним блоком.
-        restoredVoiceBlocks: m.restoredVoiceBlocks,
-      })
-      // JF7.4: the state the FILE will hold, named by the history step that produced it. Captured
-      // here, before the request goes out — an edit made while it is in flight moves the model past
-      // this id, and the reload must then keep the model instead of rebuilding on a stale document.
-      const patchedAtStepId = m.historySteps[m.historySteps.length - 1]?.id ?? null
-      const patchedAtCursor = m.historyCursor // F-0004: вторая половина теста «модель не двигалась»
-      const patchedAtSignature = m.currentSignature // LER-D1 (F-0134): и третья — содержимое
-      const written: OwnWrite = { path: fp, content: patched, stepId: patchedAtStepId, cursor: patchedAtCursor, signature: patchedAtSignature, inFlight: true }
-      ownWrite = written
-      let res: { readonly changed: boolean; readonly modifiedAtMs: number }
-      try {
-        res = await audioApi.saveEditorDocument({ path: fp, content: patched, expectedModifiedAtMs: doc.modifiedAtMs }, undefined, WRITE_REQUEST_OPTIONS)
-      } catch (error) {
-        // NP7.13: ответа нет — но запись могла ЛЕЧЬ (обрыв после rename, повтор POST получил 409 от
-        // своего же первого экземпляра). Правду знает только диск.
-        const onDisk = await ownWriteOnDisk(written)
-        journalDiag('file write: ответа нет — сверка с диском', {
-          error: error instanceof Error ? error.message : String(error),
-          onDisk: onDisk === null ? 'unknown' : onDisk === false ? 'other content' : 'OUR content',
-          atStep: String(patchedAtStepId),
-        })
-        if (onDisk === null) {
-          // Диск не ответил тоже: судьбу выяснит следующий контакт — перезагрузка (её припаркуют и
-          // сверят) или запись (её проверка mtime узнает своё содержимое).
-          written.inFlight = false
-          refreshKnownDocument(fp) // VBR-D3: что на диске — неизвестно
-          throw error
-        }
-        if (onDisk === false) {
-          // Не легла (или её уже перезаписали): запись больше не «своя». Припаркованная перезагрузка
-          // идёт штатными сторожами — если там чужая правка, её поймает HELD. База mtime осталась на
-          // документе, с которого запись строилась, — следующая запись сверится с ним.
-          if (ownWrite === written) ownWrite = null
-          refreshKnownDocument(fp) // VBR-D3: на диске не наше — перечитать
-          if (parkedReload !== null) {
-            parkedReload = null
-            await useAudioStore().loadGnauralSchedule(fp, true, 'after-unanswered-write')
-          }
-          throw error
-        }
-        res = { changed: true, modifiedAtMs: onDisk }
-      }
-      journalDiag('file written', { changed: res.changed, atStep: String(patchedAtStepId), mtime: res.modifiedAtMs, wasMtime: doc.modifiedAtMs })
-      lastKnownFileMtime = res.modifiedAtMs // our own write moves the baseline (JF1.2)
-      if (filePath.value === fp) establishKnownDocument(fp, patched) // VBR-D3: на диске теперь ровно это
-      // QF1: база mtime выше сдвинута ровно так же, как у первой попытки, — повтор идёт ЭТИМ ЖЕ путём.
-      landed = true
-      endWriteRetrySeries('written')
-      // NP7.13: перезагрузка пришла РАНЬШЕ ответа и ждёт. Вероятнее всего, это наша запись; но поверх
-      // неё могла лечь чужая, и старый порядок (уведомление до ответа) такую ловил диалогом HELD —
-      // ослаблять это нельзя. Поэтому флаги post-save взводятся, только если диск всё ещё держит НАШЕ.
-      if (parkedReload !== null) {
-        const onDisk = await ownWriteOnDisk(written)
-        parkedReload = null
-        if (onDisk === false) {
-          journalDiag('file written, но поверх легла ЧУЖАЯ запись — перезагрузка пойдёт как внешняя', { atStep: String(patchedAtStepId) })
-          if (ownWrite === written) ownWrite = null
-          refreshKnownDocument(fp) // VBR-D3: поверх нашей легла чужая — перечитать
-          if (model.value === m && filePath.value === fp) await useAudioStore().loadGnauralSchedule(fp, true, 'after-own-write-overwritten')
-          return res.changed ? 'saved' : 'unchanged'
-        }
-        if (onDisk !== null) lastKnownFileMtime = onDisk
-      }
-      if (ownWrite === written) ownWrite = null
-      // shadow-model SM2.1: тень пишется СРАЗУ ПОСЛЕ файла и до перезагрузки. Порядок здесь —
-      // содержание, а не стиль: сервер штампует тень хешем файла В МОМЕНТ ЗАПИСИ, поэтому запись
-      // раньше сохранения дала бы хеш прошлого содержимого, а тень на следующем открытии сошла бы
-      // за устаревшую. Ошибка записи тени не срывает сохранение: без тени всё работает как раньше,
-      // просто идентификаторы перечеканятся (SM-D1).
-      void writeProjectShadowFor(fp, m.toScheduleWithIds())
-      if (model.value !== m || filePath.value !== fp) return 'skip' // switched mid-save: the new file loads itself
-      const audio = useAudioStore()
-      // UG2.1: the reload below is our own save round-trip — arm buildModel to carry the undo
-      // history over (post-save rebase) instead of dropping it.
-      postSaveReloadPath = fp
-      postSaveStepId = patchedAtStepId // JF7.4
-      postSaveCursor = patchedAtCursor // F-0004 (USR-D1)
-      postSaveSignature = patchedAtSignature // LER-D1 (F-0134)
-      await audio.loadGnauralSchedule(fp, true, 'post-save')
-      return res.changed ? 'saved' : 'unchanged'
-    } catch (error) {
-      // QF1 (F-0070, QF-D1): отказ записи заводит повтор ЗДЕСЬ, а не у автозаписи: ручной флаш,
-      // охранник смены голоса и выход идут сюда же, и правка, не легшая из-за них, тоже обязана
-      // догнать файл сама. Повтор пишет то, что будет в модели к ТОМУ моменту, — saveEdits всегда
-      // строит запись из текущей модели. Сменили файл или модель за время запроса — повторять нечего.
-      // Поднятый по ходу конфликт (409 + припаркованная внешняя перезагрузка → HELD) серию не заводит:
-      // дальше решает диалог (замечание критика 2).
-      if (!landed && model.value === m && filePath.value === fp && fileConflict.value === null) noteWriteFailure(fp, error)
-      throw error
-    } finally {
-      saving.value = false
-    }
-  }
-
-  /**
-   * NP7.13: лежит ли на диске ровно то, что унесла запись `aWrite`. Число — mtime файла (да, наша),
-   * `false` — там другое содержимое (не легла или уже перезаписана), `null` — диск не ответил.
-   * Сверка побайтная: запись помнит отправленный текст, и «похоже» здесь не бывает.
-   */
-  async function ownWriteOnDisk(aWrite: OwnWrite): Promise<number | false | null> {
-    try {
-      const doc = await audioApi.fetchEditorDocument(aWrite.path, undefined, WRITE_REQUEST_OPTIONS)
-      return doc.content === aWrite.content ? doc.modifiedAtMs : false
-    } catch {
-      return null
-    }
-  }
-
-  /**
-   * NP7.13: перезагрузка припаркована, а записи, которая её держит, уже никто не выясняет — ответ
-   * потерян, и в тот раз не ответил и диск. Сверяемся сейчас: наша — база mtime сдвигается, флаги
-   * post-save взводятся за неё, и припаркованное идёт в buildModel как перезагрузка своей записи;
-   * чужая — идёт штатными сторожами (HELD поймает внешнюю правку). Под `saving`: автозапись тем
-   * временем ждёт, иначе две сверки одного файла разошлись бы в выводах.
-   */
-  async function settleUnansweredWrite(): Promise<void> {
-    const write = ownWrite
-    if (write === null || write.inFlight || saving.value) return
-    saving.value = true
-    try {
-      const onDisk = await ownWriteOnDisk(write)
-      journalDiag('parked reload: сверка своей записи с диском', {
-        onDisk: onDisk === null ? 'unknown' : onDisk === false ? 'other content' : 'OUR content',
-        atStep: String(write.stepId),
-      })
-      if (ownWrite !== write || onDisk === null) return // перечитали/сменили файл — или диск молчит снова
-      ownWrite = null
-      if (onDisk !== false) lastKnownFileMtime = onDisk
-      const data = parkedReload
-      parkedReload = null
-      // Припаркованное — последнее, что приносил стор: каждая новая перезагрузка паркуется поверх.
-      // Иначе (файл сменили) оно устарело, и флаги взводить не за что.
-      if (data === null || data !== schedule.value) return
-      if (onDisk !== false) {
-        postSaveReloadPath = write.path
-        postSaveStepId = write.stepId
-        postSaveCursor = write.cursor
-        postSaveSignature = write.signature
-      }
-      buildModel(data)
-    } finally {
-      saving.value = false
-    }
-  }
-
-  // JF1.1: best-effort flush on unload — the async four-stage chain usually dies with the window,
-  // and that is safe by design, with the safety split by provenance (F-0006/SHR-D1): the journal
-  // commit (a fast POST with its own pagehide flush) survives, and the next open REPLAYS the
-  // un-written tail to head when the shadow proves the file is our own last write — the healing
-  // auto-write then rewrites the file. A file touched outside stays the truth instead (JF7.10).
-  // So no keepalive contortions for a possibly multi-hundred-KB document body.
-  // ET2.2: the listener belongs to THIS layer — one per tab — and leaves with it.
-  if (typeof window !== 'undefined') {
-    const onPageHide = (): void => {
-      if (dirty.value && !saving.value) void saveEdits()
-    }
-    window.addEventListener('pagehide', onPageHide)
-    if (getCurrentScope() !== undefined) onScopeDispose(() => window.removeEventListener('pagehide', onPageHide))
   }
 
   return {
