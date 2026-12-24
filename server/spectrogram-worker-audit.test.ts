@@ -1,21 +1,25 @@
 // spectrumcore-audit-fixes (F-0163…F-0166): the four worker defects of the 2026-12-24 audit, against the real worker.
 //
 //   * F-0163 (QA-I09): the pitch values were computed for the whole file on open and a patch never reached them.
+//   * F-0164 (QA-I65): a path was read in the machine's ANSI code page — WAV, FLAC and OGG with a Cyrillic name did not open.
 //
 // Real SpectrumCore worker, synthetic WAVs (no Gnaural.exe); absent worker: red, unless
 // SPECTRUMCORE_WORKER_LOCKS=skip (GCY-D34).
 
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 
+import { requireTrackedFixture } from "./gnaural-exe-locks"
 import { SpectrogramWorkerManager, type WorkerResponse } from "./spectrogram-bridge"
 import { spectrogramWorkerLocksEnabled } from "./spectrogram-worker-locks"
 
 const canRun = spectrogramWorkerLocksEnabled("spectrogram-worker-audit.test.ts")
 
 const RATE = 44100
+const fixture = (aName: string): string =>
+  requireTrackedFixture(resolve(import.meta.dir, "../../SpectrumCore/tests/fixtures", aName))
 
 /** A mono 16-bit PCM WAV of aSamples (-1..1). */
 const wavBytes = (aSamples: Float64Array): Buffer => {
@@ -118,6 +122,70 @@ describe.skipIf(!canRun)("F-0163: a patch reaches the pitch graph", () => {
         expect({ name, asFresh: after === (await w.tile("fresh", from, to, more)) }).toEqual({ name, asFresh: true })
       }
       expect(await w.tile("a", 0, 1)).toBe(untouched) // away from the patch nothing moves
+    })
+  }, 60_000)
+})
+
+describe.skipIf(!canRun)("F-0164: paths outside the system code page", () => {
+  // «спектр» is in code page 1251, «音楽» and «☀» are in none of the single-byte ones.
+  const FOLDER = "спектр 音楽"
+  const NAME = "звук ☀"
+
+  test.each(["wav", "flac", "ogg", "mp3", "opus"])("%s: a file in such a folder and under such a name opens as its Latin copy does", async (ext) => {
+    const source = fixture(`sine440_1s_mono_44k.${ext}`)
+    await mkdir(join(dir, FOLDER), { recursive: true })
+    const path = join(dir, FOLDER, `${NAME}.${ext}`)
+    await copyFile(source, path)
+    await withWorker(async (w) => {
+      const latin = await w.send({ cmd: "open-analysis", analysisId: "latin", input: source })
+      const opened = await w.send({ cmd: "open-analysis", analysisId: "own", input: path })
+      expect(opened.frameCount).toBe(latin.frameCount)
+      expect(await w.tile("own", 0, 1)).toBe(await w.tile("latin", 0, 1))
+    })
+  }, 60_000)
+
+  test("a mapped WAV, a patch file, an exported matrix and the tile cache folder keep their names", async () => {
+    const root = join(dir, `${FOLDER} 2`)
+    await mkdir(root, { recursive: true })
+    const base = tone(3, 300)
+    const patch = tone(1, 700)
+    const basePath = join(root, `${NAME} base.wav`)
+    const patchPath = join(root, `${NAME} patch.wav`)
+    const fullPath = join(dir, "names-full.wav")
+    await writeFile(basePath, wavBytes(base))
+    await writeFile(patchPath, wavBytes(patch))
+    await writeFile(fullPath, wavBytes(spliced(base, RATE, patch)))
+    const cacheName = "кэш 音楽"
+    await withWorker(async (w) => {
+      const opened = await w.send({
+        cmd: "open-analysis", analysisId: "a", input: basePath, mapInput: true, tileContentHash: "v1", tileCacheDir: join(root, cacheName),
+      })
+      expect(opened.mapped).toBe(true)
+      const overview = { cmd: "get-tile", analysisId: "a", timeStartSec: 0, timeEndSec: 3, zoom: 3, viewBinCount: 64 }
+      expect((await w.send(overview)).diskTileCacheHit).toBe(false)
+      expect((await w.send(overview)).diskTileCacheHit).toBe(true)
+      await w.send({ cmd: "export-matrix", analysisId: "a", out: join(root, "матрица ☀") })
+      expect((await readdir(root)).sort()).toEqual(
+        [cacheName, "матрица ☀.bin", "матрица ☀.json", `${NAME} base.wav`, `${NAME} patch.wav`].sort(),
+      )
+      expect((await readdir(join(root, cacheName))).map((aName) => aName.replace(/^[0-9a-f]+/, ""))).toEqual([".tileblob"])
+      await w.send({ cmd: "patch-analysis", analysisId: "a", input: patchPath, startSample: RATE, tileContentHash: "v2" })
+      await w.send({ cmd: "open-analysis", analysisId: "fresh", input: fullPath })
+      expect(await w.tile("a", 0, 3)).toBe(await w.tile("fresh", 0, 3))
+    })
+  }, 60_000)
+
+  test("a refusal names the path as it came", async () => {
+    await mkdir(join(dir, FOLDER), { recursive: true })
+    const broken = join(dir, FOLDER, `${NAME} broken.flac`)
+    await writeFile(broken, "fLaC and nothing else")
+    const absent = join(dir, FOLDER, `${NAME} absent.wav`)
+    await withWorker(async (w) => {
+      const refused = await w.raw({ cmd: "open-analysis", analysisId: "b", input: broken })
+      expect(refused).toMatchObject({ ok: false, error: `audio: libsndfile could not open ${broken}` })
+      await w.send({ cmd: "open-analysis", analysisId: "a", input: fixture("sine440_1s_mono_44k.wav") })
+      const patch = await w.raw({ cmd: "patch-analysis", analysisId: "a", input: absent, startSample: 0 })
+      expect(patch).toMatchObject({ ok: false, error: `patch-analysis: input not found: ${absent}` })
     })
   }, 60_000)
 })
