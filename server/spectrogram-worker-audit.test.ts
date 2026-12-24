@@ -3,11 +3,12 @@
 //   * F-0163 (QA-I09): the pitch values were computed for the whole file on open and a patch never reached them.
 //   * F-0164 (QA-I65): a path was read in the machine's ANSI code page — WAV, FLAC and OGG with a Cyrillic name did not open.
 //   * F-0165 (QA-I124): reassignment corrected the frequency for three windows out of the 24 the panel offers.
+//   * F-0166 (QA-I125): a WAV the worker refused stayed open until the worker exited.
 //
 // Real SpectrumCore worker, synthetic WAVs (no Gnaural.exe); absent worker: red, unless
 // SPECTRUMCORE_WORKER_LOCKS=skip (GCY-D34).
 
-import { copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
@@ -232,5 +233,58 @@ describe.skipIf(!canRun)("F-0165: reassignment gathers a tone into one bin with 
       }
     })
     expect(failed).toEqual([])
+  }, 60_000)
+})
+
+describe.skipIf(!canRun)("F-0166: a refused WAV is let go at once", () => {
+  /** Renamed there and back; the error code when the file is held. */
+  const held = async (aPath: string): Promise<string> => {
+    try {
+      await rename(aPath, `${aPath}.moved`)
+      await rename(`${aPath}.moved`, aPath)
+      return ""
+    } catch (aError) {
+      return String((aError as NodeJS.ErrnoException).code)
+    }
+  }
+
+  // With `mapInput` the header is read once more, by the mapping (WavMapAcquire).
+  test.each([false, true])("every reason of a refusal, mapInput %p: the file can be renamed while the worker lives", async (mapInput) => {
+    const good = wavBytes(tone(1, 440))
+    const deep = Buffer.from(good)
+    deep.writeUInt16LE(24, 34)
+    const cases: Array<[string, Buffer, number, string]> = [
+      ["24-bit", deep, 0, "WavReader: PCM 24-bit not supported (only 16-bit)"],
+      ["no such channel", good, 5, "channel 5 out of range (file has 1)"],
+      ["a cut header", good.subarray(0, 20), 0, "WavReader: unexpected end of file"],
+      ["no data chunk", good.subarray(0, 36), 0, "WavReader: could not locate data chunk"],
+      ["an empty file", good.subarray(0, 0), 0, "WavReader: unexpected end of file"],
+    ]
+    await withWorker(async (w) => {
+      for (const [name, bytes, channel, reason] of cases) {
+        const path = join(dir, `refused ${name} ${String(mapInput)}.wav`)
+        await writeFile(path, bytes)
+        const refused = await w.raw({ cmd: "open-analysis", analysisId: name, input: path, channel, mapInput })
+        expect({ name, ok: refused.ok, reason: String(refused.error).includes(reason), error: refused.error })
+          .toEqual({ name, ok: false, reason: true, error: refused.error })
+        expect({ name, held: await held(path) }).toEqual({ name, held: "" })
+      }
+      expect((await w.send({ cmd: "ping" })).ok).toBe(true) // the same worker, still alive
+    })
+  }, 60_000)
+
+  test("the preview of an edit reads the file itself: a file without data is refused by its reason and let go", async () => {
+    const path = join(dir, "preview.wav")
+    const good = wavBytes(tone(1, 440))
+    await writeFile(path, good)
+    await withWorker(async (w) => {
+      await w.send({ cmd: "open-analysis", analysisId: "p", input: path })
+      await w.send({ cmd: "mdct-edit-preview", analysisId: "p", frameIndex: 4 })
+      expect(await held(path)).toBe("")
+      await writeFile(path, (await readFile(path)).subarray(0, 36))
+      const refused = await w.raw({ cmd: "mdct-edit-preview", analysisId: "p", frameIndex: 4 })
+      expect(refused).toMatchObject({ ok: false, error: "WavReader: could not locate data chunk" })
+      expect(await held(path)).toBe("")
+    })
   }, 60_000)
 })
