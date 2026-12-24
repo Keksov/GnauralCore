@@ -161,7 +161,6 @@ export const useAudioStore = defineStore('audio', () => {
   const pendingLocalStartPath = ref<string | null>(null)
   const spectrogramError = ref<string | null>(null)
   const lastError = ref<string | null>(null)
-  const lastExitCode = ref<number | null>(null)
 
   // ── editor-tabs ET3.4 (ET-D3, ET-D14) — «СВЕЖИЙ ВЫБОР» СНЯТ ───────────────────────────────────────
   //
@@ -298,10 +297,6 @@ export const useAudioStore = defineStore('audio', () => {
     return [...tabs, engine]
   })
 
-  /** ET3.1: открытая вкладка того же файла (сравнение — `isSameProjectPath`, ET-D1). */
-  function findOpenTab(aPath: string): EditorTab | null {
-    return userTabs.value.find((aTab) => sameTabPath(aTab.path, aPath)) ?? null
-  }
   /** ET3.1: внести вкладку в список открытых, если её там нет (в конец); путь — под написанием выбора. */
   function rememberOpenTab(aTab: EditorTab): void {
     const tabs = userTabs.value
@@ -443,13 +438,6 @@ export const useAudioStore = defineStore('audio', () => {
     }
 
     return activeTab.value?.path ?? null
-  })
-  const displayFileKind = computed(() => {
-    if (isLocalAudioFileKind(activePlaybackMode.value)) {
-      return localFileKind.value
-    }
-
-    return activeTab.value?.fileKind ?? null
   })
   /** ET2.1 (ET-D3): что звучит сейчас — файл движка или локального проигрывателя; `null` — ничего. */
   const playingFilePath = computed<string | null>(() => {
@@ -1404,7 +1392,6 @@ export const useAudioStore = defineStore('audio', () => {
   }
 
   function handleExit(event: AudioExitEvent): void {
-    lastExitCode.value = event.exitCode
     if (event.role === 'playback') {
       remoteTransportState.value = 'idle'
       remotePositionSec.value = 0
@@ -1447,7 +1434,6 @@ export const useAudioStore = defineStore('audio', () => {
     activeTab,
     // ET3.1: вкладки пользователя (без временной вкладки играющего), закрытие, перестановка, посев.
     userTabs,
-    findOpenTab,
     closeTab,
     moveTab,
     seedTabs,
@@ -1462,32 +1448,26 @@ export const useAudioStore = defineStore('audio', () => {
     otherTabPlaying,
     monitorFilePath,
     monitorGnauralSchedule,
-    remoteStartedBy,
     displayMode,
     displayFilePath,
-    displayFileKind,
     gnauralSchedule,
     gnauralScheduleFor,
     gnauralScheduleLoading,
     gnauralScheduleError,
     transportState,
     remoteTransportState,
-    localTransportState,
     renderState,
     activeFilePath,
     activeFileKind,
     positionSec,
     currentLoop: remoteCurrentLoop,
     durationSec,
-    wavLoading,
     spectrogramLoading,
     spectrogramError,
     lastError,
-    lastExitCode,
     // FSC3.3: «Стоп не исполнен — на сервере ещё играет X» и долг остановки (ET3.4 — из долга).
     unconfirmedRemoteFilePath,
     remoteStopDebt,
-    remoteFilePath,
     canStart,
     canPause,
     canResume,

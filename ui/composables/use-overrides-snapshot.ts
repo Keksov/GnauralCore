@@ -8,7 +8,7 @@ import { useAudioStore } from '../stores/audio'
 import { useSpectrogramStore } from '../stores/spectrogram'
 import { useOverallSpectrumOverridesStore } from '../stores/overall-spectrum-overrides'
 import { autoSpectrumRange } from './schedule-freq-range'
-import { useSharedGtrackLanes } from './use-gtrack-lanes'
+import { useSharedGtrackLanes, type GtrackLanes } from './use-gtrack-lanes'
 import {
   applyOverridesAction,
   type OverridesAction,
@@ -18,7 +18,7 @@ import {
 export function useOverridesSnapshot(): ComputedRef<OverridesSnapshot> {
   const store = useSpectrogramStore()
   const overrides = useOverallSpectrumOverridesStore()
-  const gtracks = useSharedGtrackLanes()
+  const gtracks: Pick<GtrackLanes, 'voices'> = useSharedGtrackLanes()
   const audio = useAudioStore()
   return computed<OverridesSnapshot>(() => {
     const ch0 = overrides.getChannel(0)

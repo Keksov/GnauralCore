@@ -10,7 +10,7 @@
 // the main journal panel.
 import { computed, effectScope, type ComputedRef, type Ref } from 'vue'
 import { withDeltaIdMismatchReporter } from './gtrack-model'
-import { useGtrackLanes, useSharedGtrackLanes } from './use-gtrack-lanes'
+import { useSharedGtrackLanes, type GtrackLanes } from './use-gtrack-lanes'
 import { useTrackEditor } from './use-track-editor'
 import {
   filteredCursor,
@@ -22,6 +22,11 @@ import {
 import type { UndoJournalSource } from './undo-journal-source'
 
 let singleton: (UndoJournalSource & { readonly reload: () => Promise<void> }) | null = null
+
+/** GAF3.5: всё, что истории трека нужно от слоя дорожек. */
+export type TrackHistoryLanes = Pick<GtrackLanes,
+  | 'lanes' | 'liveSchedule' | 'applyEditTransaction' | 'reportDeltaIdMismatch'
+  | 'undoSteps' | 'undoCursor' | 'undoLogCidAt' | 'persistedUndoStepIds'>
 
 /** The main journal filtered to the track the editor currently shows. */
 export function useTrackHistorySource(): UndoJournalSource & { readonly reload: () => Promise<void> } {
@@ -46,7 +51,7 @@ export function useTrackHistorySource(): UndoJournalSource & { readonly reload: 
  * `laneId` is taken from the editor, so that is all the second parameter is.
  */
 export function buildTrackHistorySource(
-  gtracks: ReturnType<typeof useGtrackLanes> = useSharedGtrackLanes(),
+  gtracks: TrackHistoryLanes = useSharedGtrackLanes(),
   laneId: Ref<number | null> = useTrackEditor().laneId,
 ): UndoJournalSource & { readonly reload: () => Promise<void> } {
   const laneVoiceIdSet = computed<ReadonlySet<number>>(() => {

@@ -5,7 +5,7 @@
 // (rounded to 3 decimals, beat shown as the full 2x-half), NOT the view's input buffer (PI-D8). Must run
 // where the singletons are live (main window only).
 import { computed, watch, type ComputedRef } from 'vue'
-import { useSharedGtrackLanes } from './use-gtrack-lanes'
+import { useSharedGtrackLanes, type GtrackLanes } from './use-gtrack-lanes'
 import { usePointInspector } from './use-point-inspector'
 import { useFollowViewport } from './use-follow-viewport'
 import type { PointClipInfo, PointFormValues, PointInspectorSnapshot, PointTableGroup, PointTableRow } from './point-inspector-model'
@@ -16,7 +16,7 @@ import { PCM_TYPE_INDEX } from './voice-types'
 const r3 = (n: number): number => Number(n.toFixed(3))
 
 export function usePointInspectorSnapshot(): ComputedRef<PointInspectorSnapshot> {
-  const gtracks = useSharedGtrackLanes()
+  const gtracks: Pick<GtrackLanes, 'canRedo' | 'canUndo' | 'getVoice' | 'multiSelection' | 'multiSelectionPoints'> = useSharedGtrackLanes()
   const inspector = usePointInspector()
   const { followViewport } = useFollowViewport()
   const clipStore = getClipSummaryStore()

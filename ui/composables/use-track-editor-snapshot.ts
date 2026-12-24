@@ -14,7 +14,7 @@ import {
   type TrackEditorSnapshot,
   type TrackEditorVoiceSnapshot,
 } from './track-editor-model'
-import { useSharedGtrackLanes } from './use-gtrack-lanes'
+import { useSharedGtrackLanes, type GtrackLanes } from './use-gtrack-lanes'
 import { useTrackEditor } from './use-track-editor'
 import { injectPendingVoiceState } from './pending-voice-state'
 import { voiceMutedWithPending } from './voice-state-model'
@@ -24,7 +24,7 @@ import { useAudioStore } from '../stores/audio'
 
 export function useTrackEditorSnapshot(): ComputedRef<TrackEditorSnapshot> {
   const { t } = useI18n()
-  const gtracks = useSharedGtrackLanes()
+  const gtracks: Pick<GtrackLanes, 'durationSec' | 'lanes' | 'voices'> = useSharedGtrackLanes()
   const staging = useTrackEditor()
   const targetLaneId = useTrackEditorTarget()
   const historyPanel = useTrackHistoryPanelState()

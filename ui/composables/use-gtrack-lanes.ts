@@ -296,7 +296,8 @@ export interface StoredLane {
 }
 
 // НЕ карта по путям (те — в gtrack-storage-keys.ts и lane-settings-store.ts): под этим ключом лежит ОДНО
-// число на редактор (setLaneHeight пишет `String(laneHeight.value)`), общее для всех документов.
+// число на редактор, общее для всех документов. Его только читают: ручки, что меняла высоту всех дорожек
+// разом, нет (GAF3.5), а записанное ею раньше остаётся высотой по умолчанию.
 // Переименовывать в нём нечего, поэтому он остаётся здесь и в список переноса не входит.
 // GCY4.3 (GCY-D22): полное имя — хоста, и строится оно в момент обращения, внутри того же try.
 const STORAGE_HEIGHT_KEY = (): string => viewKey('gtrack-lane-height')
@@ -602,10 +603,6 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   function clampHeight(n: number): number {
     return Math.max(LANE_HEIGHT_MIN, Math.min(LANE_HEIGHT_MAX, Math.round(n)))
   }
-  function setLaneHeight(n: number): void {
-    laneHeight.value = clampHeight(n)
-    try { localStorage.setItem(STORAGE_HEIGHT_KEY(), String(laneHeight.value)) } catch { /* ignore */ }
-  }
 
   // GT3.2: the GTrackModel is a plain class — its internal edits are NOT Vue-reactive. This
   // shallowRef mirrors the model's schedule (a fresh reference is produced on every edit, so
@@ -619,13 +616,12 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   // which is how the graph showed unapplied edits; with capture gone there is one truth to render.
   const voices = computed<readonly GTrackVoice[]>(() => scheduleRef.value?.voices ?? [])
   // durationSec is ONE loop (totalTimeSec) — the width of the Tracks axis; the whole stack (curves,
-  // wave, spectrum) is drawn one loop wide, since every loop is identical. loopCount/fullDurationSec
-  // describe the actual playback session (TP2.1): the server plays totalTimeSec x max(1, loopCount),
-  // so the transport position runs 0..fullDurationSec while the axis stays one loop. TP2.2/TP2.3 use
-  // these for a cyclic playhead + the status bar; the axis itself does NOT change.
+  // wave, spectrum) is drawn one loop wide, since every loop is identical. loopCount describes the
+  // actual playback session (TP2.1): the server plays totalTimeSec x max(1, loopCount), so the
+  // transport position runs past durationSec while the axis stays one loop. TP2.2/TP2.3 use it for a
+  // cyclic playhead + the status bar; the axis itself does NOT change.
   const durationSec = computed(() => schedule.value?.totalTimeSec ?? 0)
   const loopCount = computed(() => Math.max(1, Math.floor(schedule.value?.loopCount ?? 1)))
-  const fullDurationSec = computed(() => durationSec.value * loopCount.value)
   // GT9.1/GT9.2 (owner req. 42): live schedule lint — re-runs on every edit (scheduleRef changes).
   // undo-log perf investigation (2026-07-22): <TracksPanel> patch grows unboundedly across a long
   // edit session while render/points/voices stay flat — this computed's output is rendered directly
@@ -648,7 +644,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     },
   })
   const { lintIgnores, ignoreDiagnostic, unignoreDiagnostic } = settings
-  const { laneSpectrum, getLaneSpectrum, ensureLaneSpectrum, setLaneSpectrum, clearLaneSpectrum } = settings
+  const { laneSpectrum, getLaneSpectrum, setLaneSpectrum, clearLaneSpectrum } = settings
   const { laneSpectrumRange, getLaneSpectrumRange, setLaneSpectrumRangeField, clearLaneSpectrumRange } = settings
   const { laneSpectrumWindow, getLaneSpectrumWindow, setLaneSpectrumWindow } = settings
   const { excludedFromMix, isVoiceInMix, setVoiceInMix } = settings
@@ -737,9 +733,9 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   // Строится ДО немедленного наблюдателя расписания: buildModel сбрасывает выделение и фокус.
   const {
     selection, selectionForLane, selectPoint, clearSelection,
-    multiSelection, multiAnchor, multiSelectionPoints, isMultiSelected, toggleMultiSelect, rangeMultiSelect, clearMultiSelection,
+    multiSelection, multiAnchor, multiSelectionPoints, toggleMultiSelect, rangeMultiSelect, clearMultiSelection,
     reindexMultiSelectionAfterRemoval, reindexMultiSelectionAfterInsert, dropMultiSelectionForVoice, forgetDisappearedVoice,
-    focusedStop, focusedLaneId, focusedLane, visibleLaneIds, visibleLaneStops, setFocusedStop, setFocusedLane, handOffFocus,
+    focusedStop, focusedLaneId, focusedLane, visibleLaneIds, setFocusedStop, setFocusedLane, handOffFocus,
     currentVoiceId,
   } = createLaneSelection({ lanes, visibleLanes, voiceById })
   // undo-log perf investigation (2026-07-22): resolveLane reads voiceById (-> voices.value, a fresh
@@ -1636,18 +1632,6 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     })
     persist()
   }
-  /** Reorder: move lane `dragId` to the position of `targetId` (swap-through as the pointer moves). */
-  function swapLanes(dragId: number, targetId: number): void {
-    const arr = lanes.value.slice()
-    const i = arr.findIndex((l) => l.id === dragId)
-    const j = arr.findIndex((l) => l.id === targetId)
-    if (i < 0 || j < 0 || i === j) return
-    const tmp = arr[i]!
-    arr[i] = arr[j]!
-    arr[j] = tmp
-    lanes.value = arr
-    persist()
-  }
   /** graph-dragbars GD4.1 (GD-D6): put the lane order back to a snapshot — what Esc does mid-drag.
    *  Ids absent from `order` keep their relative place at the end, so a snapshot taken before a lane
    *  was added or removed still leaves a valid list rather than dropping lanes on the floor. */
@@ -2120,16 +2104,6 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   // graph type = mode of all lanes containing the voice; no lane -> one is created).
   function lanesForVoice(voiceId: number): GTrackLane[] {
     return lanes.value.filter((l) => l.voiceIds.includes(voiceId))
-  }
-  function isVoiceVisible(voiceId: number): boolean {
-    return lanesForVoice(voiceId).some((l) => !l.hidden)
-  }
-  /** The graph type shown for a voice (its first lane's mode), or null when it has no lane. */
-  function voiceMode(voiceId: number): GTrackMode | null {
-    // VS4.1: a multi-mode lane has no single representative mode -> null (the list shows "mixed").
-    const l = lanesForVoice(voiceId)[0]
-    if (l === undefined) return null
-    return l.modes.length === 1 ? l.modes[0]! : null
   }
   function defaultModeForVoice(voiceId: number): GTrackMode {
     // PCV-D16: the lane the voice panel (`setVoiceVisible`) creates for a PCM voice opens in «Клипы».
@@ -3050,7 +3024,6 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     reportDeltaIdMismatch,
     clearUndoHistory,
     resetToInitialAndClearHistory,
-    forgetServerJournalState: undoLog.forgetServerState,
     forgetJournalAfterProjectDelete,
     flushPendingWritesBeforeExit,
     flushPendingWritesBeforeOperation,
@@ -3081,7 +3054,6 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     setBaseScaleMode,
     deletePointAt,
     multiSelection,
-    isMultiSelected,
     toggleMultiSelect,
     rangeMultiSelect,
     clearMultiSelection,
@@ -3099,7 +3071,6 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     fixLoopClick,
     fixLoopClickReverse,
     fixZeroRun,
-    allDiagnostics,
     ignoredDiagnostics,
     lintIgnores,
     ignoreDiagnostic,
@@ -3112,8 +3083,6 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     addPointAfter,
     addFreeHandPoint,
     removeSelectedPoint,
-    isVoiceVisible,
-    voiceMode,
     setVoiceVisible,
     setVoiceMode,
     isVoiceInMix,
@@ -3149,10 +3118,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     voices,
     durationSec,
     loopCount,
-    fullDurationSec,
     diagnostics,
-    laneHeight,
-    setLaneHeight,
     visibleLanes,
     hiddenLanes,
     // AH2.1/AH2.4 (AH-D3/AH-D14): keyboard focus over the visible stack.
@@ -3163,7 +3129,6 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     setFocusedLane,
     // new-project NP-D12: текущий голос — производная фокуса и выбора, а не отдельное состояние.
     currentVoiceId,
-    visibleLaneStops,
     // graph-dragbars GD2.1: the block order is built from lane IDS, not from resolveLane's output —
     // keeping the keyboard traversal off the schedule dependency, exactly as the note above asks.
     visibleLaneIds,
@@ -3193,14 +3158,12 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     setLaneColor,
     laneSpectrum,
     getLaneSpectrum,
-    ensureLaneSpectrum,
     setLaneSpectrum,
     clearLaneSpectrum,
     // SA2.1: auto Y-range plumbing — the narrow manual slot + the lane toggle.
     laneSpectrumRange,
     getLaneSpectrumRange,
     setLaneSpectrumRangeField,
-    clearLaneSpectrumRange,
     setLaneSpectrumAutoRange,
     // SA3.1: the auto-window seed slot.
     laneSpectrumWindow,
@@ -3208,8 +3171,6 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     setLaneSpectrumWindow,
     toggleLaneVoice,
     setLaneHidden,
-    swapLanes,
-    isTonal,
   }
 }
 

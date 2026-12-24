@@ -75,9 +75,6 @@ export function createLaneSelection({ lanes, visibleLanes, voiceById }: LaneSele
   // it, so repeated Shift+clicks extend from the same origin. Per-voice: a range is only defined
   // within one voice's index order (MSR-D2).
   const multiAnchor = ref<{ voiceId: number; pointIndex: number } | null>(null)
-  function isMultiSelected(voiceId: number, pointIndex: number): boolean {
-    return multiSelection.value.has(multiSelectionKey(voiceId, pointIndex))
-  }
   // JF4.1: a multi-selection used to be refused when it MIXED a captured track's voices with
   // uncaptured ones — one gesture could not land in two journals. There is one journal now, so any
   // selection is commitable and the rule (with its own module) is gone.
@@ -254,7 +251,6 @@ export function createLaneSelection({ lanes, visibleLanes, voiceById }: LaneSele
     multiSelection,
     multiAnchor,
     multiSelectionPoints,
-    isMultiSelected,
     toggleMultiSelect,
     rangeMultiSelect,
     clearMultiSelection,
@@ -266,7 +262,6 @@ export function createLaneSelection({ lanes, visibleLanes, voiceById }: LaneSele
     focusedLaneId,
     focusedLane,
     visibleLaneIds,
-    visibleLaneStops,
     setFocusedStop,
     setFocusedLane,
     handOffFocus,

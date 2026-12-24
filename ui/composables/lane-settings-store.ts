@@ -409,14 +409,6 @@ export function createLaneSettingsStore(aDeps: LaneSettingsDeps) {
   function getLaneSpectrum(laneId: number): SpectrogramSettings | null {
     return spectrum.value.value[laneId] ?? null
   }
-  /** Create a lane override (seeded from `seed`, usually the global settings) if absent; return it. */
-  function ensureLaneSpectrum(laneId: number, seed: SpectrogramSettings): SpectrogramSettings {
-    const existing = spectrum.value.value[laneId]
-    if (existing !== undefined) return existing
-    const created: SpectrogramSettings = { ...seed }
-    setMapEntry(spectrum, laneId, created)
-    return created
-  }
   function setLaneSpectrum(laneId: number, settings: SpectrogramSettings): void {
     setMapEntry(spectrum, laneId, { ...settings })
   }
@@ -480,7 +472,6 @@ export function createLaneSettingsStore(aDeps: LaneSettingsDeps) {
     persistLanes,
     laneSpectrum: spectrum.value,
     getLaneSpectrum,
-    ensureLaneSpectrum,
     setLaneSpectrum,
     clearLaneSpectrum,
     laneSpectrumRange: spectrumRange.value,

@@ -17,8 +17,7 @@
 // импортировать было нельзя — тест переносчика поднимал бы вместе с ним весь редактор.
 //
 // Сюда попадают ТОЛЬКО карты по путям, и принадлежность проверена по коду записи, а не по имени
-// ключа: соседний `gtrack-lane-height` — одно число на редактор
-// (`localStorage.setItem(KEY, String(laneHeight.value))`), а не карта; `gtrack-point-drag-mode`
+// ключа: соседний `gtrack-lane-height` — одно число на редактор, а не карта; `gtrack-point-drag-mode`
 // и `gtrack-base-scale` — тоже настройки редактора, а не документа. Все трое остались в
 // use-gtrack-lanes.ts и при переименовании не переносятся, потому что переносить у них нечего.
 import type { ViewKeyName } from '../view-keys'
@@ -37,8 +36,8 @@ export const GTRACK_LANE_SPECTRUM_KEY_NAME = 'gtrack-lane-spectrum' satisfies Vi
 export const GTRACK_LANE_SPECTRUM_RANGE_KEY_NAME = 'gtrack-lane-spectrum-range' satisfies ViewKeyName
 
 // SA3.1 (SA-D7, §7б.8 owner): the ONE-TIME auto-window seed of a spectrum sub-lane — a narrow slot
-// holding ONLY the window, NOT a whole SpectrogramSettings copy (ensureLaneSpectrum writes 20
-// fields into the project, which PR-D13 forbids: never seed defaults).
+// holding ONLY the window, NOT a whole SpectrogramSettings copy (that would write 20 fields into
+// the project, which PR-D13 forbids: never seed defaults).
 export const GTRACK_LANE_SPECTRUM_WINDOW_KEY_NAME = 'gtrack-lane-spectrum-window' satisfies ViewKeyName
 
 /** owner 2026-07-13: исключение голоса из ОБЩЕГО графика — `Record<путь, number[]>`. */
