@@ -36,13 +36,13 @@ afterAll(async () => {
 const PARAMS = { window: 2048, hop: 512, winFunc: "hann", data: "magnitude", fscale: "log", scale: "log" } as const
 
 /** Two binaural voices, plain entries, no preparse and no external PCM — see the IR8.1 fixture. */
-const schedule = (aEditedVolume?: number): string => {
+const schedule = (aEditedVolume?: number, aEditedBase?: number): string => {
   const durations = [8, 8, 8, 8, 8, 8]
   const entries = durations
     .map((duration, k) => {
       const volume = k === 3 && aEditedVolume !== undefined ? aEditedVolume : 0.5
       return (
-        `<entry duration="${duration}" basefreq="${200 + k * 10}" beatfreq="${4 + k}"` +
+        `<entry duration="${duration}" basefreq="${k === 2 && aEditedBase !== undefined ? aEditedBase : 200 + k * 10}" beatfreq="${4 + k}"` +
         ` volume_left="${volume}" volume_right="${volume}"/>`
       )
     })
@@ -173,6 +173,70 @@ describe.skipIf(!canRun)("a Save patches the live analysis instead of re-renderi
       await session.dispose()
     }
   }, 180_000)
+
+  // F-0168 (SST-D11, QA-I09): the edit's reach on the GRAPH is the audio's reach. A frequency edit in the
+  // middle offsets the phase of its voice for the rest of the file; the tiles past the edit used to be kept,
+  // here and in the client, and showed the old picture — in the phase modes with one voice, in the ordinary
+  // mode as soon as a second voice sounds nearby (their beating moves). The edit is +5.3 Hz over two 8 s
+  // ramps = 42.4 turns: a whole number of turns would shift nothing and prove nothing.
+  // reassign is the other path: the worker refuses to patch it, and the file is reopened under the same id.
+  for (const data of ["magnitude", "phase", "uphase", "pitch", "reassign"] as const) {
+    test(`F-0168: ${data} — a frequency edit refreshes the graph to the end, a volume edit only its stretch`, async () => {
+      const dir = await mkdtemp(join(tmpdir(), "sst11-tail-"))
+      dirs.push(dir)
+      const schedulePath = join(dir, "plan.gnaural")
+      await writeFile(schedulePath, schedule(), "utf8")
+      const diag: string[] = []
+      const session = new SpectrogramSession({
+        resolveSource: async () => ({ filePath: schedulePath, fileKind: "gnaural" }),
+        diag: (line) => diag.push(line),
+      })
+      const truth = new SpectrogramWorkerManager()
+      const params = { ...PARAMS, data }
+      const tail = { timeStartSec: 34, timeEndSec: 46, zoom: 0, viewBinCount: 128 }
+      try {
+        const open = async (aRequestId: string) => {
+          const message = await session.handle({ type: "spectrogram:open", requestId: aRequestId, ...params })
+          if (message.type !== "spectrogram:opened") throw new Error(`expected opened, got ${JSON.stringify(message)}`)
+          return message
+        }
+        const tailTile = async (aAnalysisId: string): Promise<string> => {
+          const message = await session.handle({ type: "spectrogram:get-tile", requestId: "t", analysisId: aAnalysisId, ...tail })
+          if (message.type !== "spectrogram:tile") throw new Error(`expected tile, got ${JSON.stringify(message)}`)
+          return message.tile.binsB64
+        }
+        const first = await open("o1")
+        const id = first.analysis.analysisId
+        const before = await tailTile(id) // looked at before the edit: now in the session's own cache
+
+        await writeFile(schedulePath, schedule(undefined, 225.3), "utf8")
+        const edited = await open("o2")
+        expect(edited.analysis.analysisId).toBe(id)
+        const patched = diag.some((line) => line.startsWith("patch solo=mix ms="))
+        expect(patched).toBe(data !== "reassign") // each path is really the one named above
+
+        const truthWav = join(dir, "truth.wav")
+        await fullRender(schedulePath, truthWav)
+        expect((await truth.send({ cmd: "open-analysis", analysisId: "T", input: truthWav, ...params }, 120_000)).ok).toBe(true)
+        const response = await truth.send({ cmd: "get-tile", analysisId: "T", ...tail }, 120_000)
+        expect(response.ok).toBe(true)
+        const expected = String(response.binsB64)
+        expect(expected === before).toBe(false) // control: the edit is in this tile, 10 s past its last segment
+        expect(`fresh: ${(await tailTile(id)) === expected}`).toBe("fresh: true")
+        // Entry 1 aims at the edited point: from 8 s, to the end of the file at 48 s.
+        expect(edited.patchedWindows?.map((w) => [Math.round(w.startSec), Math.round(w.endSec)])).toEqual([[8, 48]])
+
+        // SST-D3: a volume edit accumulates nothing — its stretch and no more, in every mode.
+        await writeFile(schedulePath, schedule(0.95, 225.3), "utf8")
+        const louder = await open("o3")
+        expect(louder.analysis.analysisId).toBe(id)
+        expect(louder.patchedWindows?.map((w) => [Math.round(w.startSec), Math.round(w.endSec)])).toEqual([[16, 32]])
+      } finally {
+        await truth.shutdown()
+        await session.dispose()
+      }
+    }, 180_000)
+  }
 
   test("IR8.8: two analyses of the same audio synthesize the edited stretch ONCE", async () => {
     // A lane's inline graph and its sub-lane, or the mix's L and R, differ only in STFT params —

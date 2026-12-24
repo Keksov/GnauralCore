@@ -483,9 +483,10 @@ describe("localized re-open after an edit (incremental-resynth IR4.1)", () => {
       expect(second.analysis.analysisId).toBe(first.analysis.analysisId)
       expect(second.patchedWindows).toBeDefined()
       expect(second.patchedWindows!.length).toBe(1)
-      // The point at 20 s moved, so the spectrum differs across [10, 30) and nowhere else.
+      // The point at 20 s changed frequency: from [10, 30) on, the voice's phase is offset to the end of the
+      // file, and the graph with it (SST-D11). What precedes the edit is kept.
       expect(second.patchedWindows![0]!.startSec).toBeCloseTo(10, 3)
-      expect(second.patchedWindows![0]!.endSec).toBeCloseTo(30, 3)
+      expect(second.patchedWindows![0]!.endSec).toBeCloseTo(40, 3)
     } finally {
       await session.dispose()
     }

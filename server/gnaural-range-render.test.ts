@@ -124,6 +124,9 @@ function buildDiffFixture(aPatch: {
   )
 }
 
+/** 30 s — the end of the edited segments of buildDiffFixture — snapped out to the 16-frame control tick. */
+const TICKED_30_SEC = Math.ceil((30 * 44100) / 16) * 16
+
 /**
  * Render both schedules in full and count the frames that actually differ, inside and outside the
  * audio range computeChangedRange reported. `differingOutside > 0` means the range was too narrow —
@@ -138,7 +141,7 @@ async function measureCoverage(
   readonly differingInside: number
   readonly differingOutside: number
   readonly audioEndFrame: number
-  readonly graphEndFrame: number
+  readonly lastDifferingFrame: number
 }> {
   const beforePath = join(aDir, `${aTag}-before.gnaural`)
   const afterPath = join(aDir, `${aTag}-after.gnaural`)
@@ -161,6 +164,7 @@ async function measureCoverage(
     )
   let differingInside = 0
   let differingOutside = 0
+  let lastDifferingFrame = -1
   for (let frame = 0; frame * BYTES_PER_FRAME < a.length; frame += 1) {
     const at = frame * BYTES_PER_FRAME
     let same = true
@@ -171,6 +175,7 @@ async function measureCoverage(
       }
     }
     if (same) continue
+    lastDifferingFrame = frame
     if (covered(frame)) differingInside += 1
     else differingOutside += 1
   }
@@ -178,7 +183,7 @@ async function measureCoverage(
     differingInside,
     differingOutside,
     audioEndFrame: Math.max(...range.audioIntervals.map((i) => i.endFrame)),
-    graphEndFrame: Math.max(...range.graphIntervals.map((i) => i.endFrame)),
+    lastDifferingFrame,
   }
 }
 
@@ -294,11 +299,11 @@ describe.skipIf(!canRun)("Gnaural --range (incremental-resynth IR2.1)", () => {
     expect(measured.differingInside).toBeGreaterThan(0) // and the range is not vacuous
 
     // The phase carry in numbers: this is a frequency edit on a binaural voice, so the samples
-    // differ from the edit to the end of the file even though the spectrum only differs locally.
-    // The audio range must therefore be strictly wider than the graph range — the measurement that
-    // made IR-D14 necessary in the first place (an earlier version reported only the local window
-    // and left 6100 differing frames outside it).
-    expect(measured.audioEndFrame).toBeGreaterThan(measured.graphEndFrame)
+    // differ from the edit (its last segment ends at 30 s) to the end of the file at 40 s — the
+    // measurement that made IR-D14 necessary in the first place (an earlier version reported only the
+    // local window and left 6100 differing frames outside it).
+    expect(measured.lastDifferingFrame).toBeGreaterThan(39 * 44100)
+    expect(measured.audioEndFrame).toBeGreaterThanOrEqual(40 * 44100)
   }, 240_000)
 
   test("a volume-only edit is local in the SAMPLES too, and measurably so", async () => {
@@ -311,7 +316,7 @@ describe.skipIf(!canRun)("Gnaural --range (incremental-resynth IR2.1)", () => {
     )
     expect(measured.differingOutside).toBe(0)
     expect(measured.differingInside).toBeGreaterThan(0)
-    expect(measured.audioEndFrame).toBe(measured.graphEndFrame) // no phase carry -> no extension
+    expect(measured.audioEndFrame).toBe(TICKED_30_SEC) // no phase carry -> the range ends with the edit
   }, 240_000)
 
   test("a PCM voice re-timed by a point drag stays local in the samples (IR-D14)", async () => {
@@ -329,7 +334,7 @@ describe.skipIf(!canRun)("Gnaural --range (incremental-resynth IR2.1)", () => {
     )
     expect(measured.differingOutside).toBe(0)
     expect(measured.differingInside).toBeGreaterThan(0)
-    expect(measured.audioEndFrame).toBe(measured.graphEndFrame)
+    expect(measured.audioEndFrame).toBe(TICKED_30_SEC)
   }, 240_000)
 
   test("IR9.2: a PINK-NOISE schedule is now ranged too, and still byte-identical", async () => {

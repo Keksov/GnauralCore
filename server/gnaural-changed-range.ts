@@ -32,11 +32,11 @@
 // PCM position (set from the absolute frame index at every tick). A volume-only edit, or any edit to
 // a PCM voice, really is local in the samples too.
 //
-// The GRAPHS are a different question and keep the local answer: a constant phase offset multiplies
-// every STFT frame by e^(j*phi), so the magnitude a spectrogram tile shows is unchanged, and the
-// min/max envelope a waveform column shows is unchanged for anything but extreme zoom. Hence the two
-// ranges returned below — `audioIntervals` (what to re-synthesize) and `graphIntervals` (what to
-// invalidate in the tile/peak caches).
+// The GRAPHS go stale over exactly the same stretch (F-0168, SST-D11). There used to be a second,
+// local range for them, on the argument that a constant phase offset multiplies every STFT frame by
+// e^(j*phi) and leaves |X[k]| alone. That holds for ONE tone. The offset belongs to one voice: against
+// its neighbours it moves the beating, so with two voices 20 Hz apart nearly every column of an
+// ordinary (magnitude) spectrum past the edit changed; the phase modes changed with one voice too.
 //
 // Pure string transform + parse, no DOM — same constraints as gnaural-solo-render.ts.
 
@@ -78,16 +78,10 @@ export type GnauralChangedRange =
       /**
        * Frames whose SAMPLES differ and therefore have to be re-synthesized. Reaches the end of the
        * schedule whenever a phase-carrying voice had a frequency or timing change — see the phase
-       * carry note above. Disjoint and ascending, in seconds.
+       * carry note above. Disjoint and ascending. The graphs of the audio are stale over the same
+       * frames, in every data mode (SST-D11).
        */
       readonly audioIntervals: readonly ChangedInterval[]
-      /**
-       * Frames whose SPECTRUM / ENVELOPE differ — always the local edit, never extended by the phase
-       * carry, because a constant phase offset multiplies every STFT frame by e^(j*phi) and leaves
-       * |X[k]| untouched. This is the range the tile and peak caches need to drop. Always a subset
-       * of audioIntervals.
-       */
-      readonly graphIntervals: readonly ChangedInterval[]
     }
 
 interface ParsedEntry {
@@ -265,7 +259,6 @@ export function computeChangedRange(aPreviousXml: string, aCurrentXml: string): 
 
   const previousById = new Map(previous.voices.map((voice) => [voice.id, voice]))
   const voiceIds: number[] = []
-  const graphIntervals: ChangedInterval[] = []
   const audioIntervals: ChangedInterval[] = []
   // The render runs to the longest voice, and a phase carry runs with it.
   const scheduleEndSec = current.voices.reduce(
@@ -349,7 +342,6 @@ export function computeChangedRange(aPreviousXml: string, aCurrentXml: string): 
     } else {
       local.push(interval(bounds[firstChanged]!, bounds[lastChanged + 1]!))
     }
-    graphIntervals.push(...local)
 
     // Does this edit move the phase? Only a frequency or a timing change does; a volume-only edit
     // leaves the accumulator alone. Compare every entry index that differs, not just the first.
@@ -386,6 +378,5 @@ export function computeChangedRange(aPreviousXml: string, aCurrentXml: string): 
     kind: "range",
     voiceIds,
     audioIntervals: mergeIntervals(audioIntervals),
-    graphIntervals: mergeIntervals(graphIntervals),
   }
 }

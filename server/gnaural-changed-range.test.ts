@@ -71,22 +71,21 @@ describe("computeChangedRange (incremental-resynth IR3.1)", () => {
     expect(computeChangedRange(xml, xml)).toEqual({ kind: "none" })
   })
 
-  test("editing a middle point's value covers that point and both neighbours", () => {
+  test("editing a middle point's frequency covers the point, both neighbours and everything after", () => {
     // Point 2 sits at 20 s. Entry 2 ([20,30)) starts from it, and entry 1 ([10,20)) interpolates
-    // TOWARD it — so the SPECTRUM differs across [10, 30), and not a second outside.
-    // The samples are another matter: this is a frequency edit on a binaural voice, so the phase
-    // accumulator comes out of [10,30) offset and stays offset — audio differs to the end (IR-D14).
+    // TOWARD it — so [10, 30) is what the edit touched. But this is a frequency edit on a binaural
+    // voice: the phase accumulator comes out of [10,30) offset and stays offset, so the audio — and
+    // with it the graph (SST-D11) — differs to the end (IR-D14).
     const before = schedule([voice(0, BASE_POINTS)])
     const after = schedule([voice(0, withPointAt(2, { base: 333 }))])
     expect(computeChangedRange(before, after)).toEqual({
       kind: "range",
       voiceIds: [0],
       audioIntervals: [frames(10, 40)],
-      graphIntervals: [frames(10, 30)],
     })
   })
 
-  test("dragging a point in TIME keeps the change local (the neighbouring durations trade)", () => {
+  test("dragging a point in TIME is a range, not a full render (the neighbouring durations trade)", () => {
     // 0/10/20/30/40 -> 0/10/24/30/40: entries 1 and 2 change duration, their sum does not, so every
     // entry after them keeps its absolute position. Re-timing WHEN a frequency applies moves the
     // phase just as changing the frequency does, so the audio again runs to the end.
@@ -96,7 +95,6 @@ describe("computeChangedRange (incremental-resynth IR3.1)", () => {
       kind: "range",
       voiceIds: [0],
       audioIntervals: [frames(10, 40)],
-      graphIntervals: [frames(10, 30)],
     })
   })
 
@@ -106,7 +104,6 @@ describe("computeChangedRange (incremental-resynth IR3.1)", () => {
       kind: "range",
       voiceIds: [0],
       audioIntervals: [frames(10, 30)],
-      graphIntervals: [frames(10, 30)],
     })
   })
 
@@ -118,7 +115,6 @@ describe("computeChangedRange (incremental-resynth IR3.1)", () => {
       kind: "range",
       voiceIds: [0],
       audioIntervals: [frames(10, 30)],
-      graphIntervals: [frames(10, 30)],
     })
   })
 
@@ -130,10 +126,13 @@ describe("computeChangedRange (incremental-resynth IR3.1)", () => {
       kind: "range",
       voiceIds: [0],
       audioIntervals: [frames(0, 40)],
-      graphIntervals: [
-        frames(0, 10),
-        frames(30, 40),
-      ],
+    })
+    // The same wrap without the phase carry: a volume edit is the head and the tail, two intervals.
+    const louder = schedule([voice(0, withPointAt(0, { vol: 0.9 }))])
+    expect(computeChangedRange(schedule([voice(0, BASE_POINTS)]), louder)).toEqual({
+      kind: "range",
+      voiceIds: [0],
+      audioIntervals: [frames(0, 10), frames(30, 40)],
     })
   })
 
@@ -145,7 +144,6 @@ describe("computeChangedRange (incremental-resynth IR3.1)", () => {
       kind: "range",
       voiceIds: [0],
       audioIntervals: [frames(20, 40)],
-      graphIntervals: [frames(20, 40)],
     })
   })
 
@@ -166,9 +164,9 @@ describe("computeChangedRange (incremental-resynth IR3.1)", () => {
     expect(result.kind).toBe("range")
     if (result.kind !== "range") return
     // The split segment is [20,30); a wider answer is safe, a narrower one is not.
-    expect(result.graphIntervals).toHaveLength(1)
-    expect(result.graphIntervals[0]!.startFrame).toBeLessThanOrEqual(atSec(20))
-    expect(result.graphIntervals[0]!.endFrame).toBeGreaterThanOrEqual(atSec(30))
+    expect(result.audioIntervals).toHaveLength(1)
+    expect(result.audioIntervals[0]!.startFrame).toBeLessThanOrEqual(atSec(20))
+    expect(result.audioIntervals[0]!.endFrame).toBeGreaterThanOrEqual(atSec(30))
   })
 
   test("JF8.1: a bumped <entrycount> is bookkeeping, not a settings change", () => {
@@ -197,8 +195,8 @@ describe("computeChangedRange (incremental-resynth IR3.1)", () => {
     )
     expect(result.kind).toBe("range")
     if (result.kind !== "range") return
-    expect(result.graphIntervals[0]!.startFrame).toBeLessThanOrEqual(atSec(10))
-    expect(result.graphIntervals[0]!.endFrame).toBeGreaterThanOrEqual(atSec(30))
+    expect(result.audioIntervals[0]!.startFrame).toBeLessThanOrEqual(atSec(10))
+    expect(result.audioIntervals[0]!.endFrame).toBeGreaterThanOrEqual(atSec(30))
   })
 
   test("edits in two voices are reported as the union, with both voice ids", () => {
@@ -213,10 +211,13 @@ describe("computeChangedRange (incremental-resynth IR3.1)", () => {
       voiceIds: [0, 1],
       // Both are frequency edits on binaural voices, so each carries to the end and they merge.
       audioIntervals: [frames(0, 60)],
-      graphIntervals: [
-        frames(0, 20),
-        frames(40, 60),
-      ],
+    })
+    // Volume edits carry nothing: the union keeps the gap between them.
+    const louderAt = (aIndex: number): Point[] => long.map((p, i) => (i === aIndex ? { ...p, vol: 0.9 } : p))
+    expect(computeChangedRange(before, schedule([voice(0, louderAt(1)), voice(1, louderAt(5))]))).toEqual({
+      kind: "range",
+      voiceIds: [0, 1],
+      audioIntervals: [frames(0, 20), frames(40, 60)],
     })
   })
 
@@ -230,7 +231,6 @@ describe("computeChangedRange (incremental-resynth IR3.1)", () => {
       kind: "range",
       voiceIds: [0, 1],
       audioIntervals: [frames(10, 40)],
-      graphIntervals: [frames(10, 40)],
     })
   })
 
@@ -304,7 +304,6 @@ describe("computeChangedRange (incremental-resynth IR3.1)", () => {
       kind: "range",
       voiceIds: [0],
       audioIntervals: [frames(10, 40)],
-      graphIntervals: [frames(10, 30)],
     })
   })
 
@@ -325,7 +324,7 @@ describe("computeChangedRange (incremental-resynth IR3.1)", () => {
     // The split segment and nothing else: the entries before it keep their absolute positions, and
     // the new point is the last one, so there is no untouched tail after it.
     if (result.kind !== "range") throw new Error("unreachable")
-    expect(result.graphIntervals).toEqual([frames(15.837, 18.108)])
+    expect(result.audioIntervals).toEqual([frames(15.837, 18.108)])
   })
 
   test("a change the synth cannot see (formatting) is not a change", () => {

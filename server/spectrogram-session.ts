@@ -4,7 +4,7 @@ import { existsSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 
-import { computeChangedRange, frameToSec } from "./gnaural-changed-range"
+import { computeChangedRange, frameToSec, type ChangedInterval } from "./gnaural-changed-range"
 import {
   SpectrogramAudioSource,
   type SpectrogramWavHandle,
@@ -149,6 +149,13 @@ const pickParams = (aMessage: SpectrogramAnalysisParams): SpectrogramAnalysisPar
   }
   return out as SpectrogramAnalysisParams
 }
+
+/** What an edit made stale on the graph, in source time: the one answer of both paths (SST-D11, F-0168). */
+const changedWindows = (aIntervals: readonly ChangedInterval[]): readonly SpectrogramChangedWindow[] =>
+  aIntervals.map((aInterval) => ({
+    startSec: frameToSec(aInterval.startFrame),
+    endSec: frameToSec(aInterval.endFrame),
+  }))
 
 const toWorkerParams = (aParams: SpectrogramAnalysisParams): Record<string, unknown> => {
   const out: Record<string, unknown> = {}
@@ -902,9 +909,9 @@ export class SpectrogramSession {
    * Falling back costs a full render; getting it wrong would leave the graph showing audio that was
    * never rendered, so every uncertain branch takes the fallback.
    *
-   * The patch covers `audioIntervals`, NOT `graphIntervals`: a ranged render is byte-identical to
-   * the same slice of a full render (IR2.1), so splicing the audio range leaves no phase
-   * discontinuity anywhere. A narrower splice would put old-phase samples on both sides of the new
+   * The patch covers all of `audioIntervals`, not just the edited segments: a ranged render is
+   * byte-identical to the same slice of a full render (IR2.1), so splicing the audio range leaves no
+   * phase discontinuity anywhere. A narrower splice would put old-phase samples on both sides of the new
    * ones, and the STFT frames straddling those two joins would be computed from a mixture — wrong
    * values that then settle into the tile caches (IR-D26).
    */
@@ -1022,10 +1029,7 @@ export class SpectrogramSession {
       )
       live.lastUse = Math.max(live.lastUse, aArrivalUse) // SWR-D14: as old as the open
       live.openCount += 1 // AMS-D3: this open hands the same id to its graph again
-      const windows = changed.graphIntervals.map((interval) => ({
-        startSec: frameToSec(interval.startFrame),
-        endSec: frameToSec(interval.endFrame),
-      }))
+      const windows = changedWindows(changed.audioIntervals)
       live.patchedWindows = windows
       // JF8.4 (owner 2026-08-04: «спектр перерисовывается, но никаких изменений на нём вообще нет.
       // Только переоткрытие файла отображает новый спектр»). A patch reuses the analysisId, and
@@ -1989,8 +1993,8 @@ export class SpectrogramSession {
    * this cannot prove local: a non-gnaural source, a first open, an edit that changed the schedule's
    * shape (IR-D11), or one whose effect is not confined to part of the timeline.
    *
-   * Note this uses the GRAPH range, not the audio one (IR-D14): a frequency edit shifts the phase of
-   * every later sample, but a constant phase offset leaves |STFT| — and therefore every tile — alone.
+   * The windows are all the changed audio (SST-D11): a frequency edit shifts the phase of every later
+   * sample of its voice, and that shows in the tiles past the edit — see gnaural-changed-range.ts.
    */
   private localizedEditWindows(
     aSuperseded: SupersededRevision | undefined,
@@ -2004,10 +2008,7 @@ export class SpectrogramSession {
     const changed = computeChangedRange(previousXml, currentXml)
     if (changed.kind === "none") return []
     if (changed.kind !== "range") return null
-    return changed.graphIntervals.map((interval) => ({
-      startSec: frameToSec(interval.startFrame),
-      endSec: frameToSec(interval.endFrame),
-    }))
+    return changedWindows(changed.audioIntervals)
   }
 
   private async onReconfigure(aMessage: SpectrogramReconfigureRequest): Promise<SpectrogramServerMessage> {
