@@ -2,6 +2,7 @@
 //
 //   * F-0163 (QA-I09): the pitch values were computed for the whole file on open and a patch never reached them.
 //   * F-0164 (QA-I65): a path was read in the machine's ANSI code page — WAV, FLAC and OGG with a Cyrillic name did not open.
+//   * F-0165 (QA-I124): reassignment corrected the frequency for three windows out of the 24 the panel offers.
 //
 // Real SpectrumCore worker, synthetic WAVs (no Gnaural.exe); absent worker: red, unless
 // SPECTRUMCORE_WORKER_LOCKS=skip (GCY-D34).
@@ -11,6 +12,7 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 
+import { SPECTROGRAM_WIN_FUNCS } from "../ui/composables/spectrogram-settings"
 import { requireTrackedFixture } from "./gnaural-exe-locks"
 import { SpectrogramWorkerManager, type WorkerResponse } from "./spectrogram-bridge"
 import { spectrogramWorkerLocksEnabled } from "./spectrogram-worker-locks"
@@ -187,5 +189,48 @@ describe.skipIf(!canRun)("F-0164: paths outside the system code page", () => {
       const patch = await w.raw({ cmd: "patch-analysis", analysisId: "a", input: absent, startSample: 0 })
       expect(patch).toMatchObject({ ok: false, error: `patch-analysis: input not found: ${absent}` })
     })
+  }, 60_000)
+})
+
+describe.skipIf(!canRun)("F-0165: reassignment gathers a tone into one bin with every window", () => {
+  /** Median over the frames of a tile of the share of a frame's energy in its strongest bin. */
+  const mainBinShare = (aBinsB64: string, aBins: number): number => {
+    const raw = Buffer.from(aBinsB64, "base64")
+    const values = new Float32Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.length))
+    const shares: number[] = []
+    for (let at = 0; at < values.length; at += aBins) {
+      const energy = Array.from(values.subarray(at, at + aBins), (aValue) => aValue * aValue)
+      shares.push(Math.max(...energy) / energy.reduce((aSum, aValue) => aSum + aValue, 0))
+    }
+    return shares.sort((a, b) => a - b)[shares.length >> 1] ?? 0
+  }
+
+  test("a tone between two bins, every window the panel offers", async () => {
+    const path = join(dir, "between-bins.wav")
+    await writeFile(path, wavBytes(tone(1.5, (100.3 * RATE) / 2048)))
+    // The edges of these two are steps: no derivative helps, they must only be no worse (SCA-D8).
+    const stepEdges = ["rect", "dolph"]
+    // The tables of these two are cut by a step: the mirror frequency of a real tone moves 2-3 % of the energy to the
+    // neighbour bin (SCA-D12; the measurements are in SpectrumCoreWavMapTests.pas, TestReassignmentWindows).
+    const cutTables = ["cauchy", "poisson"]
+    expect(SPECTROGRAM_WIN_FUNCS).toEqual(expect.arrayContaining([...stepEdges, ...cutTables]))
+    const failed: string[] = []
+    await withWorker(async (w) => {
+      for (const window of SPECTROGRAM_WIN_FUNCS) {
+        const share = async (aData: string): Promise<number> => {
+          const id = `${window}-${aData}`
+          const opened = await w.send({ cmd: "open-analysis", analysisId: id, input: path, data: aData, window: 2048, hop: 512, win_func: window })
+          expect({ window, used: opened.windowFunc }).toEqual({ window, used: window })
+          const value = mainBinShare(await w.tile(id, 0.4, 1.1, { viewBinCount: 1025 }), 1025)
+          await w.send({ cmd: "close-analysis", analysisId: id })
+          return value
+        }
+        const plain = await share("magnitude")
+        const reassigned = await share("reassign")
+        const good = stepEdges.includes(window) ? reassigned >= plain - 0.001 : reassigned >= (cutTables.includes(window) ? 0.95 : 0.99)
+        if (!good) failed.push(`${window}: ${(100 * plain).toFixed(1)} % -> ${(100 * reassigned).toFixed(1)} %`)
+      }
+    })
+    expect(failed).toEqual([])
   }, 60_000)
 })
