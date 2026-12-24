@@ -1097,8 +1097,10 @@ begin
                     jsonStream.WriteString(',');
 
                 jsonStream.WriteString('{');
-                jsonStream.WriteString('"startSec":' + jsonLogFloat3(entry.absoluteStart / GNAURAL_SAMPLE_RATE));
-                jsonStream.WriteString(',"endSec":' + jsonLogFloat3(entry.absoluteEnd / GNAURAL_SAMPLE_RATE));
+                // Double(...) НЕ декоративный (как у GNAURAL_MAX_VOICE_DURATION_SEC): без него деление идёт в Single,
+                // и после часа время точки уезжает на 1-7 мс - журнал не узнаёт файл (F-0153, LFJ-D2).
+                jsonStream.WriteString('"startSec":' + jsonLogFloat3(entry.absoluteStart / Double(GNAURAL_SAMPLE_RATE)));
+                jsonStream.WriteString(',"endSec":' + jsonLogFloat3(entry.absoluteEnd / Double(GNAURAL_SAMPLE_RATE)));
                 jsonStream.WriteString(',"durationSec":' + jsonLogFloat3(entry.duration));
                 jsonStream.WriteString(',"baseFreqStart":' + jsonLogFloat3(entry.basefreqStart));
                 jsonStream.WriteString(',"baseFreqEnd":' + jsonLogFloat3(entry.basefreqEnd));

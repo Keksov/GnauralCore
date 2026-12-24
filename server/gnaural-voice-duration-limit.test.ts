@@ -102,8 +102,8 @@ describe.if(HAS_EXE)("PTB1.1: предел длины голоса в движк
     expect(s.issues).toEqual([])
     expect(s.ok).toBe(true)
     const ends = dumpEnds(xml)
-    // До сотых: дамп печатает три знака и на 97391.548 отдаёт 97391.547 (замер на exe HEAD). Заворачивание,
-    // от которого этот замок стережёт, — это ошибка в тысячи секунд, а не в тысячную.
+    // До сотых: заворачивание, от которого этот замок стережёт, — это ошибка в тысячи секунд, а не в тысячную.
+    // Тысячные стережёт gnaural-dump-times.test.ts (F-0153).
     expect(ends[ends.length - 1]).toBeCloseTo(aEnd, 2)
   }, EXE_TEST_TIMEOUT_MS)
 
