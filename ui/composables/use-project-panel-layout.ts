@@ -9,7 +9,7 @@
 import { usePanelLayout } from '@panel/use-panel-layout'
 import { LAYOUT_VERSION, deserializeLayout } from '@panel/layout-model'
 import { bindPanelLayoutToTab } from './panel-layout-tab-binding'
-import { readProjectSectionFor, writeProjectSectionFor } from './use-project'
+import { followProjectSection, writeProjectSectionFor } from './use-project'
 
 const SECTION_NAME = 'panelLayout'
 
@@ -19,7 +19,7 @@ export function bindProjectPanelLayout(options: { readonly filePath: () => strin
   bindPanelLayoutToTab({
     tree: layout.tree,
     filePath: options.filePath,
-    read: (path) => readProjectSectionFor<unknown>(path, SECTION_NAME),
+    follow: (path, onRead) => followProjectSection(path, SECTION_NAME, onRead),
     // Той же whitelist-валидацией, что читает localStorage: битая секция просто игнорируется.
     parse: (stored) => deserializeLayout(JSON.stringify(stored)),
     write: (path, tree) => writeProjectSectionFor(path, SECTION_NAME, { v: LAYOUT_VERSION, root: tree }),

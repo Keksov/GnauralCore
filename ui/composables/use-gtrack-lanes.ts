@@ -29,9 +29,9 @@ import {
   discardPendingUndoLogFor,
   flushPendingProjectWritesAwaited,
   flushProjectUndoLogFor,
+  followProjectSection,
   queueProjectUndoLogCommitsFor,
   queueProjectUndoLogRefsFor,
-  readProjectSectionFor,
   readProjectShadowFor,
   readProjectUndoLogBranchesFor,
   readProjectUndoLogChainFor,
@@ -40,6 +40,8 @@ import {
   UNDO_PUT_DEBOUNCE_MS,
   writeProjectSectionFor,
   writeProjectShadowFor,
+  type SectionFollow,
+  type SectionRead,
 } from './use-project'
 import {
   commitToStep,
@@ -825,10 +827,67 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   const ignoredDiagnostics = computed<GTrackDiagnostic[]>(
     () => allDiagnostics.value.filter((d) => !diagnostics.value.includes(d)),
   )
+  // ---- GAF1.1 (F-0167): секции дорожек, пока они не прочитаны -----------------------------------------
+  // Непрочитанная секция — не «секции нет»: на экране локальная копия, в проект она не пишется, а секция
+  // читается снова (followProjectSection). Правка владельца за это время (GAF-D4) у карт (спектр, диапазон,
+  // окно, микс, скрытия линта) ложится по тронутым записям поверх записанного, у раскладки — целиком.
+  const sectionFollows = new Map<string, SectionFollow>()
+  /** Карта, какой её видели в последний раз (восстановление или запись), — чтобы узнать тронутое. */
+  const seenEntries = new Map<string, ReadonlyMap<string, string>>()
+  /** Что тронуто, пока секция не прочитана: запись → её значение (undefined — убрана). */
+  const touchedEntries = new Map<string, Map<string, unknown>>()
+  const entriesOf = (aRecord: Readonly<Record<string, unknown>>): Map<string, string> =>
+    new Map(Object.entries(aRecord).map(([id, value]) => [id, JSON.stringify(value)]))
+  function stopSectionFollows(): void {
+    for (const follow of sectionFollows.values()) follow.stop()
+    sectionFollows.clear()
+  }
+  /**
+   * Записать секцию-карту. Прочитана — целиком (`aWriteWhole`), как всегда; нет — только то, что
+   * изменилось с прошлого раза: `aPatch` кладёт запись `aId` (undefined — убрать) поверх записанного.
+   */
+  function writeSectionMap(
+    aName: string,
+    aRecord: Readonly<Record<string, unknown>>,
+    aPatch: (aStored: unknown, aId: string, aValue: unknown) => unknown,
+    aWriteWhole: () => void,
+  ): void {
+    const seen = seenEntries.get(aName)
+    const now = entriesOf(aRecord)
+    seenEntries.set(aName, now)
+    const follow = sectionFollows.get(aName)
+    if (follow === undefined || !follow.unread()) {
+      aWriteWhole()
+      return
+    }
+    const touched = touchedEntries.get(aName) ?? new Map<string, unknown>()
+    touchedEntries.set(aName, touched)
+    for (const id of new Set([...(seen?.keys() ?? []), ...now.keys()])) {
+      if (seen?.get(id) === now.get(id)) continue
+      const text = now.get(id)
+      const value: unknown = text === undefined ? undefined : JSON.parse(text)
+      touched.set(id, value)
+      follow.edit(id, (aStored) => aPatch(aStored, id, value))
+    }
+  }
+  /** Правка карты `Record<id дорожки, …>`; секции нет — локальная копия с этой правкой, как у переноса. */
+  const patchLaneMap = (aWhole: Readonly<Record<string, unknown>>) => (aStored: unknown, aId: string, aValue: unknown): unknown => {
+    const next: Record<string, unknown> = { ...(typeof aStored === 'object' && aStored !== null ? aStored : aWhole) }
+    if (aValue === undefined) delete next[aId]
+    else next[aId] = aValue
+    return next
+  }
+
+  const lintIgnoreKey = (i: GTrackLintIgnore): string => `${i.voiceId}|${i.rule}`
+  const lintIgnoreRecord = (): Record<string, GTrackLintIgnore> =>
+    Object.fromEntries(lintIgnores.value.map((i) => [lintIgnoreKey(i), { voiceId: i.voiceId, rule: i.rule }]))
   function persistLintIgnores(): void {
     const key = filePath.value
     if (key === null) return
-    writeProjectSectionFor(key, SECTION_LINT_IGNORES, lintIgnores.value.map((i) => ({ voiceId: i.voiceId, rule: i.rule })))
+    writeSectionMap(SECTION_LINT_IGNORES, lintIgnoreRecord(), (aStored, aId, aValue) => {
+      const rest = (Array.isArray(aStored) ? aStored : []).filter((raw) => lintIgnoreKey((raw ?? {}) as GTrackLintIgnore) !== aId)
+      return aValue === undefined ? rest : [...rest, aValue]
+    }, () => writeProjectSectionFor(key, SECTION_LINT_IGNORES, lintIgnores.value.map((i) => ({ voiceId: i.voiceId, rule: i.rule }))))
   }
   function ignoreDiagnostic(d: GTrackDiagnostic): void {
     if (lintIgnores.value.some((i) => i.voiceId === d.voiceId && i.rule === d.rule)) return
@@ -1065,6 +1124,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   function persist(): void {
     const key = filePath.value
     if (key === null) return
+    sectionFollows.get(SECTION_LANES)?.stop() // GAF-D4: раскладка цельная — позднее чтение правку не сменит
     writeStoredLanes(key, storedLanesSnapshot(), currentJournalAt())
   }
 
@@ -1099,7 +1159,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     } catch {
       // ignore
     }
-    writeProjectSectionFor(key, SECTION_LANE_SPECTRUM, laneSpectrum.value)
+    writeSectionMap(SECTION_LANE_SPECTRUM, laneSpectrum.value, patchLaneMap(laneSpectrum.value),
+      () => writeProjectSectionFor(key, SECTION_LANE_SPECTRUM, laneSpectrum.value))
   }
   function getLaneSpectrum(laneId: number): SpectrogramSettings | null {
     return laneSpectrum.value[laneId] ?? null
@@ -1159,7 +1220,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     } catch {
       // ignore
     }
-    writeProjectSectionFor(key, SECTION_LANE_SPECTRUM_RANGE, laneSpectrumRange.value)
+    writeSectionMap(SECTION_LANE_SPECTRUM_RANGE, laneSpectrumRange.value, patchLaneMap(laneSpectrumRange.value),
+      () => writeProjectSectionFor(key, SECTION_LANE_SPECTRUM_RANGE, laneSpectrumRange.value))
   }
   function getLaneSpectrumRange(laneId: number): LaneSpectrumRange | null {
     return laneSpectrumRange.value[laneId] ?? null
@@ -1217,7 +1279,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     } catch {
       // ignore
     }
-    writeProjectSectionFor(key, SECTION_LANE_SPECTRUM_WINDOW, laneSpectrumWindow.value)
+    writeSectionMap(SECTION_LANE_SPECTRUM_WINDOW, laneSpectrumWindow.value, patchLaneMap(laneSpectrumWindow.value),
+      () => writeProjectSectionFor(key, SECTION_LANE_SPECTRUM_WINDOW, laneSpectrumWindow.value))
   }
   function getLaneSpectrumWindow(laneId: number): number | null {
     return laneSpectrumWindow.value[laneId] ?? null
@@ -1268,8 +1331,16 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     } catch {
       // ignore
     }
-    writeProjectSectionFor(key, SECTION_MIX_EXCLUDED, stampMixSection([...excludedFromMix.value], currentJournalAt()))
+    const whole = stampMixSection([...excludedFromMix.value], currentJournalAt())
+    writeSectionMap(SECTION_MIX_EXCLUDED, mixRecord(), (aStored, aId, aValue) => {
+      const stored = readMixSection(aStored)
+      if (stored.excluded === null) return whole
+      // Пометка остаётся прежней: она говорит о записанном множестве, а правка — об одном голосе.
+      const rest = stored.excluded.filter((id): id is number => typeof id === 'number' && id !== Number(aId))
+      return stampMixSection(aValue === undefined ? rest : [...rest, Number(aId)], stored.journalAt)
+    }, () => writeProjectSectionFor(key, SECTION_MIX_EXCLUDED, whole))
   }
+  const mixRecord = (): Record<string, true> => Object.fromEntries([...excludedFromMix.value].map((id) => [String(id), true as const]))
   function isVoiceInMix(voiceId: number): boolean {
     return !excludedFromMix.value.has(voiceId)
   }
@@ -1447,13 +1518,34 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   async function restoreFromProject(reqId: number, aTemplate: GTrackNewLaneConfig | null): Promise<void> {
     const key = filePath.value
     if (key === null) return
-    const [storedLanes, storedSpectrum, storedRange, storedWindow, storedMix, storedLintIgnores, undoChain, shadow] = await Promise.all([
-      readProjectSectionFor<unknown>(key, SECTION_LANES),
-      readProjectSectionFor<Record<string, unknown>>(key, SECTION_LANE_SPECTRUM),
-      readProjectSectionFor<Record<string, unknown>>(key, SECTION_LANE_SPECTRUM_RANGE),
-      readProjectSectionFor<Record<string, unknown>>(key, SECTION_LANE_SPECTRUM_WINDOW),
-      readProjectSectionFor<unknown>(key, SECTION_MIX_EXCLUDED),
-      readProjectSectionFor<unknown>(key, SECTION_LINT_IGNORES),
+    // GAF1.1 (F-0167): шесть секций — придержанными: разбираются они после журнала (ниже, release), а
+    // не прочитавшаяся приходит сама, когда прочтётся, — тоже не раньше него.
+    const current = (): boolean => !layerDisposed && reqId === projectRestoreReqId && key === filePath.value
+    const land = (aApply: (aStored: unknown) => void) => (aRead: SectionRead): void => {
+      if (current() && aRead.state !== 'failed') aApply(aRead.state === 'value' ? aRead.value : null)
+    }
+    stopSectionFollows()
+    seenEntries.clear()
+    touchedEntries.clear()
+    seenEntries.set(SECTION_LANE_SPECTRUM, entriesOf(laneSpectrum.value))
+    seenEntries.set(SECTION_LANE_SPECTRUM_RANGE, entriesOf(laneSpectrumRange.value))
+    seenEntries.set(SECTION_LANE_SPECTRUM_WINDOW, entriesOf(laneSpectrumWindow.value))
+    seenEntries.set(SECTION_MIX_EXCLUDED, entriesOf(mixRecord()))
+    seenEntries.set(SECTION_LINT_IGNORES, entriesOf(lintIgnoreRecord()))
+    // NP5.6 (NP-D9): документ родился из заготовки — её раскладка УЖЕ на экране и уже записана
+    // (restoreOrDefault). Секция описывает ПРОШЛОЕ этого пути: вчерашнюю работу владельца, а после
+    // «Очистить» её и вовсе нет, и засев из localStorage подставил бы ту же вчерашнюю дорожку в секцию
+    // нового документа. Поэтому прочитанное не разбирается вовсе.
+    sectionFollows.set(SECTION_LANES, followProjectSection(key, SECTION_LANES, land((aStored) => {
+      if (aTemplate === null) applyStoredLanes(key, aStored)
+    }), true))
+    sectionFollows.set(SECTION_LANE_SPECTRUM, followProjectSection(key, SECTION_LANE_SPECTRUM, land((aStored) => applyStoredSpectrum(key, aStored)), true))
+    sectionFollows.set(SECTION_LANE_SPECTRUM_RANGE, followProjectSection(key, SECTION_LANE_SPECTRUM_RANGE, land((aStored) => applyStoredRange(key, aStored)), true))
+    sectionFollows.set(SECTION_LANE_SPECTRUM_WINDOW, followProjectSection(key, SECTION_LANE_SPECTRUM_WINDOW, land((aStored) => applyStoredWindow(key, aStored)), true))
+    sectionFollows.set(SECTION_MIX_EXCLUDED, followProjectSection(key, SECTION_MIX_EXCLUDED, land((aStored) => applyStoredMix(key, aStored)), true))
+    sectionFollows.set(SECTION_LINT_IGNORES, followProjectSection(key, SECTION_LINT_IGNORES, land(applyStoredLintIgnores), true))
+    const follows = [...sectionFollows.values()]
+    const [undoChain, shadow] = await Promise.all([
       // VL5.2 fix: adopt from MAIN, not head — main moves atomically with every append, while
       // head is a debounced ref that can lag (races its own append; a save snapshot is a CHILD
       // of the last delta, so a stale head's ancestor walk missed it → «журнал пуст»).
@@ -1473,10 +1565,11 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       // shadow-model SM3.1: тень расписания — единственный источник, про который ТОЧНО известно,
       // что он описывает лежащий сейчас на диске файл: сервер сверяет хеш байтов.
       readProjectShadowFor(key),
+      ...follows.map((aFollow) => aFollow.ready),
     ])
     // QF2 (замечание 3 критика): экземпляр, чья область уже остановлена, не восстанавливает ничего —
     // его ответы приходят из чужого времени (в общем прогоне bun — от стаба следующего файла).
-    if (layerDisposed || reqId !== projectRestoreReqId || key !== filePath.value) return
+    if (!current()) return
 
     // VL4.2 (VL-D5): adopt the history window from the commit log — the chain from head down to
     // the snapshot whose signature matches the freshly-loaded file; deltas above the anchor are
@@ -1773,13 +1866,13 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       console.warn('[undo-diag] undo-log chain fetch failed; history sync stays off for this file until reopen')
     }
 
-    if (aTemplate !== null) {
-      // NP5.6 (NP-D9): документ родился из заготовки — её раскладка УЖЕ на экране и уже записана
-      // (restoreOrDefault выше). Ответ, который сейчас приехал, описывает ПРОШЛОЕ этого пути, и
-      // обе ветки ниже были бы про него: секция — вчерашняя работа владельца по тому же пути (а
-      // после «Очистить» её и вовсе нет: папка снесена), а засев из localStorage подставил бы ту же
-      // вчерашнюю дорожку в секцию нового документа. Молчание здесь — это и есть решение.
-    } else if (storedLanes === null) {
+    // Порядок разбора — прежний: дорожки, спектр, диапазон, окно, микс, скрытия.
+    for (const follow of follows) follow.release()
+  }
+
+  // GAF1.1: разбор прочитанной секции. `null` — секции НЕТ (и только это: не прочитавшаяся сюда не приходит).
+  function applyStoredLanes(key: string, storedLanes: unknown): void {
+    if (storedLanes === null) {
       // No section yet -> one-time migration seeded from localStorage (already applied on screen).
       // QF2 (QF-D7): засев — без пометки позиции журнала: localStorage её не знает.
       const local = loadAllStored()[key]
@@ -1800,7 +1893,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
         replaySectionLifecycle(SECTION_LANES, moves, LIFECYCLE_TRACE_LANES, stored.journalAt)
       }
     }
-
+  }
+  function applyStoredSpectrum(key: string, storedSpectrum: unknown): void {
     if (storedSpectrum !== null && typeof storedSpectrum === 'object') {
       const out: Record<number, SpectrogramSettings> = {}
       for (const [idStr, raw] of Object.entries(storedSpectrum)) out[Number(idStr)] = mergeStoredSettings(raw)
@@ -1811,7 +1905,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
         writeProjectSectionFor(key, SECTION_LANE_SPECTRUM, local)
       }
     }
-
+  }
+  function applyStoredRange(key: string, storedRange: unknown): void {
     if (storedRange !== null && typeof storedRange === 'object') {
       const out: Record<number, LaneSpectrumRange> = {}
       for (const [idStr, raw] of Object.entries(storedRange)) {
@@ -1825,7 +1920,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
         writeProjectSectionFor(key, SECTION_LANE_SPECTRUM_RANGE, local)
       }
     }
-
+  }
+  function applyStoredWindow(key: string, storedWindow: unknown): void {
     if (storedWindow !== null && typeof storedWindow === 'object') {
       const out: Record<number, number> = {}
       for (const [idStr, raw] of Object.entries(storedWindow)) {
@@ -1838,7 +1934,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
         writeProjectSectionFor(key, SECTION_LANE_SPECTRUM_WINDOW, local)
       }
     }
-
+  }
+  function applyStoredMix(key: string, storedMix: unknown): void {
     if (storedMix === null) {
       const local = loadAllMix()[key]
       if (Array.isArray(local) && local.length > 0) writeProjectSectionFor(key, SECTION_MIX_EXCLUDED, stampMixSection(local, null))
@@ -1847,10 +1944,24 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       const stored = readMixSection(storedMix)
       if (stored.excluded !== null) {
         excludedFromMix.value = new Set(stored.excluded.filter((n): n is number => typeof n === 'number'))
-        replaySectionLifecycle(SECTION_MIX_EXCLUDED, movesSinceJournalStamp(stored.journalAt), LIFECYCLE_TRACE_MIX, stored.journalAt)
+        const moves = movesSinceJournalStamp(stored.journalAt)
+        replaySectionLifecycle(SECTION_MIX_EXCLUDED, moves, LIFECYCLE_TRACE_MIX, stored.journalAt)
+        // GAF-D4: шаги, переигранные по пометке, могли быть сделаны ДО правки владельца, пока секция не
+        // читалась (добавил голос, исключил его из микса), — последнее слово за правкой.
+        const touched = touchedEntries.get(SECTION_MIX_EXCLUDED)
+        if (moves.length > 0 && touched !== undefined && touched.size > 0) {
+          const next = new Set(excludedFromMix.value)
+          for (const [id, value] of touched) {
+            if (value === undefined) next.delete(Number(id))
+            else next.add(Number(id))
+          }
+          excludedFromMix.value = next
+          persistMix()
+        }
       }
     }
-
+  }
+  function applyStoredLintIgnores(storedLintIgnores: unknown): void {
     // LP3.2: скрытия линта. Санитайзер строгий — правило сверяется со списком известных: файл
     // проекта переживает версии редактора, и неизвестное правило иначе висело бы мёртвым скрытием.
     if (Array.isArray(storedLintIgnores)) {
@@ -2169,6 +2280,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       // gone»): плашка «повторяю…» не висит за ушедшим слоем, и брошенная правка не исчезает молча.
       endWriteRetrySeries('owner gone', true)
       layerDisposed = true
+      stopSectionFollows()
       cancelAutoWriteTimer()
     })
   }
@@ -3320,6 +3432,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     // LP3.2: скрытия — тоже per file. Сбрасываем СРАЗУ (страховки в localStorage у них нет), а
     // настоящее значение приедет из секции проекта ниже; иначе чужие скрытия пережили бы смену файла.
     lintIgnores.value = []
+    stopSectionFollows() // GAF1.1: секции прежнего файла (и прежнего восстановления) больше не ждём
     const reqId = ++projectRestoreReqId
     if (model.value === null) {
       lanes.value = []

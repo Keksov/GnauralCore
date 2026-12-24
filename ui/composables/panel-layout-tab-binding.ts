@@ -6,9 +6,10 @@
 // file; a file without a layout of its own leaves the current (= global) one standing; and a layout
 // that equals the current one is NOT assigned — assigning `tree.value` rebuilds the whole dock, and
 // files with the same layout must not move anything (owner, plan item 7).
-import { watch, type Ref } from 'vue'
+import { getCurrentScope, onScopeDispose, watch, type Ref } from 'vue'
 
 import { projectPathKey } from './project-name-rules'
+import type { SectionFollow, SectionRead } from './use-project'
 
 /** Structural equality of two JSON-shaped trees, blind to the key order of objects. */
 export function isSameLayoutTree(aLeft: unknown, aRight: unknown): boolean {
@@ -36,8 +37,9 @@ export interface PanelLayoutTabBindingDeps<TTree> {
   readonly tree: Ref<TTree>
   /** Path of the active tab's file; null — no tab. */
   readonly filePath: () => string | null
-  /** The file's stored layout (null — the file has none). */
-  readonly read: (aPath: string) => Promise<unknown | null>
+  /** Follow the file's stored layout: `aOnRead` hears «the layout», «the file has none» or «could not be read»
+   *  (F-0167) — and after the last one once more, when the read succeeds. */
+  readonly follow: (aPath: string, aOnRead: (aRead: SectionRead) => void) => Pick<SectionFollow, 'stop'>
   /** Persist the current tree into the file's section. */
   readonly write: (aPath: string, aTree: TTree) => void
   /** Whitelist-parse a stored layout; null — broken. */
@@ -49,7 +51,7 @@ export function bindPanelLayoutToTab<TTree>(aDeps: PanelLayoutTabBindingDeps<TTr
   const { tree } = aDeps
   let applying = false
   let restorePending = false
-  let restoreReqId = 0
+  let follow: Pick<SectionFollow, 'stop'> | null = null
 
   // The key, not the raw path: another spelling of the SAME file (case, slashes) is the same tab —
   // nothing to re-read.
@@ -59,23 +61,24 @@ export function bindPanelLayoutToTab<TTree>(aDeps: PanelLayoutTabBindingDeps<TTr
       return path === null ? null : projectPathKey(path)
     },
     (aKey) => {
-      const reqId = ++restoreReqId
+      follow?.stop()
+      follow = null
       restorePending = true
       const path = aDeps.filePath()
       if (aKey === null || path === null) {
         restorePending = false
         return
       }
-      void aDeps.read(path).then((aStored) => {
+      follow = aDeps.follow(path, (aRead) => {
         const now = aDeps.filePath()
-        if (reqId !== restoreReqId || now === null || projectPathKey(now) !== aKey) {
+        if (now === null || projectPathKey(now) !== aKey) {
           return
         }
         restorePending = false
-        if (aStored === null) {
-          return // файл без своей раскладки — остаётся текущая (глобальная)
+        if (aRead.state !== 'value') {
+          return // файл без своей раскладки (или она пока не прочиталась) — остаётся текущая (глобальная)
         }
-        const parsed = aDeps.parse(aStored)
+        const parsed = aDeps.parse(aRead.value)
         if (parsed === null) {
           return
         }
@@ -100,6 +103,9 @@ export function bindPanelLayoutToTab<TTree>(aDeps: PanelLayoutTabBindingDeps<TTr
     if (path === null) {
       return
     }
+    // GAF-D4: a layout edited before the stored one could be read is the owner's — whole; the late one is not applied.
+    follow?.stop()
     aDeps.write(path, aTree)
   })
+  if (getCurrentScope() !== undefined) onScopeDispose(() => follow?.stop())
 }

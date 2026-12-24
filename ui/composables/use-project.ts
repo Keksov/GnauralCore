@@ -298,6 +298,9 @@ function applySectionUpdates(aBase: unknown, aUpdates: readonly SectionUpdate[])
   return changed ? current : SECTION_UNCHANGED
 }
 
+/** GAF1.1: получить значение секции, когда оно станет известно (null — секции нет). */
+type SectionReader = (aValue: unknown) => void
+
 interface SectionRetry {
   target: SectionTarget
   /** Последнее значение, которое ещё не легло. */
@@ -307,6 +310,8 @@ interface SectionRetry {
    * порядку (`value` тогда не значит ничего). Повтор сначала читает секцию.
    */
   updates: SectionUpdate[] | null
+  /** GAF1.1 (F-0167): кто ждёт значения секции, которая не прочиталась (followProjectSection). */
+  readers: Set<SectionReader>
   /** Номер отправки, чей отказ завёл этот повтор; ушла новее — повтор вытеснен. */
   sentSeq: number
   readonly since: number
@@ -365,6 +370,29 @@ const SECTION_SERIES_READ: ResilientRequestOptions = { carries: 'request', repor
 
 const retryKeyOf = (aRetry: SectionRetry): string => sectionKey(aRetry.target.projectId, aRetry.target.name)
 
+/**
+ * GAF1.1 (F-0167): серия только ЧИТАЕТ — секция не прочиталась, а записывать в неё нечего. Паузы и
+ * повтор у неё общие со всеми, но о НЕЗАПИСАННОМ она не говорит: ни плашки «настройки не записаны», ни
+ * отказа «Сохранить как», ни ожидания на выходе.
+ */
+const onlyReads = (aRetry: SectionRetry): boolean => aRetry.updates !== null && aRetry.updates.length === 0
+
+/** Есть ли серии, которым есть что записать. */
+const anythingUnwritten = (aReg: SectionRegistry): boolean => [...aReg.retries.values()].some((aRetry) => !onlyReads(aRetry))
+
+/** Значение секции стало известно — отдать его тем, кто его ждал (каждому один раз). */
+function handToReaders(aRetry: SectionRetry, aValue: unknown): void {
+  const readers = [...aRetry.readers]
+  aRetry.readers.clear()
+  for (const reader of readers) {
+    try {
+      reader(aValue ?? null)
+    } catch (error) {
+      console.error(`[use-project] секция ${aRetry.target.name}: ждавший её чтения отказал:`, error)
+    }
+  }
+}
+
 function setSectionNotice(aReg: SectionRegistry, aNotice: WriteRetryNotice | null): void {
   const shown = aReg.notice
   if (aNotice === null ? shown === null : shown !== null && shown.kind === aNotice.kind && shown.cause === aNotice.cause
@@ -392,13 +420,13 @@ function endSectionRetry(aReg: SectionRegistry, aKey: string): void {
   if (retry === undefined) return
   clearSectionRetryTimer(aReg, retry)
   aReg.retries.delete(aKey)
-  if (aReg.retries.size === 0) {
+  if (!anythingUnwritten(aReg)) {
     setSectionNotice(aReg, null)
     return
   }
   // Плашка называла этот документ — пусть назовёт тот, что ещё не записан.
   if (aReg.notice !== null && aReg.notice.path === retry.target.path) {
-    const rest = [...aReg.retries.values()].find((aRest) => aRest.target.path !== retry.target.path)
+    const rest = [...aReg.retries.values()].find((aRest) => !onlyReads(aRest) && aRest.target.path !== retry.target.path)
     if (rest !== undefined) {
       setSectionNotice(aReg, { kind: rest.failure.kind, cause: rest.failure.cause, path: rest.target.path, code: rest.failure.code })
     }
@@ -409,6 +437,12 @@ function endSectionRetry(aReg: SectionRegistry, aKey: string): void {
 function abandonSectionRetry(aReg: SectionRegistry, aKey: string, aWhy: string): void {
   const retry = aReg.retries.get(aKey)
   if (retry === undefined) return
+  if (onlyReads(retry)) {
+    // GAF1.1: терялось бы только чтение — владельцу говорить не о чем.
+    console.warn(`[use-project] чтение секции ${retry.target.name} брошено (${aWhy}): ${retry.failure.message}`)
+    endSectionRetry(aReg, aKey)
+    return
+  }
   console.warn(`[use-project] запись секции ${retry.target.name} брошена (${aWhy}): ${retry.failure.message}`)
   endSectionRetry(aReg, aKey)
   emitWriteRetryEvent({ type: 'abandoned', path: retry.target.path, cause: retry.failure.cause, series: 'sections' })
@@ -437,6 +471,7 @@ function noteSectionFailure(aReg: SectionRegistry, aTarget: SectionTarget, aValu
     aRetry.updates = null
     aRetry.value = merged === SECTION_UNCHANGED ? aValue : merged
     aRetry.sentSeq = aSeq
+    handToReaders(aRetry, aRetry.value)
   })
 }
 
@@ -468,7 +503,7 @@ function continueSectionSeries(
   const now = aReg.clock.now()
   const previous = aReg.retries.get(key)
   const retry: SectionRetry = previous ?? {
-    target: aTarget, value: undefined, updates: null, sentSeq: 0, since: now, failures: 0, failure, timer: null,
+    target: aTarget, value: undefined, updates: null, readers: new Set(), sentSeq: 0, since: now, failures: 0, failure, timer: null,
     reresolve: false, reresolved: false, deferred: false,
   }
   retry.target = aTarget
@@ -492,11 +527,11 @@ function continueSectionSeries(
   if (!gone) retry.reresolved = false
   // «Проекта нет» у файла на экране плашку не поднимает: следующий шаг — переоткрытие, и обычно оно и
   // лечит (проект заводится заново под тем же id). Не вылечило — серия брошена разовым сообщением.
-  if (!gone && (aReg.notice !== null || writeRetryNoticeDue(failure.kind, now - retry.since))) {
+  if (!gone && !onlyReads(retry) && (aReg.notice !== null || writeRetryNoticeDue(failure.kind, now - retry.since))) {
     setSectionNotice(aReg, { kind: failure.kind, cause: failure.cause, path: aTarget.path, code: failure.code })
   }
   const delayMs = writeRetryDelayMs(failure.kind, retry.failures)
-  console.warn(`[use-project] запись секции ${aTarget.name} не прошла (попытка ${retry.failures}, ${failure.cause}) — повтор через ${delayMs} мс`)
+  console.warn(`[use-project] ${onlyReads(retry) ? 'чтение секции' : 'запись секции'} ${aTarget.name}: отказ (попытка ${retry.failures}, ${failure.cause}) — повтор через ${delayMs} мс`)
   armSectionRetry(aReg, retry, delayMs)
   return failure
 }
@@ -522,7 +557,7 @@ async function fireSectionRetry(aReg: SectionRegistry, aRetry: SectionRetry): Pr
  *  false — писать некуда или незачем (серия кончилась или ушла к новее). */
 async function reresolveSectionTarget(aReg: SectionRegistry, aRetry: SectionRetry, aKey: string): Promise<boolean> {
   const key = aKey
-  const project = await getProjectForPath(aRetry.target.path, WRITE_PATH)
+  const project = await getProjectForPath(aRetry.target.path, onlyReads(aRetry) ? NO_EDIT : WRITE_PATH)
   if (aReg.retries.get(key) !== aRetry || pendingWrites.has(key)) return false
   if (project === null) {
     // Проект файла на экране не открылся заново (файла нет на диске, сервер отказал): об этом уже
@@ -546,7 +581,7 @@ async function reresolveSectionTarget(aReg: SectionRegistry, aRetry: SectionRetr
     aReg.retries.delete(key)
     // У новой цели своё значение уже в пути — оно новее нашего.
     if (pendingWrites.has(nextKey) || aReg.retries.has(nextKey)) {
-      if (aReg.retries.size === 0) setSectionNotice(aReg, null)
+      if (!anythingUnwritten(aReg)) setSectionNotice(aReg, null)
       return false
     }
     // QF13 (замечание 4 критика): номер отправки — свой у каждого ключа (как в retargetSectionWrites):
@@ -580,13 +615,16 @@ async function settleSectionUpdates(aReg: SectionRegistry, aRetry: SectionRetry)
   // За время чтения серию сменило целое значение (оно новее — PR-D7), кончили или ждёт дебаунс новое.
   if (aReg.retries.get(key) !== aRetry || aRetry.updates === null || pendingWrites.has(key)) return false
   const next = applySectionUpdates(base, aRetry.updates)
-  aRetry.updates = null
   if (next === SECTION_UNCHANGED) {
-    console.warn(`[use-project] секция ${read.name}: ждавшие изменения ничего не меняют — писать нечего`)
+    if (!onlyReads(aRetry)) console.warn(`[use-project] секция ${read.name}: ждавшие изменения ничего не меняют — писать нечего`)
+    aRetry.updates = null
     endSectionRetry(aReg, key)
+    handToReaders(aRetry, base)
     return false
   }
+  aRetry.updates = null
   aRetry.value = next
+  handToReaders(aRetry, next)
   return true
 }
 
@@ -605,6 +643,7 @@ function sendSection(aTarget: SectionTarget, aValue: unknown, aKeepalive = false
     retry.value = aValue
     retry.updates = null
     retry.target = aTarget
+    handToReaders(retry, aValue)
   }
   return projectApi.putSection({ id: aTarget.projectId, name: aTarget.name, value: aValue }, undefined, aKeepalive, SECTION_SERIES).then(
     () => {
@@ -649,7 +688,7 @@ async function sendSectionWithinBusyBudget(aTarget: SectionTarget, aValue: unkno
  *  `aWaitingBase` — QF13: повторы, чьи изменения ждут базы (значения нет — сначала чтение), или прочие. */
 function retryingSectionsNow(aWaitingBase = false): SectionRetry[] {
   return [...sections.retries.entries()]
-    .filter(([key, retry]) => (retry.timer !== null || retry.deferred) && !retry.reresolve && !pendingWrites.has(key)
+    .filter(([key, retry]) => (retry.timer !== null || retry.deferred) && !retry.reresolve && !onlyReads(retry) && !pendingWrites.has(key)
       && (retry.updates !== null) === aWaitingBase)
     .map(([, retry]) => retry)
 }
@@ -676,7 +715,7 @@ function unwrittenSectionValue(aKey: string): { readonly value: unknown } | { re
 export function unwrittenProjectSectionsFailure(aProjectId: string): WriteFailure | null {
   let first: WriteFailure | null = null
   for (const retry of sections.retries.values()) {
-    if (retry.target.projectId !== aProjectId) continue
+    if (retry.target.projectId !== aProjectId || onlyReads(retry)) continue
     if (retry.failure.kind === 'busy') return retry.failure
     first ??= retry.failure
   }
@@ -718,7 +757,7 @@ export async function writeUnwrittenSectionsTo(aFromId: string, aProject: Projec
   // Чем исходник отказал — до переезда, пока серии ещё его (у переименования они уже переехали).
   let refused: WriteFailure | null = null
   for (const retry of sections.retries.values()) {
-    if (retry.target.projectId === aFromId || retry.target.projectId === aProject.id) {
+    if (!onlyReads(retry) && (retry.target.projectId === aFromId || retry.target.projectId === aProject.id)) {
       refused = retry.failure
       break
     }
@@ -732,7 +771,7 @@ export async function writeUnwrittenSectionsTo(aFromId: string, aProject: Projec
     work.push(sendSectionWithinBusyBudget(pending.target, pending.value))
   }
   for (const retry of [...sections.retries.values()]) {
-    if (retry.target.projectId !== aProject.id || retry.reresolve) continue
+    if (retry.target.projectId !== aProject.id || retry.reresolve || onlyReads(retry)) continue
     if (retry.updates !== null) {
       work.push(settleAndSendWithinBusyBudget(retry))
       continue
@@ -804,7 +843,7 @@ function retargetSectionWrites(aFromId: string, aProject: ProjectInfo, aPath: st
     retry.sentSeq = sections.sendSeq.get(nextKey) ?? 0
     sections.retries.set(nextKey, retry)
   }
-  if (sections.retries.size === 0) setSectionNotice(sections, null)
+  if (!anythingUnwritten(sections)) setSectionNotice(sections, null)
 }
 
 onProjectLifecycle((aEvent) => {
@@ -1635,12 +1674,24 @@ export async function readProjectSection<T>(name: string): Promise<T | null> {
 }
 
 /**
- * Значение секции проекта: недописанное (дебаунс, повтор) — оно самое свежее; иначе — с сервера. null —
- * секции нет ИЛИ чтение не удалось (так было всегда; кто строит запись на прочитанном, тот зовёт
- * updateProjectSectionNowFor — там неудачное чтение «секцией нет» не становится, QF13).
- * QF13 (F-0086): у секции ждут базы изменения — сервер отдаёт базу, а изменения ложатся поверх.
+ * Значение секции проекта или null — секции нет ЛИБО чтение не удалось: здесь эти два исхода
+ * неразличимы. Кто по «секции нет» что-то пишет (засев, умолчание) или показывает, берёт
+ * followProjectSection (GAF1.1, F-0167); кто строит запись на прочитанном — updateProjectSectionNowFor (QF13).
  */
 async function readSectionOf(aProjectId: string, aName: string): Promise<unknown> {
+  try {
+    return await fetchSectionValue(aProjectId, aName)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Значение секции: недописанное (дебаунс, повтор) — оно самое свежее; иначе — с сервера. null — секции
+ * нет; чтение не удалось — исключение.
+ * QF13 (F-0086): у секции ждут базы изменения — сервер отдаёт базу, а изменения ложатся поверх.
+ */
+async function fetchSectionValue(aProjectId: string, aName: string): Promise<unknown> {
   const key = sectionKey(aProjectId, aName)
   const unwritten = unwrittenSectionValue(key)
   if (unwritten !== undefined && 'value' in unwritten) {
@@ -1652,7 +1703,7 @@ async function readSectionOf(aProjectId: string, aName: string): Promise<unknown
     base = (await projectApi.fetchSection(aProjectId, aName)).value ?? null
   } catch (error) {
     console.warn('[use-project] fetchSection failed:', error instanceof Error ? error.message : error)
-    return null
+    throw error
   }
   if (unwritten === undefined) return base
   // Поверх базы — изменения, какие ждут её СЕЙЧАС (за время чтения их могло стать больше, а серия —
@@ -1690,6 +1741,7 @@ function queueSectionWrite(target: SectionTarget, value: unknown): void {
         retry.value = value
         retry.updates = null // QF13: целое значение новее изменений, ждавших базы (PR-D7)
         retry.target = target
+        handToReaders(retry, value)
         return
       }
       void sendSection(target, value)
@@ -1707,7 +1759,8 @@ export function writeProjectSection(name: string, value: unknown): void {
   queueSectionWrite(sectionTargetOf(project, name, project.source.path), value)
 }
 
-/** Path-addressed variants (PR2.1) for subsystems keyed by filePath rather than "the current file". */
+/** Path-addressed variants (PR2.1) for subsystems keyed by filePath rather than "the current file".
+ *  null — no section OR the read failed; whoever acts on «no section» uses followProjectSection. */
 export async function readProjectSectionFor<T>(path: string, name: string): Promise<T | null> {
   const project = await getProjectForPath(path)
   if (project === null) {
@@ -1715,6 +1768,165 @@ export async function readProjectSectionFor<T>(path: string, name: string): Prom
   }
 
   return (await readSectionOf(project.id, name)) as T | null
+}
+
+/** GAF-D2: чем кончилось чтение секции. «Секции нет» и «не прочиталось» — разные исходы. */
+export type SectionRead =
+  | { readonly state: 'value'; readonly value: unknown }
+  | { readonly state: 'absent' }
+  | { readonly state: 'failed' }
+
+/** Секция файла, за которой следит подсистема (followProjectSection). */
+export interface SectionFollow {
+  /** Первое чтение кончилось — удачей, отказом или тем, что проект файла не открылся. */
+  readonly ready: Promise<void>
+  /** true — значение секции подсистеме ещё не отдано: писать её целиком значит писать вслепую. */
+  readonly unread: () => boolean
+  /** Отдать прочитанное, если слежение заведено придержанным (`aHeld`). */
+  readonly release: () => void
+  /**
+   * GAF-D4: правка владельца, пока секция не прочитана. Ложится поверх ЗАПИСАННОГО значения, а не
+   * вместо него; `aKey` — что тронуто (дорожка, поле): новая правка того же заменяет прежнюю.
+   */
+  readonly edit: (aKey: string, aUpdate: SectionUpdate) => void
+  /** Больше не нужно: файл сменили, слой ушёл или владелец записал значение целиком. */
+  readonly stop: () => void
+}
+
+/**
+ * GAF1.1 (F-0167, QA-I75): прочитать секцию файла и дождаться её, если чтение не удалось.
+ *
+ * Что было. Чтение на любой отказ отвечало null — тем же, что «секции нет», и открытие файла при
+ * занятом project.scp.json засевало его секции из localStorage этого окна: раскладка, сделанная в другом
+ * окне, пропадала (замер: 503 на чтение — пять записанных секций).
+ *
+ * Теперь исходов три. `onRead` зовётся с первым; «не прочиталось» — на экране остаётся то, что есть у
+ * подсистемы без проекта, ничего не пишется, а секция читается снова — той же серией повторов, что у
+ * записи и у ждущих базы изменений (правило QF1; второго механизма нет), — пока за ней следят.
+ * Прочиталась — `onRead` зовётся ещё раз, последний.
+ *
+ * Правки, сделанные до чтения (`edit`), уходят через updateProjectSectionNowFor: переживают смену файла и
+ * выход и ложатся поверх прочитанного; в `onRead` значение приходит уже с ними.
+ *
+ * Проект файла не открылся вовсе — «не прочиталось» без повтора: о нём сказало сообщение об открытии
+ * (QF9), «занят» повторяет само открытие (QF13), а читать без проекта нечего.
+ */
+export function followProjectSection(path: string, name: string, onRead: (aRead: SectionRead) => void, aHeld = false): SectionFollow {
+  const reg = sections
+  const edits = new Map<string, SectionUpdate>()
+  let held = aHeld
+  let heldRead: SectionRead | null = null
+  let landed = false
+  let stopped = false
+  let sending = false
+  let sendAgain = false
+
+  // Все правки разом, какими они есть в миг наложения: порядок и повтор отправок ничего не меняют.
+  // Прочитано — правки уже отданы вместе со значением, запоздавшая отправка писать их не должна.
+  const applyEdits: SectionUpdate = (aStored) => (landed ? SECTION_UNCHANGED : applySectionUpdates(aStored, [...edits.values()]))
+
+  const hand = (aRead: SectionRead): void => {
+    if (stopped || landed) return
+    if (held) {
+      heldRead = aRead
+      return
+    }
+    if (aRead.state === 'failed') {
+      onRead(aRead)
+      return
+    }
+    const own = applyEdits(aRead.state === 'value' ? aRead.value : null)
+    landed = true
+    edits.clear()
+    if (own === SECTION_UNCHANGED) {
+      onRead(aRead)
+      return
+    }
+    // С этой секунды отправка правок ничего не пишет (applyEdits), а успела ли она раньше — отсюда не
+    // узнать: чтение и она летят рядом. Поэтому итог пишется здесь; повтор той же записи безвреден.
+    writeProjectSectionFor(path, name, own)
+    onRead({ state: 'value', value: own })
+  }
+  const reader: SectionReader = (aValue) => hand(aValue === null ? { state: 'absent' } : { state: 'value', value: aValue })
+
+  const sendEdits = async (): Promise<void> => {
+    sending = true
+    try {
+      do {
+        sendAgain = false
+        await updateProjectSectionNowFor(path, name, applyEdits)
+      } while (sendAgain && !landed)
+    } finally {
+      sending = false
+    }
+  }
+
+  const ready = (async (): Promise<void> => {
+    const project = await getProjectForPath(path)
+    if (project === null) {
+      hand({ state: 'failed' })
+      return
+    }
+    let value: unknown
+    try {
+      value = await fetchSectionValue(project.id, name)
+    } catch (error) {
+      hand({ state: 'failed' })
+      if (!stopped) waitForSectionRead(reg, sectionTargetOf(project, name, path), reader, error)
+      return
+    }
+    reader(value)
+  })()
+
+  return {
+    ready,
+    unread: () => !landed && !stopped,
+    release: () => {
+      held = false
+      const read = heldRead
+      heldRead = null
+      if (read !== null) hand(read)
+    },
+    edit: (aKey, aUpdate) => {
+      edits.delete(aKey) // порядок правок — порядок последних касаний
+      edits.set(aKey, aUpdate)
+      if (sending) sendAgain = true
+      else void sendEdits().catch((error: unknown) => console.error(`[use-project] правка секции ${name} не отправлена:`, error))
+    },
+    stop: () => {
+      stopped = true
+      heldRead = null
+      leaveSectionRead(reg, reader)
+    },
+  }
+}
+
+/** GAF1.1: чтение не удалось — встать читателем в серию ключа (или завести серию, которая только читает). */
+function waitForSectionRead(aReg: SectionRegistry, aTarget: SectionTarget, aReader: SectionReader, aError: unknown): void {
+  const key = sectionKey(aTarget.projectId, aTarget.name)
+  const unwritten = unwrittenSectionValue(key)
+  if (unwritten !== undefined && 'value' in unwritten) {
+    // Пока чтение летело, секцию записали целиком — это и есть её значение.
+    aReader(unwritten.value ?? null)
+    return
+  }
+  const existing = aReg.retries.get(key)
+  if (existing !== undefined) {
+    existing.readers.add(aReader)
+    return
+  }
+  continueSectionSeries(aReg, aTarget, aError, describeWriteFailure(aError), (aRetry) => {
+    aRetry.updates = []
+    aRetry.readers.add(aReader)
+    aRetry.sentSeq = aReg.sendSeq.get(key) ?? 0
+  })
+}
+
+/** GAF1.1: читатель ушёл. Серия, которая только читала и только для него, кончается; прочие идут дальше. */
+function leaveSectionRead(aReg: SectionRegistry, aReader: SectionReader): void {
+  for (const [key, retry] of [...aReg.retries]) {
+    if (retry.readers.delete(aReader) && retry.readers.size === 0 && onlyReads(retry)) endSectionRetry(aReg, key)
+  }
 }
 
 export function writeProjectSectionFor(path: string, name: string, value: unknown): void {
@@ -1814,7 +2026,7 @@ function queueSectionUpdates(aReg: SectionRegistry, aTarget: SectionTarget, aUpd
     return fireSectionRetry(aReg, existing)
   }
   const retry: SectionRetry = {
-    target: aTarget, value: undefined, updates: [...aUpdates], sentSeq: aReg.sendSeq.get(key) ?? 0, since: aReg.clock.now(),
+    target: aTarget, value: undefined, updates: [...aUpdates], readers: new Set(), sentSeq: aReg.sendSeq.get(key) ?? 0, since: aReg.clock.now(),
     failures: 0, failure: aFailure, timer: null, reresolve: false, reresolved: false, deferred: false,
   }
   aReg.retries.set(key, retry)
@@ -1847,7 +2059,7 @@ export async function updateProjectSectionNowFor(path: string, name: string, upd
   const opening = unsettledOpenFor(path)
   if (opening !== null) {
     const queue = opening.waiting.get(name) ?? []
-    queue.push(update)
+    if (!queue.includes(update)) queue.push(update)
     opening.waiting.set(name, queue)
     return
   }
@@ -1876,7 +2088,14 @@ export async function updateProjectSectionNowFor(path: string, name: string, upd
   }
   if ('updates' in unwritten) {
     // Базы ещё нет: встать в очередь ждущих изменений.
-    reg.retries.get(key)?.updates?.push(update)
+    const waiting = reg.retries.get(key)
+    if (waiting === undefined || waiting.updates === null || waiting.updates.includes(update)) return
+    const onlyRead = onlyReads(waiting)
+    waiting.updates.push(update)
+    // GAF1.1: серия только читала и молчала; теперь в ней есть незаписанная правка — сказать, если пора.
+    if (onlyRead && writeRetryNoticeDue(waiting.failure.kind, reg.clock.now() - waiting.since)) {
+      setSectionNotice(reg, { kind: waiting.failure.kind, cause: waiting.failure.cause, path: waiting.target.path, code: waiting.failure.code })
+    }
     return
   }
 
@@ -1899,7 +2118,7 @@ function waitForSectionBase(aReg: SectionRegistry, aTarget: SectionTarget, aUpda
   const failure = describeWriteFailure(aError)
   console.warn(`[use-project] чтение секции ${aTarget.name} не удалось — изменение ждёт её (${failure.cause}):`, failure.message)
   continueSectionSeries(aReg, aTarget, aError, failure, (aRetry) => {
-    aRetry.updates = [aUpdate]
+    aRetry.updates = [...(aRetry.updates ?? []), aUpdate]
     aRetry.value = undefined
     // Отправка, ещё летящая по этому ключу, — не исход серии: её успех ждущих изменений не пишет
     // (noteSectionWritten), а отказ становится их базой (noteSectionFailure).

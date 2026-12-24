@@ -16,8 +16,9 @@
 // секцию, ни про файл — иначе правило «что показать» размазалось бы по четырём местам.
 import { effectScope, ref, shallowRef, watch, type EffectScope, type Ref } from 'vue'
 import { isSameProjectPath } from './project-name-rules'
-import { readProjectSectionFor, writeProjectSectionFor } from './use-project'
+import { followProjectSection, writeProjectSectionFor, type SectionFollow, type SectionRead } from './use-project'
 import {
+  OVERALL_GRAPHS_DEFAULT,
   OVERALL_GRAPHS_TEMPLATE,
   decideOverallGraphs,
   parseOverallGraphsJson,
@@ -79,12 +80,15 @@ let applying = false
  *  запись означала бы «положить чужое состояние в секцию нового файла». Та же страховка и по той же
  *  причине, что `restorePending` в `use-project-view-state.ts`. */
 let restorePending = false
-let restoreReqId = 0
+/** GAF1.1 (F-0167): слежение за секцией открытого документа; `sectionUnread` — чтение отказало и повторяется. */
+let follow: SectionFollow | null = null
+let sectionUnread = false
 /**
  * QF13 (замечание 5 критика QF13): поля, которые владелец переключил, ПОКА восстановление ждало (с QF13
  * открытие проекта по «занят» повторяется секунды). Прежде такая правка выбрасывалась (писать нельзя), а
  * позднее восстановление накладывало записанное раньше поверх — скачок назад. Теперь поле владельца
- * остаётся его: восстановление кладёт своё только в нетронутые поля и записывает итог.
+ * остаётся его: восстановление кладёт своё только в нетронутые поля. В секцию правка ложится по полям
+ * поверх записанного (follow.edit, GAF-D4), не дожидаясь экрана.
  */
 let ownerEditsDuringRestore: Partial<OverallGraphsSnapshot> = {}
 /**
@@ -188,12 +192,21 @@ export function useOverallGraphs(): OverallGraphsState {
         if (restorePending) {
           // QF13: правка владельца в окне ожидания — запомнить поле (запишется с восстановлением).
           const [prevWave, prevSpectrum, prevWaveHidden, prevSpectrumHidden, prevGraphs] = aPrev
-          if (aWave !== prevWave) ownerEditsDuringRestore = { ...ownerEditsDuringRestore, wave: aWave }
-          if (aSpectrum !== prevSpectrum) ownerEditsDuringRestore = { ...ownerEditsDuringRestore, spectrum: aSpectrum }
-          if (aWaveHidden !== prevWaveHidden) ownerEditsDuringRestore = { ...ownerEditsDuringRestore, waveHidden: aWaveHidden }
-          if (aSpectrumHidden !== prevSpectrumHidden) ownerEditsDuringRestore = { ...ownerEditsDuringRestore, spectrumHidden: aSpectrumHidden }
-          // PCV-D9: карта прочих графиков — по тому же правилу, целиком (правок в ней в окне ожидания — единицы).
-          if (aGraphs !== prevGraphs) ownerEditsDuringRestore = { ...ownerEditsDuringRestore, graphs: aGraphs }
+          const edited: Partial<OverallGraphsSnapshot> = {
+            ...(aWave !== prevWave ? { wave: aWave } : {}),
+            ...(aSpectrum !== prevSpectrum ? { spectrum: aSpectrum } : {}),
+            ...(aWaveHidden !== prevWaveHidden ? { waveHidden: aWaveHidden } : {}),
+            ...(aSpectrumHidden !== prevSpectrumHidden ? { spectrumHidden: aSpectrumHidden } : {}),
+            // PCV-D9: карта прочих графиков — по тому же правилу, целиком (правок в ней в окне ожидания — единицы).
+            ...(aGraphs !== prevGraphs ? { graphs: aGraphs } : {}),
+          }
+          ownerEditsDuringRestore = { ...ownerEditsDuringRestore, ...edited }
+          const editorDefault = readStored() ?? OVERALL_GRAPHS_DEFAULT
+          for (const [field, value] of Object.entries(edited)) {
+            follow?.edit(field, (aStored) => ({ ...(typeof aStored === 'object' && aStored !== null ? aStored : editorDefault), [field]: value }))
+          }
+          // Секция может не прочитаться до конца сеанса — второй адрес правки ждать её не должен.
+          if (sectionUnread) writeStored(snapshot())
           return
         }
         const s = snapshot()
@@ -230,8 +243,10 @@ export function useOverallGraphs(): OverallGraphsState {
  * `bindProjectPanelLayout` намеренное: там файл без своей раскладки НАСЛЕДУЕТ текущую, здесь
  * наследовать нечего — состояние предыдущего документа обязано уйти с экрана вместе с ним.
  */
-async function restoreForPath(aPath: string | null): Promise<void> {
-  const reqId = ++restoreReqId
+function restoreForPath(aPath: string | null): void {
+  follow?.stop()
+  follow = null
+  sectionUnread = false
   // Метку снимаем СРАЗУ и безусловно: она живёт одно восстановление, чьим бы файлом оно ни было.
   const template = isSameProjectPath(pendingTemplatePath, aPath) ? OVERALL_GRAPHS_TEMPLATE : null
   pendingTemplatePath = null
@@ -243,38 +258,49 @@ async function restoreForPath(aPath: string | null): Promise<void> {
   restorePending = true
   // QF13: правки, сделанные в окне ПРЕЖНЕГО восстановления, принадлежали прежнему файлу.
   ownerEditsDuringRestore = {}
-  try {
-    const section = await readProjectSectionFor<unknown>(aPath, OVERALL_GRAPHS_SECTION)
-    // ОБГОН: пока летел ответ, файл сменился. Накладывать нечего — состояние принадлежит уже
-    // другому документу, и флажком с этой секунды распоряжается ТО восстановление (см. finally).
-    if (reqId !== restoreReqId || aPath !== (filePathGetter?.() ?? null)) return
-    const decision = decideOverallGraphs({ section, stored: readStored(), template })
-    // QF13: поля, которые владелец переключил, пока ждали, — его; восстановление кладёт только прочие.
-    const owned = ownerEditsDuringRestore
-    ownerEditsDuringRestore = {}
-    const ownerEdited = Object.keys(owned).length > 0
-    const state: OverallGraphsSnapshot = { ...decision.state, ...owned }
-    core?.apply(state)
-    if (ownerEdited) {
-      // Правка владельца — как любая его правка: оба адреса (секция файла и умолчание редактора).
-      writeStored(state)
-      writeProjectSectionFor(aPath, OVERALL_GRAPHS_SECTION, state)
-    } else if (decision.persist !== null) {
-      // Одноразовая миграция (и засев заготовки): экран уже показывает это значение — запись лишь
-      // делает его принадлежностью проекта. Порядок тот же, что у `gtrackLanes` (:1360).
-      writeProjectSectionFor(aPath, OVERALL_GRAPHS_SECTION, decision.persist)
-    }
-  } catch (error) {
-    console.warn('[overall-graphs] секция проекта не прочитана:', error)
-  } finally {
-    // ЕДИНСТВЕННОЕ МЕСТО, ГДЕ ФЛАЖОК СНИМАЕТСЯ, и оно одно на ВСЕ исходы: значение наложено, ответ
-    // опоздал, чтение отказало. Пока флажок поднят, писать запрещено, поэтому выходов должно быть
-    // не два и не три: забытый выход останавливает сохранение свёрнутости до конца сеанса — молча,
-    // потому что на экране всё выглядит рабочим.
-    //
-    // Условие — «я ещё последний»: у обогнанного восстановления флажком распоряжается обогнавшее,
-    // и снять его здесь значило бы открыть запись в окне, где на экране состояние ПРЕЖНЕГО файла.
-    if (reqId === restoreReqId) restorePending = false
+  // Обгон (файл сменился, пока летел ответ) отсекает само слежение: прежнее остановлено выше.
+  follow = followProjectSection(aPath, OVERALL_GRAPHS_SECTION, (read) => {
+    if (aPath === (filePathGetter?.() ?? null)) applyRestored(aPath, read, template)
+  })
+}
+
+/**
+ * Показать прочитанное. Зовётся один раз — или дважды, если первое чтение отказало (F-0167): тогда на
+ * экране умолчание редактора, ничего не пишется, `restorePending` остаётся поднятым (правка владельца
+ * идёт по полям, поверх записанного), а второй вызов приносит само значение.
+ */
+function applyRestored(aPath: string, aRead: SectionRead, aTemplate: OverallGraphsSnapshot | null): void {
+  sectionUnread = aRead.state === 'failed'
+  const decision = decideOverallGraphs({
+    section: aRead.state === 'value' ? aRead.value : null,
+    sectionUnread,
+    stored: readStored(),
+    template: aTemplate,
+  })
+  // QF13: поля, которые владелец переключил, пока ждали, — его; восстановление кладёт только прочие.
+  const owned = ownerEditsDuringRestore
+  const ownerEdited = Object.keys(owned).length > 0
+  const state: OverallGraphsSnapshot = { ...decision.state, ...owned }
+  core?.apply(state)
+  if (sectionUnread && aTemplate === null) {
+    if (ownerEdited) writeStored(state)
+    return
+  }
+  // Значение известно (или документ родился из заготовки, и прошлого у него нет): с этой секунды правка
+  // пишет секцию целиком, как обычно. Флажок снимается на каждом исходе, который сюда дошёл: забытый
+  // остановил бы запись свёрнутости до конца сеанса — молча.
+  ownerEditsDuringRestore = {}
+  restorePending = false
+  sectionUnread = false
+  follow?.stop()
+  if (ownerEdited) {
+    // Правка владельца — как любая его правка: оба адреса (секция файла и умолчание редактора).
+    writeStored(state)
+    writeProjectSectionFor(aPath, OVERALL_GRAPHS_SECTION, state)
+  } else if (decision.persist !== null) {
+    // Одноразовая миграция (и засев заготовки): экран уже показывает это значение — запись лишь
+    // делает его принадлежностью проекта. Порядок тот же, что у `gtrackLanes` (:1360).
+    writeProjectSectionFor(aPath, OVERALL_GRAPHS_SECTION, decision.persist)
   }
 }
 
@@ -293,9 +319,7 @@ export function bindOverallGraphsToProject(aOptions: { readonly filePath: () => 
   if (watchersBound) return
   watchersBound = true
   sharedScope?.run(() => {
-    // `void`: восстановление не бросает никогда (единственный выход — `finally` выше), и ждать его
-    // наблюдателю нечего.
-    watch(() => filePathGetter?.() ?? null, (path) => { void restoreForPath(path) })
+    watch(() => filePathGetter?.() ?? null, (path) => restoreForPath(path))
   })
 }
 
@@ -320,7 +344,9 @@ export function applyOverallGraphsTemplate(aPath: string): void {
   try {
     useOverallGraphs()
     // Восстановление, летящее сейчас (для любого файла), заготовку перебить не должно.
-    restoreReqId++
+    follow?.stop()
+    follow = null
+    sectionUnread = false
     restorePending = false
     ownerEditsDuringRestore = {}
     pendingTemplatePath = aPath

@@ -108,6 +108,8 @@ const projectInfo = (aPath: string): unknown => ({
  * (запись успевала встать в очередь) и оставался зелёным даже без метки — то есть не стерёг ничего.
  */
 let holdOpens = false
+/** GAF1.1 (F-0167): файл проекта занят — чтение секций отвечает 503. */
+let readsBusy = false
 const heldOpens: (() => void)[] = []
 
 const stubFetch = (async (aInput: unknown, aInit?: RequestInit): Promise<Response> => {
@@ -124,6 +126,7 @@ const stubFetch = (async (aInput: unknown, aInit?: RequestInit): Promise<Respons
     const params = new URLSearchParams(url.slice(url.indexOf('?') + 1))
     const id = params.get('id') ?? ''
     const name = params.get('name') ?? ''
+    if (readsBusy) return new Response(JSON.stringify({ error: 'project file is held by another process (EBUSY)' }), { status: 503 })
     return json({ id, name, value: sections[id]?.[name] ?? null })
   }
   if (url === SECTION_URL) {
@@ -207,6 +210,7 @@ beforeEach(async () => {
   // Придержанные ответы снимаются ВСЕГДА: упавший на середине замок иначе оставил бы удержание
   // включённым, и следующий повис бы на своём первом же открытии проекта.
   holdOpens = false
+  readsBusy = false
   for (const release of heldOpens.splice(0)) release()
   // ET2.3: проекты не-текущих путей запоминаются (карта use-project), а `sections` и id стаба здесь новые на
   // каждый тест — без событий удаления. Забыть карту: замок придерживает СВОИ открытия, а не видит проект
@@ -491,6 +495,64 @@ describe('QF13 — правка владельца, пока восстанов�
     expect(shown()).toEqual(snap(true, true))
     expect(sectionOf(FILE_A)).toEqual(snap(true, true))
     expect(storedPreference()).toEqual(snap(true, true))
+  })
+})
+
+// GAF1.1 (F-0167, QA-I75): «не прочиталось» читалось как «секции нет», и миграция клала умолчание редактора
+// поверх свёрнутости, записанной в проекте. Часы повтора здесь настоящие: первая пауза — 250 мс.
+describe('GAF1.1 — секция не прочиталась', () => {
+  const landed = async (aCondition: () => boolean): Promise<void> => {
+    const deadline = Date.now() + 3000
+    while (!aCondition() && Date.now() < deadline) await Bun.sleep(10)
+    await settle()
+  }
+
+  /** Только своя секция: отложенные записи соседних файлов набора идут через этот же стаб. */
+  const ownPuts = (): unknown[] => sectionPuts.filter((aPut) => aPut.name === SECTION)
+
+  test('показано умолчание редактора, не записано ничего; прочиталась — на экране секция, запись не нужна', async () => {
+    storage.set(STORAGE_KEY, JSON.stringify(OWNER_SPECTRUM_FOLDED))
+    sections[idForPath(FILE_A)] = { [SECTION]: snap(true, false) }
+    readsBusy = true
+    await open(FILE_A)
+    expect(shown()).toEqual(OWNER_SPECTRUM_FOLDED)
+    expect(ownPuts()).toEqual([])
+
+    readsBusy = false
+    await landed(() => overall.waveFolded.value)
+    expect(shown()).toEqual(snap(true, false))
+    expect(ownPuts()).toEqual([])
+    expect(storedPreference()).toEqual(OWNER_SPECTRUM_FOLDED)
+  })
+
+  test('правка до чтения: поле владельца — его, прочие — проекта; оба адреса', async () => {
+    sections[idForPath(FILE_A)] = { [SECTION]: snap(true, false) }
+    readsBusy = true
+    await open(FILE_A)
+    overall.toggleSpectrumFolded()
+    await drain()
+    expect(storedPreference()).toEqual(snap(false, true)) // умолчание редактора ждать чтения не обязано
+    expect(sectionOf(FILE_A)).toEqual(snap(true, false))
+
+    readsBusy = false
+    await landed(() => overall.waveFolded.value)
+    expect(shown()).toEqual(snap(true, true))
+    expect(sectionOf(FILE_A)).toEqual(snap(true, true))
+    expect(storedPreference()).toEqual(snap(true, true))
+  })
+
+  test('файл сменили, пока чтение повторялось: ни в один проект ничего не ушло', async () => {
+    storage.set(STORAGE_KEY, JSON.stringify(OWNER_PREFERENCE))
+    sections[idForPath(FILE_A)] = { [SECTION]: snap(true, true) }
+    sections[idForPath(FILE_B)] = { [SECTION]: snap(false, false) }
+    readsBusy = true
+    await open(FILE_A)
+    readsBusy = false
+    await open(FILE_B)
+    await Bun.sleep(400) // дольше первой паузы повтора (250 мс): прежняя серия успела бы выстрелить
+    await settle()
+    expect(shown()).toEqual(snap(false, false))
+    expect(ownPuts()).toEqual([])
   })
 })
 

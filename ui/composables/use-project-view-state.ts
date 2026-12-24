@@ -3,8 +3,8 @@
 // sections: TracksPanel ('viewTracks') today (AudioPage's 'viewAudio' went away with its orphaned
 // shared state, ET-D18; the binding is generic by `sectionName`). The area SELECTION is
 // intentionally ephemeral and never persisted (plan PR2.3).
-import { watch, type Ref } from 'vue'
-import { readProjectSectionFor, writeProjectSectionFor } from './use-project'
+import { getCurrentScope, onScopeDispose, watch, type Ref } from 'vue'
+import { followProjectSection, writeProjectSectionFor, type SectionFollow, type SectionUpdate } from './use-project'
 
 interface TimeWindowLike {
   readonly startSec: number
@@ -47,7 +47,10 @@ function parseFreqWindow(value: unknown): FreqWindowLike | null {
  *  QF13 (замечание 5 критика QF13): пока восстановление ждёт (с QF13 — и повтор открытия проекта по
  *  «занят», секунды), правка владельца НЕ выбрасывается и поздним восстановлением НЕ перекрывается:
  *  окно, которое он сдвинул за это время, остаётся его (как dirtyPath в use-graph-layout.ts), а
- *  записывается, когда восстановление кончится.
+ *  записывается поверх записанного прежде.
+ *
+ *  GAF1.1 (F-0167): «не прочиталось» — не «секции нет». Восстановление тогда ждёт дальше (секция читается
+ *  снова сама), и правка до него по-прежнему ложится по полям, а не секцией целиком.
  *
  *  ЧТО СЧИТАЕТСЯ ПРАВКОЙ (второй проход критика QF13, R2-1). Окно ВРЕМЕНИ ставит и сама поверхность:
  *  сброс на смене файла даёт null, а следом GTrackView/WaveformView/SpectrogramView, узнав длительность,
@@ -67,7 +70,7 @@ export function bindProjectViewState(options: {
 }): void {
   let applying = false
   let restorePending = false
-  let restoreReqId = 0
+  let follow: SectionFollow | null = null
   /** QF13: окно времени / частоты, которое владелец тронул, пока восстановление ждало. */
   let editedTime = false
   let editedFreq = false
@@ -75,7 +78,8 @@ export function bindProjectViewState(options: {
   watch(
     () => options.filePath(),
     (path) => {
-      const reqId = ++restoreReqId
+      follow?.stop()
+      follow = null
       restorePending = true
       editedTime = false
       editedFreq = false
@@ -84,13 +88,14 @@ export function bindProjectViewState(options: {
         return
       }
 
-      void readProjectSectionFor<PersistedViewState>(path, options.sectionName).then((stored) => {
-        if (reqId !== restoreReqId || path !== options.filePath()) return
+      follow = followProjectSection(path, options.sectionName, (read) => {
+        if (path !== options.filePath() || read.state === 'failed') return
         restorePending = false
+        const stored = read.state === 'value' ? (read.value as PersistedViewState) : null
         // QF13: тронутое владельцем за время ожидания — его, записанное прежде не накладывается.
+        // Его правку в секцию кладёт само слежение (follow.edit), поверх прочитанного.
         const time = stored === null || editedTime ? null : parseTimeWindow(stored.time)
         const freq = stored === null || editedFreq ? null : parseFreqWindow(stored.freq)
-        const owned = editedTime || editedFreq
         editedTime = false
         editedFreq = false
         if (time !== null || freq !== null) {
@@ -102,8 +107,6 @@ export function bindProjectViewState(options: {
             applying = false
           }
         }
-        // Правка владельца не записалась, пока ждали, — записать её сейчас (вместе с восстановленным).
-        if (owned) writeProjectSectionFor(path, options.sectionName, { time: options.view.value, freq: options.freqView.value })
       })
     },
     // editor-tabs ET2.5 (F-0111): поверхность монтируется по вкладке — УЖЕ с открытым файлом. Без
@@ -115,9 +118,17 @@ export function bindProjectViewState(options: {
   watch([options.view, options.freqView], ([aTime, aFreq], [aPrevTime, aPrevFreq]) => {
     if (applying) return
     if (restorePending) {
-      // QF13: не выбросить — запомнить; запишется, когда восстановление кончится (см. выше).
-      if (aTime !== aPrevTime && aTime !== null && aPrevTime !== null) editedTime = true
-      if (aFreq !== aPrevFreq && aFreq !== null) editedFreq = true
+      // QF13, GAF-D4: не выбросить — тронутое поле ложится поверх записанного (см. выше).
+      const patch = (aField: Partial<PersistedViewState>): SectionUpdate => (aStored) =>
+        (typeof aStored === 'object' && aStored !== null ? { ...aStored, ...aField } : { time: aTime, freq: aFreq })
+      if (aTime !== aPrevTime && aTime !== null && aPrevTime !== null) {
+        editedTime = true
+        follow?.edit('time', patch({ time: aTime }))
+      }
+      if (aFreq !== aPrevFreq && aFreq !== null) {
+        editedFreq = true
+        follow?.edit('freq', patch({ freq: aFreq }))
+      }
       return
     }
     const path = options.filePath()
@@ -125,4 +136,5 @@ export function bindProjectViewState(options: {
     const payload: PersistedViewState = { time: options.view.value, freq: options.freqView.value }
     writeProjectSectionFor(path, options.sectionName, payload)
   })
+  if (getCurrentScope() !== undefined) onScopeDispose(() => follow?.stop())
 }

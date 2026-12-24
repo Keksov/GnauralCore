@@ -130,7 +130,7 @@ export function parseOverallGraphsJson(aRaw: string | null): OverallGraphsSnapsh
 
 /** Откуда взялся ответ. Не косметика: по этому полю юнит отличает «секция» от «миграции», а обе — от
  *  «заготовки», и именно на этих трёх сходах строится весь шаг. */
-export type OverallGraphsSource = 'template' | 'project' | 'migrated' | 'default'
+export type OverallGraphsSource = 'template' | 'project' | 'migrated' | 'default' | 'unread'
 
 export interface OverallGraphsDecision {
   /** Что показать. */
@@ -144,6 +144,8 @@ export interface OverallGraphsDecision {
 export interface OverallGraphsInputs {
   /** Значение секции `overallGraphs` этого проекта; `null` — секции нет. */
   readonly section: unknown
+  /** GAF1.1 (F-0167): секция НЕ ПРОЧИТАЛАСЬ — есть ли она, неизвестно (`section` тогда ничего не значит). */
+  readonly sectionUnread?: boolean
   /** Разобранное значение общего ключа localStorage; `null` — записи нет. */
   readonly stored: unknown
   /** Заготовка, если документ РОВНО СЕЙЧАС из неё родился (`create-default` создал файл или
@@ -167,6 +169,8 @@ export interface OverallGraphsInputs {
  *     глобальное предпочтение, и оно ПОКАЗЫВАЕТСЯ и тут же СТАНОВИТСЯ значением проекта
  *     (одноразовая миграция, канон `gtrackLanes`). Дальше файл отвечает сам за себя, и правка в нём
  *     больше не трогает соседние документы.
+ *     Секция НЕ ПРОЧИТАЛАСЬ (GAF1.1, F-0167) — показывается то же, но не становится значением проекта:
+ *     своё у файла, может быть, есть, и засев лёг бы поверх него.
  *  4. Ни секции, ни записи — умолчание, и писать НЕЧЕГО: пустая секция, засеянная выдуманным
  *     значением, стала бы неотличима от осознанного выбора владельца (тот же довод, по которому
  *     `gtrackLanes` не пересевает пустой список).
@@ -174,6 +178,10 @@ export interface OverallGraphsInputs {
 export function decideOverallGraphs(aInputs: OverallGraphsInputs): OverallGraphsDecision {
   if (aInputs.template !== null) {
     return { state: aInputs.template, persist: aInputs.template, source: 'template' }
+  }
+
+  if (aInputs.sectionUnread === true) {
+    return { state: parseOverallGraphs(aInputs.stored) ?? OVERALL_GRAPHS_DEFAULT, persist: null, source: 'unread' }
   }
 
   const section = parseOverallGraphs(aInputs.section)

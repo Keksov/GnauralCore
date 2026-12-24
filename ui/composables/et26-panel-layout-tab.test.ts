@@ -66,9 +66,13 @@ function rig(aInitial: Node, aStored: Record<string, unknown>): Rig {
     bindPanelLayoutToTab<Node>({
       tree: counted as never,
       filePath: () => path.value,
-      read: async (aPath) => {
+      follow: (aPath, aOnRead) => {
         reads.push(aPath)
-        return stored.has(aPath) ? stored.get(aPath)! : null
+        let stopped = false
+        void Promise.resolve().then(() => {
+          if (!stopped) aOnRead(stored.has(aPath) ? { state: 'value', value: stored.get(aPath)! } : { state: 'absent' })
+        })
+        return { stop: () => { stopped = true } }
       },
       parse: (aStored) => (typeof aStored === 'object' && aStored !== null && 'kind' in aStored ? (aStored as Node) : null),
       write: (aPath, aTree) => {
@@ -206,7 +210,7 @@ describe('ET2.6: настоящая привязка строится через
   test('use-project-panel-layout.ts — через bindPanelLayoutToTab; AudioPage даёт путь активной вкладки', () => {
     const binding = source('./use-project-panel-layout.ts')
     expect(binding).toContain('bindPanelLayoutToTab({')
-    expect(binding).toContain("readProjectSectionFor<unknown>(path, SECTION_NAME)")
+    expect(binding).toContain('followProjectSection(path, SECTION_NAME, onRead)')
     expect(binding).toContain('writeProjectSectionFor(path, SECTION_NAME')
     const page = source('../pages/AudioPage.vue')
     expect(page).toContain('bindProjectPanelLayout({ filePath: () => audio.activeTab?.path ?? null })')

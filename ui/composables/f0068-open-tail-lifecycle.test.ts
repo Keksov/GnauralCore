@@ -137,6 +137,8 @@ const server = {
   shadow: null as { readonly schedule: unknown; readonly savedAtMs: number; readonly sourceHash: string } | null,
   /** «Процесс упал»: всё, что шлёт мёртвый сеанс, до сервера не доходит. */
   down: false,
+  /** GAF1.1: секция, чтение которой отвечает «занят». */
+  heldRead: null as string | null,
   seq: 0,
   /** Сколько записей каждой секции дошло — предпосылки ждут прихода записи, а не её содержимого. */
   writes: new Map<string, number>(),
@@ -150,6 +152,7 @@ function resetServer(aSections: Record<string, unknown>): void {
   server.refs = { main: null, head: null, tags: {} }
   server.shadow = null
   server.down = false
+  server.heldRead = null
   server.writes = new Map()
 }
 
@@ -270,6 +273,9 @@ beforeAll(() => {
       }
       const name = query('name') ?? ''
       const own = query('id') === PROJECT_ID
+      if (own && name === server.heldRead) {
+        return new Response(JSON.stringify({ error: 'project file is held by another process (EBUSY)' }), { status: 503 })
+      }
       return json({ id: query('id'), name, value: own ? (server.sections.get(name) ?? null) : null })
     }
     return json({})
@@ -515,6 +521,31 @@ describe('F-0068 (A): секции доехали — правки вида по
     expect(g.isVoiceInMix(3)).toBe(false)
     expect(sectionMix()).toBe('[3]')
     expect(server.sections.get(VOICE_STATE)).toEqual({ 3: { muted: true } })
+  }, 15000)
+
+  // GAF1.1 (F-0167, GAF-D4): секция не прочиталась, и шаг журнала сделан, ПОКА она ждала. Прочиталась —
+  // пометка велит переиграть этот шаг, но исключение нового голоса поставлено после него.
+  test('голос добавлен и исключён, пока секция микса не читалась: записанное и правка целы', async () => {
+    resetServer({ [LANES]: LEGACY_LANES, [MIX]: [] })
+    const live = await openLive()
+    await prehistory(live.g, [1])
+    await closeWithUnwrittenFile(live.scope)
+    expect(sectionMix()).toBe('[1]')
+
+    server.heldRead = MIX
+    const second = await openSession()
+    await until(() => second.g.undoSteps.value.length > 0, 'сеанс 2 принял журнал')
+    expect(second.g.isVoiceInMix(1)).toBe(true) // предпосылка: записанное исключение ещё не прочитано
+    expect(second.g.addVoice(NEW_VOICE, { modes: ['base'], soloMode: 'off' })).toBe(3)
+    second.g.setVoiceInMix(3, false)
+    await stepLanded(lastStepId(second.g))
+    expect(sectionMix()).toBe('[1]')
+
+    server.heldRead = null
+    await until(() => !second.g.isVoiceInMix(1), 'секция прочиталась сама')
+    expect(second.g.isVoiceInMix(3)).toBe(false)
+    await flushPendingProjectWritesAwaited(2000)
+    expect(sectionMix()).toBe('[1,3]')
   }, 15000)
 })
 

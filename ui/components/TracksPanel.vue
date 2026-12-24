@@ -1283,7 +1283,7 @@ import { resynthDiag, resynthDiagMark } from '../composables/resynth-diag'
 import { editHintWindows, type EditHintWindow } from '../composables/edit-hint-windows'
 import { audiblyChanged, scheduleAudibleParts } from '../composables/schedule-audible-parts'
 import { bindProjectViewState } from '../composables/use-project-view-state'
-import { readProjectSectionFor, writeProjectSectionFor } from '../composables/use-project'
+import { bindProjectWaveformPrefs } from '../composables/waveform-prefs-binding'
 import { isSameProjectPath } from '../composables/project-name-rules'
 import { provideTabPanelActive } from '../composables/tab-panel-activity'
 import { backgroundTabMode } from '../composables/background-tab-mode'
@@ -3039,7 +3039,6 @@ function onOverallChannelHide(kind: TrackKind, channel: number, ev: Event): void
 // localStorage value stays the EDITOR DEFAULT (a user edit updates both, keeping today's
 // behaviour for files without a project section); on file open the project's own 'waveform'
 // section is applied over it, and a file WITHOUT a section falls back to the defaults.
-let applyingWaveformPrefs = false
 function currentWaveformPrefsObject(): Record<string, unknown> {
   return {
     mode: viewMode.value,
@@ -3054,50 +3053,37 @@ function currentWaveformPrefsObject(): Record<string, unknown> {
   }
 }
 function applyWaveformPrefsObject(prefs: ReturnType<typeof loadWaveformPrefs>): void {
-  applyingWaveformPrefs = true
-  try {
-    viewMode.value = AUDIO_VIEW_MODES.includes(prefs.mode as AudioViewMode) ? (prefs.mode as AudioViewMode) : 'both'
-    waveformScales.value = seedArray<WaveformScale>(prefs.scales, prefs.scale === 'db' ? 'db' : 'linear', () => 'linear')
-    waveformColors.value = seedArray<string>(
-      prefs.colors,
-      typeof prefs.color === 'string' ? prefs.color : WAVEFORM_DEFAULT_COLORS[0],
-      (ch) => WAVEFORM_DEFAULT_COLORS[ch] ?? WAVEFORM_DEFAULT_COLORS[0]!,
-    )
-    waveformOpacities.value = seedArray<number>(prefs.opacities, typeof prefs.opacity === 'number' ? prefs.opacity : 0.55, () => 0.55)
-    minimapMode.value = MINIMAP_MODES.includes(prefs.minimap as MinimapMode) ? (prefs.minimap as MinimapMode) : 'spectrogram'
-    waveformLinkChannels.value = typeof prefs.link === 'boolean' ? prefs.link : true
-    const both: WaveformBothPrefs = typeof prefs.both === 'object' && prefs.both !== null ? (prefs.both as WaveformBothPrefs) : {}
-    waveformBothScale.value = both.scale === 'db' || both.scale === 'linear' ? both.scale : (waveformScales.value[0] ?? 'linear')
-    waveformBothColor.value = typeof both.color === 'string' ? both.color : (waveformColors.value[0] ?? WAVEFORM_DEFAULT_COLORS[0]!)
-    waveformBothOpacity.value = typeof both.opacity === 'number' ? both.opacity : (waveformOpacities.value[0] ?? 0.55)
-  } finally {
-    applyingWaveformPrefs = false
-  }
+  viewMode.value = AUDIO_VIEW_MODES.includes(prefs.mode as AudioViewMode) ? (prefs.mode as AudioViewMode) : 'both'
+  waveformScales.value = seedArray<WaveformScale>(prefs.scales, prefs.scale === 'db' ? 'db' : 'linear', () => 'linear')
+  waveformColors.value = seedArray<string>(
+    prefs.colors,
+    typeof prefs.color === 'string' ? prefs.color : WAVEFORM_DEFAULT_COLORS[0],
+    (ch) => WAVEFORM_DEFAULT_COLORS[ch] ?? WAVEFORM_DEFAULT_COLORS[0]!,
+  )
+  waveformOpacities.value = seedArray<number>(prefs.opacities, typeof prefs.opacity === 'number' ? prefs.opacity : 0.55, () => 0.55)
+  minimapMode.value = MINIMAP_MODES.includes(prefs.minimap as MinimapMode) ? (prefs.minimap as MinimapMode) : 'spectrogram'
+  waveformLinkChannels.value = typeof prefs.link === 'boolean' ? prefs.link : true
+  const both: WaveformBothPrefs = typeof prefs.both === 'object' && prefs.both !== null ? (prefs.both as WaveformBothPrefs) : {}
+  waveformBothScale.value = both.scale === 'db' || both.scale === 'linear' ? both.scale : (waveformScales.value[0] ?? 'linear')
+  waveformBothColor.value = typeof both.color === 'string' ? both.color : (waveformColors.value[0] ?? WAVEFORM_DEFAULT_COLORS[0]!)
+  waveformBothOpacity.value = typeof both.opacity === 'number' ? both.opacity : (waveformOpacities.value[0] ?? 0.55)
 }
-let waveformRestoreReqId = 0
-watch(() => panelFilePath.value, (path) => {
-  const reqId = ++waveformRestoreReqId
-  if (path === null) return
-  void readProjectSectionFor<ReturnType<typeof loadWaveformPrefs>>(path, 'waveform').then((stored) => {
-    if (reqId !== waveformRestoreReqId || path !== panelFilePath.value) return
-    // Section absent -> the editor defaults (PR-D13: absence means "no project override").
-    applyWaveformPrefsObject(stored !== null && typeof stored === 'object' ? stored : loadWaveformPrefs())
-  })
-  // editor-tabs ET2.5 (F-0111): the panel is mounted per tab — with its file ALREADY open — so the
-  // restore must run on mount too; reacting only to a change would never read the file's prefs.
-}, { immediate: true })
-watch([viewMode, waveformScales, waveformColors, waveformOpacities, minimapMode, waveformLinkChannels,
-  waveformBothScale, waveformBothColor, waveformBothOpacity], () => {
-  if (applyingWaveformPrefs) return
-  const prefs = currentWaveformPrefsObject()
-  try {
-    localStorage.setItem(STORAGE_TRACKS_WAVEFORM, JSON.stringify(prefs))
-  } catch {
-    // ignore
-  }
-  const path = panelFilePath.value
-  if (path !== null) writeProjectSectionFor(path, 'waveform', prefs)
-}, { deep: true })
+// GAF1.1 (F-0167): the reading and writing rule lives in waveform-prefs-binding.ts — a section that could
+// not be read is not «no section», and the defaults shown meanwhile are never written over it.
+bindProjectWaveformPrefs({
+  filePath: () => panelFilePath.value,
+  sources: [viewMode, waveformScales, waveformColors, waveformOpacities, minimapMode, waveformLinkChannels,
+    waveformBothScale, waveformBothColor, waveformBothOpacity],
+  snapshot: currentWaveformPrefsObject,
+  apply: (stored) => applyWaveformPrefsObject((stored as ReturnType<typeof loadWaveformPrefs> | null) ?? loadWaveformPrefs()),
+  saveEditorDefault: (prefs) => {
+    try {
+      localStorage.setItem(STORAGE_TRACKS_WAVEFORM, JSON.stringify(prefs))
+    } catch {
+      // ignore
+    }
+  },
+})
 interface WaveformTrack {
   readonly key: string
   readonly channel: number

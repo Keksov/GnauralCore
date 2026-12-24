@@ -84,7 +84,9 @@ const SINKS: readonly SinkSpec[] = [
   { tree: "ui", definedIn: "ui/composables/use-project.ts", fn: "writeProjectSectionFor", param: "name" },
   { tree: "ui", definedIn: "ui/composables/use-project.ts", fn: "writeProjectSectionNowFor", param: "name" },
   { tree: "ui", definedIn: "ui/composables/use-project.ts", fn: "updateProjectSectionNowFor", param: "name" },
+  { tree: "ui", definedIn: "ui/composables/use-project.ts", fn: "followProjectSection", param: "name" },
   { tree: "ui", definedIn: "ui/composables/use-project.ts", fn: "readSectionOf", param: "aName" },
+  { tree: "ui", definedIn: "ui/composables/use-project.ts", fn: "fetchSectionValue", param: "aName" },
   { tree: "ui", definedIn: "ui/composables/use-project.ts", fn: "sectionKey", param: "aName" },
   { tree: "ui", definedIn: "ui/composables/use-project.ts", fn: "sectionTargetOf", param: "aName" },
   // Окно спектрограммы файла: имя секции — свойство опций.

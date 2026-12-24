@@ -15,10 +15,10 @@
 // stays where it was — visibility is not order. Existing localStorage orders are not migrated: that
 // gesture never worked (GD-D7), so there is nothing worth carrying over (R5).
 
-import { ref, watch, type Ref } from 'vue'
+import { getCurrentScope, onScopeDispose, ref, watch, type Ref } from 'vue'
 
 import { sanitizeChannelList, sanitizeIdList } from './graph-order'
-import { readProjectSectionFor, writeProjectSectionFor } from './use-project'
+import { followProjectSection, writeProjectSectionFor, type SectionFollow } from './use-project'
 
 const SECTION_NAME = 'graphLayout'
 const LAYOUT_VERSION = 1
@@ -101,33 +101,33 @@ export function pruneLaneGraphs(layout: GraphLayout, liveLaneIds: ReadonlySet<nu
 /**
  * Bind the orders to the open file's project section.
  *
- * Restore is async, so two guards keep a drag and a late response from overwriting each other: a
- * request id drops a response that belongs to a file the owner has already left, and `dirtyPath`
- * drops one for a file whose order has been dragged since the read was issued — the gesture the
- * owner just made outranks what was on disk when the file opened. Mirrors bindProjectPanelLayout.
+ * Restore is async, so a drag and a late response must not overwrite each other: following the section
+ * stops when the owner leaves the file, and when they drag before it was read — the gesture just made
+ * outranks what was on disk when the file opened, and the section is written whole (GAF-D4).
+ * GAF1.1 (F-0167): a read that FAILED is not «no orders»: the canonical layout stays on screen, nothing
+ * is written, and the stored orders land when the project file can be read again.
  */
 export function useGraphLayout(filePath: Ref<string | null>) {
   const layout = ref<GraphLayout>(EMPTY_GRAPH_LAYOUT)
-  let restoreReqId = 0
-  let dirtyPath: string | null = null
+  let follow: SectionFollow | null = null
 
   watch(filePath, (path) => {
-    const reqId = ++restoreReqId
-    dirtyPath = null
+    follow?.stop()
+    follow = null
     layout.value = EMPTY_GRAPH_LAYOUT
     if (path === null) return
-    void readProjectSectionFor<unknown>(path, SECTION_NAME).then((stored) => {
-      if (reqId !== restoreReqId || path !== filePath.value || dirtyPath === path) return
-      if (stored === null) return // файл без своих порядков — остаётся канонический
-      layout.value = deserializeGraphLayout(stored)
+    follow = followProjectSection(path, SECTION_NAME, (read) => {
+      if (read.state !== 'value' || path !== filePath.value) return // своих порядков нет или не прочиталось — канонический
+      layout.value = deserializeGraphLayout(read.value)
     })
   }, { immediate: true })
+  if (getCurrentScope() !== undefined) onScopeDispose(() => follow?.stop())
 
   function commit(next: GraphLayout): void {
     layout.value = next
     const path = filePath.value
     if (path === null) return
-    dirtyPath = path
+    follow?.stop()
     writeProjectSectionFor(path, SECTION_NAME, serializeGraphLayout(next))
   }
 
