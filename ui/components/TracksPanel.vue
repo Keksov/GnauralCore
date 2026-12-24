@@ -656,19 +656,22 @@
              (renderPending) each visible graph gets a track-styled hourglass + message in its own slot,
              mirroring the real group's show/hidden gating so the layout matches what will appear. -->
         <div
-          v-if="(renderPending || metaStallVisible) && showWaveform && overallMixActive && !overallWaveHidden"
+          v-if="(renderPending || metaStallVisible || metaRefusalText !== null) && showWaveform && overallMixActive && !overallWaveHidden"
           class="tracks-panel__graphs-loading"
-          :class="{ 'tracks-panel__graphs-loading--stopped': metaStallVisible && metaStallState === 'stopped' }"
+          :class="{ 'tracks-panel__graphs-loading--stopped': metaStallVisible && metaStallState === 'stopped', 'tracks-panel__graphs-loading--refused': metaRefusalText !== null }"
           role="status"
           aria-live="polite"
-          :aria-label="`${t('audio.tracksOverallWave')}: ${metaStallVisible ? metaStallText : t('audio.stageRender')}`"
+          :aria-label="`${t('audio.tracksOverallWave')}: ${metaStallVisible ? metaStallText : metaRefusalText ?? t('audio.stageRender')}`"
           :data-render-stall-place="metaStallVisible ? metaStallState : undefined"
+          :data-graph-refusal="metaRefusalText !== null ? '' : undefined"
           :style="{ height: `${waveformTrackHeights[0] ?? WAVEFORM_TRACK_HEIGHT_DEFAULT}px` }"
           @click="metaStallVisible && openMetaStall()"
         >
           <!-- score-levels-wait SLW1.6: рендер общих стопок завис или остановлен — текст на месте песочных часов
                (решение владельца 2026-12-17), щелчок открывает единый диалог. -->
           <span v-if="metaStallVisible" class="tracks-panel__graphs-loading-label">{{ t('audio.tracksOverallWave') }} — {{ metaStallText }}</span>
+          <!-- F-0169 (SST-D5): файл отказался открыться — причина там же, в рамке своего графика. -->
+          <span v-else-if="metaRefusalText !== null" class="tracks-panel__graphs-loading-label">{{ t('audio.tracksOverallWave') }} — {{ metaRefusalText }}</span>
           <template v-else>
             <q-spinner-hourglass color="cyan-4" size="32px" />
             <span class="tracks-panel__graphs-loading-label">{{ t('audio.tracksOverallWave') }} — {{ t('audio.stageRender') }}</span>
@@ -837,19 +840,22 @@
           <template v-else-if="block.kind === 'spectrum'">
         <!-- Render-loading placeholder for the spectrum graph (peer of the waveform one above). -->
         <div
-          v-if="(renderPending || metaStallVisible) && showSpectrogram && overallMixActive && !overallSpectrumHidden"
+          v-if="(renderPending || metaStallVisible || metaRefusalText !== null) && showSpectrogram && overallMixActive && !overallSpectrumHidden"
           class="tracks-panel__graphs-loading"
-          :class="{ 'tracks-panel__graphs-loading--stopped': metaStallVisible && metaStallState === 'stopped' }"
+          :class="{ 'tracks-panel__graphs-loading--stopped': metaStallVisible && metaStallState === 'stopped', 'tracks-panel__graphs-loading--refused': metaRefusalText !== null }"
           role="status"
           aria-live="polite"
-          :aria-label="`${t('audio.tracksOverallSpectrum')}: ${metaStallVisible ? metaStallText : t('audio.stageRender')}`"
+          :aria-label="`${t('audio.tracksOverallSpectrum')}: ${metaStallVisible ? metaStallText : metaRefusalText ?? t('audio.stageRender')}`"
           :data-render-stall-place="metaStallVisible ? metaStallState : undefined"
+          :data-graph-refusal="metaRefusalText !== null ? '' : undefined"
           :style="{ height: `${spectrogramTrackHeights[0] ?? SPECTROGRAM_TRACK_HEIGHT_DEFAULT}px` }"
           @click="metaStallVisible && openMetaStall()"
         >
           <!-- score-levels-wait SLW1.6: рендер общих стопок завис или остановлен — текст на месте песочных часов
                (решение владельца 2026-12-17), щелчок открывает единый диалог. -->
           <span v-if="metaStallVisible" class="tracks-panel__graphs-loading-label">{{ t('audio.tracksOverallSpectrum') }} — {{ metaStallText }}</span>
+          <!-- F-0169 (SST-D5): файл отказался открыться — причина там же, в рамке своего графика. -->
+          <span v-else-if="metaRefusalText !== null" class="tracks-panel__graphs-loading-label">{{ t('audio.tracksOverallSpectrum') }} — {{ metaRefusalText }}</span>
           <template v-else>
             <q-spinner-hourglass color="cyan-4" size="32px" />
             <span class="tracks-panel__graphs-loading-label">{{ t('audio.tracksOverallSpectrum') }} — {{ t('audio.stageRender') }}</span>
@@ -1150,6 +1156,8 @@
           <span>{{ st.label }}</span>
         </div>
       </div>
+      <!-- F-0169 (SST-D5): файл выбран, но графиков у него не будет — причина вместо «Выберите аудиофайл…». -->
+      <div v-else-if="metaRefusalText !== null" class="tracks-panel__refusal" role="status" data-graph-refusal>{{ metaRefusalText }}</div>
       <template v-else>{{ noSpectrogramLabel }}</template>
     </div>
     </div><!-- /tracks-panel__scroll (SB2.1) -->
@@ -1236,6 +1244,7 @@
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, provide, ref, watch, type Ref } from 'vue'
 import { Dialog, useQuasar } from 'quasar'
 import { useI18n } from 'vue-i18n'
+import { useGraphRefusal } from '../composables/graph-refusal'
 import { useRenderStallPlace } from '../composables/render-stall-state'
 
 import type { GnauralScheduleData, SpectrogramAnalysisParams } from '../protocol'
@@ -1971,7 +1980,8 @@ async function openMetaAnalysis(path: string | null, aKeepFrame = false): Promis
   try {
     await metaSpec.open({ filePath: path, ...spectrogramStore.analysisParams, channel: 0 })
   } catch {
-    // WS/analysis error -> no spectrogram (backend is the only source now)
+    // WS/analysis error -> no spectrogram (backend is the only source now); the reason is shown from
+    // metaSpec.error in the graphs' place (metaRefusalText below, F-0169)
   } finally {
     if (mySeq === metaOpenSeq) metaRendering.value = false
   }
@@ -1993,6 +2003,16 @@ const metaStallVisible = computed(() => metaStallState.value !== null && !hasSpe
 const metaStallText = computed(() => (metaStallState.value === 'stopped'
   ? t('audio.renderStallPlaceStopped')
   : t('audio.renderStallPlaceRetrying')))
+// F-0169 (SST-D5…D7): файл отказался открыться — причина на месте графиков, пока кадра нет.
+const metaRefusal = useGraphRefusal({
+  filePath: () => panelFilePath.value,
+  error: () => metaSpec.error.value,
+  failure: () => metaSpec.errorFailure.value,
+  loading: () => metaRendering.value,
+})
+const metaRefusalText = computed(() => (metaRefusal.value === null || hasSpectrogramData.value
+  ? null
+  : t('audio.graphsRefused', { reason: metaRefusal.value })))
 // GT7.4-R2 + owner 2026-07-13: a Save or a voice mute edits the CURRENT .gnaural in place — the
 // schedule reloads but the path is unchanged, so the backend wave/spectrum (render cache is
 // mtime-keyed) would stay stale. Bump the reload key + re-open the meta analysis on same-path
@@ -4958,6 +4978,25 @@ onBeforeUnmount(() => {
 .tracks-panel__graphs-loading--stopped {
   color: #fca5a5;
   cursor: pointer;
+}
+
+/* F-0169: текст движка бывает длинным (вывод отказавшего рендера) — переносится и прокручивается в своей рамке. */
+.tracks-panel__graphs-loading--refused {
+  color: #fca5a5;
+  overflow: auto;
+  padding: 8px 12px;
+}
+
+.tracks-panel__graphs-loading--refused .tracks-panel__graphs-loading-label,
+.tracks-panel__refusal {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  user-select: text;
+  white-space: pre-line;
+}
+
+.tracks-panel__graphs-loading--refused .tracks-panel__graphs-loading-label {
+  margin: auto;
 }
 
 .audio-page__empty {

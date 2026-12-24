@@ -868,6 +868,7 @@
     "spectrogramResizeHandle": "Drag to resize the track height",
     "spectrogramPreparing": "Preparing spectrogram…",
     "spectrogramLoading": "Loading the selected audio file and computing the spectrogram...",
+    "graphsRefused": "Could not show the graphs: {reason}",
     "tracksNoData": "Select an audio file to see its tracks — waveform and spectrum (plus Gnaural curves for .gnaural).",
     "fileConflictTitle": "File changed on disk",
     "fileConflictMessage": "{file}: the file was modified by another program. \"Reload file\" adopts the external version (your edits stay in the journal). \"Keep mine\" overwrites the file with the editor's current state.",

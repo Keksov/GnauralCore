@@ -52,7 +52,7 @@ describe('SLW1.6: каждый потребитель показывает «р�
   test('общие стопки: текст на месте песочных часов — только пока кадра нет (иначе стопки смонтированы и говорят сами)', () => {
     const text = squeeze(source('components/TracksPanel.vue'))
     expect(text).toContain('const metaStallVisible = computed(() => metaStallState.value !== null && !hasSpectrogramData.value)')
-    expect(text.split('v-if="(renderPending || metaStallVisible) &&').length - 1).toBe(2)
+    expect(text.split('v-if="(renderPending || metaStallVisible || metaRefusalText !== null) &&').length - 1).toBe(2)
   })
 
   test('партитура: «остановлено» строки уровней открывает диалог', () => {
