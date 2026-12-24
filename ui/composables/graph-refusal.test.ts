@@ -8,7 +8,7 @@ import { createApp, effectScope, ref, type ComputedRef, type EffectScope } from 
 
 import type { SpectrogramClientMessage, SpectrogramServerMessage } from '../protocol'
 import { RENDER_STOPPED_CODE } from '../protocol/audio'
-import { SPECTROGRAM_OPEN_CANCELLED } from '../protocol/spectrogram'
+import { SPECTROGRAM_OPEN_CANCELLED, SPECTROGRAM_OPEN_RELEASED } from '../protocol/spectrogram'
 import { GNAURAL_WS_KEY } from '../plugin'
 import { useGraphRefusal } from './graph-refusal'
 import { useSpectrogram, type UseSpectrogram } from './use-spectrogram'
@@ -128,11 +128,17 @@ describe('F-0169: причина отказа файла на месте гра�
     expect(c.refusal()).toBeNull()
   })
 
-  test('отмена, пришедшая на текущее открытие, и рендер, остановленный пользователем, — не отказ файла', async () => {
+  test('отмена и отпущенный файл, пришедшие на текущее открытие, и рендер, остановленный пользователем, — не отказ файла', async () => {
     const cancelled = consumer()
     await cancelled.show('C:/a.gnaural')
     await cancelled.refuse(0, SPECTROGRAM_OPEN_CANCELLED)
     expect(cancelled.refusal()).toBeNull()
+
+    // вкладка ушла в фон, пока открытие шло: клиент сам отпустил файл
+    const released = consumer()
+    await released.show('C:/a.gnaural')
+    await released.refuse(0, SPECTROGRAM_OPEN_RELEASED)
+    expect(released.refusal()).toBeNull()
 
     const stopped = consumer()
     await stopped.show('C:/a.gnaural')

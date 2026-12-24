@@ -31,7 +31,7 @@ import type {
   SpectrogramSoundPrepMessage,
   SpectrogramTile,
 } from "./protocol"
-import { SPECTROGRAM_OPEN_CANCELLED } from "./protocol"
+import { SPECTROGRAM_OPEN_CANCELLED, SPECTROGRAM_OPEN_RELEASED } from "./protocol"
 import { RenderStoppedError, RenderWithdrawnError } from "./render-pass"
 
 /**
@@ -1797,7 +1797,7 @@ export class SpectrogramSession {
       `open dropped: file released file=${aTarget.source.filePath.split(/[\\/]/).pop()} ` +
         `solo=${aTarget.solo.join(",") || "mix"}`,
     )
-    throw new Error("file released while the open was in flight")
+    throw new Error(SPECTROGRAM_OPEN_RELEASED)
   }
 
   /** SWR1.2 part 1: what the open is for — the resolved source and the graph's revision key. */

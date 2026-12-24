@@ -121,6 +121,9 @@ export interface SpectrogramCancelOpenRequest {
 /** SRD-D4: текст ошибки, которым отвечает отменённое открытие (клиент перебитые открытия и так игнорирует). */
 export const SPECTROGRAM_OPEN_CANCELLED = "open cancelled by client"
 
+/** Текст ошибки, которым отвечает открытие, чей файл клиент сам отпустил (`spectrogram:release-file`), пока оно шло. */
+export const SPECTROGRAM_OPEN_RELEASED = "file released while the open was in flight"
+
 /**
  * editor-tabs ET1.2 (ET-D24): освободить НАСОВСЕМ все анализы одного файла на этом сокете — фоновая или
  * закрытая вкладка редактора. В отличие от `spectrogram:close`, который держит анализ тёплым (SF7.3) до
