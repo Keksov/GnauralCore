@@ -4,6 +4,7 @@
 //   * F-0164 (QA-I65): a path was read in the machine's ANSI code page — WAV, FLAC and OGG with a Cyrillic name did not open.
 //   * F-0165 (QA-I124): reassignment corrected the frequency for three windows out of the 24 the panel offers.
 //   * F-0166 (QA-I125): a WAV the worker refused stayed open until the worker exited.
+//   * SCA2.1: opening, closing or patching one analysis dropped the cached tiles of all of them.
 //
 // Real SpectrumCore worker, synthetic WAVs (no Gnaural.exe); absent worker: red, unless
 // SPECTRUMCORE_WORKER_LOCKS=skip (GCY-D34).
@@ -285,6 +286,106 @@ describe.skipIf(!canRun)("F-0166: a refused WAV is let go at once", () => {
       const refused = await w.raw({ cmd: "mdct-edit-preview", analysisId: "p", frameIndex: 4 })
       expect(refused).toMatchObject({ ok: false, error: "WavReader: could not locate data chunk" })
       expect(await held(path)).toBe("")
+    })
+  }, 60_000)
+})
+
+describe.skipIf(!canRun)("SCA-D10: the tile cache forgets only what has changed", () => {
+  interface Tile { readonly bins: string; readonly hit: boolean; readonly bytes: number }
+
+  const WINDOW_OF_ANOTHER = { windowOverride: 512 }
+  const tileOf = async (aWorker: Worker, aId: string, aMore: Record<string, unknown> = {}): Promise<Tile> => {
+    const reply = await aWorker.send({ cmd: "get-tile", analysisId: aId, timeStartSec: 0.5, timeEndSec: 2.5, zoom: 0, viewBinCount: 64, ...aMore })
+    return { bins: String(reply.binsB64), hit: reply.tileCacheHit === true, bytes: Number(reply.tileCacheBytes) }
+  }
+  const wavFile = async (aName: string, aSamples: Float64Array): Promise<string> => {
+    const path = join(dir, `cache ${aName}.wav`)
+    await writeFile(path, wavBytes(aSamples))
+    return path
+  }
+  const open = (aWorker: Worker, aId: string, aInput: string): Promise<WorkerResponse> =>
+    aWorker.send({ cmd: "open-analysis", analysisId: aId, input: aInput, window: 2048, hop: 512 })
+
+  test("A's tiles outlive the opening, the patching and the closing of B; a patch of A retires A's own", async () => {
+    const base = tone(3, 300)
+    const patch = tone(1, 700)
+    const a = await wavFile("a", base)
+    const b = await wavFile("b", tone(3, 500))
+    const patchPath = await wavFile("patch", patch)
+    const full = await wavFile("full", spliced(base, RATE, patch))
+    await withWorker(async (w) => {
+      await open(w, "a", a)
+      const own = await tileOf(w, "a")
+      const sibling = await tileOf(w, "a", WINDOW_OF_ANOTHER)
+      expect([own.hit, sibling.hit]).toEqual([false, false])
+      const kept = async (aWhen: string): Promise<void> => {
+        const [again, siblingAgain] = [await tileOf(w, "a"), await tileOf(w, "a", WINDOW_OF_ANOTHER)]
+        expect({ aWhen, hits: [again.hit, siblingAgain.hit], same: [again.bins === own.bins, siblingAgain.bins === sibling.bins] })
+          .toEqual({ aWhen, hits: [true, true], same: [true, true] })
+      }
+      await open(w, "b", b)
+      await kept("B opened")
+      const other = await tileOf(w, "b")
+      expect(other.hit).toBe(false)
+      expect(other.bins).not.toBe(own.bins)
+      await w.send({ cmd: "patch-analysis", analysisId: "b", input: patchPath, startSample: RATE, tileContentHash: "b2" })
+      await kept("B patched")
+      await w.send({ cmd: "close-analysis", analysisId: "b" })
+      await kept("B closed")
+
+      await open(w, "c", b)
+      const third = await tileOf(w, "c")
+      await w.send({ cmd: "patch-analysis", analysisId: "a", input: patchPath, startSample: RATE, tileContentHash: "a2" })
+      const after = await tileOf(w, "a")
+      const siblingAfter = await tileOf(w, "a", WINDOW_OF_ANOTHER)
+      expect([after.hit, siblingAfter.hit]).toEqual([false, false])
+      await open(w, "fresh", full)
+      expect(after.bins).toBe((await tileOf(w, "fresh")).bins)
+      expect(siblingAfter.bins).toBe((await tileOf(w, "fresh", WINDOW_OF_ANOTHER)).bins)
+      expect(await tileOf(w, "c")).toMatchObject({ hit: true, bins: third.bins })
+    })
+  }, 60_000)
+
+  test("an analysis opened after going back to an older one gets tiles of its own, and so does an id opened again", async () => {
+    const files = [await wavFile("t1", tone(3, 300)), await wavFile("t2", tone(3, 500)), await wavFile("t3", tone(3, 900))]
+    await withWorker(async (w) => {
+      const [first = "", second = "", third = ""] = files
+      await open(w, "1", first)
+      await open(w, "2", second)
+      const two = await tileOf(w, "2")
+      const one = await tileOf(w, "1") // back to the older one, then a new analysis
+      await open(w, "3", third)
+      const three = await tileOf(w, "3")
+      expect(three.hit).toBe(false)
+      expect(new Set([one.bins, two.bins, three.bins]).size).toBe(3)
+
+      // The same id over another file: without a close, and after one. Its sibling is of the new file too.
+      const siblingOfThree = await tileOf(w, "3", WINDOW_OF_ANOTHER)
+      await tileOf(w, "1", WINDOW_OF_ANOTHER)
+      await open(w, "1", third)
+      expect(await tileOf(w, "1")).toMatchObject({ hit: false, bins: three.bins })
+      expect(await tileOf(w, "1", WINDOW_OF_ANOTHER)).toMatchObject({ hit: false, bins: siblingOfThree.bins })
+      await w.send({ cmd: "close-analysis", analysisId: "1" })
+      await open(w, "1", second)
+      expect(await tileOf(w, "1")).toMatchObject({ hit: false, bins: two.bins })
+    })
+  }, 60_000)
+
+  test("200 openings and closings stay within the budget", async () => {
+    const path = await wavFile("budget", tone(3, 300))
+    const budget = 256 * 1024
+    await withWorker(async (w) => {
+      await w.send({ cmd: "open-analysis", analysisId: "keep", input: path, window: 2048, hop: 512, tileCacheBudgetBytes: budget })
+      let peak = 0
+      for (let k = 0; k < 200; k += 1) {
+        await open(w, "x", path)
+        const tile = await tileOf(w, "x")
+        expect(tile.hit).toBe(false)
+        peak = Math.max(peak, tile.bytes)
+        await w.send({ cmd: "close-analysis", analysisId: "x" })
+      }
+      expect(peak).toBeLessThanOrEqual(budget)
+      expect(peak).toBeGreaterThan(budget / 2) // the budget was reached: the tiles of the closed ones were evicted, not absent
     })
   }, 60_000)
 })
