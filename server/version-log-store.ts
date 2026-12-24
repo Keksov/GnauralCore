@@ -15,7 +15,7 @@ import type { Dirent } from "node:fs"
 import { appendFile, mkdir, readFile, readdir, rename, rm, stat, truncate, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 
-import { SerialQueues } from "./project-store"
+import { SerialQueues, renameOverBusyTarget } from "./project-store"
 import { perfLog, perfNow } from "./undo-log-perf-log"
 
 export const VERSION_LOG_REFS_FILE_NAME = "refs.json"
@@ -891,13 +891,14 @@ class VersionLogStoreImpl implements VersionLogStore {
 
   /** Consolidate the kept log into seg-00000001.jsonl (atomic rename-over), drop the rest, then
    *  reload from disk — shared by GC and deleteBranch. The load path is the single source of
-   *  truth for state construction, and its repair logic also reconciles any crash inside here. */
+   *  truth for state construction, and its repair logic also reconciles any crash inside here.
+   *  LFJ-D5 (F-0152): the rename waits out a short-lived holder, exactly like writeRefs below. */
   private async rewriteLog(aDir: string, aState: LogState, aKept: readonly VersionLogCommit[]): Promise<LogState> {
     const key = this.stateKey(aDir)
+    const tempPath = join(aDir, `.seg-gcnew-${randomUUID()}`)
     try {
-      const tempPath = join(aDir, `.seg-gcnew-${randomUUID()}`)
       await writeFile(tempPath, aKept.map(encodeCommitLine).join(""), "utf8")
-      await rename(tempPath, join(aDir, segmentFileName(1)))
+      await renameOverBusyTarget(tempPath, join(aDir, segmentFileName(1)))
 
       for (const segment of aState.segments) {
         if (segment.name !== segmentFileName(1)) {
@@ -908,6 +909,8 @@ class VersionLogStoreImpl implements VersionLogStore {
       // Success or failure alike: drop the cache so the next access rebuilds from disk; the
       // consolidated segment + the load-time seq/chain cuts converge to the rewritten state.
       this.states.delete(key)
+      // A refused rename must not leave a whole copy of the log behind.
+      await rm(tempPath, { force: true }).catch(() => undefined)
     }
 
     const fresh = await this.loadState(aDir)
@@ -1054,6 +1057,11 @@ class VersionLogStoreImpl implements VersionLogStore {
     }
   }
 
+  /** LFJ-D5 (F-0152): on Windows `rename` over refs.json is refused while ANYONE holds it open, even for
+   *  reading (antivirus, backup) — a bare rename answered 500 to 125 of 300 appends next to such a reader.
+   *  The retry is project.scp.json's own (renameOverBusyTarget, F-0073: 635 ms in total) and runs inside
+   *  this log's queue, so the write order holds. A longer holder still gets the refusal with its OS code:
+   *  the commit is on disk by then, and the client's retry with the same cid only moves the ref. */
   private async writeRefs(aDir: string, aState: LogState): Promise<void> {
     await mkdir(aDir, { recursive: true })
     const payload = {
@@ -1067,7 +1075,7 @@ class VersionLogStoreImpl implements VersionLogStore {
 
     try {
       await writeFile(tempFilePath, `${JSON.stringify(payload, null, 2)}\n`, "utf8")
-      await rename(tempFilePath, filePath)
+      await renameOverBusyTarget(tempFilePath, filePath)
     } finally {
       await rm(tempFilePath, { force: true }).catch(() => undefined)
     }

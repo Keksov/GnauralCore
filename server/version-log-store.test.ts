@@ -2,7 +2,8 @@
 // S10, S12 + segment rotation and chain reads. The byte-sweep crash harness (S6) is VL1.2 and
 // the fuzz/oracle suite (S1–S9, S11) is VL1.3 — this file covers the directly-constructible
 // cases one by one, in the project-store.test.ts fixture idiom.
-import { mkdtemp, readFile, readdir, truncate, writeFile } from "node:fs/promises"
+import { closeSync, openSync } from "node:fs"
+import { mkdtemp, readFile, readdir, rename, rm, truncate, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, test } from "bun:test"
@@ -782,5 +783,137 @@ describe("quiesce — дренаж очереди каталога (NP2.3 / NP-D
     // ни завести каталог журнала по дороге.
     await store.quiesce(dir)
     expect(await readdir(dir).catch(() => null)).toBeNull()
+  })
+})
+
+// --- long-file-journal LFJ1.2 (F-0152, LFJ-D5): файл журнала занят другой программой ----------
+//
+// Владелец 2026-12-24: «Сервер сам повторяет запись, как уже делает для файла проекта». На Windows `rename` поверх файла
+// отказывает EPERM, пока цель открыта кем угодно, хоть на чтение (антивирус, резервное копирование); до правки append
+// отвечал 500 с первой же попытки, хотя коммит уже лежал в сегменте. Держатель — настоящий хэндл на чтение, как в QF8
+// (project-store.test.ts). Только Windows: на POSIX `rename` поверх открытого файла проходит всегда, и замок прошёл бы сам.
+describe("LFJ1.2 (F-0152): запись журнала, пока его файл держат на чтение", () => {
+  /** Держать aTarget открытым на чтение. Предпосылка проверяется на месте, а не по памяти: пока держат, голый `rename`
+   *  поверх цели отказывает — без неё зелёное ниже ничего бы не значило. `release` повторно — ничего. */
+  const hold = async (aDir: string, aTarget: string): Promise<{ released: () => boolean; release: () => void }> => {
+    const handle = openSync(aTarget, "r")
+    let released = false
+    const release = (): void => {
+      if (released) return
+      released = true
+      closeSync(handle)
+    }
+    const probe = join(aDir, "lfj-probe.tmp")
+    await writeFile(probe, "{}")
+    const code = await rename(probe, aTarget).then(() => "renamed", (aError: { code?: string }) => aError.code ?? "?")
+    await rm(probe, { force: true })
+    if (code !== "EPERM") release()
+    expect(code).toBe("EPERM")
+    return { released: () => released, release }
+  }
+
+  const rejectionOf = async (aPromise: Promise<unknown>): Promise<{ message: string; elapsedMs: number }> => {
+    const startedAt = Date.now()
+    const message = await aPromise.then(() => "resolved", (aError: unknown) => aError instanceof Error ? aError.message : String(aError))
+    return { message, elapsedMs: Date.now() - startedAt }
+  }
+
+  const tempLeftovers = async (aDir: string): Promise<string[]> =>
+    (await readdir(aDir)).filter((aName) => aName.startsWith("."))
+
+  const mainOnDisk = async (aDir: string): Promise<unknown> =>
+    (JSON.parse(await readFile(join(aDir, VERSION_LOG_REFS_FILE_NAME), "utf8")) as { main: unknown }).main
+
+  const cidsOnDisk = async (aDir: string): Promise<string[]> =>
+    (await createVersionLogStore().listCommits(aDir)).map((aCommit) => aCommit.cid)
+
+  test.if(process.platform === "win32")("refs.json отпустили через 60 мс — append повторяет и проходит, указатель обновлён", async () => {
+    const store = createVersionLogStore()
+    const dir = await makeLogDir()
+    await seedThree(store, dir)
+    const refs = join(dir, VERSION_LOG_REFS_FILE_NAME)
+    const holder = await hold(dir, refs)
+    setTimeout(holder.release, 60)
+    try {
+      const result = await store.append(dir, [delta("c", "b")], { advanceMain: true })
+      // Прошёл ПОСЛЕ ухода держателя, а не в обход него.
+      expect(holder.released()).toBe(true)
+      expect(result).toMatchObject({ appended: 1, skipped: 0, rejectedFrom: null })
+    } finally {
+      holder.release()
+    }
+    expect(await mainOnDisk(dir)).toBe("c")
+    expect(await cidsOnDisk(dir)).toEqual(["root", "a", "b", "c"])
+    expect(await tempLeftovers(dir)).toEqual([])
+  })
+
+  test.if(process.platform === "win32")("refs.json не отпускают — отказ с кодом за ограниченный срок, коммит на диске; повтор с тем же cid двигает указатель", async () => {
+    const store = createVersionLogStore()
+    const dir = await makeLogDir()
+    await seedThree(store, dir)
+    const refs = join(dir, VERSION_LOG_REFS_FILE_NAME)
+    const step = delta("c", "b")
+    const holder = await hold(dir, refs)
+    try {
+      const refusal = await rejectionOf(store.append(dir, [step], { advanceMain: true }))
+      expect(refusal.message).toMatch(/\bEPERM\b/)
+      expect({ retried: refusal.elapsedMs >= 600, bounded: refusal.elapsedMs < 5_000 }).toEqual({ retried: true, bounded: true })
+      expect(await tempLeftovers(dir)).toEqual([])
+    } finally {
+      holder.release()
+    }
+    expect(await mainOnDisk(dir)).toBe("b")
+    expect(await cidsOnDisk(dir)).toEqual(["root", "a", "b", "c"])
+
+    // Так повторяет клиент: коммит уже есть, дописывается только указатель.
+    expect(await store.append(dir, [step], { advanceMain: true })).toMatchObject({ appended: 0, skipped: 1, rejectedFrom: null })
+    expect(await mainOnDisk(dir)).toBe("c")
+    // Очередь журнала отказом не заклинило.
+    await store.append(dir, [delta("d", "c")], { advanceMain: true })
+    expect(await mainOnDisk(dir)).toBe("d")
+    expect(await cidsOnDisk(dir)).toEqual(["root", "a", "b", "c", "d"])
+  })
+
+  /** root -> s1 -> d1 и лишняя ветка x: сборка с maxCommits 2 оставляет s1, d1. */
+  const seedForGc = async (aStore: VersionLogStore, aDir: string): Promise<string> => {
+    await aStore.append(aDir, [snapshot("root", null), snapshot("s1", "root"), delta("d1", "s1")], { advanceMain: true })
+    await aStore.append(aDir, [delta("x", "root")], {})
+    return join(aDir, "seg-00000001.jsonl")
+  }
+
+  test.if(process.platform === "win32")("сборка журнала: сегмент отпустили через 60 мс — повторяет и проходит", async () => {
+    const store = createVersionLogStore()
+    const dir = await makeLogDir()
+    const segment = await seedForGc(store, dir)
+    const holder = await hold(dir, segment)
+    setTimeout(holder.release, 60)
+    try {
+      expect(await store.gc(dir, { maxCommits: 2 })).toMatchObject({ commits: 2, orphans: 0 })
+      expect(holder.released()).toBe(true)
+    } finally {
+      holder.release()
+    }
+    expect(await cidsOnDisk(dir)).toEqual(["s1", "d1"])
+    expect(await tempLeftovers(dir)).toEqual([])
+  })
+
+  test.if(process.platform === "win32")("сборка журнала: сегмент не отпускают — отказ с кодом, журнал прежний, копии рядом нет; потом сборка проходит", async () => {
+    const store = createVersionLogStore()
+    const dir = await makeLogDir()
+    const segment = await seedForGc(store, dir)
+    const before = await readFile(segment, "utf8")
+    const holder = await hold(dir, segment)
+    try {
+      const refusal = await rejectionOf(store.gc(dir, { maxCommits: 2 }))
+      expect(refusal.message).toMatch(/\bEPERM\b/)
+      expect({ retried: refusal.elapsedMs >= 600, bounded: refusal.elapsedMs < 5_000 }).toEqual({ retried: true, bounded: true })
+      expect(await readFile(segment, "utf8")).toBe(before)
+      expect(await tempLeftovers(dir)).toEqual([])
+    } finally {
+      holder.release()
+    }
+    await store.append(dir, [delta("d2", "d1")], { advanceMain: true })
+    expect(await store.gc(dir, { maxCommits: 3 })).toMatchObject({ commits: 3, orphans: 0 })
+    expect(await cidsOnDisk(dir)).toEqual(["s1", "d1", "d2"])
   })
 })
