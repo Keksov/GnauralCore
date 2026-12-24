@@ -4,7 +4,7 @@
 // GCY-D29) рядом со своими модулями. Модуль держит всё, что до GCY3.6 было аудио-частью
 // `MindWaveCore/server/server.ts` (редакция 45b7899): настройки компонента и корень данных, стор
 // проектов и журнал версий, кэш звука и его чистку, корни доступа, сессию движка и обработчик её
-// событий, вотчер расписания, файловый браузер, журнальный след, HTTP-ручки (`server-routes.ts`),
+// событий, вотчер расписания, файловый браузер, журнальный след, HTTP-ручки (`server-routes.ts`, `routes/`),
 // конвейер рендера (`audio-render.ts`) и дамп (`schedule-dump.ts`), уборку при останове. Блоки
 // перенесены ДОСЛОВНО (GCY-D12); из бывших переменных модуля хоста здесь — локальные переменные
 // фабрики с ТЕМИ ЖЕ именами.
@@ -52,7 +52,8 @@ import { createProjectStore, defaultUserDataRoot, projectIdentityKey, resolvePro
 import { parseVoiceStates, publishLoadedScheduleOnce, voiceMuteItemsByIndex, voiceMuteMapFrom, type ProjectVoiceState } from "./project-voice-state"
 import { createScheduleDumper } from "./schedule-dump"
 import { createScheduleWatcher } from "./schedule-watcher"
-import { createGnauralApiHandler, requestPathSegments } from "./server-routes"
+import { requestPathSegments } from "./routes/route-kit"
+import { createGnauralApiHandler } from "./server-routes"
 import { createGnauralWsHandler, createTransportCommandHub, type GnauralTransportCommand, type GnauralWsHandler } from "./server-ws"
 import { checkSpectrogramWorkerHealth } from "./spectrogram-bridge"
 import { uiDiagAppend } from "./ui-diag-log"
@@ -523,7 +524,7 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
     },
   })
 
-  // new-project NP2.3 (NP-D5): хук ручки rename (server-routes.ts) — держатели СТАРОГО пути в этом
+  // new-project NP2.3 (NP-D5): хук ручки rename (routes/projects.ts) — держатели СТАРОГО пути в этом
   // процессе отпускаются до первого `fs.rename`, иначе Windows отвечает EPERM/EBUSY.
   const beforeProjectRename = async (aOldPath: string): Promise<void> => {
     // Сессия движка держит путь в том виде, в каком его вернул resolveAllowedAudioFilePath,

@@ -115,7 +115,7 @@ const PLUMBING: Readonly<Record<string, string>> = {
   "ui/composables/use-project.ts": "клиентское API секций: имя — вызывающего",
   "ui/composables/use-project-view-state.ts": "bindProjectViewState: имя — из опций вызывающего",
   "server/project-store.ts": "хранилище: проверяет имя, которое ему дали",
-  "server/server-routes.ts": "HTTP-зеркало /api/projects/section: имя — из запроса",
+  "server/routes/projects.ts": "HTTP-зеркало /api/projects/section: имя — из запроса",
 }
 
 /** Единственный файл ui, который называет ручку секций (прочие ходят через него). */

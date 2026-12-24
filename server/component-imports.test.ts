@@ -44,10 +44,12 @@ const specifiersOf = (aSource: string): string[] => {
   return found
 }
 
-const productionFiles = (): string[] =>
-  readdirSync(SERVER_DIR)
-    .filter((aName) => aName.endsWith(".ts") && !aName.endsWith(".test.ts"))
-    .map((aName) => join(SERVER_DIR, aName))
+/** Все нетестовые .ts сервера, и в подпапках (`routes/`, GAF2.2). */
+const productionFiles = (aDir = SERVER_DIR): string[] =>
+  readdirSync(aDir, { withFileTypes: true }).flatMap((aEntry) => {
+    if (aEntry.isDirectory()) return aEntry.name === "node_modules" ? [] : productionFiles(join(aDir, aEntry.name))
+    return aEntry.name.endsWith(".ts") && !aEntry.name.endsWith(".test.ts") ? [join(aDir, aEntry.name)] : []
+  })
 
 describe("L1: сервер компонента не импортирует хосты (GCY-D1, GCY-D14)", () => {
   test("граф исполнения от index.ts не заходит в репозитории хостов", () => {
@@ -62,6 +64,7 @@ describe("L1: сервер компонента не импортирует хо
     const offenders: string[] = []
     const files = productionFiles()
     expect(files.length).toBeGreaterThan(20)
+    expect(files).toContain(join(SERVER_DIR, "routes", "route-kit.ts"))
     for (const file of files) {
       for (const specifier of specifiersOf(readFileSync(file, "utf8"))) {
         if (!specifier.startsWith(".")) continue

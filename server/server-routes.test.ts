@@ -799,8 +799,9 @@ describe("GAF2.1: ui-diag", () => {
     ])
   })
 
+  // Единственный ответ, намеренно сменившийся с GAF2.2 (GAF-D5): прежде — исключение мимо ручки (500 от Bun).
   test("битый JSON", async () => {
-    await run([["POST", "/api/ui-diag", "{nope", "исключение: Error: Invalid JSON body"]])
+    await run([["POST", "/api/ui-diag", "{nope", "400 {\"error\":\"Invalid JSON body\"}"]])
   })
 })
 

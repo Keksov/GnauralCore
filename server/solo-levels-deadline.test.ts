@@ -11,7 +11,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { SOLO_LEVELS_POLL_MS } from "./protocol"
-import { SOLO_LEVELS_DEADLINE_SLACK_MS, createGnauralApiHandler } from "./server-routes"
+import { SOLO_LEVELS_DEADLINE_SLACK_MS } from "./routes/audio"
+import { createGnauralApiHandler } from "./server-routes"
 import { createSoloLevelsService, type SoloLevelsAcquire } from "./solo-levels"
 
 const dir = mkdtempSync(join(tmpdir(), "slw15-deadline-"))

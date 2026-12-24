@@ -26,10 +26,6 @@ import { DEFAULT_NEW_PROJECT_DEFAULTS } from '../stores/new-project-defaults'
 
 const SETTINGS_DIR = import.meta.dir
 const SFC_PATH = resolve(SETTINGS_DIR, 'NewProjectSettingsTab.vue')
-/** Исходник сервера: правило формы умолчаний и маршрут ручки — фраза сверяется с ними, не с памятью. */
-const NONAME_TEMPLATE_TS = resolve(SETTINGS_DIR, '..', '..', 'server', 'noname-template.ts')
-// GCY3.6: ручки сервера — у компонента (server-routes.ts); до него маршрут жил в MindWaveCore/server/server.ts.
-const SERVER_TS = resolve(SETTINGS_DIR, '..', '..', 'server', 'server-routes.ts')
 
 type Locale = 'ru' | 'en'
 type Translate = (aKey: string, aParams?: Record<string, unknown>) => string
@@ -201,12 +197,5 @@ describe('QF11 (F-0079): баннер «Новый проект» называе
     expect(await bannerText('ru', null, true)).toBeNull()
   })
 
-  test('фраза «значения не приняты» — та, что пишет сервер (сверка по исходнику)', () => {
-    // Префикс отказа формы — в правиле умолчаний; маршрут отдаёт его под 400 как есть.
-    expect(readFileSync(NONAME_TEMPLATE_TS, 'utf8')).toContain('return { ok: false, message: `new-project defaults: ${aMessage}` }')
-    const server = readFileSync(SERVER_TS, 'utf8')
-    const start = server.indexOf('segments[1] === "new-project-defaults"')
-    expect(start).toBeGreaterThan(0)
-    expect(server.slice(start, start + 1500)).toContain('return errorResponse(400, checked.message)')
-  })
+  // Что сервер шлёт именно эту фразу и под 400 — server/routes/refusal-phrases.test.ts, ответом настоящей ручки.
 })
