@@ -6,7 +6,7 @@
 // gtrack lanes, so a stop is identified by an opaque key rather than a lane id — see focusStopKey()
 // in TracksPanel. These helpers stay generic over the key type (they only ever compare with
 // indexOf/includes) so both the lane-id and the string-key callers share one tested implementation.
-// The reactive half lives in use-gtrack-lanes.ts.
+// The reactive half lives in lane-selection.ts.
 
 /**
  * Move the focus by `aDelta` positions. NO wrap-around — Audacity stops at the ends, and wrapping
@@ -54,4 +54,15 @@ export function focusAfterRemoval<T>(
 export function clampFocus<T>(aStops: readonly T[], aCurrent: T | null): T | null {
   if (aCurrent === null) return null
   return aStops.includes(aCurrent) ? aCurrent : null
+}
+
+// AH2.4 (AH-D14): focus-stop keys. A stop is either a lane or one of the two overall graphs, so the
+// stack's focus order can mix them; TracksPanel builds the full ordered list.
+export function laneFocusStop(aLaneId: number): string {
+  return `lane:${aLaneId}`
+}
+export function laneIdOfFocusStop(aStop: string | null): number | null {
+  if (aStop === null || !aStop.startsWith('lane:')) return null
+  const id = Number(aStop.slice('lane:'.length))
+  return Number.isFinite(id) ? id : null
 }
