@@ -346,7 +346,8 @@ const canRun =
   gnauralExeLocksEnabled("spectrogram-session-reconfigure.test.ts") &&
   spectrogramWorkerLocksEnabled("spectrogram-session-reconfigure.test.ts")
 
-const PARAMS = { hop: 512, winFunc: "hann", data: "magnitude", fscale: "log", scale: "log" } as const
+const PARAMS = { window: 2048, hop: 512, winFunc: "hann", data: "magnitude", fscale: "log", scale: "log" } as const
+type RealParams = Omit<typeof PARAMS, "window" | "data"> & { readonly window: number; readonly data: "magnitude" | "reassign" }
 
 async function fullRender(aSchedulePath: string, aOutPath: string): Promise<void> {
   const child = Bun.spawn([gnauralExePath, aSchedulePath, "-o", aOutPath], {
@@ -358,73 +359,127 @@ async function fullRender(aSchedulePath: string, aOutPath: string): Promise<void
   if (exitCode !== 0) throw new Error(`render failed: ${stderr}`)
 }
 
-describe.skipIf(!canRun)("reconfigure after an edit shows the edited audio (F-0108, real stack)", () => {
-  test("the tile after an edit and a window change equals a fresh analysis of the edited WAV", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "sre12-real-"))
-    dirs.push(dir)
-    const schedulePath = join(dir, "plan.gnaural")
-    await writeFile(schedulePath, schedule(), "utf8")
-
-    const diag: string[] = []
-    const session = new SpectrogramSession({
-      resolveSource: async () => ({ filePath: schedulePath, fileKind: "gnaural" }),
-      diag: (line) => diag.push(line),
-    })
-    const truth = new SpectrogramWorkerManager()
-    try {
-      const open = async (aRequestId: string) => {
-        const message = await session.handle({ type: "spectrogram:open", requestId: aRequestId, window: 2048, ...PARAMS })
-        if (message.type !== "spectrogram:opened") throw new Error(`expected opened, got ${message.type}`)
-        return message
-      }
-      const first = await open("o1")
-      await writeFile(schedulePath, schedule({ 3: 0.95 }), "utf8")
-      await open("o2")
-      expect(diag.some((line) => line.startsWith("patch ") && line.includes("ranges="))).toBe(true) // the patch ran
-
-      const reconfigured = await session.handle({
+/** The real session on a schedule file of its own, and a worker of its own for the truth. */
+const realStack = async () => {
+  const dir = await mkdtemp(join(tmpdir(), "sre12-real-"))
+  dirs.push(dir)
+  const schedulePath = join(dir, "plan.gnaural")
+  await writeFile(schedulePath, schedule(), "utf8")
+  const diag: string[] = []
+  const session = new SpectrogramSession({
+    resolveSource: async () => ({ filePath: schedulePath, fileKind: "gnaural" }),
+    diag: (line) => diag.push(line),
+  })
+  const truth = new SpectrogramWorkerManager()
+  const wavs = new Map<string, string>()
+  let seq = 0
+  const requestId = (): string => `q${(seq += 1)}`
+  const span = { timeStartSec: 24, timeEndSec: 30, zoom: 0, viewBinCount: 128 }
+  return {
+    diag,
+    save: (aSchedule: string) => writeFile(schedulePath, aSchedule, "utf8"),
+    open: async (aParams: RealParams) => {
+      const message = await session.handle({ type: "spectrogram:open", requestId: requestId(), ...aParams })
+      if (message.type !== "spectrogram:opened") throw new Error(`expected opened, got ${JSON.stringify(message)}`)
+      return message.analysis.analysisId
+    },
+    reconfigure: async (aAnalysisId: string, aChange: Partial<RealParams>) => {
+      const message = await session.handle({
         type: "spectrogram:reconfigure",
-        requestId: "r1",
-        analysisId: first.analysis.analysisId,
-        window: 4096,
+        requestId: requestId(),
+        analysisId: aAnalysisId,
+        ...aChange,
       })
-      if (reconfigured.type !== "spectrogram:reconfigured") throw new Error(`expected reconfigured, got ${JSON.stringify(reconfigured)}`)
-
-      const tile = await session.handle({
-        type: "spectrogram:get-tile",
-        requestId: "t1",
-        analysisId: reconfigured.analysis.analysisId,
-        timeStartSec: 24,
-        timeEndSec: 30,
-        zoom: 0,
-        viewBinCount: 128,
-      })
-      if (tile.type !== "spectrogram:tile") throw new Error(`expected tile, got ${JSON.stringify(tile)}`)
-
-      const truthTile = async (aId: string, aSchedule: string): Promise<string> => {
-        const schedulePathT = join(dir, `${aId}.gnaural`)
-        const wav = join(dir, `${aId}.wav`)
-        await writeFile(schedulePathT, aSchedule, "utf8")
-        await fullRender(schedulePathT, wav)
-        expect((await truth.send({ cmd: "open-analysis", analysisId: aId, input: wav, window: 4096, ...PARAMS }, 120_000)).ok).toBe(true)
-        const response = await truth.send(
-          { cmd: "get-tile", analysisId: aId, timeStartSec: 24, timeEndSec: 30, zoom: 0, viewBinCount: 128 },
-          120_000,
-        )
-        expect(response.ok).toBe(true)
-        return String(response.binsB64)
+      if (message.type !== "spectrogram:reconfigured") throw new Error(`expected reconfigured, got ${JSON.stringify(message)}`)
+      return message.analysis.analysisId
+    },
+    tile: async (aAnalysisId: string): Promise<string> => {
+      const message = await session.handle({ type: "spectrogram:get-tile", requestId: requestId(), analysisId: aAnalysisId, ...span })
+      if (message.type !== "spectrogram:tile") throw new Error(`expected tile, got ${JSON.stringify(message)}`)
+      return message.tile.binsB64
+    },
+    /** The same tile of a fresh analysis of a full render of aSchedule. */
+    truthTile: async (aSchedule: string, aParams: RealParams): Promise<string> => {
+      const id = requestId()
+      let wav = wavs.get(aSchedule)
+      if (wav === undefined) {
+        wav = join(dir, `${id}.wav`)
+        await writeFile(join(dir, `${id}.gnaural`), aSchedule, "utf8")
+        await fullRender(join(dir, `${id}.gnaural`), wav)
+        wavs.set(aSchedule, wav)
       }
-      const edited = await truthTile("EDITED", schedule({ 3: 0.95 }))
-      const before = await truthTile("BEFORE", schedule())
-      expect(edited === before).toBe(false) // control: the edit is visible in this tile
-      // Before the fix: the pre-edit picture, byte for byte (the triage's measurement).
-      expect(`before: ${tile.tile.binsB64 === before}, edited: ${tile.tile.binsB64 === edited}`).toBe(
-        "before: false, edited: true",
-      )
-      expect(diag.some((line) => line.startsWith("reconfigure solo=mix source=shared "))).toBe(true)
-    } finally {
+      expect((await truth.send({ cmd: "open-analysis", analysisId: id, input: wav, ...aParams }, 120_000)).ok).toBe(true)
+      const response = await truth.send({ cmd: "get-tile", analysisId: id, ...span }, 120_000)
+      expect(response.ok).toBe(true)
+      return String(response.binsB64)
+    },
+    dispose: async () => {
       await truth.shutdown()
       await session.dispose()
+    },
+  }
+}
+
+describe.skipIf(!canRun)("reconfigure after an edit shows the edited audio (F-0108, real stack)", () => {
+  test("the tile after an edit and a window change equals a fresh analysis of the edited WAV", async () => {
+    const s = await realStack()
+    try {
+      const first = await s.open(PARAMS)
+      await s.save(schedule({ 3: 0.95 }))
+      await s.open(PARAMS)
+      expect(s.diag.some((line) => line.startsWith("patch ") && line.includes("ranges="))).toBe(true) // the patch ran
+
+      const tile = await s.tile(await s.reconfigure(first, { window: 4096 }))
+
+      const edited = await s.truthTile(schedule({ 3: 0.95 }), { ...PARAMS, window: 4096 })
+      const before = await s.truthTile(schedule(), { ...PARAMS, window: 4096 })
+      expect(edited === before).toBe(false) // control: the edit is visible in this tile
+      // Before the fix: the pre-edit picture, byte for byte (the triage's measurement).
+      expect(`before: ${tile === before}, edited: ${tile === edited}`).toBe("before: false, edited: true")
+      expect(s.diag.some((line) => line.startsWith("reconfigure solo=mix source=shared "))).toBe(true)
+    } finally {
+      await s.dispose()
+    }
+  }, 180_000)
+
+  // spectrum-shared-calc SSC1.2 (SSC-D3): a reassignment analysis holds its samples now, so its reconfigure joins
+  // them instead of getting the file again. The worker still refuses to patch it (SSC-D4): the edit reopens it in
+  // full — and what the reconfigures join must be the samples of THAT open, never the ones from before the edit.
+  test("reassign: an edit, then another window, then the plain mode — each tile is the edited audio's", async () => {
+    const s = await realStack()
+    const reassign = { ...PARAMS, data: "reassign" } as const
+    try {
+      const first = await s.open(reassign)
+      await s.save(schedule({ 3: 0.95 }))
+      const reopened = await s.open(reassign)
+      expect(s.diag.some((line) => line.startsWith("patch solo=mix FAILED") && line.includes("keeps no samples"))).toBe(true)
+      // IR4.1: a full open of the new audio, under the id of the analysis it replaces.
+      expect(reopened).toBe(first)
+      expect(s.diag.filter((line) => /^open solo=mix acquireMs=.* localized=1 /.test(line)).length).toBe(1)
+
+      const seen: string[] = []
+      const check = async (aWhat: string, aAnalysisId: string, aParams: RealParams): Promise<void> => {
+        const tile = await s.tile(aAnalysisId)
+        const edited = await s.truthTile(schedule({ 3: 0.95 }), aParams)
+        const before = await s.truthTile(schedule(), aParams)
+        expect(edited === before).toBe(false) // control: the edit is visible in this tile
+        seen.push(`${aWhat}: before ${tile === before}, edited ${tile === edited}`)
+      }
+      await check("reopened", reopened, reassign)
+      const wide = await s.reconfigure(reopened, { window: 4096 })
+      await check("window 4096", wide, { ...reassign, window: 4096 })
+      const plain = await s.reconfigure(wide, { data: "magnitude" })
+      await check("magnitude", plain, { ...PARAMS, window: 4096 })
+      const back = await s.reconfigure(plain, { data: "reassign", window: 2048 })
+      await check("reassign again", back, reassign)
+      expect(seen).toEqual(
+        ["reopened", "window 4096", "magnitude", "reassign again"].map((what) => `${what}: before false, edited true`),
+      )
+      // Before SSC1.2 a reassignment analysis kept nothing to join: every reconfigure of one was "reacquired".
+      const sources = s.diag.filter((line) => line.startsWith("reconfigure ")).map((line) => /source=(\w+)/.exec(line)?.[1])
+      expect(sources).toEqual(["shared", "shared", "shared"])
+    } finally {
+      await s.dispose()
     }
   }, 180_000)
 })
