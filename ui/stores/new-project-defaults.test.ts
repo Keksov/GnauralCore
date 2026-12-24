@@ -55,11 +55,18 @@ interface RecordedCall {
 
 let calls: RecordedCall[] = []
 
+/** Записать запрос СВОЕЙ ручки. bun test делит модули между файлами, и отложенный повтор записи из
+ *  соседнего файла (секция проекта, отсрочка до 30 с) приходит в этот же fetch: счёт «ровно один
+ *  запрос» краснел от чужого. Свой лишний PUT счёт видит по-прежнему. */
+const record = (aCall: RecordedCall): void => {
+  if (new URL(aCall.url, 'http://host.invalid').pathname === '/api/new-project-defaults') calls.push(aCall)
+}
+
 /** Ответ ручки NP2.5: сервер отвечает тем, что теперь подставит в рендер. */
 const okFetch = () =>
   (async (aInput: unknown, aInit?: RequestInit): Promise<Response> => {
     const body = typeof aInit?.body === 'string' ? (JSON.parse(aInit.body) as { defaults: unknown }) : null
-    calls.push({ url: String(aInput), method: aInit?.method ?? 'GET', body })
+    record({ url: String(aInput), method: aInit?.method ?? 'GET', body })
     return new Response(JSON.stringify({ defaults: body?.defaults ?? null }), {
       status: 200,
       headers: { 'content-type': 'application/json' },
@@ -70,7 +77,7 @@ const okFetch = () =>
  *  отличается от «проекта нет» (см. isApiRouteMissingError). */
 const routeMissingFetch = () =>
   (async (aInput: unknown, aInit?: RequestInit): Promise<Response> => {
-    calls.push({ url: String(aInput), method: aInit?.method ?? 'GET', body: null })
+    record({ url: String(aInput), method: aInit?.method ?? 'GET', body: null })
     return new Response(JSON.stringify({ error: 'API route not found' }), {
       status: 404,
       headers: { 'content-type': 'application/json' },
