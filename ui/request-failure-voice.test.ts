@@ -269,7 +269,7 @@ const CALLER_SITES: readonly CallerSite[] = [
     guard: ['composables/request-failure-notice.test.ts', 'сервер не слушает: deleteProjectUndoLogBranchFor отдаёт { error }'],
   },
   {
-    site: 'composables/use-gtrack-lanes.ts:deleteProjectUndoLogBranchFor',
+    site: 'composables/lane-undo-log.ts:deleteProjectUndoLogBranchFor',
     voice: 'deleteUndoBranch → \'failed\' → панель журнала (строка ниже)',
     guard: ['composables/request-failure-notice.test.ts', 'сервер не слушает: deleteProjectUndoLogBranchFor отдаёт { error }'],
   },
