@@ -90,6 +90,7 @@
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { createDrawFrame, graphCssPx, prepareGraphCanvas, prepareOverlayCanvas, useHiddenTabGuard } from '../composables/graph-canvas'
+import { createGraphKeyNav } from '../composables/graph-key-nav'
 import { drawTimeRulers } from '../composables/time-ruler'
 import { useI18n } from 'vue-i18n'
 import AppTooltip from '@tooltip/AppTooltip.vue'
@@ -139,7 +140,6 @@ import {
   fullWindow,
   panUnitWindow,
   panWindow,
-  revealSec,
   timeToFraction,
   zoomUnitWindow,
   zoomWindow,
@@ -1576,40 +1576,14 @@ function freeHandTargetVoice(offsetY: number, timeSec: number): number | null {
 }
 
 // Audacity-style keyboard nav (parity with the waveform lane), exposed for AudioPage delegation.
-const SEEK_STEP_SEC = 1
-function followPlayhead(aSec: number): void {
-  view.value = revealSec(view.value, aSec, viewAxisSec())
-}
-function seekBy(aDeltaSec: number): void {
-  const from = props.playheadSec ?? view.value.startSec
-  const next = Math.max(0, Math.min(props.durationSec, from + aDeltaSec))
-  emit('seek', next)
-  followPlayhead(next)
-}
-function handleNavKey(aEvent: KeyboardEvent): void {
-  if (!hasData.value) return
-  const span = view.value.endSec - view.value.startSec
-  const axis = viewAxisSec()
-  switch (aEvent.key) {
-    case 'Home':
-      view.value = panWindow(view.value, -axis - span, axis)
-      break
-    case 'End':
-      view.value = panWindow(view.value, axis + span, axis)
-      break
-    case 'ArrowLeft':
-      if (aEvent.altKey) view.value = panWindow(view.value, -0.15 * span, axis)
-      else seekBy(-SEEK_STEP_SEC)
-      break
-    case 'ArrowRight':
-      if (aEvent.altKey) view.value = panWindow(view.value, 0.15 * span, axis)
-      else seekBy(SEEK_STEP_SEC)
-      break
-    default:
-      return
-  }
-  aEvent.preventDefault()
-}
+const handleNavKey = createGraphKeyNav({
+  view,
+  hasData: () => hasData.value,
+  durationSec: () => props.durationSec,
+  axisSec: viewAxisSec,
+  playheadSec: () => props.playheadSec,
+  seek: (aSec) => { emit('seek', aSec) },
+})
 /**
  * pcm-viz PCV-D22 (владелец п. 20: «Шаг — один пиксель при текущем масштабе по обеим осям»): where Ctrl+arrows put a
  * point that started at (timeSec, value) after (dxPx, dyPx) screen pixels of THIS graph — x through the shared time

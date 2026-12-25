@@ -72,7 +72,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppTooltip from '@tooltip/AppTooltip.vue'
 
@@ -104,8 +104,9 @@ import {
   type ScoreDragApi,
 } from '../composables/pcm-score'
 import { createDrawFrame, graphCssPx, prepareGraphCanvas, useHiddenTabGuard } from '../composables/graph-canvas'
+import { useLaunchHover, useSharedTimeView, type LaunchRef } from '../composables/graph-hover'
 import { passedThreshold } from '../composables/use-reorder-drag'
-import { fractionToTime, fullWindow, timeToFraction, type TimeWindow } from '../composables/spectrogram-viewport'
+import { fractionToTime, timeToFraction } from '../composables/spectrogram-viewport'
 
 const props = defineProps<{
   /** ALL the schedule's voices in schedule order — the score picks the PCM ones itself (a voice's colour index is
@@ -135,10 +136,7 @@ const emit = defineEmits<{
 }>()
 
 // The lane graphs' shared time window — the score is aligned with them by construction (same window, same side margins).
-interface SharedState {
-  readonly view: Ref<TimeWindow | null>
-}
-const shared = inject<SharedState | null>('spectrogramShared', null)
+const { sharedView, currentView } = useSharedTimeView(() => props.durationSec)
 const { t } = useI18n()
 const clipStore = getClipSummaryStore()
 
@@ -165,10 +163,6 @@ const levelsFloorDb = computed(() => scoreLevelsFloorDb([props.layerLevels.pcm, 
 const levelsState = computed(() =>
   [props.layerLevels.pcm !== null ? 'pcm' : '', props.layerLevels.others !== null ? 'others' : ''].filter((x) => x !== '').join('+') || 'none')
 const layout = computed(() => scoreLayout(rows.value.length, concurrency.value.maxCount, rowH, scoreLevelRows(levelsFloorDb.value)))
-
-function currentView(): TimeWindow {
-  return shared?.view.value ?? fullWindow(props.durationSec)
-}
 
 // Панель фоновой вкладки: пропущенная перерисовка — один раз по возврату (graph-canvas.ts).
 const skipWhileHidden = useHiddenTabGuard(scheduleDraw)
@@ -334,11 +328,11 @@ function draw(): void {
 }
 
 // --- pixel -> row -> voice -> launch (the clip strip's hit test) -----------------------------------------------------
-interface ScoreHitRef { readonly voiceId: number; readonly pointIndex: number }
-const hover = ref<ScoreHitRef | null>(null)
-/** PCV-D23: the tooltip lines of the name under the pointer (the whole of a cut name); null — no name tooltip. */
-const hoverNameLines = ref<readonly string[] | null>(null)
-const hoverPos = ref<{ x: number; y: number } | null>(null)
+// PCV-D23: off the blocks, a cut name in the left field gives the tooltip the whole name.
+const { hover, hoverNameLines, hoverPos, hoverMove, onPointerLeave } = useLaunchHover(
+  hitAt,
+  (aEvent) => clipNameLabelAt(nameLabels, aEvent.offsetX, aEvent.offsetY, NAME_FIELD_RIGHT)?.tooltip ?? null,
+)
 
 function plotWidth(): number {
   const canvas = canvasEl.value
@@ -349,7 +343,7 @@ function fractionAt(aOffsetX: number): number | null {
   const f = (aOffsetX - GTRACK_AXIS_MARGIN.left) / plotWidth()
   return f < 0 || f > 1 ? null : f
 }
-function hitAt(aEvent: { offsetX: number; offsetY: number }): ScoreHitRef | null {
+function hitAt(aEvent: { offsetX: number; offsetY: number }): LaunchRef | null {
   if (canvasEl.value === null || !(props.durationSec > 0)) return null
   const f = fractionAt(aEvent.offsetX)
   if (f === null) return null
@@ -367,7 +361,7 @@ interface Press {
   readonly x0: number
   readonly y0: number
   /** The block under the press (null: silence / curve / margin). */
-  readonly hit: ScoreHitRef | null
+  readonly hit: LaunchRef | null
   /** The drag of that block's launch point (null when the press is not on a block). */
   readonly drag: ScoreDrag | null
 }
@@ -413,12 +407,7 @@ function onPointerMove(aEvent: PointerEvent): void {
     press.drag?.move(aEvent.clientX - press.x0, aEvent.clientY - press.y0)
     return
   }
-  const next = hitAt(aEvent)
-  if (next?.voiceId !== hover.value?.voiceId || next?.pointIndex !== hover.value?.pointIndex) hover.value = next
-  // PCV-D23: a cut name in the left field shows the whole name.
-  const name = next === null ? clipNameLabelAt(nameLabels, aEvent.offsetX, aEvent.offsetY, NAME_FIELD_RIGHT) : null
-  hoverNameLines.value = name?.tooltip ?? null
-  hoverPos.value = next !== null || hoverNameLines.value !== null ? { x: aEvent.clientX, y: aEvent.clientY } : null
+  hoverMove(aEvent)
 }
 
 function onPointerUp(aEvent: PointerEvent): void {
@@ -443,11 +432,6 @@ function onPointerCancel(): void {
   press?.drag?.cancel()
   endPress()
 }
-function onPointerLeave(): void {
-  hover.value = null
-  hoverNameLines.value = null
-  hoverPos.value = null
-}
 
 // The same text as a capsule's tooltip (pcm-clip-tooltip.ts); reads the store NOW, so a summary arriving under a
 // motionless cursor changes it. Over a cut name in the left field — the whole name (PCV-D23).
@@ -465,7 +449,7 @@ watch(() => props.voices, () => scheduleDraw(), { deep: true })
 watch(() => props.durationSec, () => scheduleDraw())
 watch(() => props.selection, () => scheduleDraw(), { deep: true })
 watch(() => (props.clipTimbre === null ? '' : `${props.clipTimbre.loHz}|${props.clipTimbre.hiHz}`), () => scheduleDraw())
-watch(() => shared?.view.value, () => scheduleDraw(), { deep: true })
+watch(sharedView, () => scheduleDraw(), { deep: true })
 watch([rows, layout, maxVolume, concurrency], () => scheduleDraw())
 watch(() => props.layerLevels, () => scheduleDraw())
 // PCV-D14: ask for the summaries this score needs — all PCM voices of the project, lazily, here and not in draw()

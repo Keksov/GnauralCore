@@ -41,7 +41,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppTooltip from '@tooltip/AppTooltip.vue'
 
@@ -72,7 +72,8 @@ import {
 import { powerDb } from '../composables/pcm-voice-levels'
 import type { PcmTimbreScale } from '../composables/pcm-timbre'
 import { createDrawFrame, graphCssPx, prepareGraphCanvas, useHiddenTabGuard } from '../composables/graph-canvas'
-import { fractionToTime, fullWindow, timeToFraction, type TimeWindow } from '../composables/spectrogram-viewport'
+import { useGraphHover, useSharedTimeView } from '../composables/graph-hover'
+import { fractionToTime, timeToFraction } from '../composables/spectrogram-viewport'
 
 const props = defineProps<{
   /** ALL the schedule's voices in schedule order — the map picks the PCM ones itself (a voice's colour index is its
@@ -95,10 +96,7 @@ const emit = defineEmits<{
 }>()
 
 // The lane graphs' shared time window — the map is aligned with them by construction (same window, same side margins).
-interface SharedState {
-  readonly view: Ref<TimeWindow | null>
-}
-const shared = inject<SharedState | null>('spectrogramShared', null)
+const { sharedView, currentView } = useSharedTimeView(() => props.durationSec)
 const { t } = useI18n()
 const clipStore = getClipSummaryStore()
 
@@ -134,9 +132,6 @@ const maxLevel = computed(() => stereoMapMaxLevel(circles.value))
 const rowH = measureClipRowHeight()
 const plotH = computed(() => stereoMapHeight(rowH))
 
-function currentView(): TimeWindow {
-  return shared?.view.value ?? fullWindow(props.durationSec)
-}
 /** The circles whose centre (the launch's start) is in the window — the ones drawn (and the probes' count). */
 const inView = computed(() => stereoMapInView(circles.value, currentView()))
 
@@ -224,17 +219,7 @@ function hitAt(aEvent: { offsetX: number; offsetY: number }): StereoCircle | nul
   return stereoMapHitAt(inView.value, maxLevel.value, rowH, aEvent.offsetX, aEvent.offsetY, xOfSec)
 }
 
-const hover = ref<StereoCircle | null>(null)
-const hoverPos = ref<{ x: number; y: number } | null>(null)
-function onPointerMove(aEvent: PointerEvent): void {
-  const next = hitAt(aEvent)
-  hover.value = next
-  hoverPos.value = next !== null ? { x: aEvent.clientX, y: aEvent.clientY } : null
-}
-function onPointerLeave(): void {
-  hover.value = null
-  hoverPos.value = null
-}
+const { hover, hoverPos, onPointerMove, onPointerLeave } = useGraphHover(hitAt)
 
 function onClick(aEvent: MouseEvent): void {
   if (!(props.durationSec > 0)) return
@@ -280,7 +265,7 @@ watch([circles, maxLevel, plotH, () => props.durationSec], () => {
 watch(() => members.value.map((m) => `${m.voice.id}:${m.voice.color ?? ''}:${m.colorIndex}`).join('|'), () => scheduleDraw())
 watch(() => props.selection, () => scheduleDraw(), { deep: true })
 watch(() => (props.clipTimbre === null ? '' : `${props.clipTimbre.loHz}|${props.clipTimbre.hiHz}`), () => scheduleDraw())
-watch(() => shared?.view.value, () => scheduleDraw(), { deep: true })
+watch(sharedView, () => scheduleDraw(), { deep: true })
 // PCV-D14: ask for the summaries this graph needs — all PCM voices of the project, lazily, here and not in draw()
 // (the store writes its reactive map; draw only reads it). A path already asked for costs nothing; the host asks as well.
 watch(() => clipPaths.value.join('\n'), () => {

@@ -39,7 +39,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppTooltip from '@tooltip/AppTooltip.vue'
 
@@ -66,7 +66,8 @@ import {
   type VoiceLevelSource,
 } from '../composables/pcm-voice-levels'
 import { createDrawFrame, graphCssPx, prepareGraphCanvas, useHiddenTabGuard } from '../composables/graph-canvas'
-import { fractionToTime, fullWindow, type TimeWindow } from '../composables/spectrogram-viewport'
+import { useGraphHover, useSharedTimeView } from '../composables/graph-hover'
+import { fractionToTime, type TimeWindow } from '../composables/spectrogram-viewport'
 
 const props = defineProps<{
   /** ALL the schedule's voices in schedule order — the graph picks the PCM ones itself (a voice's colour index is its
@@ -87,10 +88,7 @@ const emit = defineEmits<{
 }>()
 
 // The lane graphs' shared time window — the graph is aligned with them by construction (same window, same side margins).
-interface SharedState {
-  readonly view: Ref<TimeWindow | null>
-}
-const shared = inject<SharedState | null>('spectrogramShared', null)
+const { sharedView, currentView } = useSharedTimeView(() => props.durationSec)
 const { t } = useI18n()
 const clipStore = getClipSummaryStore()
 
@@ -122,10 +120,6 @@ const floorDb = computed(() => voiceLevelsFloorDb(sources.value, props.durationS
 // --- layout: a row per 10 dB — the score's unit, a line of text high (measureClipRowHeight is shared with the score) ---
 const rowH = measureClipRowHeight()
 const plotH = computed(() => Math.max(1, scoreLevelRows(floorDb.value)) * rowH)
-
-function currentView(): TimeWindow {
-  return shared?.view.value ?? fullWindow(props.durationSec)
-}
 
 // --- the stream's columns: one per canvas pixel column, memoised by what they depend on ---------------------------------
 let memo: { sources: VoiceLevelSource[]; master: VoiceLevelMaster; startSec: number; endSec: number; columns: number; cols: VoiceLevelColumns } | null = null
@@ -243,17 +237,7 @@ function hitAt(aEvent: { offsetX: number; offsetY: number }): Hit | null {
   return member < 0 ? null : { member, cols, column }
 }
 
-const hover = ref<Hit | null>(null)
-const hoverPos = ref<{ x: number; y: number } | null>(null)
-function onPointerMove(aEvent: PointerEvent): void {
-  const next = hitAt(aEvent)
-  hover.value = next
-  hoverPos.value = next !== null ? { x: aEvent.clientX, y: aEvent.clientY } : null
-}
-function onPointerLeave(): void {
-  hover.value = null
-  hoverPos.value = null
-}
+const { hover, hoverPos, onPointerMove, onPointerLeave } = useGraphHover(hitAt)
 
 function onClick(aEvent: MouseEvent): void {
   if (!(props.durationSec > 0)) return
@@ -302,7 +286,7 @@ watch([sources, master, floorDb, plotH, () => props.durationSec], () => {
   scheduleDraw()
 })
 watch(() => members.value.map((m) => `${m.voice.id}:${m.voice.color ?? ''}:${m.colorIndex}`).join('|'), () => scheduleDraw())
-watch(() => shared?.view.value, () => scheduleDraw(), { deep: true })
+watch(sharedView, () => scheduleDraw(), { deep: true })
 // PCV-D14: ask for the summaries this graph needs — all PCM voices of the project, lazily, here and not in draw()
 // (the store writes its reactive map; draw only reads it). A path already asked for costs nothing; the host asks as well.
 watch(() => clipPaths.value.join('\n'), () => {

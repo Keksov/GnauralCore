@@ -366,21 +366,31 @@ describe('NP7.11: каждый график двигает окно по общ�
       expect(bodyFrom(text, 'function viewAxisSec(', '\n}\n')).toContain(`return shared?.axisSec?.value ?? ${own}`)
     })
 
-    // Каждый вызов, двигающий окно, — с границей по оси: либо `viewAxisSec()` прямо, либо `axis`,
-    // взятая у неё же в навигации клавишами. Вызов со своей длительностью зажал бы окно обратно
+    // Каждый вызов, двигающий окно, — с границей по оси. Клавиши (Alt-сдвиг, Home/End, показ плейхеда) общие,
+    // graph-key-nav.ts (GAF4.3): график отдаёт туда ту же границу, а сам модуль двигает окно только по ней. Вызов со своей длительностью зажал бы окно обратно
     // из запаса — ровно так графики и «разъезжаются».
     test(`${file}: каждый жест окна (колесо, Alt-сдвиг, Home/End, показ плейхеда) зажат по оси`, () => {
       const calls = [...text.matchAll(/\b(?:panWindow|zoomWindow|revealSec)\([^\n]*/gu)].map((aHit) => aHit[0])
       expect(calls.length).toBeGreaterThan(0)
-      expect(calls.filter((aCall) => !/(?:viewAxisSec\(\)|, axis)\)$/u.test(aCall))).toEqual([])
-      expect(text).toContain('const axis = viewAxisSec()')
+      expect(calls.filter((aCall) => !/viewAxisSec\(\)\)$/u.test(aCall))).toEqual([])
+      expect(bodyFrom(text, 'const handleNavKey = createGraphKeyNav({', '\n})\n')).toContain('\n  axisSec: viewAxisSec,\n')
     })
 
     test(`${file}: перемотка по-прежнему зажата своей длительностью`, () => {
       const seekClamp = file === 'GTrackView.vue' ? `Math.min(${own}, fractionToTime(` : `Math.min(${own}, `
       expect(text).toContain(seekClamp)
+      expect(bodyFrom(text, 'const handleNavKey = createGraphKeyNav({', '\n})\n')).toContain(`\n  durationSec: () => ${own},\n`)
     })
   }
+
+  test('клавиши трёх графиков (graph-key-nav.ts): окно — по оси, перемотка — по длительности', () => {
+    const text = withoutComments(readUi('composables', 'graph-key-nav.ts'))
+    const calls = [...text.matchAll(/\b(?:panWindow|zoomWindow|revealSec)\([^\n]*/gu)].map((aHit) => aHit[0])
+    expect(calls.length).toBe(5)
+    expect(calls.filter((aCall) => !/(?:aHost\.axisSec\(\)|, axis)\)$/u.test(aCall))).toEqual([])
+    expect(text).toContain('const axis = aHost.axisSec()')
+    expect(text).toContain('Math.min(aHost.durationSec(), ')
+  })
 
   test('SpectrogramView: «вписать» двойным кликом и пресеты масштаба считают от оси', () => {
     const text = GRAPHS['SpectrogramView.vue'].text

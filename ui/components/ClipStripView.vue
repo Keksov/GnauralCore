@@ -41,7 +41,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppTooltip from '@tooltip/AppTooltip.vue'
 
@@ -65,8 +65,9 @@ import { CLIP_NAME_GAP_PX, clipNameLabelAt, rowClipNameLabels, type ClipNameLabe
 import { pcmClipTooltip } from '../composables/pcm-clip-tooltip'
 import type { PcmTimbreScale } from '../composables/pcm-timbre'
 import { createDrawFrame, graphCssPx, prepareGraphCanvas, useHiddenTabGuard } from '../composables/graph-canvas'
+import { useLaunchHover, useSharedTimeView, type LaunchRef } from '../composables/graph-hover'
 import { createScoreDrag, type ScoreDrag, type ScoreDragApi } from '../composables/pcm-score'
-import { fractionToTime, fullWindow, timeToFraction, type TimeWindow } from '../composables/spectrogram-viewport'
+import { fractionToTime, timeToFraction } from '../composables/spectrogram-viewport'
 
 const props = defineProps<{
   /** All the lane's voices in lane order — the strip picks the PCM ones itself (the colour index of a voice is
@@ -92,10 +93,7 @@ const emit = defineEmits<{
 
 // The lane graphs' shared time window — the strip is aligned with them by construction (same window, same side
 // margins), it never owns a view of its own.
-interface SharedState {
-  readonly view: Ref<TimeWindow | null>
-}
-const shared = inject<SharedState | null>('spectrogramShared', null)
+const { sharedView, currentView } = useSharedTimeView(() => props.durationSec)
 const { t } = useI18n()
 const clipStore = getClipSummaryStore()
 
@@ -113,10 +111,6 @@ const clipPaths = computed<readonly string[]>(() => [...new Set(stripVoices.valu
 const rowH = measureClipRowHeight()
 const rows = computed(() => clipStripRows(stripVoices.value.length, rowH))
 const stripH = computed(() => clipStripHeightPx(rows.value.length, rowH))
-
-function currentView(): TimeWindow {
-  return shared?.view.value ?? fullWindow(props.durationSec)
-}
 
 // Панель фоновой вкладки: пропущенная перерисовка — один раз по возврату (graph-canvas.ts).
 const skipWhileHidden = useHiddenTabGuard(scheduleDraw)
@@ -191,13 +185,13 @@ function draw(): void {
 }
 
 // --- hover and click: pixel -> row -> voice -> launch ---------------------------------------------------------------
-interface ClipHoverRef { readonly voiceId: number; readonly pointIndex: number }
-const hover = ref<ClipHoverRef | null>(null)
-/** PCV-D23: the tooltip lines of the name under the pointer (the whole of a cut name); null — no name tooltip. */
-const hoverNameLines = ref<readonly string[] | null>(null)
-const hoverPos = ref<{ x: number; y: number } | null>(null)
+// PCV-D23: off the blocks, a cut name in the left field gives the tooltip the whole name.
+const { hover, hoverNameLines, hoverPos, hoverMove, onPointerLeave } = useLaunchHover(
+  hitAt,
+  (aEvent) => clipNameLabelAt(nameLabels, aEvent.offsetX, aEvent.offsetY, NAME_FIELD_RIGHT)?.tooltip ?? null,
+)
 
-function hitAt(aEvent: { offsetX: number; offsetY: number }): ClipHoverRef | null {
+function hitAt(aEvent: { offsetX: number; offsetY: number }): LaunchRef | null {
   const canvas = canvasEl.value
   if (canvas === null || !(props.durationSec > 0)) return null
   const plotW = Math.max(1, Math.floor(canvas.clientWidth) - GTRACK_AXIS_MARGIN.left - GTRACK_AXIS_MARGIN.right)
@@ -216,7 +210,7 @@ function hitAt(aEvent: { offsetX: number; offsetY: number }): ClipHoverRef | nul
 // the score's drag (createScoreDrag: setPointTime live, clamped by the neighbours, one journal step); a press-release
 // without movement toggles the launch into the selection, so Ctrl+arrows can move it. The native click that follows the
 // pointerup of a Ctrl-press is swallowed — it would open the inspector on top of the toggle.
-let ctrlPress: { pointerId: number; x0: number; y0: number; hit: ClipHoverRef; drag: ScoreDrag } | null = null
+let ctrlPress: { pointerId: number; x0: number; y0: number; hit: LaunchRef; drag: ScoreDrag } | null = null
 let swallowClick = false
 function plotWidth(): number {
   const canvas = canvasEl.value
@@ -259,17 +253,7 @@ function onPointerMove(aEvent: PointerEvent): void {
     ctrlPress.drag.move(aEvent.clientX - ctrlPress.x0, aEvent.clientY - ctrlPress.y0)
     return
   }
-  const next = hitAt(aEvent)
-  if (next?.voiceId !== hover.value?.voiceId || next?.pointIndex !== hover.value?.pointIndex) hover.value = next
-  // PCV-D23: a cut name in the left field shows the whole name.
-  const name = next === null ? clipNameLabelAt(nameLabels, aEvent.offsetX, aEvent.offsetY, NAME_FIELD_RIGHT) : null
-  hoverNameLines.value = name?.tooltip ?? null
-  hoverPos.value = next !== null || hoverNameLines.value !== null ? { x: aEvent.clientX, y: aEvent.clientY } : null
-}
-function onPointerLeave(): void {
-  hover.value = null
-  hoverNameLines.value = null
-  hoverPos.value = null
+  hoverMove(aEvent)
 }
 function onClick(aEvent: MouseEvent): void {
   if (swallowClick) {
@@ -296,7 +280,7 @@ watch(() => props.voices, () => scheduleDraw(), { deep: true })
 watch(() => props.durationSec, () => scheduleDraw())
 watch(() => props.selection, () => scheduleDraw(), { deep: true })
 watch(() => (props.clipTimbre === null ? '' : `${props.clipTimbre.loHz}|${props.clipTimbre.hiHz}`), () => scheduleDraw())
-watch(() => shared?.view.value, () => scheduleDraw(), { deep: true })
+watch(sharedView, () => scheduleDraw(), { deep: true })
 watch(rows, () => scheduleDraw())
 // PCV-D14: ask for the summaries this strip needs — lazily, here and not in draw() (the store writes its reactive
 // map; draw only reads it). A path already asked for costs nothing.

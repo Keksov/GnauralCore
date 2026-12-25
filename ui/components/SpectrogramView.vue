@@ -154,6 +154,7 @@
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { createDrawFrame, graphCssPx, prepareGraphCanvas, prepareOverlayCanvas, useHiddenTabGuard } from '../composables/graph-canvas'
+import { createGraphKeyNav } from '../composables/graph-key-nav'
 import { drawTimeRulers } from '../composables/time-ruler'
 import { useI18n } from 'vue-i18n'
 import { useRenderStallPlace } from '../composables/render-stall-state'
@@ -186,7 +187,6 @@ import {
   MIN_WINDOW_SEC,
   panUnitWindow,
   panWindow,
-  revealSec,
   timeToFraction,
   viewportZoomTier,
   zoomUnitWindow,
@@ -772,49 +772,17 @@ function onDoubleClick(): void {
 // AH4.1 (audacity-hotkeys, AH-D2/AH-D13): Shift+Left/Right no longer seek by ±5 s — those keys now
 // extend the SELECTION, and the big step moved to Shift+, / Shift+. (long jump). Plain Home/End now
 // seek to the file edges; the panning below is reached with Alt held.
-const SEEK_STEP_SEC = 1
+const handleNavKey = createGraphKeyNav({
+  view,
+  hasData: () => hasAnalysis.value,
+  durationSec: () => duration.value,
+  axisSec: viewAxisSec,
+  playheadSec: () => props.playheadSec,
+  seek: (aSec) => { emit('seek', aSec) },
+})
 
-// Keep the playhead visible: if a seek moves it outside the current window, pan the view
-// so it sits just inside the nearer edge (Audacity-style follow).
-function followPlayhead(aSec: number): void {
-  view.value = revealSec(view.value, aSec, viewAxisSec())
-}
-
-function seekBy(aDeltaSec: number): void {
-  const dur = duration.value
-  const from = props.playheadSec ?? view.value.startSec
-  const next = Math.max(0, Math.min(dur, from + aDeltaSec))
-  emit('seek', next)
-  followPlayhead(next)
-}
-
-function onKeyDown(aEvent: KeyboardEvent): void {
-  if (!hasAnalysis.value) return
-  const span = view.value.endSec - view.value.startSec
-  const axis = viewAxisSec()
-  switch (aEvent.key) {
-    case 'Home':
-      view.value = panWindow(view.value, -axis - span, axis)
-      break
-    case 'End':
-      view.value = panWindow(view.value, axis + span, axis)
-      break
-    case 'ArrowLeft':
-      if (aEvent.altKey) view.value = panWindow(view.value, -0.15 * span, axis)
-      else seekBy(-SEEK_STEP_SEC)
-      break
-    case 'ArrowRight':
-      if (aEvent.altKey) view.value = panWindow(view.value, 0.15 * span, axis)
-      else seekBy(SEEK_STEP_SEC)
-      break
-    default:
-      return // let other keys through unhandled
-  }
-  aEvent.preventDefault()
-}
-
-// SF21: let AudioPage's global keydown handler drive navigation (see onKeyDown).
-defineExpose({ handleNavKey: onKeyDown })
+// SF21: let AudioPage's global keydown handler drive navigation.
+defineExpose({ handleNavKey })
 
 // SF16.3: zoom preset popover (right-click). Zoom ×N shows a span of duration/N about the
 // view centre; ×1 (100%) = the whole clip. The % field shows and sets the current zoom.

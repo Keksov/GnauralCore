@@ -76,6 +76,7 @@
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { createDrawFrame, graphCssPx, prepareGraphCanvas, prepareOverlayCanvas, useHiddenTabGuard } from '../composables/graph-canvas'
+import { createGraphKeyNav } from '../composables/graph-key-nav'
 import { drawTimeRulers } from '../composables/time-ruler'
 import { useI18n } from 'vue-i18n'
 import { useRenderStallPlace } from '../composables/render-stall-state'
@@ -481,43 +482,14 @@ function onClick(aEvent: MouseEvent): void {
 // waveform is the active track editor (e.g. Waveform-only mode, spectrogram hidden).
 //   Left/Right -> seek ±1 s; Alt+Left/Right -> pan; Alt+Home/End -> view edges.
 // AH4.1 (AH-D2/AH-D13): Shift+Left/Right went to the selection, and plain Home/End now seek.
-const SEEK_STEP_SEC = 1
-function followPlayhead(aSec: number): void {
-  const win = view.value
-  const margin = (win.endSec - win.startSec) * 0.1
-  if (aSec < win.startSec) view.value = panWindow(win, aSec - margin - win.startSec, viewAxisSec())
-  else if (aSec > win.endSec) view.value = panWindow(win, aSec + margin - win.endSec, viewAxisSec())
-}
-function seekBy(aDeltaSec: number): void {
-  const from = props.playheadSec ?? view.value.startSec
-  const next = Math.max(0, Math.min(durationSec.value, from + aDeltaSec))
-  emit('seek', next)
-  followPlayhead(next)
-}
-function handleNavKey(aEvent: KeyboardEvent): void {
-  if (!hasAudio.value) return
-  const span = view.value.endSec - view.value.startSec
-  const axis = viewAxisSec()
-  switch (aEvent.key) {
-    case 'Home':
-      view.value = panWindow(view.value, -axis - span, axis)
-      break
-    case 'End':
-      view.value = panWindow(view.value, axis + span, axis)
-      break
-    case 'ArrowLeft':
-      if (aEvent.altKey) view.value = panWindow(view.value, -0.15 * span, axis)
-      else seekBy(-SEEK_STEP_SEC)
-      break
-    case 'ArrowRight':
-      if (aEvent.altKey) view.value = panWindow(view.value, 0.15 * span, axis)
-      else seekBy(SEEK_STEP_SEC)
-      break
-    default:
-      return
-  }
-  aEvent.preventDefault()
-}
+const handleNavKey = createGraphKeyNav({
+  view,
+  hasData: () => hasAudio.value,
+  durationSec: () => durationSec.value,
+  axisSec: viewAxisSec,
+  playheadSec: () => props.playheadSec,
+  seek: (aSec) => { emit('seek', aSec) },
+})
 defineExpose({ handleNavKey })
 
 const hover = ref<{ timeSec: number; amp: number } | null>(null)
