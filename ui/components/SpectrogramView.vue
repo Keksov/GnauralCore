@@ -158,7 +158,7 @@ import { createGraphKeyNav } from '../composables/graph-key-nav'
 import { drawTimeRulers } from '../composables/time-ruler'
 import { useI18n } from 'vue-i18n'
 import { useRenderStallPlace } from '../composables/render-stall-state'
-import type { SpectrogramAnalysisParams, SpectrogramAreaResult } from '../protocol'
+import type { SpectrogramAnalysisInfo, SpectrogramAnalysisParams, SpectrogramAreaResult } from '../protocol'
 import AppTooltip from '@tooltip/AppTooltip.vue'
 
 import { useSpectrogram } from '../composables/use-spectrogram'
@@ -299,6 +299,11 @@ const spec = useSpectrogram({ refetchDebounceMs: 200, diagLabel: 'spectrum' })
 // is baked into this track's analysis, so getPeaks already returns the right channel. Fetched async
 // + cached; drawWaveformOverlay just renders the cached columns.
 let wfCacheSig = ''
+// RWV-D7 (F-0172): the server's answer the cached peaks were read from. Every (re)open and reconfigure
+// brings a new object, so an edit that keeps the window and the length (a volume) still invalidates them.
+let wfCacheAnalysis: SpectrogramAnalysisInfo | null = null
+// The request already on its way: tiles arriving meanwhile call for the same peaks again.
+let wfAsked: { readonly analysis: SpectrogramAnalysisInfo; readonly sig: string } | null = null
 let wfCacheColumns = peaksToColumns([], 'linear')
 let wfCacheRaw: AudioPeak[] = []
 // NP7.11 (NP-D39): where in the window the cached overlay peaks sit — see audioSpanInWindow.
@@ -310,7 +315,8 @@ function overlayPlotWidthNow(): number {
   return Math.max(1, Math.floor(canvas.clientWidth) - AXIS_MARGIN.left - AXIS_MARGIN.right)
 }
 async function fetchWaveformOverlay(): Promise<void> {
-  if (props.waveformOverlay !== true || spec.analysis.value === null) {
+  const analysis = spec.analysis.value
+  if (props.waveformOverlay !== true || analysis === null) {
     wfCacheRaw = []
     wfCacheColumns = peaksToColumns([], 'linear')
     wfCacheSpan = null
@@ -318,19 +324,28 @@ async function fetchWaveformOverlay(): Promise<void> {
   }
   const win = view.value
   const plotW = overlayPlotWidthNow()
-  const scale: WaveformScale = props.waveformScale ?? 'linear'
-  const audioSec = spec.analysis.value.durationSec
+  const audioSec = analysis.durationSec
   const sig = `${win.startSec}|${win.endSec}|${plotW}|${audioSec}`
-  if (sig !== wfCacheSig || wfCacheRaw.length === 0) {
+  // While the file is being re-opened there is nothing to ask: the drawn wave of this window stays, and
+  // the open's answer brings the next fetch.
+  const outdated = analysis !== wfCacheAnalysis && !reopening
+  if (sig !== wfCacheSig || wfCacheRaw.length === 0 || outdated) {
+    if (wfAsked !== null && wfAsked.analysis === analysis && wfAsked.sig === sig) return
+    const asked = { analysis, sig }
+    wfAsked = asked
     const span = audioSpanInWindow(win, audioSec, plotW)
     const peaks = span === null ? [] : await spec.getPeaks(span.startSec, span.endSec, span.columns)
-    // Drop a stale response (the view moved / resized while awaiting).
+    if (wfAsked === asked) wfAsked = null
+    // Drop a stale response (the view moved / resized, or the sound was re-opened while awaiting).
+    if (spec.analysis.value !== analysis) return
     if (`${view.value.startSec}|${view.value.endSec}|${overlayPlotWidthNow()}|${spec.analysis.value?.durationSec}` !== sig) return
+    if (reopening && peaks.length === 0 && sig === wfCacheSig) return // closed under the request — not "no wave"
     wfCacheRaw = peaks
     wfCacheSpan = span
     wfCacheSig = sig
+    wfCacheAnalysis = analysis
   }
-  wfCacheColumns = peaksToColumns(wfCacheRaw, scale)
+  wfCacheColumns = peaksToColumns(wfCacheRaw, props.waveformScale ?? 'linear')
   scheduleDraw()
 }
 function scheduleWaveformFetch(): void {
@@ -1013,11 +1028,20 @@ function onClick(aEvent: MouseEvent): void {
 // SWR1.1 (F-0106): a superseded call (a newer one arrived while awaiting) sends no open and sets no
 // view — the newer call does that work.
 let openSeq = 0
+let reopening = false // from the close to the answer of the newest open (see fetchWaveformOverlay)
 async function openForPath(aFilePath: string | null, aKeepFrame = false): Promise<void> {
   const mySeq = ++openSeq
+  reopening = true
+  try {
+    await openNewest(mySeq, aFilePath, aKeepFrame)
+  } finally {
+    if (mySeq === openSeq) reopening = false
+  }
+}
+async function openNewest(aSeq: number, aFilePath: string | null, aKeepFrame: boolean): Promise<void> {
   const keep = aKeepFrame && aFilePath !== null && aFilePath !== '' // nothing to reload onto otherwise
   await spec.close(keep ? { keepFrame: true } : undefined)
-  if (mySeq !== openSeq) return
+  if (aSeq !== openSeq) return
   if (aFilePath === null || aFilePath === '') {
     scheduleDraw()
     return
@@ -1028,7 +1052,7 @@ async function openForPath(aFilePath: string | null, aKeepFrame = false): Promis
       soloVoiceIds: props.soloVoiceIds,
       ...(props.analysis ?? { window: 2048, hop: 512 }),
     })
-    if (mySeq !== openSeq) return
+    if (aSeq !== openSeq) return
     // Initialize the (possibly shared) time window once per file; a sibling track that
     // already set it wins so stacked tracks stay in sync (SF8.1).
     if (shared === null || shared.view.value === null) {
