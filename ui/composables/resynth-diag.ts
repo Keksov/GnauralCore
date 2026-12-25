@@ -1,3 +1,5 @@
+import { createDiagQueue } from './diag-queue'
+
 // IR6.1 (owner 2026-07-27): «не могу поймать последовательность, при которой волна и спектр гаснут и
 // показывают часы, а при других действиях гаснет часть графика без часов и потом рисуется
 // обновлённый фрагмент». The two behaviours differ only in WHICH of several reload paths ran, and
@@ -73,64 +75,10 @@
 export const RESYNTH_DIAG_ENABLED = false
 
 const TAG = '[resynth]'
-const ENDPOINT = '/api/ui-diag'
-// One POST per batch; a Save produces a burst of events across many components, so coalesce them
-// into a single request instead of one per line (which would itself perturb what is being measured).
-const FLUSH_DEBOUNCE_MS = 250
-
-const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now()
-const now = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0
-
-let buffer: string[] = []
-let flushTimer: ReturnType<typeof setTimeout> | null = null
 // 2026-08-10: РАНЬШЕ первый POST сессии обнулял ui-diag.log — и это уничтожило запись живой сессии
 // владельца, ради разбора которой след и включали (журнальные строки лежали в том же файле). Теперь
-// сессии разделяет баннер, ровно как в journal-diag.ts; файл чистят руками между расследованиями.
-let bannerPending = true
-
-// Та же дисциплина, что в journal-diag.ts (и по той же цене — см. заметку там): сквозной номер у
-// каждой строки, идентификатор сессии и ВОЗВРАТ непринятого пакета в буфер. Иначе «строки нет»
-// нельзя отличить от «строка потерялась», а под нагрузкой теряется ровно самый интересный пакет.
-const INSTANCE = `${Date.now().toString(36).slice(-4)}`
-let lineSeq = 0
-let sending = false
-
-function flush(): void {
-  flushTimer = null
-  if (buffer.length === 0 || sending) return
-  const lines = buffer
-  buffer = []
-  sending = true
-  const retry = (): void => {
-    buffer = [...lines, ...buffer]
-    sending = false
-    if (flushTimer === null) flushTimer = setTimeout(flush, FLUSH_DEBOUNCE_MS)
-  }
-  const post = (aKeepalive: boolean): Promise<Response> =>
-    fetch(ENDPOINT, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ lines }),
-      ...(aKeepalive ? { keepalive: true } : {}),
-    })
-  try {
-    void post(true)
-      .then((aRes) => {
-        sending = false
-        if (!aRes.ok) retry()
-      })
-      .catch(() => {
-        void post(false)
-          .then((aRes) => {
-            sending = false
-            if (!aRes.ok) retry()
-          })
-          .catch(retry)
-      })
-  } catch {
-    retry() // diagnostics must never throw into the app
-  }
-}
+// сессии разделяет строка начала; нумерация, пачки и повтор отправки — diag-queue.ts.
+const queue = createDiagQueue('resynth session')
 
 /**
  * One traced event. `aWho` identifies the component INSTANCE (e.g. "spectrum lane#3"), `aWhat` the
@@ -144,10 +92,7 @@ export function resynthDiag(
   aFields?: Readonly<Record<string, number | string | boolean | null | undefined>>,
 ): void {
   if (!RESYNTH_DIAG_ENABLED) return
-  if (bannerPending) {
-    bannerPending = false
-    buffer.push(`\n===== resynth session start ${new Date().toISOString()} instance=${INSTANCE} =====`)
-  }
+  const head = queue.nextHead()
   const ctx =
     aFields === undefined
       ? ''
@@ -156,14 +101,13 @@ export function resynthDiag(
           .filter(([, v]) => v !== undefined)
           .map(([k, v]) => `${k}=${typeof v === 'boolean' ? (v ? 1 : 0) : v}`)
           .join(' ')
-  const line = `#${(lineSeq++).toString().padStart(5, '0')}/${INSTANCE} ${now().toFixed(0).padStart(7)}ms ${aWho} | ${aWhat}${ctx}`
+  const line = `${head} ${aWho} | ${aWhat}${ctx}`
   try {
     console.info(`${TAG} ${line}`)
   } catch {
     // ignore
   }
-  buffer.push(line)
-  if (flushTimer === null) flushTimer = setTimeout(flush, FLUSH_DEBOUNCE_MS)
+  queue.push(line)
 }
 
 /** A visible separator so one repro (one Save) is one readable block in the log. */

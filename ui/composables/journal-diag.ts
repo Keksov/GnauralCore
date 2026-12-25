@@ -1,3 +1,5 @@
+import { createDiagQueue } from './diag-queue'
+
 // JF7.5 (owner, 2026-08-02: «Давай протоколировать мои действия в UI и события в бекэнде»).
 //
 // The journal keeps losing its state across a restart, and every round of guessing has cost a day.
@@ -85,73 +87,8 @@ const viteEnv = (import.meta as ImportMeta & { env?: { DEV?: boolean } }).env
 export const JOURNAL_DIAG_ENABLED = viteEnv?.DEV === true || JOURNAL_DIAG_MANUAL
 
 const TAG = '[journal]'
-const ENDPOINT = '/api/ui-diag'
-const FLUSH_DEBOUNCE_MS = 250
-
-const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now()
-const now = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0
-
-let buffer: string[] = []
-let flushTimer: ReturnType<typeof setTimeout> | null = null
-// JF7.5 round 2: the trail must NOT be truncated per session. The first run of this probe reset the
-// file when the app reopened — and the reopen is exactly the moment the journal is refused, so the
-// editing session that produced the broken chain was erased before it could be read. A banner
-// separates runs instead; the file is cleared by hand between investigations.
-let bannerPending = true
-
-// 2026-08-10, ЦЕНА УРОКА: разбор жалобы владельца опёрся на ОТСУТСТВИЕ строк («правку сделал не этот
-// клиент — нет ни edit committed, ни journal queue, ни auto-write»), и вывод оказался неверным:
-// второго клиента не было. Отсутствие строки в этом следе не значило ничего, потому что доставка
-// была необязательной — POST с keepalive под нагрузкой (рендеры по 4–7 с, конкурирующие запросы
-// сохранения) отклоняется браузером по квоте, а ошибка глоталась в .catch. Терялся при этом ровно
-// самый интересный пакет: строки одного жеста укладываются в один такт дебаунса.
-//
-// Теперь молчание нельзя перепутать с потерей:
-//  * у каждой строки СКВОЗНОЙ номер — дыра в нумерации видна в файле сразу;
-//  * пакет, который не доехал, возвращается в буфер и уходит следующей попыткой (уже без keepalive);
-//  * у сессии есть свой идентификатор — две вкладки/два окна различаются без гадания.
-const INSTANCE = `${Date.now().toString(36).slice(-4)}`
-let lineSeq = 0
-let sending = false
-
-function flush(): void {
-  flushTimer = null
-  if (buffer.length === 0 || sending) return
-  const lines = buffer
-  buffer = []
-  sending = true
-  const retry = (): void => {
-    // Порядок сохраняем: неотправленное возвращается ПЕРЕД тем, что накопилось за время попытки.
-    buffer = [...lines, ...buffer]
-    sending = false
-    if (flushTimer === null) flushTimer = setTimeout(flush, FLUSH_DEBOUNCE_MS)
-  }
-  const post = (aKeepalive: boolean): Promise<Response> =>
-    fetch(ENDPOINT, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ lines }),
-      ...(aKeepalive ? { keepalive: true } : {}), // последние строки сессии должны пережить закрытие окна
-    })
-  try {
-    void post(true)
-      .then((aRes) => {
-        sending = false
-        if (!aRes.ok) retry()
-      })
-      .catch(() => {
-        // keepalive-квота исчерпана или запрос отклонён — повторяем обычным запросом
-        void post(false)
-          .then((aRes) => {
-            sending = false
-            if (!aRes.ok) retry()
-          })
-          .catch(retry)
-      })
-  } catch {
-    retry() // диагностика никогда не бросает в приложение
-  }
-}
+// Нумерация, сеанс, пачки и повтор отправки — diag-queue.ts.
+const queue = createDiagQueue('UI session')
 
 /**
  * One traced event. `aWhat` is the step («edit», «auto-write fires», «buildModel: full rebuild»),
@@ -159,18 +96,14 @@ function flush(): void {
  */
 export function journalDiag(aWhat: string, aFields?: Record<string, string | number | boolean | null>): void {
   if (!JOURNAL_DIAG_ENABLED) return
-  if (bannerPending) {
-    bannerPending = false
-    buffer.push(`\n===== UI session start ${new Date().toISOString()} instance=${INSTANCE} =====`)
-  }
+  const head = queue.nextHead()
   const parts = aFields === undefined
     ? ''
     : ' ' + Object.entries(aFields).map(([k, v]) => `${k}=${String(v)}`).join(' ')
-  const line = `#${(lineSeq++).toString().padStart(5, '0')}/${INSTANCE} ${now().toFixed(0).padStart(7)}ms ${TAG} ${aWhat}${parts}`
+  const line = `${head} ${TAG} ${aWhat}${parts}`
   // eslint-disable-next-line no-console
   console.info(line)
-  buffer.push(line)
-  if (flushTimer === null) flushTimer = setTimeout(flush, FLUSH_DEBOUNCE_MS)
+  queue.push(line)
 }
 
 /** The shape the tripwire needs — structural, so it stays independent of the model's own types. */

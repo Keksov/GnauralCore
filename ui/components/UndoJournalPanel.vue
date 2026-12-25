@@ -676,6 +676,7 @@ import AppTooltip from '@tooltip/AppTooltip.vue'
 
 import type { ProjectUndoLogBranch } from '../protocol'
 import { useMainUndoJournalSource, type UndoJournalSource } from '../composables/undo-journal-source'
+import type { GTrackDeepUndoRow } from '../composables/use-gtrack-lanes'
 import { describeStepOrderBreach } from '../composables/undo-journal-order'
 import { describeStepChanges, describeStepChangeCount, describeStepScheduleChanges, describeStepVoiceLifecycle, describeStepVoiceMonoChanges, describeStepVoiceNameChanges, describeUniformFieldChanges, type GTrackPoint, type GTrackStepPointChange, type GTrackStepScheduleFieldChange, type GTrackStepUniformFieldChange, type GTrackStepVoiceLifecycleChange, type GTrackStepVoiceMonoChange, type GTrackStepVoiceNameChange, type GTrackUndoStep } from '../composables/gtrack-model'
 import { mergeConflictKey, type MergeChoice, type MergeConflict, type PlannedBranchMerge } from '../composables/undo-branch-merge'
@@ -884,6 +885,42 @@ function assertStepOrder(steps: readonly GTrackUndoStep[]): void {
   console.warn(message)
 }
 
+/**
+ * One journal row of an operation: a live step, a step below the window, a step of an abandoned branch — they all say
+ * the same about it. `aStep` null — the log kept no diff (a snapshot/meta commit): own label, no diff tooltip.
+ */
+function journalRowOf(
+  aOp: { readonly kind: string; readonly type?: string; readonly label: string; readonly atMs: number },
+  aStep: GTrackUndoStep | null,
+  aPlace: Pick<JournalRow, 'key' | 'cursor' | 'deepCid' | 'doomed' | 'tags'>,
+): JournalRow {
+  const pc = aStep === null ? 0 : describeStepChangeCount(aStep)
+  const changes = aStep === null ? [] : describeStepChanges(aStep, 8)
+  return {
+    ...aPlace,
+    icon: KIND_ICONS[aOp.kind] ?? KIND_ICONS[aOp.type ?? ''] ?? 'edit',
+    // JF1.4 round 5: snapshot rows are filtered out at the source (storage machinery, not events).
+    title: aOp.type === 'meta' ? t('audio.undoJournalImported') : withPointNumber(kindLabel(aOp.kind, pc > 1), aOp.kind, changes, pc),
+    subtitle: aOp.label,
+    time: formatTime(aOp.atMs),
+    atMs: aOp.atMs,
+    changes,
+    nameChanges: aStep === null ? [] : describeStepVoiceNameChanges(aStep),
+    monoChanges: aStep === null ? [] : describeStepVoiceMonoChanges(aStep),
+    schedChanges: aStep === null ? [] : describeStepScheduleChanges(aStep),
+    lifecycleChanges: aStep === null ? [] : describeStepVoiceLifecycle(aStep),
+    kindNote: kindNoteOf(aOp.kind),
+    pointCount: pc,
+    uniformFields: aStep !== null && pc > 1 ? describeUniformFieldChanges(aStep) : [],
+  }
+}
+/** A row read from the log rather than from the window: addressed by its cid, never doomed, no cursor position. */
+function loggedRowOf(aRow: GTrackDeepUndoRow, aKeyPrefix: 'deep' | 'branch', aTagsByCid: ReadonlyMap<string, string[]>): JournalRow {
+  return journalRowOf(aRow, aRow.step, {
+    key: `${aKeyPrefix}-${aRow.cid}`, cursor: -1, deepCid: aRow.cid, doomed: false, tags: aTagsByCid.get(aRow.cid) ?? [],
+  })
+}
+
 const rows = computed<JournalRow[]>(() => {
   const perfStart = perfNow()
   let cacheHits = 0
@@ -926,28 +963,7 @@ const rows = computed<JournalRow[]>(() => {
       return
     }
     cacheMisses += 1
-    const pc = describeStepChangeCount(step)
-    const changes = describeStepChanges(step, 8)
-    const row: JournalRow = {
-      key: step.id,
-      cursor,
-      deepCid: null,
-      icon: KIND_ICONS[step.kind] ?? 'edit',
-      title: withPointNumber(kindLabel(step.kind, pc > 1), step.kind, changes, pc),
-      subtitle: step.label,
-      time: formatTime(step.atMs),
-      atMs: step.atMs,
-      changes,
-      nameChanges: describeStepVoiceNameChanges(step),
-      monoChanges: describeStepVoiceMonoChanges(step),
-      schedChanges: describeStepScheduleChanges(step),
-      lifecycleChanges: describeStepVoiceLifecycle(step),
-      kindNote: kindNoteOf(step.kind),
-      pointCount: pc,
-      uniformFields: pc > 1 ? describeUniformFieldChanges(step) : [],
-      doomed,
-      tags,
-    }
+    const row = journalRowOf(step, step, { key: step.id, cursor, deepCid: null, doomed, tags })
     rowCache.set(step.id, { step, row })
     out.push(row)
   })
@@ -963,31 +979,7 @@ const rows = computed<JournalRow[]>(() => {
 // chronological build below). Snapshot/meta rows have their own labels and no diff tooltip.
 const deepRows = computed<JournalRow[]>(() => {
   const byCid = tagsByCid.value
-  return [...source.deepUndoRows.value].reverse().map((row) => {
-    const pc = row.step === null ? 0 : describeStepChangeCount(row.step)
-    const changes = row.step === null ? [] : describeStepChanges(row.step, 8)
-    return {
-      key: `deep-${row.cid}`,
-      cursor: -1,
-      deepCid: row.cid,
-      icon: KIND_ICONS[row.kind] ?? KIND_ICONS[row.type] ?? 'edit',
-      // JF1.4 round 5: snapshot rows are filtered out at the source (storage machinery, not events).
-      title: row.type === 'meta' ? t('audio.undoJournalImported') : withPointNumber(kindLabel(row.kind, pc > 1), row.kind, changes, pc),
-      subtitle: row.label,
-      time: formatTime(row.atMs),
-      atMs: row.atMs,
-      changes,
-      nameChanges: row.step === null ? [] : describeStepVoiceNameChanges(row.step),
-      monoChanges: row.step === null ? [] : describeStepVoiceMonoChanges(row.step),
-      schedChanges: row.step === null ? [] : describeStepScheduleChanges(row.step),
-      lifecycleChanges: row.step === null ? [] : describeStepVoiceLifecycle(row.step),
-      kindNote: kindNoteOf(row.kind),
-      pointCount: pc,
-      uniformFields: row.step !== null && pc > 1 ? describeUniformFieldChanges(row.step) : [],
-      doomed: false,
-      tags: byCid.get(row.cid) ?? [],
-    }
-  })
+  return [...source.deepUndoRows.value].reverse().map((row) => loggedRowOf(row, 'deep', byCid))
 })
 
 // undo-journal-earlier-history-gate EH1.2 (owner 2026-07-24): the «Ранняя история…» pager shows
@@ -1317,30 +1309,7 @@ const branchGroups = computed<BranchGroup[]>(() => {
     return {
       branch,
       // newest-first, as fetched: the tip on top — how far the branch went before it was left.
-      rows: loaded === undefined ? null : loaded.map((row) => {
-        const pc = row.step === null ? 0 : describeStepChangeCount(row.step)
-        const changes = row.step === null ? [] : describeStepChanges(row.step, 8)
-        return {
-          key: `branch-${row.cid}`,
-          cursor: -1,
-          deepCid: row.cid,
-          icon: KIND_ICONS[row.kind] ?? KIND_ICONS[row.type] ?? 'edit',
-          title: row.type === 'meta' ? t('audio.undoJournalImported') : withPointNumber(kindLabel(row.kind, pc > 1), row.kind, changes, pc),
-          subtitle: row.label,
-          time: formatTime(row.atMs),
-          atMs: row.atMs,
-          changes,
-          nameChanges: row.step === null ? [] : describeStepVoiceNameChanges(row.step),
-          monoChanges: row.step === null ? [] : describeStepVoiceMonoChanges(row.step),
-          schedChanges: row.step === null ? [] : describeStepScheduleChanges(row.step),
-          lifecycleChanges: row.step === null ? [] : describeStepVoiceLifecycle(row.step),
-          kindNote: kindNoteOf(row.kind),
-          pointCount: pc,
-          uniformFields: row.step !== null && pc > 1 ? describeUniformFieldChanges(row.step) : [],
-          doomed: false,
-          tags: byCid.get(row.cid) ?? [],
-        }
-      }),
+      rows: loaded === undefined ? null : loaded.map((row) => loggedRowOf(row, 'branch', byCid)),
     }
   })
 })
