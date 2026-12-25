@@ -103,7 +103,7 @@ import {
   type ScoreDrag,
   type ScoreDragApi,
 } from '../composables/pcm-score'
-import { injectTabPanelActive } from '../composables/tab-panel-activity'
+import { createDrawFrame, graphCssPx, prepareGraphCanvas, useHiddenTabGuard } from '../composables/graph-canvas'
 import { passedThreshold } from '../composables/use-reorder-drag'
 import { fractionToTime, fullWindow, timeToFraction, type TimeWindow } from '../composables/spectrogram-viewport'
 
@@ -143,7 +143,8 @@ const { t } = useI18n()
 const clipStore = getClipSummaryStore()
 
 const canvasEl = ref<HTMLCanvasElement | null>(null)
-let renderFrameId = 0
+const bodyFrame = createDrawFrame(draw, 'keep')
+const scheduleDraw = bodyFrame.request
 let resizeObserver: ResizeObserver | null = null
 
 // --- layout: a row per PCM voice, as high as a line of the label text; the curve under them, one row per clip -----
@@ -169,19 +170,8 @@ function currentView(): TimeWindow {
   return shared?.view.value ?? fullWindow(props.durationSec)
 }
 
-// --- hidden-tab guard, as GTrackView's / ClipStripView's: a hidden panel's canvas has zero size — draw once on return --
-const panelActive = injectTabPanelActive()
-let missedWhileHidden = false
-function skipWhileHidden(): boolean {
-  if (panelActive.value) return false
-  missedWhileHidden = true
-  return true
-}
-watch(panelActive, (aActive) => {
-  if (!aActive || !missedWhileHidden) return
-  missedWhileHidden = false
-  scheduleDraw()
-})
+// Панель фоновой вкладки: пропущенная перерисовка — один раз по возврату (graph-canvas.ts).
+const skipWhileHidden = useHiddenTabGuard(scheduleDraw)
 
 const SELECTED_FRAME_COLOR = '#f8fafc'
 /** PCV3.3: the clips' layer in the timbre scale's middle hue (clips are coloured by timbre everywhere, PCV-D8); the
@@ -202,15 +192,9 @@ function draw(): void {
   if (canvas === null) return
   const ctx = canvas.getContext('2d')
   if (ctx === null) return
-  const cssW = Math.max(1, Math.floor(canvas.clientWidth))
-  const cssH = Math.max(1, Math.floor(canvas.clientHeight))
-  const dpr = window.devicePixelRatio || 1
-  canvas.width = Math.max(1, Math.floor(cssW * dpr))
-  canvas.height = Math.max(1, Math.floor(cssH * dpr))
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-  ctx.clearRect(0, 0, cssW, cssH)
-  ctx.fillStyle = '#0f172a'
-  ctx.fillRect(0, 0, cssW, cssH)
+  const cssW = graphCssPx(canvas.clientWidth)
+  const cssH = graphCssPx(canvas.clientHeight)
+  prepareGraphCanvas(canvas, ctx, cssW, cssH)
   if (!(props.durationSec > 0)) return
 
   const plotX = GTRACK_AXIS_MARGIN.left
@@ -347,14 +331,6 @@ function draw(): void {
       legendY += rowH
     }
   }
-}
-
-function scheduleDraw(): void {
-  if (renderFrameId !== 0) return // a frame is already pending — it will draw the latest state
-  renderFrameId = requestAnimationFrame(() => {
-    renderFrameId = 0
-    draw()
-  })
 }
 
 // --- pixel -> row -> voice -> launch (the clip strip's hit test) -----------------------------------------------------
@@ -515,7 +491,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   press?.drag?.cancel()
   endPress()
-  if (renderFrameId !== 0) cancelAnimationFrame(renderFrameId)
+  bodyFrame.cancel()
   resizeObserver?.disconnect()
 })
 </script>

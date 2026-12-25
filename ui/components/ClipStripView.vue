@@ -64,7 +64,7 @@ import { CLIP_LABEL_PAD_PX, clipFileName, clipLabelMeasure, drawClipCapsules, dr
 import { CLIP_NAME_GAP_PX, clipNameLabelAt, rowClipNameLabels, type ClipNameLabel } from '../composables/clip-name-labels'
 import { pcmClipTooltip } from '../composables/pcm-clip-tooltip'
 import type { PcmTimbreScale } from '../composables/pcm-timbre'
-import { injectTabPanelActive } from '../composables/tab-panel-activity'
+import { createDrawFrame, graphCssPx, prepareGraphCanvas, useHiddenTabGuard } from '../composables/graph-canvas'
 import { createScoreDrag, type ScoreDrag, type ScoreDragApi } from '../composables/pcm-score'
 import { fractionToTime, fullWindow, timeToFraction, type TimeWindow } from '../composables/spectrogram-viewport'
 
@@ -100,7 +100,8 @@ const { t } = useI18n()
 const clipStore = getClipSummaryStore()
 
 const canvasEl = ref<HTMLCanvasElement | null>(null)
-let renderFrameId = 0
+const bodyFrame = createDrawFrame(draw, 'keep')
+const scheduleDraw = bodyFrame.request
 let resizeObserver: ResizeObserver | null = null
 
 // --- layout: one row per PCM voice, the row as high as a line of the label text -------------------------------------
@@ -117,19 +118,8 @@ function currentView(): TimeWindow {
   return shared?.view.value ?? fullWindow(props.durationSec)
 }
 
-// --- hidden-tab guard, as GTrackView's: a hidden panel's canvas has zero size — draw once on return ----------------
-const panelActive = injectTabPanelActive()
-let missedWhileHidden = false
-function skipWhileHidden(): boolean {
-  if (panelActive.value) return false
-  missedWhileHidden = true
-  return true
-}
-watch(panelActive, (aActive) => {
-  if (!aActive || !missedWhileHidden) return
-  missedWhileHidden = false
-  scheduleDraw()
-})
+// Панель фоновой вкладки: пропущенная перерисовка — один раз по возврату (graph-canvas.ts).
+const skipWhileHidden = useHiddenTabGuard(scheduleDraw)
 
 // --- colour of a block's fill: the clip's timbre on the project's scale (as GTrackView) ------------------------------
 function fillColorFor(voice: GTrackVoice, voiceColor: string): string {
@@ -149,15 +139,9 @@ function draw(): void {
   if (canvas === null) return
   const ctx = canvas.getContext('2d')
   if (ctx === null) return
-  const cssW = Math.max(1, Math.floor(canvas.clientWidth))
-  const cssH = Math.max(1, Math.floor(canvas.clientHeight))
-  const dpr = window.devicePixelRatio || 1
-  canvas.width = Math.max(1, Math.floor(cssW * dpr))
-  canvas.height = Math.max(1, Math.floor(cssH * dpr))
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-  ctx.clearRect(0, 0, cssW, cssH)
-  ctx.fillStyle = '#0f172a'
-  ctx.fillRect(0, 0, cssW, cssH)
+  const cssW = graphCssPx(canvas.clientWidth)
+  const cssH = graphCssPx(canvas.clientHeight)
+  prepareGraphCanvas(canvas, ctx, cssW, cssH)
   if (!(props.durationSec > 0)) return
 
   const plotX = GTRACK_AXIS_MARGIN.left
@@ -203,14 +187,6 @@ function draw(): void {
   drawClipNameLabels(ctx, nameLabels, NAME_FIELD_RIGHT, (l) => {
     const voice = stripVoices.value.find((s) => s.voice.id === l.voiceId)?.voice
     return voice === undefined ? '#94a3b8' : voiceDotColor(voice, l.colorIndex ?? 0)
-  })
-}
-
-function scheduleDraw(): void {
-  if (renderFrameId !== 0) return // a frame is already pending — it will draw the latest state
-  renderFrameId = requestAnimationFrame(() => {
-    renderFrameId = 0
-    draw()
   })
 }
 
@@ -342,7 +318,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
-  if (renderFrameId !== 0) cancelAnimationFrame(renderFrameId)
+  bodyFrame.cancel()
   resizeObserver?.disconnect()
 })
 </script>

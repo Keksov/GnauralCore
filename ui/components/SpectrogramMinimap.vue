@@ -27,7 +27,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { injectTabPanelActive } from '../composables/tab-panel-activity'
+import { createDrawFrame, graphCssPx, prepareGraphCanvas, useHiddenTabGuard } from '../composables/graph-canvas'
 import { useI18n } from 'vue-i18n'
 import { useRenderStallPlace } from '../composables/render-stall-state'
 import type { SpectrogramAnalysisParams } from '../protocol'
@@ -92,7 +92,8 @@ const stallText = computed(() => (stallState.value === 'stopped'
   : stallState.value === 'retrying' ? t('audio.renderStallPlaceRetrying') : ''))
 const canvasEl = ref<HTMLCanvasElement | null>(null)
 let resizeObserver: ResizeObserver | null = null
-let renderFrameId = 0
+const bodyFrame = createDrawFrame(draw, 'restart')
+const scheduleDraw = bodyFrame.request
 let offscreen: HTMLCanvasElement | null = null
 
 function getOffscreen(aWidth: number, aHeight: number): HTMLCanvasElement {
@@ -134,19 +135,8 @@ function timeForX(canvas: HTMLCanvasElement, x: number): number {
   return frac * d
 }
 
-// editor-tabs ET4.1 (ET-D4, «Модель и картинка»): в панели ФОНОВОЙ вкладки (скрыта, холст нулевого
-// размера) график не рисует и не слушает наблюдатель размера — иначе перерисовка стёрла бы кадр, который
-// при возврате обязан стоять сразу. Пропущенное помечается и выполняется один раз по возврату.
-const panelActive = injectTabPanelActive()
-let missedWhileHidden = false
-function skipWhileHidden(): boolean {
-  if (panelActive.value) return false
-  missedWhileHidden = true
-  return true
-}
-watch(panelActive, (aActive) => {
-  if (!aActive || !missedWhileHidden) return
-  missedWhileHidden = false
+// Панель фоновой вкладки: пропущенная перерисовка — один раз по возврату (graph-canvas.ts).
+const skipWhileHidden = useHiddenTabGuard(() => {
   applyMinimapView()
   void fetchMinimapPeaks()
   scheduleDraw()
@@ -158,15 +148,9 @@ function draw(): void {
   if (canvas === null) return
   const ctx = canvas.getContext('2d')
   if (ctx === null) return
-  const cssW = Math.max(1, Math.floor(canvas.clientWidth))
-  const cssH = Math.max(1, Math.floor(canvas.clientHeight))
-  const dpr = window.devicePixelRatio || 1
-  canvas.width = Math.max(1, Math.floor(cssW * dpr))
-  canvas.height = Math.max(1, Math.floor(cssH * dpr))
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-  ctx.clearRect(0, 0, cssW, cssH)
-  ctx.fillStyle = '#0f172a'
-  ctx.fillRect(0, 0, cssW, cssH)
+  const cssW = graphCssPx(canvas.clientWidth)
+  const cssH = graphCssPx(canvas.clientHeight)
+  prepareGraphCanvas(canvas, ctx, cssW, cssH)
 
   // B7 + SF26: whole-clip thumbnail behind the navigator — spectrogram and/or waveform per mode.
   const thumbTop = 4
@@ -272,14 +256,6 @@ function draw(): void {
     ctx.stroke()
     ctx.fillText(formatTimeSec(tick.value), x, cssH - 9)
   }
-}
-
-function scheduleDraw(): void {
-  if (renderFrameId !== 0) cancelAnimationFrame(renderFrameId)
-  renderFrameId = requestAnimationFrame(() => {
-    renderFrameId = 0
-    draw()
-  })
 }
 
 // B7: fetch a single whole-clip overview so the thumbnail covers the full timeline at
@@ -453,7 +429,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   resynthDiag(spec.diagId, 'UNMOUNT')
-  if (renderFrameId !== 0) cancelAnimationFrame(renderFrameId)
+  bodyFrame.cancel()
   if (reopenTimer !== null) {
     clearTimeout(reopenTimer)
     reopenTimer = null

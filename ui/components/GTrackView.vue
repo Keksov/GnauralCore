@@ -89,7 +89,8 @@
 
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { injectTabPanelActive } from '../composables/tab-panel-activity'
+import { createDrawFrame, graphCssPx, prepareGraphCanvas, prepareOverlayCanvas, useHiddenTabGuard } from '../composables/graph-canvas'
+import { drawTimeRulers } from '../composables/time-ruler'
 import { useI18n } from 'vue-i18n'
 import AppTooltip from '@tooltip/AppTooltip.vue'
 import { PERF_LOG_ENABLED, perfLog, perfNow, trackMount, trackUnmount } from '../composables/perf-log'
@@ -112,7 +113,7 @@ import { voiceDotColor } from '../composables/gtrack-voice-color'
 // new-project NP6.2 (NP-D14): правило режима Free Hand — чистое, без канвы. Отсюда берётся и
 // «кривая под курсором без ограничения [first,last]», и выбор цели среди голосов дорожки.
 import { curvePointAt, pickFreeHandTarget } from '../composables/free-hand-point'
-import { formatTimeSec, timeAxisTicksWithMinor } from '../composables/spectrogram-axes'
+import { formatTimeSec } from '../composables/spectrogram-axes'
 // pcm-viz PCV2.1: the capsule geometry is pure (pcm-clip-capsules.ts); summaries come from the
 // session store (PCV-D14 — asked lazily, only for PCM voices of a volume graph with «Клипы» on).
 import { getClipSummaryStore } from '../composables/clip-summary-store'
@@ -424,8 +425,9 @@ const rootStyle = computed(() =>
   props.height !== undefined ? { height: `${props.height}px`, flex: '0 0 auto' } : {},
 )
 
-let renderFrameId = 0
-let overlayFrameId = 0
+const bodyFrame = createDrawFrame(draw, 'keep')
+const cursorFrame = createDrawFrame(drawPlayhead, 'keep')
+const scheduleDrawPlayhead = cursorFrame.request
 let resizeObserver: ResizeObserver | null = null
 
 // One source of truth for the plot rect + time->x mapping, shared by the body draw() and the
@@ -445,21 +447,8 @@ function plotWidthPx(canvas: HTMLCanvasElement): number {
 }
 
 let drawCallCount = 0
-// editor-tabs ET4.1 (ET-D4, «Модель и картинка»): в панели ФОНОВОЙ вкладки (скрыта, холст нулевого
-// размера) график не рисует и не слушает наблюдатель размера — иначе перерисовка стёрла бы кадр, который
-// при возврате обязан стоять сразу. Пропущенное помечается и выполняется один раз по возврату.
-const panelActive = injectTabPanelActive()
-let missedWhileHidden = false
-function skipWhileHidden(): boolean {
-  if (panelActive.value) return false
-  missedWhileHidden = true
-  return true
-}
-watch(panelActive, (aActive) => {
-  if (!aActive || !missedWhileHidden) return
-  missedWhileHidden = false
-  scheduleDrawAll()
-})
+// Панель фоновой вкладки: пропущенная перерисовка — один раз по возврату (graph-canvas.ts).
+const skipWhileHidden = useHiddenTabGuard(scheduleDrawAll)
 
 function draw(): void {
   if (skipWhileHidden()) return
@@ -470,15 +459,9 @@ function draw(): void {
   const perfStart = perfNow()
   drawCallCount += 1
 
-  const cssW = Math.max(1, Math.floor(canvas.clientWidth))
-  const cssH = Math.max(1, Math.floor(canvas.clientHeight))
-  const dpr = window.devicePixelRatio || 1
-  canvas.width = Math.max(1, Math.floor(cssW * dpr))
-  canvas.height = Math.max(1, Math.floor(cssH * dpr))
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-  ctx.clearRect(0, 0, cssW, cssH)
-  ctx.fillStyle = '#0f172a'
-  ctx.fillRect(0, 0, cssW, cssH)
+  const cssW = graphCssPx(canvas.clientWidth)
+  const cssH = graphCssPx(canvas.clientHeight)
+  prepareGraphCanvas(canvas, ctx, cssW, cssH)
 
   const { plotX, plotY, plotW, plotH, win, timeToX } = plotGeometry(cssW, cssH)
 
@@ -785,16 +768,9 @@ function drawPlayhead(): void {
   const ctx = canvas.getContext('2d')
   if (ctx === null) return
 
-  const cssW = Math.max(1, Math.floor(canvas.clientWidth))
-  const cssH = Math.max(1, Math.floor(canvas.clientHeight))
-  const dpr = window.devicePixelRatio || 1
-  const wPx = Math.max(1, Math.floor(cssW * dpr))
-  const hPx = Math.max(1, Math.floor(cssH * dpr))
-  // Only reallocate the backing store on an actual size change; a plain playback tick just clears.
-  if (canvas.width !== wPx) canvas.width = wPx
-  if (canvas.height !== hPx) canvas.height = hPx
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-  ctx.clearRect(0, 0, cssW, cssH)
+  const cssW = graphCssPx(canvas.clientWidth)
+  const cssH = graphCssPx(canvas.clientHeight)
+  prepareOverlayCanvas(canvas, ctx, cssW, cssH)
 
   const playhead = props.playheadSec
   if (playhead === null || !hasData.value) return
@@ -865,34 +841,7 @@ function drawAxes(
 
   // Time ruler on the requested edges (same style as the waveform/spectrogram lanes).
   const win = view.value
-  ctx.textAlign = 'center'
-  const targetMajor = Math.max(4, Math.min(14, Math.round(plotW / 90)))
-  const { major, minor, majorStep } = timeAxisTicksWithMinor(win.startSec, win.endSec, targetMajor)
-  const tickX = (position: number): number =>
-    Math.min(plotX + plotW - 1, Math.max(plotX, plotX + position * plotW))
-  const drawRuler = (edgeY: number, dir: number, baseline: CanvasTextBaseline): void => {
-    ctx.strokeStyle = '#cbd5e1'
-    ctx.lineWidth = 1
-    for (const tick of minor) {
-      const x = tickX(tick.position)
-      ctx.beginPath()
-      ctx.moveTo(x, edgeY)
-      ctx.lineTo(x, edgeY + dir * 3)
-      ctx.stroke()
-    }
-    ctx.lineWidth = 1.5
-    ctx.textBaseline = baseline
-    for (const tick of major) {
-      const x = tickX(tick.position)
-      ctx.beginPath()
-      ctx.moveTo(x, edgeY)
-      ctx.lineTo(x, edgeY + dir * 6)
-      ctx.stroke()
-      ctx.fillText(formatTimeSec(tick.value, majorStep), x, edgeY + dir * 7)
-    }
-  }
-  if (props.showTimeAxisBottom) drawRuler(plotY + plotH, 1, 'top')
-  if (props.showTimeAxisTop) drawRuler(plotY, -1, 'bottom')
+  drawTimeRulers(ctx, plotX, plotY, plotW, plotH, win.startSec, win.endSec, props.showTimeAxisBottom, props.showTimeAxisTop)
 }
 
 let scheduleDrawRequestCount = 0
@@ -909,7 +858,7 @@ let scheduleDrawCoalescedCount = 0
 // burst instead of being pushed out indefinitely.
 function scheduleDraw(): void {
   scheduleDrawRequestCount += 1
-  const alreadyPending = renderFrameId !== 0
+  const alreadyPending = bodyFrame.pending()
   if (alreadyPending) scheduleDrawCoalescedCount += 1
   if (PERF_LOG_ENABLED && scheduleDrawRequestCount % 5 === 0) {
     console.info(
@@ -917,19 +866,7 @@ function scheduleDraw(): void {
       + `coalesced=${scheduleDrawCoalescedCount} executed=${drawCallCount}`,
     )
   }
-  if (alreadyPending) return // a frame is already pending — it will draw the latest state when it fires
-  renderFrameId = requestAnimationFrame(() => {
-    renderFrameId = 0
-    draw()
-  })
-}
-
-function scheduleDrawPlayhead(): void {
-  if (overlayFrameId !== 0) return // a frame is already pending — see scheduleDraw
-  overlayFrameId = requestAnimationFrame(() => {
-    overlayFrameId = 0
-    drawPlayhead()
-  })
+  bodyFrame.request()
 }
 
 // The view (zoom/pan) and a resize move the playhead's x and reflow the body — redraw both layers.
@@ -1750,8 +1687,8 @@ onBeforeUnmount(() => {
   // JPI4.1: дорожка уходит — если жест ещё открыт, pointerup ей уже не достанется никогда.
   finishInterruptedDrag()
   trackUnmount(`GTrackView[${props.mode}]`)
-  if (renderFrameId !== 0) cancelAnimationFrame(renderFrameId)
-  if (overlayFrameId !== 0) cancelAnimationFrame(overlayFrameId)
+  bodyFrame.cancel()
+  cursorFrame.cancel()
   resizeObserver?.disconnect()
 })
 </script>

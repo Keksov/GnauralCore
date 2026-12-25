@@ -153,7 +153,8 @@
 
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { injectTabPanelActive } from '../composables/tab-panel-activity'
+import { createDrawFrame, graphCssPx, prepareGraphCanvas, prepareOverlayCanvas, useHiddenTabGuard } from '../composables/graph-canvas'
+import { drawTimeRulers } from '../composables/time-ruler'
 import { useI18n } from 'vue-i18n'
 import { useRenderStallPlace } from '../composables/render-stall-state'
 import type { SpectrogramAnalysisParams, SpectrogramAreaResult } from '../protocol'
@@ -177,7 +178,6 @@ import {
   formatTimeSec,
   frequencyAtFraction,
   frequencyAxisTicks,
-  timeAxisTicksWithMinor,
 } from '../composables/spectrogram-axes'
 import {
   audioSpanInWindow,
@@ -384,8 +384,10 @@ const AXIS_TIME_MARGIN = 18
 const AXIS_PLAIN_MARGIN = 6
 const marginTop = (): number => (props.showTimeAxisTop ? AXIS_TIME_MARGIN : AXIS_PLAIN_MARGIN)
 const marginBottom = (): number => (props.showTimeAxisBottom ? AXIS_TIME_MARGIN : AXIS_PLAIN_MARGIN)
-let renderFrameId = 0
-let overlayFrameId = 0
+const bodyFrame = createDrawFrame(draw, 'restart')
+const scheduleDraw = bodyFrame.request
+const cursorFrame = createDrawFrame(drawPlayhead, 'restart')
+const scheduleDrawPlayhead = cursorFrame.request
 let resizeObserver: ResizeObserver | null = null
 
 // One source of truth for the plot rect + time window, shared by the body draw() and the playhead
@@ -477,19 +479,8 @@ function getOffscreen(aWidth: number, aHeight: number): HTMLCanvasElement {
   return offscreen
 }
 
-// editor-tabs ET4.1 (ET-D4, «Модель и картинка»): в панели ФОНОВОЙ вкладки (скрыта, холст нулевого
-// размера) график не рисует и не слушает наблюдатель размера — иначе перерисовка стёрла бы кадр, который
-// при возврате обязан стоять сразу. Пропущенное помечается и выполняется один раз по возврату.
-const panelActive = injectTabPanelActive()
-let missedWhileHidden = false
-function skipWhileHidden(): boolean {
-  if (panelActive.value) return false
-  missedWhileHidden = true
-  return true
-}
-watch(panelActive, (aActive) => {
-  if (!aActive || !missedWhileHidden) return
-  missedWhileHidden = false
+// Панель фоновой вкладки: пропущенная перерисовка — один раз по возврату (graph-canvas.ts).
+const skipWhileHidden = useHiddenTabGuard(() => {
   applyView()
   scheduleDraw()
   scheduleDrawPlayhead()
@@ -502,15 +493,9 @@ function draw(): void {
   const ctx = canvas.getContext('2d')
   if (ctx === null) return
 
-  const cssWidth = Math.max(1, Math.floor(canvas.clientWidth))
-  const cssHeight = Math.max(1, Math.floor(canvas.clientHeight))
-  const dpr = window.devicePixelRatio || 1
-  canvas.width = Math.max(1, Math.floor(cssWidth * dpr))
-  canvas.height = Math.max(1, Math.floor(cssHeight * dpr))
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-  ctx.clearRect(0, 0, cssWidth, cssHeight)
-  ctx.fillStyle = '#0f172a'
-  ctx.fillRect(0, 0, cssWidth, cssHeight)
+  const cssWidth = graphCssPx(canvas.clientWidth)
+  const cssHeight = graphCssPx(canvas.clientHeight)
+  prepareGraphCanvas(canvas, ctx, cssWidth, cssHeight)
 
   const analysis = spec.analysis.value
   const tiles = spec.tiles.value
@@ -637,38 +622,7 @@ function drawAxes(
 
   // SF10.3: the time ruler is drawn only above the first track and below the last track
   // (props.showTimeAxisTop / showTimeAxisBottom); middle tracks carry none.
-  // SF16.6: Audacity-style ruler — denser labelled majors (~1 per 90px) + short minor ticks.
-  ctx.textAlign = 'center'
-  const targetMajor = Math.max(4, Math.min(14, Math.round(plotW / 90)))
-  const { major, minor, majorStep } = timeAxisTicksWithMinor(timeStartSec, timeEndSec, targetMajor)
-  const tickX = (position: number): number =>
-    Math.min(plotX + plotW - 1, Math.max(plotX, plotX + position * plotW))
-  const drawTimeRuler = (edgeY: number, dir: number, baseline: CanvasTextBaseline): void => {
-    // SF25: brighter + taller ticks so the ruler reads clearly over the dark plot.
-    ctx.strokeStyle = '#cbd5e1'
-    ctx.lineWidth = 1
-    // minor ticks (short, unlabelled)
-    for (const tick of minor) {
-      const x = tickX(tick.position)
-      ctx.beginPath()
-      ctx.moveTo(x, edgeY)
-      ctx.lineTo(x, edgeY + dir * 3)
-      ctx.stroke()
-    }
-    // major ticks (long) + labels
-    ctx.lineWidth = 1.5
-    ctx.textBaseline = baseline
-    for (const tick of major) {
-      const x = tickX(tick.position)
-      ctx.beginPath()
-      ctx.moveTo(x, edgeY)
-      ctx.lineTo(x, edgeY + dir * 6)
-      ctx.stroke()
-      ctx.fillText(formatTimeSec(tick.value, majorStep), x, edgeY + dir * 7)
-    }
-  }
-  if (props.showTimeAxisBottom) drawTimeRuler(plotY + plotH, 1, 'top')
-  if (props.showTimeAxisTop) drawTimeRuler(plotY, -1, 'bottom')
+  drawTimeRulers(ctx, plotX, plotY, plotW, plotH, timeStartSec, timeEndSec, props.showTimeAxisBottom, props.showTimeAxisTop)
 }
 
 // The playhead, on its own transparent canvas above the body. Redrawn on playback / view / resize
@@ -680,15 +634,9 @@ function drawPlayhead(): void {
   const ctx = canvas.getContext('2d')
   if (ctx === null) return
 
-  const cssWidth = Math.max(1, Math.floor(canvas.clientWidth))
-  const cssHeight = Math.max(1, Math.floor(canvas.clientHeight))
-  const dpr = window.devicePixelRatio || 1
-  const wPx = Math.max(1, Math.floor(cssWidth * dpr))
-  const hPx = Math.max(1, Math.floor(cssHeight * dpr))
-  if (canvas.width !== wPx) canvas.width = wPx
-  if (canvas.height !== hPx) canvas.height = hPx
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-  ctx.clearRect(0, 0, cssWidth, cssHeight)
+  const cssWidth = graphCssPx(canvas.clientWidth)
+  const cssHeight = graphCssPx(canvas.clientHeight)
+  prepareOverlayCanvas(canvas, ctx, cssWidth, cssHeight)
 
   const analysis = spec.analysis.value
   if (analysis === null || analysis.frameCount <= 0) return
@@ -718,14 +666,6 @@ function drawPlayhead(): void {
   ctx.moveTo(px, plotY)
   ctx.lineTo(px, plotY + plotH)
   ctx.stroke()
-}
-
-function scheduleDrawPlayhead(): void {
-  if (overlayFrameId !== 0) cancelAnimationFrame(overlayFrameId)
-  overlayFrameId = requestAnimationFrame(() => {
-    overlayFrameId = 0
-    drawPlayhead()
-  })
 }
 
 /**
@@ -762,14 +702,6 @@ watch(
     }
   },
 )
-
-function scheduleDraw(): void {
-  if (renderFrameId !== 0) cancelAnimationFrame(renderFrameId)
-  renderFrameId = requestAnimationFrame(() => {
-    renderFrameId = 0
-    draw()
-  })
-}
 
 function applyView(): void {
   const analysis = spec.analysis.value
@@ -1273,8 +1205,8 @@ onBeforeUnmount(() => {
   // whole point of the trail.
   resynthDiag(spec.diagId, 'UNMOUNT', { solo: (props.soloVoiceIds ?? []).join(',') || 'mix' })
   staleTicker.stop()
-  if (renderFrameId !== 0) cancelAnimationFrame(renderFrameId)
-  if (overlayFrameId !== 0) cancelAnimationFrame(overlayFrameId)
+  bodyFrame.cancel()
+  cursorFrame.cancel()
   if (wfFetchTimer !== null) { clearTimeout(wfFetchTimer); wfFetchTimer = null }
   if (reconfigureTimer !== null) {
     clearTimeout(reconfigureTimer)
