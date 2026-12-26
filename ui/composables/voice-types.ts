@@ -1,4 +1,4 @@
-// new-project NP1.3 (NP-D8) — the seven voice types, as the ENGINE enumerates them.
+// new-project NP1.3 (NP-D8) — the voice types, as the ENGINE enumerates them.
 //
 // Two halves of one engine fact live here because the editor needs both: the NUMBER is what a
 // `<voice>` block writes into `<type>` (GnauralSchedule.pas:14-22, `TVoiceType`), and the NAME is
@@ -9,7 +9,7 @@
 // GnauralSchedule.pas as TEXT and compares both halves against this table, so a type added,
 // renumbered or renamed in the engine without an edit here turns that test red — instead of the
 // editor quietly writing a `<type>` the parser does not recognize and falls back to binaural on
-// (GnauralSchedule.pas:765-769: anything outside 0..6 becomes vtBinaural, silently).
+// (parseVoiceNode: anything outside 0..7 becomes vtBinaural, silently).
 //
 // Pure data, no Vue: the patcher, the tests and the «новый голос» dialog (NP5.1) all read it.
 
@@ -21,7 +21,7 @@ export interface VoiceType {
   readonly name: string
 }
 
-/** NP-D8: all seven, in engine order (position === index — the lock checks that too). */
+/** NP-D8: all of them, in engine order (position === index — the lock checks that too). */
 export const VOICE_TYPES: readonly VoiceType[] = [
   { index: 0, name: 'binaural' },
   { index: 1, name: 'pink_noise' },
@@ -30,6 +30,8 @@ export const VOICE_TYPES: readonly VoiceType[] = [
   { index: 4, name: 'iso_pulse_alt' },
   { index: 5, name: 'waterdrops' },
   { index: 6, name: 'rain' },
+  // sam-voice SAM-D1: OUR type — the original Gnaural and older builds play it as binaural.
+  { index: 7, name: 'sam' },
 ]
 
 /** The index a dump name stands for. Throws rather than returning a default: an unknown name here
@@ -44,3 +46,6 @@ export function voiceTypeIndexByName(name: string): number {
  *  caption. DERIVED from the table on purpose — the literal `2` spelled a second time is exactly
  *  how a table starts to lie about the engine it mirrors. */
 export const PCM_TYPE_INDEX = voiceTypeIndexByName('pcm')
+
+/** sam-voice: the one type whose points have a depth (SAM-D2). Derived for the same reason. */
+export const SAM_TYPE_INDEX = voiceTypeIndexByName('sam')

@@ -186,7 +186,8 @@ function onBlur(aKey: NumberFieldKey): void {
 }
 
 const voiceTypeOptions = computed(() =>
-  VOICE_TYPES.map((aType) => ({ value: aType.index, label: t(`settings.newProjectVoiceTypes.${aType.name}`) })),
+  // sam-voice SAM-D10: SAM появляется в списке шагом SAM3.2 — вместе с глубиной у новых точек.
+  VOICE_TYPES.filter((aType) => aType.name !== 'sam').map((aType) => ({ value: aType.index, label: t(`settings.newProjectVoiceTypes.${aType.name}`) })),
 )
 </script>
 

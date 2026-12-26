@@ -10,6 +10,10 @@
 export const SAM_DEPTH_MIN = 0
 export const SAM_DEPTH_MAX = 180
 
+/** SAM-D11: what the engine plays where the attribute is absent, and what a new point of a SAM voice gets. A copy
+ *  of SAM_DEPTH_DEFAULT in GnauralSchedule.pas; server/gnaural-sam-voice.test.ts holds the two together. */
+export const SAM_DEPTH_DEFAULT = 90
+
 /** The depth as a fragment to spread into a point: the key exists only when there is a value. */
 export function samDepthPart(aValue: number | undefined): { samDepth?: number } {
   return aValue === undefined ? {} : { samDepth: aValue }

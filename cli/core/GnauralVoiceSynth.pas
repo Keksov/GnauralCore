@@ -43,6 +43,10 @@ type
         FsinPosR            : Double;
         FcurBeatfreqLfactor : Double;
         FcurBeatfreqRfactor : Double;
+        // sam-voice: голос SAM держит те же две фазы, но это НЕСУЩАЯ (FsinPosL, шаг Lfactor) и
+        // КАЧАНИЕ (FsinPosR, шаг Rfactor). FcurSamPhi — размах качания в радианах: половина глубины,
+        // потому что уши расходятся в противоположные стороны.
+        FcurSamPhi          : Double;
         // Real-time control overrides (written by main thread; read by audio thread)
         FoverrideVolL       : Double;
         FoverrideVolR       : Double;
@@ -81,6 +85,11 @@ type
         FextPendDur         : Cardinal;
         FextPendSeq         : LongInt;    // even=ready, odd=write-in-progress, 0=none
     end;
+
+// sam-voice: the control values of a SAM voice — the ONE place where its frequencies and depth become
+// phase steps, for the schedule, the stdin voice and the offline renderers alike (SAM-D3, SAM-D4).
+procedure samControl(aBasefreq, aBeatfreq, aDepthDeg: Double;
+    out aCarrierFactor, aSwingFactor, aPhi: Double); inline;
 
 // Initialize voice state to defaults
 procedure initVoiceSynthState(var aState: TVoiceSynthState);
@@ -332,6 +341,14 @@ begin
     aState.FwaterMixR := bbLoPass(aState.FnoiseR, mixR);
 end;
 
+procedure samControl(aBasefreq, aBeatfreq, aDepthDeg: Double;
+    out aCarrierFactor, aSwingFactor, aPhi: Double); inline;
+begin
+    aCarrierFactor := aBasefreq * BB_SAMPLE_FACTOR;
+    aSwingFactor := aBeatfreq * BB_SAMPLE_FACTOR;   // one beat = one full swing there and back
+    aPhi := aDepthDeg * (BB_TWO_PI / 720.0);        // half the depth, degrees -> radians
+end;
+
 procedure initVoiceSynthState(var aState: TVoiceSynthState);
 begin
     aState.FcurEntry := 0;
@@ -352,6 +369,7 @@ begin
     aState.FsinPosR := 0;
     aState.FcurBeatfreqLfactor := 0;
     aState.FcurBeatfreqRfactor := 0;
+    aState.FcurSamPhi := 0;
     aState.FoverrideVolL := -1;
     aState.FoverrideVolR := -1;
     aState.FoverrideBasefreq := -1;

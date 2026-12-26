@@ -25,6 +25,14 @@ const
     GNAURAL_MAX_VOICE_SAMPLES      = High(Cardinal);
     GNAURAL_MAX_VOICE_DURATION_SEC = Double(GNAURAL_MAX_VOICE_SAMPLES) / Double(GNAURAL_SAMPLE_RATE);
 
+    { sam-voice SAM-D3, SAM-D6: глубина голоса SAM — наибольшая разность фаз между ушами, градусы.
+      Атрибут точки mindwave_sam_depth: нет его или в нём не число — умолчание, за границами —
+      граница. Те же три числа в TS: GnauralCore/ui/composables/sam-depth.ts (замок согласия,
+      gnaural-sam-voice.test.ts читает их отсюда текстом). }
+    SAM_DEPTH_MIN     = 0.0;
+    SAM_DEPTH_MAX     = 180.0;
+    SAM_DEPTH_DEFAULT = 90.0;
+
 type
     TVoiceType = (
         vtBinaural    = 0,
@@ -33,7 +41,11 @@ type
         vtIsoPulse    = 3,
         vtIsoPulseAlt = 4,
         vtWaterdrops  = 5,
-        vtRain        = 6
+        vtRain        = 6,
+        { sam-voice SAM-D1 (владелец 2026-12-26: «да, составь план и леджер по SAM»): несущая в обоих
+          ушах одна, а разность фаз между ушами качается с частотой биения. Наш тип — оригинальный
+          Gnaural и прежние сборки его не знают и играют как бинауральный. }
+        vtSam         = 7
     );
 
     TScheduleEntry = record
@@ -52,6 +64,10 @@ type
         beatfreqHalfStart     : Double;
         beatfreqHalfEnd       : Double;
         beatfreqHalfSpread    : Double;
+        // sam-voice SAM-D2: глубина, градусы; заполняется только у голоса vtSam, у прочих ноль.
+        samDepthStart         : Double;
+        samDepthEnd           : Double;
+        samDepthSpread        : Double;
     end;
 
     TStringArray = array of string;
@@ -77,6 +93,7 @@ private
     FextInitBeat            : Double;
     FextInitVolL            : Double;
     FextInitVolR            : Double;
+    FextInitSamDepth        : Double;
 
 public
     constructor Create;
@@ -120,6 +137,9 @@ public
     property ExtInitBeat    : Double    read FextInitBeat     write FextInitBeat;
     property ExtInitVolL    : Double    read FextInitVolL     write FextInitVolL;
     property ExtInitVolR    : Double    read FextInitVolR     write FextInitVolR;
+    { sam-voice SAM-D12: глубина голоса SAM из stdin — из его <entry>, и держится всё время: протокол
+      stdin её не несёт. }
+    property ExtInitSamDepth: Double    read FextInitSamDepth write FextInitSamDepth;
     end;
 
     {***************************************************************************
@@ -149,6 +169,7 @@ private
 private
     function    getChildText(aParent: TDOMNode; const aName: string): string;
     function    parseFloat(const aStr: string): Double;
+    function    parseSamDepth(aEntryNode: TDOMElement): Double;
     procedure   appendArgument(var aArguments: TStringArray; const aValue: string);
     procedure   parseAndAddEntryNode(aVoice: TVoice; aEntryNode: TDOMElement);
     function    resolvePreparseGeneratorPath(const aGeneratorPath: string): string;
@@ -195,6 +216,7 @@ implementation
 
 uses
     Windows,
+    Math,
     JsonLogWriter,
     LogCore,
     PatientDeadline,
@@ -234,6 +256,8 @@ begin
             Result := 'waterdrops';
         vtRain:
             Result := 'rain';
+        vtSam:
+            Result := 'sam';
     else
         Result := 'unknown';
     end;
@@ -260,6 +284,7 @@ begin
     FextInitBeat := 0;
     FextInitVolL := 0;
     FextInitVolR := 0;
+    FextInitSamDepth := 0;
 end;
 
 destructor TVoice.Destroy;
@@ -360,6 +385,23 @@ begin
 end;
 
 {*******************************************************************************
+* parseSamDepth (sam-voice SAM-D3, SAM-D6) — глубина из атрибута, всегда в границах.
+*
+* Не через parseFloat: тот отвечает нулём и на «нет атрибута», и на «не число», а ноль здесь —
+* законное значение (звук стоит в центре). NaN тоже «не число»: TryStrToFloat его принимает.
+*******************************************************************************}
+function TGnauralSchedule.parseSamDepth(aEntryNode: TDOMElement): Double;
+begin
+    if (not TryStrToFloat(Trim(string(aEntryNode.GetAttribute('mindwave_sam_depth'))), Result, gDotFmt)) or
+        IsNan(Result) then
+        Exit(SAM_DEPTH_DEFAULT);
+    if Result < SAM_DEPTH_MIN then
+        Result := SAM_DEPTH_MIN
+    else if Result > SAM_DEPTH_MAX then
+        Result := SAM_DEPTH_MAX;
+end;
+
+{*******************************************************************************
 * appendArgument
 *******************************************************************************}
 procedure TGnauralSchedule.appendArgument(var aArguments: TStringArray; const aValue: string);
@@ -384,6 +426,8 @@ begin
     entry.volRstart         := parseFloat(string(aEntryNode.GetAttribute('volume_right')));
     entry.beatfreqHalfStart := parseFloat(string(aEntryNode.GetAttribute('beatfreq'))) / 2;
     entry.basefreqStart     := parseFloat(string(aEntryNode.GetAttribute('basefreq')));
+    if aVoice.VoiceType = vtSam then
+        entry.samDepthStart := parseSamDepth(aEntryNode);
     aVoice.addEntry(entry);
 end;
 
@@ -847,6 +891,9 @@ begin
         aVoice.Fentries[j].volRend            := aVoice.Fentries[e].volRstart;
         aVoice.Fentries[j].volRspread         := aVoice.Fentries[j].volRend - aVoice.Fentries[j].volRstart;
 
+        aVoice.Fentries[j].samDepthEnd        := aVoice.Fentries[e].samDepthStart;
+        aVoice.Fentries[j].samDepthSpread     := aVoice.Fentries[j].samDepthEnd - aVoice.Fentries[j].samDepthStart;
+
         if j = 0 then
             aVoice.Fentries[j].absoluteStart := 0
         else
@@ -871,7 +918,7 @@ begin
     voice.Id := StrToIntDef(getChildText(aVoiceNode, 'id'), 0);
 
     typeInt := StrToIntDef(getChildText(aVoiceNode, 'type'), 0);
-    if (typeInt >= Ord(vtBinaural)) and (typeInt <= Ord(vtRain)) then
+    if (typeInt >= Ord(vtBinaural)) and (typeInt <= Ord(vtSam)) then
         voice.VoiceType := TVoiceType(typeInt)
     else
         voice.VoiceType := vtBinaural;
@@ -903,6 +950,8 @@ begin
                         voice.ExtInitBeat := parseFloat(string(TDOMElement(en).GetAttribute('beatfreq')));
                         voice.ExtInitVolL := parseFloat(string(TDOMElement(en).GetAttribute('volume_left')));
                         voice.ExtInitVolR := parseFloat(string(TDOMElement(en).GetAttribute('volume_right')));
+                        if voice.VoiceType = vtSam then
+                            voice.ExtInitSamDepth := parseSamDepth(TDOMElement(en));
                     end
                     // Once a voice is marked external, subsequent normal entries are ignored
                     else if not voice.IsExternalStdin then
@@ -1087,6 +1136,8 @@ begin
                 jsonStream.WriteString(',"extInitBeat":' + jsonLogFloat3(voice.ExtInitBeat));
                 jsonStream.WriteString(',"extInitVolL":' + jsonLogFloat3(voice.ExtInitVolL));
                 jsonStream.WriteString(',"extInitVolR":' + jsonLogFloat3(voice.ExtInitVolR));
+                if voice.VoiceType = vtSam then
+                    jsonStream.WriteString(',"extInitSamDepth":' + jsonLogFloat3(voice.ExtInitSamDepth));
             end;
             jsonStream.WriteString(',"entries":[');
 
@@ -1110,6 +1161,13 @@ begin
                 jsonStream.WriteString(',"volLEnd":' + jsonLogFloat3(entry.volLend));
                 jsonStream.WriteString(',"volRStart":' + jsonLogFloat3(entry.volRstart));
                 jsonStream.WriteString(',"volREnd":' + jsonLogFloat3(entry.volRend));
+                // sam-voice SAM-D7: ключи есть ТОЛЬКО у голоса SAM — дампы прочих файлов, а с ними и
+                // подписи в журналах, остаются прежними байт в байт.
+                if voice.VoiceType = vtSam then
+                begin
+                    jsonStream.WriteString(',"samDepthStart":' + jsonLogFloat3(entry.samDepthStart));
+                    jsonStream.WriteString(',"samDepthEnd":' + jsonLogFloat3(entry.samDepthEnd));
+                end;
                 jsonStream.WriteString('}');
             end;
 

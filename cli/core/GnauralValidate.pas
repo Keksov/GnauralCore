@@ -188,7 +188,7 @@ var
     entryIndex: Integer;
     fmt: TFormatSettings;
     durationValue, voiceTotal: Double;
-    voiceTooLongReported: Boolean;
+    voiceTooLongReported, isSam: Boolean;
     rawDuration, actualJson: string;
 begin
     lastEntry := nil;
@@ -198,6 +198,7 @@ begin
     fmt.DecimalSeparator := '.';
     fmt.ThousandSeparator := #0;
     voiceId := StrToIntDef(getChildText(aVoiceNode, 'id'), aVoiceIndex);
+    isSam := StrToIntDef(getChildText(aVoiceNode, 'type'), 0) = Ord(vtSam);
 
     entriesNode := findChildElement(aVoiceNode, 'entries');
     if entriesNode = nil then
@@ -230,6 +231,11 @@ begin
                     VOLUME_MIN, VOLUME_MAX, True);
                 checkEntryAttribute(aIssues, entry, voiceId, entryIndex, 'volume_right',
                     VOLUME_MIN, VOLUME_MAX, True);
+                // sam-voice SAM-D6: the depth is read only at a SAM voice, and an absent one is not an
+                // issue — the engine has a default for it (GnauralSchedule, parseSamDepth).
+                if isSam and entry.hasAttribute('mindwave_sam_depth') then
+                    checkEntryAttribute(aIssues, entry, voiceId, entryIndex, 'mindwave_sam_depth',
+                        SAM_DEPTH_MIN, SAM_DEPTH_MAX, True);
 
                 // point-time-bound PTB-D2 (F-0121): the voice's running length against the engine's
                 // limit — the same constant calibrateVoice enforces (GnauralSchedule, PTB-D1). Reported

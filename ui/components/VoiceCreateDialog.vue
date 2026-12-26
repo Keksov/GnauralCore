@@ -38,7 +38,7 @@
   >
     <div class="voice-create__body">
       <!-- ТИП ГОЛОСА. Подписи взяты у Настроек нового проекта (NP3.1) и не заведены заново:
-           типов семь, они ОДНИ И ТЕ ЖЕ (таблица движка VOICE_TYPES, NP-D8), и ключи там названы
+           типов восемь, они ОДНИ И ТЕ ЖЕ (таблица движка VOICE_TYPES, NP-D8), и ключи там названы
            ИМЕНАМИ типов движка. Вторая подпись того же типа разошлась бы с первой ровно так, как
            расходится вторая копия самой таблицы (см. PCM_TYPE_INDEX в voice-types.ts).
            NP7.10: у дубля тип оригинала, показан, но не меняется («Тип как у оригинала»). -->
@@ -241,7 +241,8 @@ const isDuplicate = computed<boolean>(() => state.duplicateOf !== null)
 
 /** Те же подписи и тот же способ их собрать, что у вкладки Настроек (NewProjectSettingsTab.vue). */
 const voiceTypeOptions = computed(() =>
-  VOICE_TYPES.map((aType) => ({ value: aType.index, label: t(`settings.newProjectVoiceTypes.${aType.name}`) })),
+  // sam-voice SAM-D10: SAM появляется в списке шагом SAM3.2 — вместе с глубиной у новых точек.
+  VOICE_TYPES.filter((aType) => aType.name !== 'sam').map((aType) => ({ value: aType.index, label: t(`settings.newProjectVoiceTypes.${aType.name}`) })),
 )
 
 const pointCountOptions = computed(() => [

@@ -318,6 +318,14 @@ begin
                 FvoiceStates[v].FcurBeatfreqLfactor := (voice.ExtInitBase + beatfreqHalf) * BB_SAMPLE_FACTOR;
                 FvoiceStates[v].FcurBeatfreqRfactor := (voice.ExtInitBase - beatfreqHalf) * BB_SAMPLE_FACTOR;
             end
+            else if voice.VoiceType = vtSam then
+            begin
+                FvoiceStates[v].FcurBasefreq := voice.ExtInitBase;
+                FvoiceStates[v].FcurBeatfreq := voice.ExtInitBeat;
+                samControl(voice.ExtInitBase, voice.ExtInitBeat, voice.ExtInitSamDepth,
+                    FvoiceStates[v].FcurBeatfreqLfactor, FvoiceStates[v].FcurBeatfreqRfactor,
+                    FvoiceStates[v].FcurSamPhi);
+            end
             else if (voice.VoiceType = vtIsoPulse) or (voice.VoiceType = vtIsoPulseAlt) then
             begin
                 // Seed phase counter so the pulse generator starts at the correct
@@ -536,6 +544,7 @@ procedure synthVoiceSample(var aSt: TVoiceSynthState; aVoiceType: TVoiceType;
     out aSampleL, aSampleR: Double); inline;
 var
     pcmL, pcmR: SmallInt;
+    swing: Double;
 begin
     aSampleL := 0;
     aSampleR := 0;
@@ -551,6 +560,22 @@ begin
                 aSt.FsinPosR := aSt.FsinPosR - BB_TWO_PI;
             aSampleL := sin(aSt.FsinPosL) * BB_SIN_SCALER;
             aSampleR := sin(aSt.FsinPosR) * BB_SIN_SCALER;
+        end;
+
+        // sam-voice SAM-D1: L = sin(wt + phi*sin(Wt)), R = sin(wt - phi*sin(Wt)). Меняешь формулу —
+        // подними SAM_FORMULA_VERSION в GnauralCore/server/gnaural-audible-scope.ts (SAM-D14): версии
+        // движка ключ кэша не знает, и без этого сервер отдаст прежний звук за новый.
+        vtSam:
+        begin
+            aSt.FsinPosL := aSt.FsinPosL + aSt.FcurBeatfreqLfactor;
+            if aSt.FsinPosL >= BB_TWO_PI then
+                aSt.FsinPosL := aSt.FsinPosL - BB_TWO_PI;
+            aSt.FsinPosR := aSt.FsinPosR + aSt.FcurBeatfreqRfactor;
+            if aSt.FsinPosR >= BB_TWO_PI then
+                aSt.FsinPosR := aSt.FsinPosR - BB_TWO_PI;
+            swing := aSt.FcurSamPhi * sin(aSt.FsinPosR);
+            aSampleL := sin(aSt.FsinPosL + swing) * BB_SIN_SCALER;
+            aSampleR := sin(aSt.FsinPosL - swing) * BB_SIN_SCALER;
         end;
 
         vtPinkNoise:
@@ -768,6 +793,16 @@ begin
                                     FvoiceStates[v].FcurBeatfreqRfactor :=
                                         (basefreq - beatfreqHalf) * BB_SAMPLE_FACTOR;
                                 end;
+                                vtSam:
+                                begin
+                                    FvoiceStates[v].FcurBasefreq := basefreq;
+                                    FvoiceStates[v].FcurBeatfreq := beatfreqHalf * 2;
+                                    // SAM-D12: глубина — из <entry>, поток stdin её не меняет.
+                                    samControl(basefreq, beatfreqHalf * 2, voice.ExtInitSamDepth,
+                                        FvoiceStates[v].FcurBeatfreqLfactor,
+                                        FvoiceStates[v].FcurBeatfreqRfactor,
+                                        FvoiceStates[v].FcurSamPhi);
+                                end;
                                 vtIsoPulse, vtIsoPulseAlt:
                                 begin
                                     FvoiceStates[v].FcurBasefreq := basefreq;
@@ -925,6 +960,24 @@ begin
 
                                 FvoiceStates[v].FcurBeatfreqLfactor := (basefreq + beatfreqHalf) * BB_SAMPLE_FACTOR;
                                 FvoiceStates[v].FcurBeatfreqRfactor := (basefreq - beatfreqHalf) * BB_SAMPLE_FACTOR;
+                            end;
+
+                            vtSam:
+                            begin
+                                basefreq := entry.basefreqStart + entry.basefreqSpread * factor;
+                                if FvoiceStates[v].FoverrideBasefreq >= 0 then basefreq := FvoiceStates[v].FoverrideBasefreq;
+                                FvoiceStates[v].FcurBasefreq := basefreq;
+
+                                beatfreqHalf := entry.beatfreqHalfStart + entry.beatfreqHalfSpread * factor;
+                                if FvoiceStates[v].FoverrideBeatfreq >= 0 then
+                                    beatfreqHalf := FvoiceStates[v].FoverrideBeatfreq / 2;
+                                FvoiceStates[v].FcurBeatfreq := beatfreqHalf * 2;
+
+                                samControl(basefreq, beatfreqHalf * 2,
+                                    entry.samDepthStart + entry.samDepthSpread * factor,
+                                    FvoiceStates[v].FcurBeatfreqLfactor,
+                                    FvoiceStates[v].FcurBeatfreqRfactor,
+                                    FvoiceStates[v].FcurSamPhi);
                             end;
 
                             vtPCM:

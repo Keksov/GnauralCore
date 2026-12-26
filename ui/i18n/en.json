@@ -1013,7 +1013,8 @@
       "iso_pulse": "Isochronic pulses",
       "iso_pulse_alt": "Isochronic pulses (alt)",
       "waterdrops": "Water drops",
-      "rain": "Rain"
+      "rain": "Rain",
+      "sam": "Spatial modulation (SAM)"
     },
     "newProjectReset": "Reset to the defaults",
     "newProjectServerUnknown": "The server has not confirmed these defaults yet — it cannot supply a duration to a schedule that has no end of its own.",

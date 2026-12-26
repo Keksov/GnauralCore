@@ -958,7 +958,7 @@ describe('voice blocks (TE5.1)', () => {
 const PASCAL_SCHEDULE = resolve(import.meta.dir, '..', '..', 'cli', 'core', 'GnauralSchedule.pas')
 
 /**
- * NP-D8: те же семь типов, но прочитанные из ПАСКАЛЯ — из перечисления `TVoiceType` (номера) и из
+ * NP-D8: те же типы, но прочитанные из ПАСКАЛЯ — из перечисления `TVoiceType` (номера) и из
  * `voiceTypeToJsonName` (имена). Это и есть замок: TS-константа VOICE_TYPES — копия факта, который
  * живёт в движке, и правка движка без правки копии обязана краснеть здесь, а не проявляться
  * молчаливым откатом типа к binaural (GnauralSchedule.pas:765-769).
@@ -994,9 +994,9 @@ function pascalVoiceTypeFacts(): {
 }
 
 describe('VOICE_TYPES синхронна с GnauralSchedule.pas (NP-D8)', () => {
-  test('семь типов: номера и имена — те же, что у движка, и в том же порядке', () => {
+  test('восемь типов: номера и имена — те же, что у движка, и в том же порядке', () => {
     const facts = pascalVoiceTypeFacts()
-    expect(facts.table.length).toBe(7) // если движок завёл восьмой — это не «поправить число»
+    expect(facts.table.length).toBe(8) // если движок завёл девятый — это не «поправить число»
     expect(VOICE_TYPES.map((t) => ({ index: t.index, name: t.name }))).toEqual(facts.table)
   })
 
