@@ -3,6 +3,7 @@
 // it is unit-testable.
 
 import { pointBalance, pointBeatFreq, pointVolume, type GTrackPoint, type GTrackVoice } from './gtrack-model'
+import { clampSamDepth } from './sam-depth'
 import { PCM_TYPE_INDEX } from './voice-types'
 
 /**
@@ -244,13 +245,19 @@ const FIELD_FINE_STEP: Readonly<Record<string, number>> = {
   timeSec: 0.01,
   baseFreq: 0.1,
   beatFreq: 0.1,
+  samDepth: 1,
   volL: 0.01,
   volR: 0.01,
 }
 
+/** sam-voice: the «big» step where it is not 1 — a degree is the FINE step of the depth. */
+const FIELD_BIG_STEP: Readonly<Record<string, number>> = {
+  samDepth: 10,
+}
+
 /**
  * PGS-D8 (point-inspector-group-step): a raw numeric value coerced into a field's sane range —
- * non-finite → 0, never negative, volume (volL/volR) capped at 1 — and rounded to 3 decimals so
+ * non-finite → 0, never negative, volume (volL/volR) capped at 1, depth at 180 — and rounded to 3 decimals so
  * fine-step arithmetic and typed input don't leave float dust. Pure; shared by stepFieldValue (the
  * spinner steps) and the table-header group SET (absolute bulk value across selected points).
  */
@@ -258,18 +265,19 @@ export function clampFieldValue(field: string, value: number): number {
   let next = Math.round((Number.isFinite(value) ? value : 0) * 1000) / 1000
   next = Math.max(0, next)
   if (field === 'volL' || field === 'volR') next = Math.min(1, next)
+  if (field === 'samDepth') next = clampSamDepth(next)
   return next
 }
 
 /**
  * PGS-D5 (point-inspector-group-step): the value after ONE spinner step on a numeric field. `big`
- * (Alt) steps by ±1 — the GT10.22 "big step"; otherwise by the field's fine step (FIELD_FINE_STEP,
+ * (Alt) steps by ±1 — the GT10.22 "big step" (the depth by ±10); otherwise by the field's fine step (FIELD_FINE_STEP,
  * unknown field → 1). Result is clamped/rounded via clampFieldValue. Pure so it is unit-testable;
  * callers (single form, table row Alt+Arrow, table header group step) just assign the result.
  */
 export function stepFieldValue(current: number, field: string, direction: 1 | -1, big: boolean): number {
   const base = Number.isFinite(current) ? current : 0
-  const step = big ? 1 : (FIELD_FINE_STEP[field] ?? 1)
+  const step = big ? (FIELD_BIG_STEP[field] ?? 1) : (FIELD_FINE_STEP[field] ?? 1)
   return clampFieldValue(field, base + direction * step)
 }
 

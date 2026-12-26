@@ -133,13 +133,26 @@
         </div>
         <!-- Derived controls (GT-D6): editing them maps back onto volL/volR. Owner 2026-08-14: общая
              громкость стоит ВЫШЕ отдельных каналов, слайдер баланса — под ними. -->
-        <q-input
-          :model-value="Number(volume.toFixed(3))" class="point-inspector-panel__field"
-          dense outlined type="number" :step="fieldStep('0.01')" min="0" max="1"
-          :label="t('audio.gtrackMode_volume')"
-          @update:model-value="(v) => { setVolume(Number(v) || 0); emitLive() }"
-          @blur="commitForm" @keyup.enter="commitForm"
-        />
+        <!-- sam-voice (SAM4.1): у точки голоса SAM слева от общей громкости стоит глубина. Парой, а не своей строкой:
+             так форма не становится выше, и прокрутка там, где её не было, не появляется. Без глубины обёртка для
+             раскладки не существует (display: contents), и форма прочих голосов прежняя. -->
+        <div :class="{ 'point-inspector-panel__pair': hasDepth }" :style="hasDepth ? undefined : { display: 'contents' }">
+          <span v-if="hasDepth" data-step-field="samDepth" style="display: contents">
+            <q-input
+              v-model.number="form.samDepth" class="point-inspector-panel__field"
+              @update:model-value="(v) => liveField('samDepth', v)"
+              dense outlined type="number" :step="fieldStep('1', '10')" :min="SAM_DEPTH_MIN" :max="SAM_DEPTH_MAX"
+              :label="t('audio.gtrackPointDepth')" @blur="commitForm" @keyup.enter="commitForm"
+            />
+          </span>
+          <q-input
+            :model-value="Number(volume.toFixed(3))" class="point-inspector-panel__field"
+            dense outlined type="number" :step="fieldStep('0.01')" min="0" max="1"
+            :label="t('audio.gtrackMode_volume')"
+            @update:model-value="(v) => { setVolume(Number(v) || 0); emitLive() }"
+            @blur="commitForm" @keyup.enter="commitForm"
+          />
+        </div>
         <div class="point-inspector-panel__pair">
           <span data-step-field="volL" style="display: contents">
             <q-input
@@ -217,6 +230,7 @@ import { ctrlStepValue } from '../composables/gtrack-render'
 import { formBufIsPristine } from '../composables/point-inspector-model'
 import { formatClipSec } from '../composables/pcm-clip-capsules'
 import type { PointFormValues, PointInspectorAction, PointInspectorSnapshot } from '../composables/point-inspector-model'
+import { SAM_DEPTH_DEFAULT, SAM_DEPTH_MAX, SAM_DEPTH_MIN, samDepthPart } from '../composables/sam-depth'
 import { useFieldBigStep } from '../composables/use-field-big-step'
 import { GNAURAL_MAX_POINT_TIME_SEC, pointTimeOverEngineLimit } from '../composables/voice-duration-limit'
 
@@ -431,10 +445,12 @@ onBeforeUnmount(() => {
 })
 // A mono/stereo or mode change resizes the CONTENT, not the panel box — no ResizeObserver tick fires,
 // so re-measure by hand once the new markup is in the DOM.
-watch(() => [props.snapshot.mode, props.snapshot.mono], () => void nextTick(measure))
+watch(() => [props.snapshot.mode, props.snapshot.mono, props.snapshot.form?.samDepth === undefined], () => void nextTick(measure))
 
 // ---- single-point input buffer (PI-D8) ---------------------------------------------------------
-const form = reactive({ timeSec: 0, baseFreq: 0, beatFreq: 0, volL: 0, volR: 0 })
+const form = reactive({ timeSec: 0, baseFreq: 0, beatFreq: 0, volL: 0, volR: 0, samDepth: SAM_DEPTH_DEFAULT as number })
+// sam-voice: the point has a depth exactly in a SAM voice; elsewhere the buffer's depth is not a value and goes nowhere.
+const hasDepth = computed<boolean>(() => props.snapshot.form?.samDepth !== undefined)
 // point-time-bound PTB-D3 (F-0121): a typed time the engine cannot count. The field says so in words and
 // the form applies nothing while it stands; the lanes layer refuses it too (the authority for every caller,
 // the detached window included) and takes an open live edit back to where the typing began.
@@ -450,7 +466,7 @@ let liveSent = false
 // key (not object identity) drives the watch.
 const formKey = computed<string>(() => {
   const f = props.snapshot.form
-  return f === null ? 'none' : `${f.timeSec},${f.baseFreq},${f.beatFreq},${f.volL},${f.volR}`
+  return f === null ? 'none' : `${f.timeSec},${f.baseFreq},${f.beatFreq},${f.volL},${f.volR},${f.samDepth ?? ''}`
 })
 // PCV-D18: WHICH point the form edits — a crossover re-sort moves the number, not the serial.
 const targetKey = computed<string>(() => `${props.snapshot.voiceName}|${props.snapshot.pointSerial ?? `n${props.snapshot.pointNumber}`}`)
@@ -462,6 +478,7 @@ function reseedForm(): void {
   form.beatFreq = f.beatFreq
   form.volL = f.volL
   form.volR = f.volR
+  form.samDepth = f.samDepth ?? SAM_DEPTH_DEFAULT
 }
 watch([formKey, targetKey], ([, aTarget], [, aOldTarget]) => {
   if (liveSent) {
@@ -502,7 +519,10 @@ function setBalance(b: number): void {
   form.volR = round3(clamp((s * (1 + bb)) / 2))
 }
 function formValues(): PointFormValues {
-  return { timeSec: Number(form.timeSec) || 0, baseFreq: Number(form.baseFreq) || 0, beatFreq: Number(form.beatFreq) || 0, volL: Number(form.volL) || 0, volR: Number(form.volR) || 0 }
+  return { timeSec: Number(form.timeSec) || 0, baseFreq: Number(form.baseFreq) || 0, beatFreq: Number(form.beatFreq) || 0, volL: Number(form.volL) || 0, volR: Number(form.volR) || 0, ...samDepthPart(hasDepth.value ? Number(form.samDepth) || 0 : undefined) }
+}
+function formIsPristine(): boolean {
+  return formBufIsPristine({ ...form, samDepth: hasDepth.value ? form.samDepth : undefined }, props.snapshot.form)
 }
 /** JF3.5 (JF-D6): every field commits on blur/Enter — the journal makes an unwanted value cheap.
  *  PN1.0 (PN-D9): but only what the user CHANGED — a pristine buffer stays silent. The composable
@@ -514,7 +534,7 @@ function commitForm(): void {
   // PTB-D3: a refused time commits nothing, and the field keeps what was typed with its error — re-seeding
   // would put the model's value back silently, and the refusal would vanish before it was read.
   const refused = timeOverLimit.value
-  if (!refused && !formBufIsPristine(form, props.snapshot.form)) emit('action', { kind: 'apply', values: formValues() })
+  if (!refused && !formIsPristine()) emit('action', { kind: 'apply', values: formValues() })
   if (!wasLive) return
   // PCV-D18: what was typed is already in the model — the commit above had nothing new to send, so
   // the live edit is closed explicitly; then the form shows what the model kept (a clamp, a rounding).
@@ -532,9 +552,9 @@ function liveField(aField: keyof typeof form, aValue: unknown): void {
   emitLive()
 }
 function emitLive(): void {
-  const values = [form.timeSec, form.baseFreq, form.beatFreq, form.volL, form.volR]
+  const values = [form.timeSec, form.baseFreq, form.beatFreq, form.volL, form.volR, ...(hasDepth.value ? [form.samDepth] : [])]
   if (!values.every((v) => typeof v === 'number' && Number.isFinite(v))) return
-  if (!liveSent && formBufIsPristine(form, props.snapshot.form)) return
+  if (!liveSent && formIsPristine()) return
   liveSent = true
   emit('action', { kind: 'apply', values: formValues(), live: true })
 }

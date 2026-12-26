@@ -80,13 +80,19 @@
              (`createVoiceCreateState`), в голос уходит то же `mono`.
              Не украшение диалога: формы точек ниже читают его из ТОГО ЖЕ снимка, и слайдер баланса
              появляется и исчезает вместе с переключателем — как в живой панели. -->
-        <q-btn-toggle
-          v-model="state.mono"
-          dense unelevated no-caps
-          toggle-color="primary"
-          data-testid="voice-create-mono"
-          :options="channelOptions"
-        />
+        <!-- sam-voice SAM-D9: у SAM моно не включается — показано «Стерео», подсказка говорит почему. -->
+        <div>
+          <q-btn-toggle
+            :model-value="voiceCreateMono(state)"
+            dense unelevated no-caps
+            toggle-color="primary"
+            data-testid="voice-create-mono"
+            :disable="!takesMono"
+            :options="channelOptions"
+            @update:model-value="(v: boolean) => { state.mono = v }"
+          />
+          <app-tooltip v-if="!takesMono">{{ t('audio.samMonoHint') }}</app-tooltip>
+        </div>
 
         <q-space />
 
@@ -191,6 +197,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ColorSwatchPicker from './ColorSwatchPicker.vue'
 import PanelWindow from '@panel/PanelWindow.vue'
+import AppTooltip from '@tooltip/AppTooltip.vue'
 
 import PointInspectorView from './PointInspectorView.vue'
 import {
@@ -200,12 +207,13 @@ import {
   createVoiceCreateState,
   isPcmVoiceType,
   setVoiceCreatePointCount,
+  voiceCreateMono,
   voiceCreateSnapshots,
   type VoiceCreatePointCount,
   type VoiceCreateState,
   type VoiceDuplicateSpec,
 } from '../composables/voice-create-model'
-import { VOICE_TYPES } from '../composables/voice-types'
+import { VOICE_TYPES, voiceTypeTakesMono } from '../composables/voice-types'
 import type { PointInspectorAction } from '../composables/point-inspector-model'
 import type { GTrackVoiceSpec } from '../composables/gtrack-model'
 import { useNewProjectDefaultsStore } from '../stores/new-project-defaults'
@@ -236,6 +244,7 @@ const state = reactive<VoiceCreateState>(
 )
 
 const isPcm = computed<boolean>(() => isPcmVoiceType(state.typeIndex))
+const takesMono = computed<boolean>(() => voiceTypeTakesMono(state.typeIndex))
 /** NP7.10: режим — из объявленного поля черновика. */
 const isDuplicate = computed<boolean>(() => state.duplicateOf !== null)
 

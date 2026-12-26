@@ -200,3 +200,31 @@ describe('track editor point table: time past the engine limit (PTB-D3)', () => 
     expect(gtracks.undoSteps.value.length).toBe(steps + 1)
   })
 })
+
+describe('sam-voice SAM-D9: «Моно» у голоса SAM', () => {
+  // Голоса добавляются в ту модель, что жива сейчас: в полном прогоне общий слой дорожек держит файл соседа.
+  test('не включается; включённое в файле выключается', async () => {
+    const gtracks = useSharedGtrackLanes()
+    const staging = useTrackEditor()
+    const add = (mono: boolean): number =>
+      gtracks.addVoice({ type: 'sam', typeIndex: 7, audioFilePath: '', description: `sam-${mono}`, mono, color: null, points: [0, 60].map((timeSec) => ({ timeSec, baseFreq: 200, beatFreqHalf: 5, volL: 0.5, volR: 0.5, samDepth: 90 })) }, { modes: ['base'] })!
+    const steps = gtracks.undoSteps.value.length
+    const [plain, wasMono] = [add(false), add(true)]
+    let edits = 2
+    try {
+      const mono = (id: number): boolean => gtracks.voices.value.find((v) => v.id === id)!.mono
+      expect([mono(plain), mono(wasMono)]).toEqual([false, true])
+      staging.retarget(gtracks.lanes.value.find((l) => l.voiceIds.includes(plain))!.id)
+      await nextTick()
+      expect(staging.voices.value.find((row) => row.id === plain)!.takesMono).toBe(false)
+      staging.setVoiceMono(plain, true)
+      expect(mono(plain)).toBe(false)
+      expect(gtracks.undoSteps.value).toHaveLength(steps + 2)
+      staging.setVoiceMono(wasMono, false)
+      edits += 1
+      expect(mono(wasMono)).toBe(false)
+    } finally {
+      for (let i = 0; i < edits; i += 1) gtracks.undoEdit() // соседям — прежняя модель
+    }
+  })
+})

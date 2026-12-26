@@ -16,6 +16,8 @@ export interface TrackEditorVoiceSnapshot {
   readonly id: number
   readonly description: string
   readonly mono: boolean
+  /** sam-voice SAM-D9: may mono be turned ON here; turning it off is always allowed. */
+  readonly takesMono: boolean
   /** A generator-produced voice: name/mono are read-only and the bar says so (TE2.2). */
   readonly preparse: boolean
   /** PVF4.2 (F-0036, QA-I43): this voice's name is a REFERENCE TO A FILE (vtPCM), not a caption —

@@ -49,3 +49,12 @@ export const PCM_TYPE_INDEX = voiceTypeIndexByName('pcm')
 
 /** sam-voice: the one type whose points have a depth (SAM-D2). Derived for the same reason. */
 export const SAM_TYPE_INDEX = voiceTypeIndexByName('sam')
+
+/**
+ * sam-voice SAM-D9: may the interface turn «Моно» ON for a voice of this type? Not for SAM: its movement is the
+ * difference between the ears, and the sum of the channels leaves a flutter of loudness in its place. A file that
+ * already says mono is played as it is, and the flag can be turned off.
+ */
+export function voiceTypeTakesMono(aTypeIndex: number): boolean {
+  return aTypeIndex !== SAM_TYPE_INDEX
+}

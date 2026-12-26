@@ -50,7 +50,7 @@ import {
 import { useSharedGtrackLanes } from './use-gtrack-lanes'
 import { pointTimeWithinEngineLimit } from './voice-duration-limit'
 import { samDepthPart } from './sam-depth'
-import { PCM_TYPE_INDEX } from './voice-types'
+import { PCM_TYPE_INDEX, voiceTypeTakesMono } from './voice-types'
 import { useAudioStore } from '../stores/audio'
 
 /** One voice of the edited track, as the editor's bars render it. */
@@ -58,6 +58,8 @@ export interface TrackEditorVoiceRow {
   readonly id: number
   readonly description: string
   readonly mono: boolean
+  /** sam-voice SAM-D9: may mono be turned ON here; turning it off is always allowed. */
+  readonly takesMono: boolean
   readonly preparse: boolean
   readonly pointCount: number
   /**
@@ -189,6 +191,7 @@ function buildTrackEditor(): TrackEditor {
         id: voice.id,
         description: voice.description,
         mono: voice.mono,
+        takesMono: voiceTypeTakesMono(voice.typeIndex),
         preparse: voice.preparse,
         pointCount: voice.points.length,
         audioFileRef: voice.typeIndex === PCM_VOICE_TYPE_INDEX,
@@ -372,6 +375,9 @@ function buildTrackEditor(): TrackEditor {
   }
 
   function setVoiceMono(voiceId: number, mono: boolean): void {
+    // SAM-D9: the bar's toggle is disabled then; this is the same refusal for a detached window that lags behind.
+    const voice = liveVoice(voiceId)
+    if (mono && voice !== null && !voiceTypeTakesMono(voice.typeIndex)) return
     editStaging('voice-mono', [voiceId], (m) => m.setVoiceMono(voiceId, mono))
   }
 

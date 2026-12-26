@@ -49,6 +49,7 @@ export function usePointInspectorSnapshot(): ComputedRef<PointInspectorSnapshot>
           beatFreq: r3(point.beatFreqHalf * 2), // display = full beat (GT-D6)
           volL: r3(point.volL),
           volR: r3(point.volR),
+          ...samDepthPart(point.samDepth === undefined ? undefined : r3(point.samDepth)),
         }
         // PTI-D4 + PS-D3: «#серийник позиция/всего». Живые: цель после PTI-D1 следует за личностью
         // точки, и номер честно перечитывается при вставках/удалениях соседей.

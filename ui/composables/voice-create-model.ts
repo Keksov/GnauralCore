@@ -40,7 +40,7 @@ import {
 } from './point-inspector-model'
 import { duplicateVoiceDescription } from './voice-actions'
 import { SAM_DEPTH_DEFAULT, samDepthPart } from './sam-depth'
-import { PCM_TYPE_INDEX, SAM_TYPE_INDEX, VOICE_TYPES } from './voice-types'
+import { PCM_TYPE_INDEX, SAM_TYPE_INDEX, VOICE_TYPES, voiceTypeTakesMono } from './voice-types'
 
 /**
  * Сколько стартовых точек просит владелец — «две/одну/ноль» (п. 7). Тип перечислением, а не
@@ -274,6 +274,12 @@ export function voiceCreateSnapshots(aState: VoiceCreateState): PointInspectorSn
   return out
 }
 
+/** sam-voice SAM-D9: моно, которое голос ВПРАВДУ получит. Выбор в черновике не стирается: сменили тип с SAM на
+ *  другой — он снова в силе. */
+export function voiceCreateMono(aState: Pick<VoiceCreateState, 'mono' | 'typeIndex'>): boolean {
+  return aState.mono && voiceTypeTakesMono(aState.typeIndex)
+}
+
 function voicePointSnapshot(aState: VoiceCreateState, aPoint: VoiceCreatePoint, aIndex: number): PointInspectorSnapshot {
   const form: PointFormValues = {
     timeSec: round3(aPoint.timeSec),
@@ -281,6 +287,8 @@ function voicePointSnapshot(aState: VoiceCreateState, aPoint: VoiceCreatePoint, 
     beatFreq: round3(beatFromHalf(aPoint.beatFreqHalf)), // показ = полная частота (GT-D6)
     volL: round3(aPoint.volL),
     volR: round3(aPoint.volR),
+    // sam-voice: поле глубины есть у формы, только пока выбран тип SAM.
+    ...samDepthPart(aState.typeIndex === SAM_TYPE_INDEX ? round3(aPoint.samDepth ?? SAM_DEPTH_DEFAULT) : undefined),
   }
 
   return {
@@ -294,7 +302,7 @@ function voicePointSnapshot(aState: VoiceCreateState, aPoint: VoiceCreatePoint, 
     multiCount: 0,
     canUndo: false,
     canRedo: false,
-    mono: aState.mono,
+    mono: voiceCreateMono(aState),
     form,
     pointNumber: aIndex + 1,
     pointSerial: null,
@@ -440,7 +448,7 @@ export function buildVoiceCreateSpec(aState: VoiceCreateState): GTrackVoiceSpec 
     type: voiceType.name,
     typeIndex: voiceType.index,
     description: voiceCreateDescription(aState),
-    mono: aState.mono,
+    mono: voiceCreateMono(aState),
     color: aState.color,
     // Разрешённого пути у нового голоса нет ни у одного типа: PCM его получит через свою ручку.
     audioFilePath: '',
@@ -477,7 +485,7 @@ export function buildVoiceDuplicateSpec(aState: VoiceCreateState): VoiceDuplicat
     throw new Error('voice-create: a new-voice draft has no original to duplicate')
   }
   const overrides: GTrackVoiceDuplicateOverrides = isPcmVoiceType(aState.typeIndex)
-    ? { mono: aState.mono, color: aState.color }
-    : { description: voiceCreateDescription(aState), mono: aState.mono, color: aState.color }
+    ? { mono: voiceCreateMono(aState), color: aState.color }
+    : { description: voiceCreateDescription(aState), mono: voiceCreateMono(aState), color: aState.color }
   return { voiceId: aState.duplicateOf, overrides }
 }

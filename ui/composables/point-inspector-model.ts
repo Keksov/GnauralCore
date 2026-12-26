@@ -334,7 +334,7 @@ export function markRowBufCommitted(buf: TableRowBuf): void {
  * double send is gone.
  */
 export function formBufIsPristine(
-  buf: { readonly timeSec: number; readonly baseFreq: number; readonly beatFreq: number; readonly volL: number; readonly volR: number },
+  buf: { readonly timeSec: number; readonly baseFreq: number; readonly beatFreq: number; readonly volL: number; readonly volR: number; readonly samDepth?: number },
   snapshotForm: PointFormValues | null,
 ): boolean {
   if (snapshotForm === null) return true
@@ -343,6 +343,7 @@ export function formBufIsPristine(
     && buf.beatFreq === snapshotForm.beatFreq
     && buf.volL === snapshotForm.volL
     && buf.volR === snapshotForm.volR
+    && buf.samDepth === snapshotForm.samDepth
 }
 
 /**

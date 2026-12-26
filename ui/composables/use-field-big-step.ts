@@ -15,8 +15,8 @@ import { onBeforeUnmount, onMounted, ref, type Ref } from 'vue'
 export interface FieldBigStep {
   /** True while Alt is held — the number inputs switch to the coarse step. */
   readonly altBigStep: Ref<boolean>
-  /** `step` attribute for a numeric input: the fine step normally, 1 while Alt is held. */
-  readonly fieldStep: (fine: string) => string
+  /** `step` attribute for a numeric input: the fine step normally, the big one (1 by default) while Alt is held. */
+  readonly fieldStep: (fine: string, big?: string) => string
 }
 
 /**
@@ -29,8 +29,8 @@ export function useFieldBigStep(
 ): FieldBigStep {
   const altBigStep = ref(false)
 
-  function fieldStep(fine: string): string {
-    return altBigStep.value ? '1' : fine
+  function fieldStep(fine: string, big = '1'): string {
+    return altBigStep.value ? big : fine
   }
 
   function onWindowKeyDown(event: KeyboardEvent): void {

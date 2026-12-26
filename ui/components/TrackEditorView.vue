@@ -126,9 +126,13 @@
                 dense
                 :model-value="voice.mono"
                 :label="t('audio.trackEditorMono')"
-                :disable="voice.preparse"
+                :disable="voice.preparse || (!voice.takesMono && !voice.mono)"
+                :data-mono-refused="voice.takesMono ? undefined : ''"
                 @update:model-value="(v: boolean) => emit('action', { kind: 'set-mono', voiceId: voice.id, mono: v })"
-              />
+              >
+                <!-- sam-voice SAM-D9: у SAM моно не включается; включённое в файле выключить можно. -->
+                <app-tooltip v-if="!voice.takesMono">{{ t('audio.samMonoHint') }}</app-tooltip>
+              </q-toggle>
               <q-toggle
                 dense
                 :model-value="voice.muted"

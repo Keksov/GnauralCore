@@ -100,7 +100,7 @@
         <tbody>
           <template v-for="group in displayGroups" :key="group.voiceId">
             <tr class="point-table__group-row" @click="toggleGroup(group.voiceId)">
-              <td colspan="7">
+              <td :colspan="3 + valueColumns.length">
                 <q-icon :name="collapsed.has(group.voiceId) ? 'chevron_right' : 'expand_more'" size="18px" />
                 {{ group.name }} <span class="text-grey">({{ group.rows.length }})</span>
               </td>
@@ -153,6 +153,16 @@
                     v-else
                     v-model.number="row.beatFreq" dense borderless type="number" input-class="text-right" :step="fieldStep('0.1')" min="0"
                     @update:model-value="(v) => liveRowField(row.voiceId, row.pointIndex, 'beatFreq', v)"
+                    @blur="commitRowNow(row.voiceId, row.pointIndex)" @keyup.enter="commitRowNow(row.voiceId, row.pointIndex)"
+                  />
+                </td>
+                <!-- sam-voice (SAM4.1): столбец есть, только когда в таблице есть голос SAM. -->
+                <td v-if="hasDepthColumn" class="point-table__col-num" data-step-field="samDepth" :data-step-row="`${row.voiceId}:${row.pointIndex}`">
+                  <span v-if="row.samDepth === undefined" class="text-grey point-table__no-value" data-no-depth>—</span>
+                  <q-input
+                    v-else
+                    v-model.number="row.samDepth" dense borderless type="number" input-class="text-right" :step="fieldStep('1', '10')" :min="SAM_DEPTH_MIN" :max="SAM_DEPTH_MAX"
+                    @update:model-value="(v) => liveRowField(row.voiceId, row.pointIndex, 'samDepth', v)"
                     @blur="commitRowNow(row.voiceId, row.pointIndex)" @keyup.enter="commitRowNow(row.voiceId, row.pointIndex)"
                   />
                 </td>
@@ -212,7 +222,7 @@ import PointTailModeDialog from './PointTailModeDialog.vue'
 import { clampFieldValue, ctrlStepValue, stepFieldValue } from '../composables/gtrack-render'
 import type { PointTableAction, PointTableGroup, PointRowValues, TableRowBuf } from '../composables/point-inspector-model'
 import { markRowBufCommitted, reconcileTableRows, rowBufIsPristine, tableValuesToPointPatch } from '../composables/point-inspector-model'
-import { samDepthPart } from '../composables/sam-depth'
+import { SAM_DEPTH_MAX, SAM_DEPTH_MIN, samDepthPart } from '../composables/sam-depth'
 import { useFieldBigStep } from '../composables/use-field-big-step'
 import { usePointTableClipboard, usePointTableTailPrefs } from '../composables/use-point-table-prefs'
 import { GNAURAL_MAX_POINT_TIME_SEC, pointTimeOverEngineLimit } from '../composables/voice-duration-limit'
@@ -269,7 +279,7 @@ function toggleGroup(voiceId: number): void {
 }
 
 function rowValues(row: TableRowBuf): PointRowValues {
-  return { baseFreq: Number(row.baseFreq) || 0, beatFreq: Number(row.beatFreq) || 0, volL: Number(row.volL) || 0, volR: Number(row.volR) || 0, ...samDepthPart(row.samDepth) }
+  return { baseFreq: Number(row.baseFreq) || 0, beatFreq: Number(row.beatFreq) || 0, volL: Number(row.volL) || 0, volR: Number(row.volR) || 0, ...samDepthPart(row.samDepth === undefined ? undefined : Number(row.samDepth) || 0) }
 }
 
 /**
@@ -342,7 +352,7 @@ function liveRowField(voiceId: number, pointIndex: number, field: 'timeSec' | Va
     emit('action', { kind: 'apply-row-time', voiceId, pointIndex, timeSec: row.timeSec, live: true })
     return
   }
-  if (![row.baseFreq, row.beatFreq, row.volL, row.volR].every(isNumber)) return
+  if (![row.baseFreq, row.beatFreq, row.volL, row.volR, ...(row.samDepth === undefined ? [] : [row.samDepth])].every(isNumber)) return
   liveRows.add(key)
   emit('action', { kind: 'apply-row', voiceId, pointIndex, values: rowValues(row), live: true })
 }
@@ -364,7 +374,7 @@ onBeforeUnmount(() => {
 function applyAllRows(): void {
   // PGS6.1: flush any value still sitting in a bulk-SET cell into the buffer, so «Применить» — not
   // just Enter — applies it.
-  for (const col of valueColumns) writeBulkToBuffer(col.field)
+  for (const col of valueColumns.value) writeBulkToBuffer(col.field)
   // PTB-D3: a row whose time is past the engine's limit (its cell already says so) refuses the batch —
   // the lanes layer would refuse it anyway, as ONE undo unit.
   if (rows.value.some((r) => pointTimeOverEngineLimit(r.timeSec))) return
@@ -382,13 +392,15 @@ function applyAllRows(): void {
 // GT10.22 big step), like a normal number field's spinner. Under autosave it commits the affected
 // rows via apply-all-rows (setMultiplePointValues = ONE undo per click, GT3.16); with autosave off it
 // only stages into the buffer and «Применить» commits — exactly like the per-row inputs.
-type ValueField = 'baseFreq' | 'beatFreq' | 'volL' | 'volR'
-const valueColumns: ReadonlyArray<{ readonly field: ValueField; readonly label: string }> = [
+type ValueField = 'baseFreq' | 'beatFreq' | 'samDepth' | 'volL' | 'volR'
+const hasDepthColumn = computed<boolean>(() => rows.value.some((r) => r.samDepth !== undefined))
+const valueColumns = computed<ReadonlyArray<{ readonly field: ValueField; readonly label: string }>>(() => [
   { field: 'baseFreq', label: 'audio.gtrackPointBase' },
   { field: 'beatFreq', label: 'audio.gtrackPointBeat' },
+  ...(hasDepthColumn.value ? [{ field: 'samDepth', label: 'audio.gtrackPointDepth' } as const] : []),
   { field: 'volL', label: 'audio.gtrackPointVolL' },
   { field: 'volR', label: 'audio.gtrackPointVolR' },
-]
+])
 const anyChecked = computed<boolean>(() => rows.value.some((r) => r.checked))
 // Tri-state header checkbox: null renders as the indeterminate dash for a partial selection.
 const allCheckedState = computed<boolean | null>(() => {
@@ -402,11 +414,11 @@ function setAllChecked(next: boolean | null): void {
 }
 
 // PCV-D20: строки PCM-голоса (у них частоты не правятся) и отбор строк, которые задевает правка колонки:
-// стрелки, общее поле и его живая правка частот строки PCM не трогают.
+// стрелки, общее поле и его живая правка частот строки PCM не трогают. Так же глубина не трогает строки без неё.
 const pcmVoices = computed<ReadonlySet<number>>(() => new Set(props.groups.filter((g) => g.pcm === true).map((g) => g.voiceId)))
 function columnTargets(field: ValueField): TableRowBuf[] {
   const freq = field === 'baseFreq' || field === 'beatFreq'
-  return rows.value.filter((r) => r.checked && !(freq && pcmVoices.value.has(r.voiceId)))
+  return rows.value.filter((r) => r.checked && !(freq && pcmVoices.value.has(r.voiceId)) && !(field === 'samDepth' && r.samDepth === undefined))
 }
 
 function stepColumn(field: ValueField, direction: 1 | -1, ev: Event): void {
@@ -428,7 +440,7 @@ function stepColumn(field: ValueField, direction: 1 | -1, ev: Event): void {
 // the cells) and the cell clears. When Autosave is ON the write is also committed at once (one undo).
 // When OFF it only stages into the buffer — «Применить» commits it, exactly like the per-row inputs.
 // PGS9.1 (owner): NO input-timeout autosave — applied only on Enter or on blur. Same handler for both.
-const bulkInput = reactive<Record<ValueField, string>>({ baseFreq: '', beatFreq: '', volL: '', volR: '' })
+const bulkInput = reactive<Record<ValueField, string>>({ baseFreq: '', beatFreq: '', samDepth: '', volL: '', volR: '' })
 
 function writeBulkToBuffer(field: ValueField): TableRowBuf[] | null {
   const raw = String(bulkInput[field] ?? '').trim()

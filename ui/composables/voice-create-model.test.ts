@@ -842,7 +842,11 @@ describe('NP5.1: режим draft НЕ ПИШЕТ В МОДЕЛЬ — струк
 
     expect(dialog).toContain("{ value: true, label: t('audio.voiceCreateMono') }")
     expect(dialog).toContain("{ value: false, label: t('audio.voiceCreateStereo') }")
-    expect(dialog).toMatch(/<q-btn-toggle\s+v-model="state\.mono"[^>]*:options="channelOptions"/u)
+    // sam-voice SAM-D9: показано моно, которое голос вправду получит; пишется прежнее поле. Подсказка подключена.
+    const toggle = /<q-btn-toggle\s+:model-value="voiceCreateMono\(state\)"[\s\S]*?\/>/u.exec(dialog)?.[0] ?? ''
+    expect(toggle).toContain(':options="channelOptions"')
+    expect(toggle).toContain('@update:model-value="(v: boolean) => { state.mono = v }"')
+    expect(dialog).toContain("import AppTooltip from '@tooltip/AppTooltip.vue'")
   })
 
   test('NP7.10: режим дубля в диалоге — объявленный: проп `seed`, поле `duplicateOf`, своё событие', () => {

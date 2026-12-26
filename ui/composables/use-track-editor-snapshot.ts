@@ -78,6 +78,7 @@ export function useTrackEditorSnapshot(): ComputedRef<TrackEditorSnapshot> {
       id: voice.id,
       description: voice.description,
       mono: voice.mono,
+      takesMono: voice.takesMono,
       preparse: voice.preparse,
       audioFileRef: voice.audioFileRef,
       pointCount: voice.pointCount,
