@@ -81,7 +81,8 @@ describe('resolveOrder (GD-D2)', () => {
   test('the common case: a lane whose curves were dragged gains its spectrum sub-lane', () => {
     // Everything the owner ever arranged is in `stored`; only the newly enabled sub-lane is not.
     // PCV-D15: a lane without a PCM voice never shows «Клипы» — the four curve modes are what is on screen.
-    const present = [...GTRACK_MODES.filter((m) => m !== 'clips').map(modeGraphId), LANE_GRAPH_WAVE, LANE_GRAPH_SPECTRUM]
+    // SAM-D13: the same for a lane without a SAM voice and «Глубина».
+    const present = [...GTRACK_MODES.filter((m) => m !== 'clips' && m !== 'depth').map(modeGraphId), LANE_GRAPH_WAVE, LANE_GRAPH_SPECTRUM]
     const dragged = [modeGraphId('volume'), modeGraphId('base'), modeGraphId('beat'), modeGraphId('balance'), LANE_GRAPH_WAVE]
     const out = resolveOrder(present, dragged)
     expect(out).toEqual([...dragged, LANE_GRAPH_SPECTRUM]) // lands under the wave, its neighbour

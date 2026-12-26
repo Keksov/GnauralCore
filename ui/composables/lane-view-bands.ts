@@ -16,6 +16,8 @@ export type LaneBand = 'beat' | 'balance' | 'clips'
 
 export interface LaneBandState {
   readonly beatBand: boolean
+  /** sam-voice SAM-D16: false — на полосе одни голоса SAM, полосы бита у них нет; не задано — есть. */
+  readonly beatBandAvailable?: boolean
   readonly balanceBand: boolean
   readonly clipBand: boolean
   readonly clipBandAvailable: boolean
@@ -27,7 +29,7 @@ export interface LaneModeBand {
 }
 
 export function laneModeBands(aMode: GTrackMode, aState: LaneBandState): LaneModeBand[] {
-  if (aMode === 'base') return [{ band: 'beat', on: aState.beatBand }]
+  if (aMode === 'base') return aState.beatBandAvailable === false ? [] : [{ band: 'beat', on: aState.beatBand }]
   if (aMode === 'clips') return [{ band: 'balance', on: aState.balanceBand }]
   if (aMode !== 'volume') return []
   const bands: LaneModeBand[] = [{ band: 'balance', on: aState.balanceBand }]

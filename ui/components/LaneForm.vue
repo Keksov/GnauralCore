@@ -336,14 +336,15 @@ const WAVE_SCALE_OPTIONS: { label: string; value: WaveformScale; slot: string }[
 ]
 
 // LS-D15: по строке на режим кривых; полосы режима — на его строке (laneModeBands, PCV-D5). PCV-D15: «Клипы» —
-// строка только у дорожки с PCM-голосом (или там, где режим включён, — чтобы его можно было снять), offeredModes.
+// строка только у дорожки с PCM-голосом (или там, где режим включён, — чтобы его можно было снять), offeredModes. SAM-D13: «Глубина» — так же, у дорожки с голосом SAM.
 const modeRows = computed(() =>
-  offeredModes(props.form.clipBandAvailable, props.form.modes).map((mode) => ({
+  offeredModes({ pcm: props.form.clipBandAvailable, sam: props.form.depthAvailable }, props.form.modes).map((mode) => ({
     mode,
     on: props.form.modes.includes(mode),
     label: t(`audio.gtrackMode_${mode}`),
     bands: laneModeBands(mode, {
       beatBand: props.form.beatBand,
+      beatBandAvailable: props.form.beatBandAvailable,
       balanceBand: props.form.balanceBand,
       clipBand: props.form.clipBand,
       clipBandAvailable: props.form.clipBandAvailable,
@@ -361,7 +362,7 @@ const CLIP_VIEW_LABEL_KEY: Readonly<Record<AudioClipView, string>> = {
 const clipViewOptions = computed(() => CLIP_VIEWS.map((aView) => ({ label: t(CLIP_VIEW_LABEL_KEY[aView]), value: aView, slot: aView })))
 // «Полоса баланса» — подложка «Клипов» и «Громкости» (laneModeBands): инертна, пока график клипов скрыт.
 const balanceBandLive = computed(() => props.form.audioView.keepClipView !== 'hidden')
-const FREQUENCY_MODES: readonly GTrackMode[] = ['base', 'beat']
+const FREQUENCY_MODES: readonly GTrackMode[] = ['base', 'beat', 'depth']
 const staleFrequencyModes = computed(() => FREQUENCY_MODES.filter((aMode) => props.form.modes.includes(aMode)))
 
 function onBand(aBand: LaneBand, aOn: boolean): void {

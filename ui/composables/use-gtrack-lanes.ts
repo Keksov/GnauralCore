@@ -16,7 +16,7 @@ import { GTRACK_MODES, pointValue, valuePatchForMode, voicePlottedInMode, type G
 import { findPreparseVoiceIds } from './gtrack-xml'
 import { applyEndClickFix, applyLoopClickFix, applyLoopClickFixReverse, applyZeroRunFix, clipUnloadableDiagnostics, filterIgnored, lintSchedule, mergeDiagnostics, type ClipEntryLike, type GTrackDiagnostic } from './gtrack-lint'
 import { getClipSummaryStore } from './clip-summary-store'
-import { PCM_TYPE_INDEX } from './voice-types'
+import { PCM_TYPE_INDEX, SAM_TYPE_INDEX } from './voice-types'
 import { pointTimeWithinEngineLimit } from './voice-duration-limit'
 import { applyLaneAudioView, giveClipsToNewAudioLanes, laneIsAudioOnly, laneModesShowClips, type LaneAudioView } from './lane-audio-view'
 import { perfLog, perfLogVerbose, perfNow, scheduleSize } from './perf-log'
@@ -30,7 +30,7 @@ import { addPointAfter as addPointAfterOp, type NewPointDefaults } from './point
 // NP6.2 (NP-D14): правило режима Free Hand — какую кривую взял клик и что с ней делать. Тоже чистое.
 import { curvePointAt, planFreeHandPoint } from './free-hand-point'
 import type { PointValuePatch } from './point-inspector-model'
-import { samDepthPart } from './sam-depth'
+import { SAM_DEPTH_DEFAULT, samDepthPart } from './sam-depth'
 import { useNewProjectDefaultsStore } from '../stores/new-project-defaults'
 import { createLaneFileWrite } from './lane-file-write'
 import { createLaneSelection, multiSelectionKey } from './lane-selection'
@@ -2784,7 +2784,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     // ОТ ЧЕГО считается значение: точка КРИВОЙ в этот момент. За концами набора кривая плоская, то
     // есть это копия крайней точки — ровно «значения — копия последней точки» из NP-D15, и второй
     // формулировки того же здесь нет. У пустого голоса кривой нет вовсе, и четвёрку дают умолчания.
-    const base = curvePointAt(voice.points, plan.timeSec) ?? emptyVoicePoint(plan.timeSec)
+    const base = curvePointAt(voice.points, plan.timeSec) ?? emptyVoicePoint(plan.timeSec, voice)
     const patch = valuePatchForMode(base, mode, value, voice.mono)
     const perfStart = perfNow()
     let idx = -1
@@ -2811,7 +2811,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   /** NP6.2: первая точка ПУСТОГО голоса — значения из Настроек (NP-D16), время от правила (там 0:
    *  формат хранит длительности, и первая точка стоит в нуле по построению). Стор спрашивается в
    *  момент жеста и только когда он вправду нужен — см. шапку `newPointDefaults`. */
-  function emptyVoicePoint(aTimeSec: number): GTrackPoint {
+  function emptyVoicePoint(aTimeSec: number, aVoice: Pick<GTrackVoice, 'typeIndex'>): GTrackPoint {
     const defaults = newPointDefaults()
     return {
       id: '',
@@ -2820,6 +2820,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       beatFreqHalf: defaults.beatFreqHalf,
       volL: defaults.volL,
       volR: defaults.volR,
+      // sam-voice: без глубины у точки жест на кривой «Глубина» потерял бы своё значение (valuePatchForMode).
+      ...samDepthPart(aVoice.typeIndex === SAM_TYPE_INDEX ? SAM_DEPTH_DEFAULT : undefined),
     }
   }
   /** GT3.6: remove the currently selected point (Delete key). False when blocked (min 2 points). */

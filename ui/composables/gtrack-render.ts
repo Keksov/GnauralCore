@@ -3,16 +3,17 @@
 // it is unit-testable.
 
 import { pointBalance, pointBeatFreq, pointVolume, type GTrackPoint, type GTrackVoice } from './gtrack-model'
-import { clampSamDepth } from './sam-depth'
-import { PCM_TYPE_INDEX } from './voice-types'
+import { SAM_DEPTH_DEFAULT, SAM_DEPTH_MAX, SAM_DEPTH_MIN, clampSamDepth } from './sam-depth'
+import { PCM_TYPE_INDEX, SAM_TYPE_INDEX } from './voice-types'
 
 /**
  * pcm-viz PCV-D15: 'clips' — the clip lane. Its axis, its point value and every drag are the VOLUME's
  * (`isVolumeAxisMode`); only the underlay differs (full-height clip blocks) and only PCM voices are drawn.
  * Placed before 'volume' in the canonical order, so a lane showing both stacks the clips above the curve.
+ * sam-voice SAM-D13: 'depth' — the modulation depth of SAM voices, 0..180°; only they are drawn on it.
  */
-export type GTrackMode = 'base' | 'beat' | 'clips' | 'volume' | 'balance'
-export const GTRACK_MODES: readonly GTrackMode[] = ['base', 'beat', 'clips', 'volume', 'balance']
+export type GTrackMode = 'base' | 'beat' | 'depth' | 'clips' | 'volume' | 'balance'
+export const GTRACK_MODES: readonly GTrackMode[] = ['base', 'beat', 'depth', 'clips', 'volume', 'balance']
 
 /** PCV-D15: the modes drawn on the 0..1 volume axis with the volume's value, drag and balance corridor. */
 export function isVolumeAxisMode(aMode: GTrackMode): boolean {
@@ -20,11 +21,18 @@ export function isVolumeAxisMode(aMode: GTrackMode): boolean {
 }
 
 /**
- * PCV-D15: the modes a menu OFFERS — «Клипы» only where there is a PCM voice to show (`aHasPcm`), or where it is
- * already on (`aShown`, so it can be switched off). Every other mode is always offered.
+ * PCV-D15, SAM-D13: the modes a menu OFFERS — «Клипы» only where there is a PCM voice to show, «Глубина» only where
+ * there is a SAM one (`aHas`), or where the mode is already on (`aShown`, so it can be switched off). Every other
+ * mode is always offered.
  */
-export function offeredModes(aHasPcm: boolean, aShown: readonly GTrackMode[] = []): GTrackMode[] {
-  return GTRACK_MODES.filter((m) => m !== 'clips' || aHasPcm || aShown.includes(m))
+export function offeredModes(aHas: { readonly pcm: boolean; readonly sam: boolean }, aShown: readonly GTrackMode[] = []): GTrackMode[] {
+  return GTRACK_MODES.filter((m) => aShown.includes(m) || (m === 'clips' ? aHas.pcm : m === 'depth' ? aHas.sam : true))
+}
+
+/** sam-voice SAM-D16: the beat band is «base ± beat/2», the two carriers of a binaural voice. A SAM voice has one
+ *  carrier in both ears, so there is no band to draw, to grab or to make room for on the axis. */
+export function voiceHasBeatBand(aVoice: Pick<GTrackVoice, 'typeIndex'>): boolean {
+  return aVoice.typeIndex !== SAM_TYPE_INDEX
 }
 
 /**
@@ -37,6 +45,7 @@ export function offeredModes(aHasPcm: boolean, aShown: readonly GTrackMode[] = [
 export function voicePlottedInMode(aVoice: Pick<GTrackVoice, 'typeIndex'>, aMode: GTrackMode): boolean {
   const pcm = aVoice.typeIndex === PCM_TYPE_INDEX
   if (aMode === 'clips') return pcm
+  if (aMode === 'depth') return aVoice.typeIndex === SAM_TYPE_INDEX
   return !(pcm && (aMode === 'base' || aMode === 'beat'))
 }
 
@@ -60,6 +69,8 @@ export function pointValue(p: GTrackPoint, mode: GTrackMode): number {
       return p.baseFreq
     case 'beat':
       return pointBeatFreq(p)
+    case 'depth':
+      return p.samDepth ?? SAM_DEPTH_DEFAULT
     case 'clips':
     case 'volume':
       return pointVolume(p)
@@ -69,12 +80,13 @@ export function pointValue(p: GTrackPoint, mode: GTrackMode): number {
 }
 
 /** GT3.2: fields a drag can change (a subset of GTrackPointField, excluding timeSec). */
-export type GTrackValuePatch = Partial<Record<'baseFreq' | 'beatFreqHalf' | 'volL' | 'volR', number>>
+export type GTrackValuePatch = Partial<Record<'baseFreq' | 'beatFreqHalf' | 'volL' | 'volR' | 'samDepth', number>>
 
 /**
  * Inverse of pointValue (GT-D6): map a dragged mode-value back to the raw point fields.
  * - base  -> baseFreq (>= 0)
  * - beat  -> beatFreqHalf = value / 2 (>= 0)
+ * - depth -> samDepth, 0..180 (SAM-D3); a point without a depth (not a SAM voice's) — no-op
  * - volume-> scale volL/volR to the new mean, preserving the L/R ratio (balance); mono sets both
  * - balance-> re-split the current total volL+volR by the balance in [-1, 1]; mono / silence: no-op
  * Volumes are clamped to [0, 1].
@@ -91,6 +103,8 @@ export function valuePatchForMode(
       return { baseFreq: Math.max(0, value) }
     case 'beat':
       return { beatFreqHalf: Math.max(0, value / 2) }
+    case 'depth':
+      return p.samDepth === undefined ? {} : { samDepth: clampSamDepth(value) }
     case 'clips':
     case 'volume': {
       const target = clampVol(value)
@@ -367,6 +381,9 @@ export function gtrackAxis(
   if (mode === 'balance') {
     return { min: -1, max: 1, scale: 'linear', topLabel: 'R', midLabel: 'C', botLabel: 'L' }
   }
+  if (mode === 'depth') {
+    return { min: SAM_DEPTH_MIN, max: SAM_DEPTH_MAX, scale: 'linear', topLabel: '180°', midLabel: '90°', botLabel: '0°' }
+  }
   // base / beat — collect the value range across all points.
   // GT11.17: a non-positive base value is NO LONGER skipped. It used to be (log10(0) = -Inf), which
   // left it out of the range AND clamped it to the axis minimum — on wakeup.gnaural (flat ~100 Hz)
@@ -393,7 +410,7 @@ export function gtrackAxis(
       if (v > hi) hi = v
       // owner 2026-07-14: when the beat band is shown, widen the base axis to fit base ± beat/2 so the
       // band is fully visible (not clipped) — matching the Schedule tab's frequency range.
-      if (mode === 'base' && beatBand) {
+      if (mode === 'base' && beatBand && voiceHasBeatBand(voice)) {
         const upper = p.baseFreq + p.beatFreqHalf
         const lower = p.baseFreq - p.beatFreqHalf
         if (upper > hi) hi = upper

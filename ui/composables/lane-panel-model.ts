@@ -15,7 +15,8 @@
 // и переразрешается после пересборки модели (LNP-D12); здесь — чистое правило переразрешения.
 import { laneSoloGraphsShown, laneSoloHiddenParts, type LaneSoloGraphsInput } from './lane-solo-graphs'
 import type { SoloPart } from './lane-solo-audio'
-import type { GTrackMode } from './gtrack-render'
+import { voiceHasBeatBand, type GTrackMode } from './gtrack-render'
+import { SAM_TYPE_INDEX } from './voice-types'
 import { laneBlockId, resolveOrder } from './graph-order'
 import { laneAccentColor, laneOwnColor, laneStripeColor } from './gtrack-voice-color'
 import { laneAudioViewOf, laneIsAudioOnly, type LaneAudioView, type LaneAudioViewShown } from './lane-audio-view'
@@ -140,9 +141,13 @@ export interface LaneFormSnapshot {
   readonly hiddenParts: readonly SoloPart[]
   readonly curvesShown: boolean
   readonly beatBand: boolean
+  /** sam-voice SAM-D16: есть ли на полосе голос, у которого полоса бита бывает (не SAM). Пустая полоса — да. */
+  readonly beatBandAvailable: boolean
   readonly balanceBand: boolean
   readonly clipBand: boolean
   readonly clipBandAvailable: boolean
+  /** sam-voice SAM-D13: на полосе есть голос SAM — предлагается режим «Глубина». */
+  readonly depthAvailable: boolean
   readonly clipStrip: boolean
   readonly clipStripAvailable: boolean
   /**
@@ -364,9 +369,11 @@ export function buildLaneFormSnapshot(
     hiddenParts: laneSoloHiddenParts(aLane, aIsGnaural),
     curvesShown: !aLane.curvesHidden,
     beatBand: aLane.beatBand,
+    beatBandAvailable: laneVoices.length === 0 || laneVoices.some(voiceHasBeatBand),
     balanceBand: aLane.balanceBand,
     clipBand: aLane.clipBand,
     clipBandAvailable: aLane.clipBandAvailable,
+    depthAvailable: laneVoices.some((aVoice) => aVoice.typeIndex === SAM_TYPE_INDEX),
     clipStrip: aLane.clipStrip,
     clipStripAvailable: aLane.clipStripAvailable,
     audioOnly: laneIsAudioOnly(laneVoices),

@@ -36,7 +36,7 @@
     <!-- GT3.7 (owner req. 10): mark a lane that contains a generated (preparse) voice. -->
     <span v-if="hasPreparse" class="gtrack-view__badge">{{ t('audio.gtrackGenerated') }}</span>
     <!-- pcm-viz PCV-D17: a frequency graph of PCM voices only — nothing is plotted, so say why. -->
-    <span v-if="nothingToPlot" class="gtrack-view__no-plot" data-gtrack-no-plot="1">{{ t(mode === 'clips' ? 'audio.gtrackClipNoClips' : 'audio.gtrackClipNoFrequency') }}</span>
+    <span v-if="nothingToPlot" class="gtrack-view__no-plot" data-gtrack-no-plot="1">{{ t(mode === 'clips' ? 'audio.gtrackClipNoClips' : mode === 'depth' ? 'audio.gtrackDepthNoSam' : 'audio.gtrackClipNoFrequency') }}</span>
     <!-- ME1.1 (ME-D1, owner 2026-09-04: «иконка-глаз в каждом типе графика»): the hide-eye every
          schedule graph now carries, in the same top-right corner as the solo wave/spectrum ones
          (LS-D10, WaveformView.__actions). No gear beside it — a lane's gear lives in the track bar
@@ -106,6 +106,7 @@ import {
   pointValue,
   unitToValue,
   valueToUnit,
+  voiceHasBeatBand,
   voicePlottedInMode,
   type GTrackBaseScale,
   type GTrackMode,
@@ -532,7 +533,7 @@ function draw(): void {
     const color = voiceDotColor(voice, vi)
     // owner 2026-07-14: shade the binaural beat band (base ± beat/2) under the base curve — the two
     // carrier frequencies the ears actually hear — mirroring the Schedule tab. 'base' mode only.
-    if (props.mode === 'base' && props.showBeatBand) {
+    if (props.mode === 'base' && props.showBeatBand && voiceHasBeatBand(voice)) {
       ctx.beginPath()
       for (let i = 0; i < pts.length; i += 1) {
         const upper = (p: GTrackPoint): number => p.baseFreq + p.beatFreqHalf
@@ -966,7 +967,7 @@ function beatEdgeAtPixel(offsetX: number, offsetY: number): BeatEdgeRef | null {
   let best: BeatEdgeRef | null = null
   let bestDist = HIT_RADIUS_PX
   for (const voice of props.voices) {
-    if (voice.preparse || !voicePlottedInMode(voice, props.mode)) continue
+    if (voice.preparse || !voicePlottedInMode(voice, props.mode) || !voiceHasBeatBand(voice)) continue
     for (let i = 0; i < voice.points.length; i += 1) {
       const p = voice.points[i]!
       if (p.beatFreqHalf <= 0) continue
@@ -1439,6 +1440,7 @@ const hoverTooltip = computed<{ name: string; rows: TooltipRow[] } | null>(() =>
     { label: t('audio.gtrackPointTime'), value: formatTimeSec(p.timeSec) },
     { label: t('audio.gtrackPointBase'), value: `${p.baseFreq.toFixed(1)} Hz` },
     { label: t('audio.gtrackPointBeat'), value: `${pointBeatFreq(p).toFixed(1)} Hz` },
+    ...(p.samDepth === undefined ? [] : [{ label: t('audio.gtrackMode_depth'), value: `${p.samDepth.toFixed(1)}°` }]),
     { label: 'L/R', value: `${p.volL.toFixed(3)} / ${p.volR.toFixed(3)}` },
     { label: t('audio.gtrackMode_volume'), value: pointVolume(p).toFixed(2) },
   ]

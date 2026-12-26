@@ -66,7 +66,7 @@ export interface LaneAudioViewFields {
 /**
  * Применить вид к полосе ОДНОЙ правкой (LNP-D24): режимы, капсулы и видимость кривых. «Блоки» — «Клипы» без «Громкости»;
  * «Капсулы» — «Громкость» без «Клипов», и явный отказ от капсул (`clipBand: false`) снимается; «Скрыть» — ни того, ни
- * другого. Включённый раньше частотный режим остаётся (его строка в форме — чтобы его можно было снять, LNP-D22).
+ * другого. Включённый раньше частотный режим (и «Глубина») остаётся (его строка в форме — чтобы его можно было снять, LNP-D22).
  * Если показывать нечего («Скрыть» без баланса), режимы НЕ трогаются, а кривые прячутся: полоса без режимов ушла бы из
  * стека (VS-D5), а с ней и аудио-графики; следующий выбор вернёт кривые. Любой другой выбор кривые возвращает.
  */
@@ -76,7 +76,7 @@ export function applyLaneAudioView<TLane extends LaneAudioViewFields>(aLane: TLa
   if (aView.clipView === 'capsules') wanted.add('volume')
   if (aView.balance) wanted.add('balance')
   if (wanted.size === 0) return { ...aLane, curvesHidden: true }
-  for (const mode of aLane.modes) if (mode === 'base' || mode === 'beat') wanted.add(mode)
+  for (const mode of aLane.modes) if (mode === 'base' || mode === 'beat' || mode === 'depth') wanted.add(mode)
   const next: TLane = { ...aLane, modes: GTRACK_MODES.filter((aMode) => wanted.has(aMode)), curvesHidden: false }
   return aView.clipView === 'capsules' && aLane.clipBand === false ? { ...next, clipBand: true } : next
 }
