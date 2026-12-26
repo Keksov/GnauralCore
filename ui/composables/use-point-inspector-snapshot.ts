@@ -11,6 +11,7 @@ import { useFollowViewport } from './use-follow-viewport'
 import type { PointClipInfo, PointFormValues, PointInspectorSnapshot, PointTableGroup, PointTableRow } from './point-inspector-model'
 import { getClipSummaryStore } from './clip-summary-store'
 import { pcmClipPointInfo } from './pcm-clip-point-info'
+import { samDepthPart } from './sam-depth'
 import { PCM_TYPE_INDEX } from './voice-types'
 
 const r3 = (n: number): number => Number(n.toFixed(3))
@@ -81,6 +82,7 @@ export function usePointInspectorSnapshot(): ComputedRef<PointInspectorSnapshot>
           beatFreq: r3(point.beatFreqHalf * 2),
           volL: r3(point.volL),
           volR: r3(point.volR),
+          ...samDepthPart(point.samDepth === undefined ? undefined : r3(point.samDepth)),
         })
       }
       groups.push(...byVoice.values())

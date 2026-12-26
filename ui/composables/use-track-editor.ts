@@ -49,6 +49,7 @@ import {
 } from './point-table-ops'
 import { useSharedGtrackLanes } from './use-gtrack-lanes'
 import { pointTimeWithinEngineLimit } from './voice-duration-limit'
+import { samDepthPart } from './sam-depth'
 import { PCM_TYPE_INDEX } from './voice-types'
 import { useAudioStore } from '../stores/audio'
 
@@ -215,6 +216,7 @@ function buildTrackEditor(): TrackEditor {
         beatFreq: beatFromHalf(p.beatFreqHalf),
         volL: p.volL,
         volR: p.volR,
+        ...samDepthPart(p.samDepth),
       })),
     }]
   }

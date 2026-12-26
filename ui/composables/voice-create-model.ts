@@ -39,7 +39,8 @@ import {
   type PointInspectorSnapshot,
 } from './point-inspector-model'
 import { duplicateVoiceDescription } from './voice-actions'
-import { PCM_TYPE_INDEX, VOICE_TYPES } from './voice-types'
+import { SAM_DEPTH_DEFAULT, samDepthPart } from './sam-depth'
+import { PCM_TYPE_INDEX, SAM_TYPE_INDEX, VOICE_TYPES } from './voice-types'
 
 /**
  * Сколько стартовых точек просит владелец — «две/одну/ноль» (п. 7). Тип перечислением, а не
@@ -371,6 +372,8 @@ function applyVoiceCreateForm(aState: VoiceCreateState, aPointIndex: number, aVa
   if (aState.points[aPointIndex] === undefined) return false
 
   const patch = tableValuesToPointPatch(aValues)
+  // sam-voice: форма без поля глубины (не SAM) её не присылает — набранная раньше остаётся у точки.
+  const samDepth = patch.samDepth ?? aState.points[aPointIndex].samDepth
   aState.points[aPointIndex] = {
     // zero-anchor-chunks ZAC-D1: время первой точки не правится — у живой формы его держит
     // `movePointCrossing`, у черновика то же правило здесь; вторая точка, уведённая к нулю, встаёт
@@ -380,6 +383,7 @@ function applyVoiceCreateForm(aState: VoiceCreateState, aPointIndex: number, aVa
     beatFreqHalf: patch.beatFreqHalf,
     volL: patch.volL,
     volR: patch.volR,
+    ...samDepthPart(samDepth),
   }
   sortActivePoints(aState)
   return true
@@ -398,7 +402,7 @@ function applyVoiceCreateForm(aState: VoiceCreateState, aPointIndex: number, aVa
  * ручки (`applyAudioFileRef`: она резолвит ссылку на сервере и записывает её ВМЕСТЕ с разрешённым
  * путём, `use-track-editor.ts:504-512`). Поэтому PCM-голос создаётся БЕЗ адреса — пустая строка
  * вместо лжи, — а диалог говорит владельцу, где этот адрес назначается. Тип при этом остаётся в
- * списке: NP-D8 требует все семь.
+ * списке: NP-D8 требует все типы движка.
  */
 export function voiceCreateDescription(aState: VoiceCreateState): string {
   return isPcmVoiceType(aState.typeIndex) ? '' : aState.name.trim()
@@ -418,7 +422,7 @@ export function isPcmVoiceType(aTypeIndex: number): boolean {
  *
  * Бросок при неизвестном типе стоит здесь по той же причине, по какой он стоит в
  * `buildNonameTemplateSchedule`: `<type>`, которого движок не знает, читается им МОЛЧА как
- * binaural (GnauralSchedule.pas:765-769), и такой документ лучше не уметь построить вовсе.
+ * binaural (GnauralSchedule.pas, parseVoiceNode), и такой документ лучше не уметь построить вовсе.
  */
 export function buildVoiceCreateSpec(aState: VoiceCreateState): GTrackVoiceSpec {
   // NP7.10: черновик дубля НОВЫМ голосом не собирается — у него нет точек (они оригинала), и
@@ -440,7 +444,11 @@ export function buildVoiceCreateSpec(aState: VoiceCreateState): GTrackVoiceSpec 
     color: aState.color,
     // Разрешённого пути у нового голоса нет ни у одного типа: PCM его получит через свою ручку.
     audioFilePath: '',
-    points: aState.points.slice(0, aState.pointCount).map((aPoint) => ({ ...aPoint })),
+    points: aState.points.slice(0, aState.pointCount).map((aPoint) => {
+      // sam-voice: тип меняют и после набора глубины, поэтому решает он, а не наличие поля в черновике.
+      const { samDepth, ...point } = aPoint
+      return { ...point, ...samDepthPart(voiceType.index === SAM_TYPE_INDEX ? samDepth ?? SAM_DEPTH_DEFAULT : undefined) }
+    }),
   }
 }
 

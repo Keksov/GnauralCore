@@ -328,6 +328,7 @@ const TONAL_VOICE_TYPES = new Set<GnauralScheduleVoice['type']>([
   'binaural',
   'iso_pulse',
   'iso_pulse_alt',
+  'sam',
 ])
 const WATER_ACTIVITY_VOICE_TYPES = new Set<GnauralScheduleVoice['type']>([
   'rain',
@@ -1884,8 +1885,11 @@ function drawVoiceFrequencyLayer(context: CanvasRenderingContext2D, rect: Rect, 
   context.save()
   clipRect(context, rect)
 
-  for (const entry of voice.entries) {
-    drawFrequencyBand(context, rect, entry, range, baseColor)
+  // sam-voice SAM-D16: полоса — это «база ± бит/2», частоты ушей бинаурального голоса; у SAM таких частот нет.
+  if (voice.type !== 'sam') {
+    for (const entry of voice.entries) {
+      drawFrequencyBand(context, rect, entry, range, baseColor)
+    }
   }
 
   for (const entry of voice.entries) {

@@ -12,6 +12,8 @@
 //     singletons and pushes the updated snapshot back.
 // Everything here MUST stay JSON-serializable — a snapshot and every action cross a BroadcastChannel.
 
+import { clampSamDepth, samDepthPart } from './sam-depth'
+
 /** Single-point form values. `beatFreq` is the FULL beat (2x half, GT-D6) as shown/edited. */
 export interface PointFormValues {
   readonly timeSec: number
@@ -19,6 +21,8 @@ export interface PointFormValues {
   readonly beatFreq: number
   readonly volL: number
   readonly volR: number
+  /** sam-voice: only from a form that has the field, that is of a SAM voice. */
+  readonly samDepth?: number
 }
 
 /** One row of the multi-select table. `timeSec` is read-only there (GT10.40). */
@@ -30,6 +34,8 @@ export interface PointTableRow {
   readonly beatFreq: number
   readonly volL: number
   readonly volR: number
+  /** sam-voice: present exactly when the point has a depth, that is in a SAM voice. */
+  readonly samDepth?: number
 }
 
 export interface PointTableGroup {
@@ -141,6 +147,7 @@ export interface PointRowValues {
   readonly beatFreq: number
   readonly volL: number
   readonly volR: number
+  readonly samDepth?: number
 }
 
 // pcm-viz PCV-D18 (владелец п. 15): `live: true` on a value-carrying action — the field's value TYPED SO FAR,
@@ -193,6 +200,7 @@ export interface PointClipboardEntry {
   readonly beatFreqHalf: number
   readonly volL: number
   readonly volR: number
+  readonly samDepth?: number
 }
 
 /**
@@ -220,18 +228,29 @@ export function beatFromHalf(beatFreqHalf: number): number {
   return (Number(beatFreqHalf) || 0) * 2
 }
 
+/** What a committed row or form changes in a point. sam-voice: the depth is there only when the row had one. */
+export interface PointValuePatch {
+  baseFreq: number
+  beatFreqHalf: number
+  volL: number
+  volR: number
+  samDepth?: number
+}
+
 /** Committed table/form values → the model's value patch (full beat → half, volumes clamped 0..1). */
 export function tableValuesToPointPatch(values: {
   readonly baseFreq: number
   readonly beatFreq: number
   readonly volL: number
   readonly volR: number
-}): { baseFreq: number; beatFreqHalf: number; volL: number; volR: number } {
+  readonly samDepth?: number
+}): PointValuePatch {
   return {
     baseFreq: Math.max(0, Number(values.baseFreq) || 0),
     beatFreqHalf: Math.max(0, Number(values.beatFreq) || 0) / 2,
     volL: Math.max(0, Math.min(1, Number(values.volL) || 0)),
     volR: Math.max(0, Math.min(1, Number(values.volR) || 0)),
+    ...samDepthPart(values.samDepth === undefined ? undefined : clampSamDepth(Number(values.samDepth) || 0)),
   }
 }
 
@@ -252,6 +271,7 @@ export interface TableRowBuf {
   beatFreq: number
   volL: number
   volR: number
+  samDepth?: number
   checked: boolean
   /** Model value signature the buffer was last seeded from (see reconcileTableRows). */
   seedSig: string
@@ -259,7 +279,7 @@ export interface TableRowBuf {
 
 /** A row's MODEL value signature — changes only when the underlying point values change. */
 export function rowModelSig(r: PointTableRow): string {
-  return `${r.timeSec},${r.baseFreq},${r.beatFreq},${r.volL},${r.volR}`
+  return `${r.timeSec},${r.baseFreq},${r.beatFreq},${r.volL},${r.volR}${r.samDepth === undefined ? '' : `,${r.samDepth}`}`
 }
 
 /**
@@ -357,7 +377,7 @@ export function reconcileTableRows(
       else {
         next.push({
           voiceId: r.voiceId, pointIndex: r.pointIndex, timeSec: r.timeSec,
-          baseFreq: r.baseFreq, beatFreq: r.beatFreq, volL: r.volL, volR: r.volR,
+          baseFreq: r.baseFreq, beatFreq: r.beatFreq, volL: r.volL, volR: r.volR, ...samDepthPart(r.samDepth),
           checked: buf?.checked ?? defaultChecked, seedSig: sig,
         })
       }

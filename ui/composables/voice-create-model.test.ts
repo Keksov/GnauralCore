@@ -762,16 +762,19 @@ function runtimeImports(aSource: string): string[] {
 const MODEL_REACHING = /gtrack-model|use-gtrack-lanes|use-point-inspector|point-inspector-actions|noname-template/u
 
 describe('NP5.1: режим draft НЕ ПИШЕТ В МОДЕЛЬ — структурно', () => {
-  test('у чистой модели черновика значимых импортов ровно два, и оба чистые', () => {
+  test('список значимых импортов чистой модели черновика закрыт, и все они чистые', () => {
     // Список исчерпывающий намеренно: добавить черновику значимую зависимость — это ровно тот
     // момент, когда снова надо спросить «а она в модель не пишет?». Молча такое пройти не должно.
     // NP7.10: третий — `./voice-actions`, ради правила имени копии; он тоже чистый, и это
     // проверяется здесь же, а не заявляется (его значимые импорты — только чистые соседи).
     expect(runtimeImports('composables/voice-create-model.ts').sort()).toEqual([
       './point-inspector-model',
+      './sam-depth',
       './voice-actions',
       './voice-types',
     ])
+    // sam-voice SAM3.2: `./sam-depth` — границы и умолчание глубины; числа и чистые функции, ни одного импорта.
+    expect(runtimeImports('composables/sam-depth.ts')).toEqual([])
     // pcm-viz PCV2.8 (PCV-D16): `./voice-types` — номер типа PCM для раскладки дорожки нового голоса
     // (`newVoiceLaneFor`); это таблица типов движка без единого импорта — проверено ниже.
     expect(runtimeImports('composables/voice-actions.ts').sort()).toEqual([

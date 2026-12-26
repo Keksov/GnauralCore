@@ -14,6 +14,11 @@ export const SAM_DEPTH_MAX = 180
  *  of SAM_DEPTH_DEFAULT in GnauralSchedule.pas; server/gnaural-sam-voice.test.ts holds the two together. */
 export const SAM_DEPTH_DEFAULT = 90
 
+/** A typed or dragged depth, brought to what the engine would play. */
+export function clampSamDepth(aValue: number): number {
+  return Math.max(SAM_DEPTH_MIN, Math.min(SAM_DEPTH_MAX, aValue))
+}
+
 /** The depth as a fragment to spread into a point: the key exists only when there is a value. */
 export function samDepthPart(aValue: number | undefined): { samDepth?: number } {
   return aValue === undefined ? {} : { samDepth: aValue }

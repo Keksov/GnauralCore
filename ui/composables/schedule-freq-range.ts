@@ -7,7 +7,8 @@
 // Voice classification is the same three-way split as GnauralScheduleView.vue (its
 // TONAL/WATER_ACTIVITY/BROADBAND sets — kept verbatim; that component stays on its own
 // entries[] model and is deliberately NOT migrated here, see plan SA1.1):
-//  - tonal voices contribute base ± beat/2 to the union;
+//  - tonal voices contribute base ± beat/2 to the union; a SAM voice — base ± 2 beats (sam-voice SAM-D13): its
+//    phase swing puts sidebands at base ± k·beat, and the first two hold 99 % of the power at the full 180°;
 //  - broadband voices (pink_noise / pcm) look the same under any crop — excluded;
 //  - water voices (rain / waterdrops) are excluded because their fields are NOT
 //    frequencies: beatFreqHalf carries the drop count and baseFreq the trigger
@@ -24,6 +25,7 @@ export const TONAL_VOICE_TYPES = new Set<string>([
   'binaural',
   'iso_pulse',
   'iso_pulse_alt',
+  'sam',
 ])
 export const WATER_ACTIVITY_VOICE_TYPES = new Set<string>([
   'rain',
@@ -39,15 +41,16 @@ export interface FreqRange {
   maxHz: number
 }
 
-/** Content range of ONE voice: union of [base − beat/2, base + beat/2] over its points.
+/** Content range of ONE voice: union of [base − beat/2, base + beat/2] over its points (SAM: ± 2 beats).
  *  Null for non-tonal voices (broadband/water/unknown) and for voices with no points. */
 export function voiceFreqRange(voice: GTrackVoice): FreqRange | null {
   if (!TONAL_VOICE_TYPES.has(voice.type)) return null
   let minHz = Infinity
   let maxHz = -Infinity
+  const beatHalves = voice.type === 'sam' ? 4 : 1
   for (const p of voice.points) {
-    const lo = Math.max(0, p.baseFreq - p.beatFreqHalf)
-    const hi = p.baseFreq + p.beatFreqHalf
+    const lo = Math.max(0, p.baseFreq - p.beatFreqHalf * beatHalves)
+    const hi = p.baseFreq + p.beatFreqHalf * beatHalves
     if (lo < minHz) minHz = lo
     if (hi > maxHz) maxHz = hi
   }

@@ -212,6 +212,7 @@ import PointTailModeDialog from './PointTailModeDialog.vue'
 import { clampFieldValue, ctrlStepValue, stepFieldValue } from '../composables/gtrack-render'
 import type { PointTableAction, PointTableGroup, PointRowValues, TableRowBuf } from '../composables/point-inspector-model'
 import { markRowBufCommitted, reconcileTableRows, rowBufIsPristine, tableValuesToPointPatch } from '../composables/point-inspector-model'
+import { samDepthPart } from '../composables/sam-depth'
 import { useFieldBigStep } from '../composables/use-field-big-step'
 import { usePointTableClipboard, usePointTableTailPrefs } from '../composables/use-point-table-prefs'
 import { GNAURAL_MAX_POINT_TIME_SEC, pointTimeOverEngineLimit } from '../composables/voice-duration-limit'
@@ -268,7 +269,7 @@ function toggleGroup(voiceId: number): void {
 }
 
 function rowValues(row: TableRowBuf): PointRowValues {
-  return { baseFreq: Number(row.baseFreq) || 0, beatFreq: Number(row.beatFreq) || 0, volL: Number(row.volL) || 0, volR: Number(row.volR) || 0 }
+  return { baseFreq: Number(row.baseFreq) || 0, beatFreq: Number(row.beatFreq) || 0, volL: Number(row.volL) || 0, volR: Number(row.volR) || 0, ...samDepthPart(row.samDepth) }
 }
 
 /**

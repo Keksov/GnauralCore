@@ -29,6 +29,7 @@ import { isGtrackLanesTemplatePending, takeGtrackLanesTemplate } from './gtrack-
 import { addPointAfter as addPointAfterOp, type NewPointDefaults } from './point-table-ops'
 // NP6.2 (NP-D14): правило режима Free Hand — какую кривую взял клик и что с ней делать. Тоже чистое.
 import { curvePointAt, planFreeHandPoint } from './free-hand-point'
+import type { PointValuePatch } from './point-inspector-model'
 import { samDepthPart } from './sam-depth'
 import { useNewProjectDefaultsStore } from '../stores/new-project-defaults'
 import { createLaneFileWrite } from './lane-file-write'
@@ -1655,7 +1656,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
    */
   function setPointValues(
     ref_: GTrackPointRef,
-    patch: { baseFreq: number; beatFreqHalf: number; volL: number; volR: number },
+    patch: PointValuePatch,
     aLive = false, // PCV-D18: a value typed into the row, see applyFieldEdit
   ): boolean {
     const m = model.value
@@ -2049,7 +2050,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
    * transaction, so the batch is still exactly ONE undo step. Non-editable voices are skipped.
    */
   function setMultiplePointValues(
-    edits: ReadonlyArray<{ ref: GTrackPointRef; patch: { baseFreq: number; beatFreqHalf: number; volL: number; volR: number }; timeSec?: number }>,
+    edits: ReadonlyArray<{ ref: GTrackPointRef; patch: PointValuePatch; timeSec?: number }>,
     aLive = false, // PCV-D18: a value typed into the bulk-SET cell, see applyFieldEdit
   ): boolean {
     const m = model.value
@@ -2638,7 +2639,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
    */
   function applyPointEdit(
     ref_: GTrackPointRef,
-    patch: { timeSec: number; baseFreq: number; beatFreqHalf: number; volL: number; volR: number },
+    patch: PointValuePatch & { timeSec: number },
     aLive = false,
   ): boolean {
     const m = model.value
@@ -2653,6 +2654,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
         beatFreqHalf: patch.beatFreqHalf,
         volL: patch.volL,
         volR: patch.volR,
+        ...samDepthPart(patch.samDepth),
       })
       const sel = selection.value
       if (sel !== null && sel.voiceId === aRef.voiceId) {

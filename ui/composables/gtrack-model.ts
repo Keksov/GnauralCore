@@ -17,7 +17,8 @@
 import type { GnauralScheduleData, GnauralScheduleEntry, GnauralScheduleVoice } from '../protocol'
 import { perfLogVerbose, perfNow, scheduleSize } from './perf-log'
 import { voicePaletteColor } from './gtrack-voice-color'
-import { samDepthBetween, samDepthPart } from './sam-depth'
+import { SAM_DEPTH_DEFAULT, clampSamDepth, samDepthBetween, samDepthPart } from './sam-depth'
+import { SAM_TYPE_INDEX } from './voice-types'
 // NP5.5: ТОЛЬКО ТИП записи секции `voiceState` — её форму возит lifecycle-дельта (см.
 // GTrackVoiceLifecycleDelta). Импорт типовой, то есть стирается ещё до сборки: во время выполнения
 // зависимость идёт СТРОГО В ОБРАТНУЮ СТОРОНУ (voice-state-model -> voice-lifecycle-lanes -> сюда),
@@ -390,6 +391,26 @@ function quantizePointForFile(p: GTrackPoint): GTrackPoint {
     && volL === p.volL && volR === p.volR && samDepth === p.samDepth
   ) return p
   return { ...p, timeSec, baseFreq, beatFreqHalf, volL, volR, ...samDepthPart(samDepth) }
+}
+
+/**
+ * sam-voice SAM-D8: every point of a SAM voice HAS a depth, and a point of any other voice has none. A point that
+ * came without one (pasted from a binaural voice, the first point of an empty voice) gets the engine's default, one
+ * out of range — the bound the engine would play. That is what the dump will say of the saved file, and a model that
+ * says otherwise is rebuilt on reload, journal and all (JF7.6). Run at commit, so no gesture has to remember it.
+ */
+function settleSamDepth(v: GTrackVoice): GTrackVoice {
+  const isSam = v.typeIndex === SAM_TYPE_INDEX
+  let points: GTrackPoint[] | null = null
+  for (let i = 0; i < v.points.length; i += 1) {
+    const p = v.points[i]!
+    const depth = isSam ? clampSamDepth(p.samDepth ?? SAM_DEPTH_DEFAULT) : undefined
+    if (p.samDepth === depth) continue
+    if (points === null) points = [...v.points]
+    const { samDepth: _replaced, ...rest } = p
+    points[i] = { ...rest, ...samDepthPart(depth) }
+  }
+  return points === null ? v : { ...v, points }
 }
 
 function quantizeVoiceForFile(v: GTrackVoice): GTrackVoice {
@@ -1698,7 +1719,8 @@ export class GTrackModel {
         // JF-D16: the tail mirror is exactly what the WRAP does. With the wrap off the last point is
         // literal and stored in its own terminal entry, so mirroring it would destroy the very edit
         // the flag exists to make possible.
-        const quantized = quantizeVoiceForFile(v)
+        // SAM-D8: the depth is settled first — the mirror below copies the first point's into the last.
+        const quantized = quantizeVoiceForFile(settleSamDepth(v))
         const q = this.current.cyclic ? mirrorCyclicTail(quantized) : quantized
         if (q !== v) {
           if (voices === null) voices = [...this.current.voices]

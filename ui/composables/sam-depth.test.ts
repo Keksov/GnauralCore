@@ -5,6 +5,9 @@
 // The depths are deliberately all different (30, 90, 150…) and never the default: a value restored from
 // some constant instead of being carried would not match.
 import { describe, expect, test } from 'bun:test'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 import type { GnauralScheduleData, GnauralScheduleEntry } from '../protocol'
 import en from '../i18n/en.json'
@@ -25,9 +28,19 @@ import {
   type GTrackSchedule,
 } from './gtrack-model'
 import { patchGnauralXml, serializeVoiceEntries } from './gtrack-xml'
+import { buildNonameTemplateXml, nonameTemplateSignature } from './noname-template'
+import { reconcileTableRows, tableValuesToPointPatch, type PointTableRow } from './point-inspector-model'
 import { addPointAfter, copyPoints, deletePoints, insertAfter, pasteAt } from './point-table-ops'
-import { samDepthBetween } from './sam-depth'
+import { SAM_DEPTH_DEFAULT, samDepthBetween } from './sam-depth'
+import { voiceFreqRange } from './schedule-freq-range'
 import { planBranchMerge, resolveBranchMerge } from './undo-branch-merge'
+import { applyVoiceCreateAction, buildVoiceCreateSpec, createVoiceCreateState } from './voice-create-model'
+import { SAM_TYPE_INDEX } from './voice-types'
+import { gnauralExeLocksEnabled } from '../../server/gnaural-exe-locks'
+import { resolveGnauralExecutablePath } from '../../server/gnaural-path'
+
+const { gnauralExePath, gnauralCwd } = resolveGnauralExecutablePath()
+const HAS_EXE = gnauralExeLocksEnabled('sam-depth.test.ts')
 
 type Depths = readonly (number | undefined)[]
 
@@ -72,6 +85,17 @@ const modelOf = (aDepths: Depths, aCyclic = false): GTrackModel =>
 const depthsOf = (aPoints: readonly GTrackPoint[]): Depths => aPoints.map((p) => p.samDepth)
 const live = (aModel: GTrackModel, aVoice = 0): Depths => depthsOf(aModel.schedule.voices[aVoice]!.points)
 
+/** The same schedule with its voices turned binaural. */
+const binaural = (aData: GnauralScheduleData): GnauralScheduleData =>
+  ({ ...aData, voices: aData.voices.map((v) => ({ ...v, type: 'binaural', typeIndex: 0 })) })
+
+/** Rows as the track editor's table shows them (use-track-editor, voiceGroups). */
+const tableRows = (aModel: GTrackModel): PointTableRow[] =>
+  aModel.schedule.voices[0]!.points.map((p, pointIndex) => ({
+    voiceId: 0, pointIndex, timeSec: p.timeSec, baseFreq: p.baseFreq, beatFreq: p.beatFreqHalf * 2, volL: p.volL, volR: p.volR,
+    ...(p.samDepth === undefined ? {} : { samDepth: p.samDepth }),
+  }))
+
 /** The points WITHOUT a depth must not even hold the key: JSON hides `undefined`, `in` does not. */
 const noKey = (aPoints: readonly object[]): boolean => aPoints.every((p) => !('samDepth' in p))
 
@@ -97,18 +121,17 @@ describe('dump ↔ points ↔ segments', () => {
 })
 
 describe('model operations', () => {
-  test('insert: linear between two depths, the only one of two, none of none', () => {
+  test('insert: linear between two depths, the only one of two, the default of none', () => {
     const at = (aDepths: Depths): number | undefined => {
       const m = modelOf(aDepths)
       m.edit(() => { m.insertPoint(0, 2.5) }, 'point-insert')
-      const p = m.schedule.voices[0]!.points[1]!
-      expect('samDepth' in p).toBe(p.samDepth !== undefined)
-      return p.samDepth
+      return m.schedule.voices[0]!.points[1]!.samDepth
     }
     expect(at([30, 90])).toBe(45)
     expect(at([30, undefined])).toBe(30)
-    expect(at([undefined, 90])).toBe(90)
-    expect(at([undefined, undefined])).toBeUndefined()
+    expect(at([undefined, 120])).toBe(120)
+    expect(at([undefined, undefined])).toBe(SAM_DEPTH_DEFAULT)
+    expect(samDepthBetween(undefined, undefined, 0.5)).toBeUndefined()
     expect(samDepthBetween(90, 30, 0.25)).toBe(75)
   })
 
@@ -123,8 +146,7 @@ describe('model operations', () => {
     const values = { baseFreq: 200, beatFreqHalf: 2, volL: 0.5, volR: 0.5 }
     m.edit(() => { m.appendPoint(0, 20, { ...values, samDepth: 150 }) }, 'point-insert')
     m.edit(() => { m.appendPoint(0, 30, values) }, 'point-insert')
-    expect(live(m)).toEqual([30, 90, 150, undefined])
-    expect(noKey([m.schedule.voices[0]!.points[3]!])).toBe(true)
+    expect(live(m)).toEqual([30, 90, 150, SAM_DEPTH_DEFAULT])
   })
 
   test('remove: the first, the middle', () => {
@@ -149,10 +171,10 @@ describe('model operations', () => {
     m.edit(() => m.setPointFields(0, 0, { samDepth: 75 }), 'point-edit')
     expect(live(m)).toEqual([75, 90, 75])
 
-    const bare = modelOf([undefined, 90, 30], true)
-    bare.edit(() => bare.setPointFields(0, 1, { samDepth: 91 }), 'point-edit')
-    expect(live(bare)).toEqual([undefined, 91, undefined])
-    expect(noKey([bare.schedule.voices[0]!.points[2]!])).toBe(true)
+    // SAM-D8 settles the first point BEFORE the mirror copies it.
+    const bare = modelOf([undefined, 91, 30], true)
+    bare.edit(() => bare.setPointFields(0, 1, { samDepth: 60 }), 'point-edit')
+    expect(live(bare)).toEqual([SAM_DEPTH_DEFAULT, 60, SAM_DEPTH_DEFAULT])
   })
 
   test('a commit rounds the depth to 0.001, the precision of the dump', () => {
@@ -170,7 +192,7 @@ describe('model operations', () => {
     expect(() => m.edit(() => m.replaceVoicePoints(0, m.schedule.voices[0]!.points.map((p) => ({ ...p, samDepth: Infinity }))), 'x')).toThrow()
     const bare = m.schedule.voices[0]!.points.map(({ samDepth: _drop, ...rest }) => rest)
     m.edit(() => m.replaceVoicePoints(0, bare), 'checkout')
-    expect(live(m)).toEqual([undefined, undefined])
+    expect(live(m)).toEqual([SAM_DEPTH_DEFAULT, SAM_DEPTH_DEFAULT])
   })
 })
 
@@ -200,12 +222,12 @@ describe('journal', () => {
   test('a uniform group change is reported; an absent value is null, not a zero', () => {
     const m = modelOf([undefined, undefined, 60])
     m.edit(() => {
-      m.setPointFields(0, 0, { samDepth: 90 })
-      m.setPointFields(0, 1, { samDepth: 90 })
+      m.setPointFields(0, 0, { samDepth: 120 })
+      m.setPointFields(0, 1, { samDepth: 120 })
     }, 'point-edit')
     const step = m.historySteps[m.historySteps.length - 1]!
-    expect(describeUniformFieldChanges(step)).toEqual([{ field: 'samDepth', before: null, after: 90 }])
-    expect(describeStepChanges(step)[0]!.fields).toEqual([{ field: 'samDepth', before: null, after: 90 }])
+    expect(describeUniformFieldChanges(step)).toEqual([{ field: 'samDepth', before: null, after: 120 }])
+    expect(describeStepChanges(step)[0]!.fields).toEqual([{ field: 'samDepth', before: null, after: 120 }])
   })
 
   test('the field has a name in both languages', () => {
@@ -264,6 +286,124 @@ describe('gestures and table', () => {
   })
 })
 
+// sam-voice SAM3.2 (SAM-D8): a point of a SAM voice always has a depth, a point of any other voice never.
+describe('SAM-D8: whatever the gesture, a commit leaves a depth at every SAM point and nowhere else', () => {
+  const plain = { baseFreq: 210, beatFreqHalf: 3, volL: 0.4, volR: 0.4 }
+  const DEFAULTS = { durationSec: 60, baseFreq: 200, beatFreqHalf: 2, volL: 0.5, volR: 0.5 }
+
+  test('rows of a binaural voice pasted into a SAM one get the default', () => {
+    const m = modelOf([30, 60])
+    const block = [{ dtSec: 0, ...plain }, { dtSec: 5, ...plain }]
+    m.edit(() => m.replaceVoicePoints(0, pasteAt(m.schedule.voices[0]!.points, 1, block, 'in-place')!), 'point-insert')
+    expect(live(m).filter((d) => d === SAM_DEPTH_DEFAULT).length).toBe(2)
+    expect(live(m).every((d) => d !== undefined)).toBe(true)
+  })
+
+  test('SAM rows copied through the TABLE and pasted back keep their depth', () => {
+    const m = modelOf([30, 60, 150])
+    const [row] = reconcileTableRows([], [{ voiceId: 0, name: 'v0', rows: tableRows(m) }]).slice(2)
+    expect(row!.samDepth).toBe(150)
+    const block = [{ dtSec: 0, ...tableValuesToPointPatch(row!) }]
+    m.edit(() => m.replaceVoicePoints(0, pasteAt(m.schedule.voices[0]!.points, 0, block, 'in-place')!), 'point-insert')
+    expect(live(m).filter((d) => d === 150).length).toBe(2)
+  })
+
+  test('SAM rows pasted into a binaural voice leave no depth and no key behind', () => {
+    const m = new GTrackModel(binaural(dataOf([[undefined, undefined]])), [], createGTrackHistory())
+    const block = copyPoints(modelOf([30, 60]).schedule.voices[0]!.points, [0, 1])
+    expect(block[0]!.samDepth).toBe(30)
+    m.edit(() => m.replaceVoicePoints(0, pasteAt(m.schedule.voices[0]!.points, 1, block, 'in-place')!), 'point-insert')
+    expect(m.schedule.voices[0]!.points.length).toBeGreaterThan(2)
+    expect(noKey(m.schedule.voices[0]!.points)).toBe(true)
+  })
+
+  test('the first point of an empty voice', () => {
+    const m = modelOf([30])
+    m.edit(() => m.removePoint(0, 0), 'point-remove')
+    m.edit(() => m.replaceVoicePoints(0, addPointAfter([], null, DEFAULTS)!.points), 'point-insert')
+    expect(live(m)).toEqual([SAM_DEPTH_DEFAULT])
+  })
+
+  test('an edit in the panel or the table that says nothing of the depth keeps it; one out of range is clamped', () => {
+    const m = modelOf([30, 60])
+    const patch = tableValuesToPointPatch({ baseFreq: 300, beatFreq: 8, volL: 1, volR: 1 })
+    expect('samDepth' in patch).toBe(false)
+    m.edit(() => m.setPointFields(0, 1, { ...patch }), 'point-edit')
+    expect(live(m)).toEqual([30, 60])
+    expect(tableValuesToPointPatch({ baseFreq: 1, beatFreq: 1, volL: 1, volR: 1, samDepth: 500 }).samDepth).toBe(180)
+    m.edit(() => m.setPointFields(0, 1, { samDepth: 200 }), 'point-edit')
+    expect(live(m)).toEqual([30, 180])
+  })
+
+  test('a settled voice is not touched: no key, no new objects, no step', () => {
+    const m = new GTrackModel(binaural(dataOf([[undefined, undefined], [undefined, undefined]])), [], createGTrackHistory())
+    const untouched = m.schedule.voices[1]!
+    m.edit(() => m.setPointFields(0, 0, { volL: 0.7 }), 'point-edit')
+    expect(m.schedule.voices[1]).toBe(untouched)
+    expect(noKey(m.schedule.voices[0]!.points)).toBe(true)
+  })
+
+  test('the new-voice form: SAM points get the default, a typed depth survives other edits, other types get none', () => {
+    const NEW = { durationSec: 60, baseFreq: 200, beatFreq: 4, volL: 0.5, volR: 0.5, voiceTypeIndex: SAM_TYPE_INDEX }
+    const state = createVoiceCreateState(NEW)
+    const depths = (): Depths => buildVoiceCreateSpec(state).points.map((p) => p.samDepth)
+    expect(depths()).toEqual([SAM_DEPTH_DEFAULT, SAM_DEPTH_DEFAULT])
+    const form = { timeSec: 60, baseFreq: 250, beatFreq: 6, volL: 0.5, volR: 0.5 }
+    applyVoiceCreateAction(state, 1, { kind: 'apply', values: { ...form, samDepth: 45 } })
+    applyVoiceCreateAction(state, 1, { kind: 'apply', values: { ...form, baseFreq: 260 } })
+    expect(depths()).toEqual([SAM_DEPTH_DEFAULT, 45])
+    state.typeIndex = 0
+    expect(noKey(buildVoiceCreateSpec(state).points)).toBe(true)
+  })
+
+  test('the auto range of a SAM voice is the carrier ± 2 beats (SAM-D13)', () => {
+    const m = modelOf([30, 60]) // base 200, beat 4
+    expect(voiceFreqRange(m.schedule.voices[0]!)).toEqual({ minHz: 192, maxHz: 208 })
+    expect(voiceFreqRange({ ...m.schedule.voices[0]!, type: 'binaural' })).toEqual({ minHz: 198, maxHz: 202 })
+  })
+})
+
+// The point of SAM-D8 in one check: what the model says after a commit is what the engine says of the file.
+// A difference of one depth is a full rebuild on reload, and the journal is lost with it (JF7.6).
+describe.if(HAS_EXE)('the model after a gesture = the dump of the saved file', () => {
+  test('paste of binaural rows, a first point, an out-of-range depth, a new voice, a new project', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sam-d8-'))
+    try {
+      const dumped = (aXml: string): GnauralScheduleData => {
+        const file = join(dir, 'x.gnaural')
+        writeFileSync(file, aXml)
+        const { stdout } = Bun.spawnSync([gnauralExePath, '--dump-schedule', file], { cwd: gnauralCwd })
+        const text = stdout.toString()
+        return JSON.parse(text.slice(text.indexOf('{'))) as GnauralScheduleData
+      }
+      const NEW = { durationSec: 60, baseFreq: 200, beatFreq: 4, volL: 0.5, volR: 0.5, voiceTypeIndex: SAM_TYPE_INDEX }
+      const template = buildNonameTemplateXml(NEW)
+      expect(template).toContain('mindwave_sam_depth="90"')
+      const opened = new GTrackModel(dumped(template))
+      expect(opened.currentSignature).toBe(nonameTemplateSignature(NEW))
+
+      const plain = { baseFreq: 210, beatFreqHalf: 3, volL: 0.4, volR: 0.4 }
+      const points = (m: GTrackModel): readonly GTrackPoint[] => m.schedule.voices[0]!.points
+      const gestures: Record<string, (m: GTrackModel) => void> = {
+        'paste of binaural rows': (m) => m.replaceVoicePoints(0, pasteAt(points(m), 1, [{ dtSec: 0, ...plain }, { dtSec: 5, ...plain }], 'in-place')!),
+        'a first point': (m) => m.replaceVoicePoints(0, addPointAfter([], null, { durationSec: 60, ...plain })!.points),
+        'a depth out of range': (m) => m.setPointFields(0, 0, { samDepth: 999 }),
+        'a fine depth': (m) => m.setPointFields(0, 1, { samDepth: 33.33333 }),
+        'a new voice': (m) => { m.addVoice(buildVoiceCreateSpec(createVoiceCreateState(NEW))) },
+      }
+      for (const [name, act] of Object.entries(gestures)) {
+        const m = new GTrackModel(dumped(template))
+        m.edit(() => act(m), 'gesture')
+        expect(m.historySteps.length).toBeGreaterThan(0)
+        const back = new GTrackModel(dumped(patchGnauralXml(template, m.schedule)))
+        expect(`${name}: ${back.currentSignature}`).toBe(`${name}: ${m.currentSignature}`)
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }, 60_000)
+})
+
 describe('lint', () => {
   test('a depth out of 0..180 is named, one within the bounds is not', () => {
     const details = (aDepths: Depths): string[] => lintSchedule(modelOf(aDepths).schedule)
@@ -298,7 +438,7 @@ describe('the file', () => {
   ].join('\n')
 
   test('an entry holds the depth of its own point; a point without one writes no attribute', () => {
-    const m = modelOf([30, 90.5, undefined])
+    const m = modelOf([30, 90.5, undefined]) // loaded, not committed: SAM-D8 has not run yet
     const written = [...patchGnauralXml(FILE, m.schedule).matchAll(/<entry [^>]*>/g)].map((x) => x[0])
     expect(written).toEqual([
       '<entry duration="10" basefreq="200" beatfreq="4" volume_left="0.5" volume_right="0.5" mindwave_sam_depth="30"/>',
