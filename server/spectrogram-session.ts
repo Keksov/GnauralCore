@@ -353,6 +353,12 @@ interface CachedAnalysis {
    * клиентом» и уходит по бюджету, давнейший первым (если не включено «не освобождать»).
    */
   openCount: number
+  /**
+   * spectrum-reconfigure-race SRR-D5 (F-0177): смена параметров у одного графика ушла с этого анализа, а держит его
+   * другой. Когда закроет и он, анализ закрывается по затишью файла, а не остаётся тёплым: до SRR-D5 смена удаляла его
+   * сразу, и вытеснением он не ушёл бы — копия звука у него общая с новым. Новое открытие признак снимает.
+   */
+  leftByReconfigure?: boolean
   /** SF11.2: per-analysis computed-tile cache (insertion-order LRU). */
   tiles: Map<string, SpectrogramTile>
   /**
@@ -426,6 +432,33 @@ const parseTileCacheKey = (aKey: string): {
     viewBinCount: bins!,
     ...(override! > 0 ? { windowOverride: override! } : {}),
   }
+}
+
+/** AMS-D3: ещё один график держит анализ. Снова нужен — значит, больше не «оставлен сменой параметров» (SRR-D5). */
+const holdAnalysis = (aEntry: CachedAnalysis): void => {
+  aEntry.openCount += 1
+  aEntry.leftByReconfigure = false
+}
+
+/**
+ * SRR-D5: один хэндл звука на два анализа — прежний (его держит сосед) и новый. Каждый отпускает свою половину один
+ * раз, а сам звук отпускается со второй: раньше общий хэндл просто переходил к новому анализу.
+ */
+const shareWavHandle = (aHandle: SpectrogramWavHandle): readonly [SpectrogramWavHandle, SpectrogramWavHandle] => {
+  let holders = 2
+  const half = (): SpectrogramWavHandle => {
+    let released = false
+    return {
+      ...aHandle,
+      release: async () => {
+        if (released) return
+        released = true
+        holders -= 1
+        if (holders === 0) await aHandle.release()
+      },
+    }
+  }
+  return [half(), half()]
 }
 
 export class SpectrogramSession {
@@ -1028,7 +1061,7 @@ export class SpectrogramSession {
         contentHash,
       )
       live.lastUse = Math.max(live.lastUse, aArrivalUse) // SWR-D14: as old as the open
-      live.openCount += 1 // AMS-D3: this open hands the same id to its graph again
+      holdAnalysis(live) // AMS-D3: this open hands the same id to its graph again
       const windows = changedWindows(changed.audioIntervals)
       live.patchedWindows = windows
       // JF8.4 (owner 2026-08-04: «спектр перерисовывается, но никаких изменений на нём вообще нет.
@@ -1385,6 +1418,16 @@ export class SpectrogramSession {
     }
   }
 
+  /** SRR-D5: анализы файла, с которых ушла смена параметров, а потом и последний державший их график. */
+  private async closeLeftAnalyses(aFileKey: string): Promise<void> {
+    const left = [...this.analyses.values()].filter(
+      (aEntry) =>
+        aEntry.leftByReconfigure === true && aEntry.openCount === 0 && projectIdentityKey(aEntry.filePath) === aFileKey,
+    )
+    for (const entry of left) await this.closeAnalysis(entry.analysisId)
+    if (left.length > 0) this.diag(`analyses left by reconfigure closed: ${left.length} analyses=${this.analyses.size}`)
+  }
+
   /**
    * background-tab-render BTR-D5/D6 (F-0161): предел памяти анализов держится и после правки. Заплатка увеличивает
    * память живого анализа, а `evictLru` звали только регистрация открытия и `reconfigure`: предел 3 ГБ превышался
@@ -1406,6 +1449,7 @@ export class SpectrogramSession {
           if (this.disposed) return true
           if (Date.now() - (this.fileActivity.get(fileKey) ?? 0) < BACKGROUND_RENDER_QUIET_MS) return false
           this.budgetChecks.delete(fileKey)
+          await this.closeLeftAnalyses(fileKey)
           await this.evictLru(null)
           return true
         })
@@ -1836,7 +1880,7 @@ export class SpectrogramSession {
       // and lands here only after the render; refreshed to "now", the abandoned analysis outlived the
       // shown file's (measured: scenario-analysis-eviction, 2026-10-27).
       warm.lastUse = Math.max(warm.lastUse, aArrivalUse)
-      warm.openCount += 1 // AMS-D3: one more graph holds this analysis
+      holdAnalysis(warm) // AMS-D3: one more graph holds this analysis
       this.diag(`open solo=${solo.join(",") || "mix"} analysis=warm total=0 (no acquire)`)
       return {
         reply: {
@@ -1881,7 +1925,7 @@ export class SpectrogramSession {
     if (cached !== undefined) {
       // SWR-D14: no younger than the open — an abandoned one must not refresh a warm entry.
       cached.lastUse = Math.max(cached.lastUse, aArrivalUse)
-      cached.openCount += 1 // AMS-D3: one more graph holds this analysis
+      holdAnalysis(cached) // AMS-D3: one more graph holds this analysis
       this.diag(`open solo=${solote} acquireMs=${acquireMs} analysis=warm total=${acquireMs}`)
       await wavHandle.release().catch(() => undefined)
       return {
@@ -2011,6 +2055,20 @@ export class SpectrogramSession {
     return changedWindows(changed.audioIntervals)
   }
 
+  /**
+   * SRR-D5 (F-0177): сменивший параметры уходит с анализа. Держит его кто-то ещё (мини-карта делит анализ с первым
+   * каналом «Общего спектра») — анализ живёт до закрытия соседом: удалённый под ним, он отвечал соседу «no active
+   * analysis» до переоткрытия. `aLost` — воркер перезапущен и анализа не держит: беречь нечего. true — остался у соседа.
+   */
+  private async leaveAnalysis(aEntry: CachedAnalysis, aLost: boolean): Promise<boolean> {
+    if (!aLost && aEntry.openCount > 1 && this.analyses.get(aEntry.analysisId) === aEntry) {
+      aEntry.openCount -= 1
+      return true
+    }
+    await this.closeAnalysis(aEntry.analysisId)
+    return false
+  }
+
   private async onReconfigure(aMessage: SpectrogramReconfigureRequest): Promise<SpectrogramServerMessage> {
     const existing = this.analyses.get(aMessage.analysisId)
     if (existing === undefined) {
@@ -2039,6 +2097,7 @@ export class SpectrogramSession {
     // Цепочка кусков описывает wavHandle; хэндл тот же — переносится, чтобы не разорваться.
     let assemblyChunks = [...existing.assemblyChunks]
     let source: "shared" | "reacquired" = "shared"
+    let lost = false // the worker holds no copy (restarted) — nor the old analysis
     let response: WorkerResponse
     try {
       response = await this.manager.send({
@@ -2049,17 +2108,18 @@ export class SpectrogramSession {
         samplesKey: existing.samplesKey,
       }, OPEN_ANALYSIS_TIMEOUT_MS)
     } catch (error) {
-      await this.closeAnalysis(existing.analysisId)
+      await this.leaveAnalysis(existing, lost)
       throw error
     }
     const joined = response.ok === true && stringOf(response.samplesKey) === existing.samplesKey
     if (!joined) {
       const unknownCopy = response.ok !== true && String(response.error ?? "").includes("unknown samplesKey")
+      lost = unknownCopy
       if (response.ok === true) {
         // A worker older than SRE1.1 ignores `samplesKey` and decodes `input` — the pre-edit file.
         await this.manager.send({ cmd: "close-analysis", analysisId }).catch(() => undefined)
       } else if (!unknownCopy) {
-        await this.closeAnalysis(existing.analysisId)
+        await this.leaveAnalysis(existing, lost)
         throw new Error(`reconfigure (reopen) failed: ${response.error ?? "unknown worker error"}`)
       }
       // SRE-D4: the copy is gone (a restarted worker keeps none) — reopen from the source's CURRENT
@@ -2072,7 +2132,7 @@ export class SpectrogramSession {
           viewer: () => !this.disposed,
         })
       } catch (error) {
-        await this.closeAnalysis(existing.analysisId)
+        await this.leaveAnalysis(existing, lost)
         throw error
       }
       contentHash = wavHandle.contentHash
@@ -2089,15 +2149,17 @@ export class SpectrogramSession {
         )
       } catch (error) {
         await wavHandle.release().catch(() => undefined)
-        await this.closeAnalysis(existing.analysisId)
+        await this.leaveAnalysis(existing, lost)
         throw error
       }
     }
 
-    // The old analysis goes now: out of the map BEFORE evictLru, so it is never counted as alive.
-    this.analyses.delete(existing.analysisId)
-    await this.manager.send({ cmd: "close-analysis", analysisId: existing.analysisId }).catch(() => undefined)
-    if (wavHandle !== existing.wavHandle) await existing.wavHandle.release().catch(() => undefined)
+    // The old analysis goes now: out of the map BEFORE evictLru, so it is never counted as alive. Unless another
+    // graph holds it (SRR-D5) — then it stays, and a shared handle is held by both analyses. A handle that passes to
+    // the new analysis is split first, so closing the old one never lets the sound go.
+    if (wavHandle === existing.wavHandle) [existing.wavHandle, wavHandle] = shareWavHandle(wavHandle)
+    const kept = await this.leaveAnalysis(existing, lost)
+    if (kept) existing.leftByReconfigure = true
 
     const info = toAnalysisInfo(analysisId, response)
     this.analyses.set(analysisId, {
@@ -2123,7 +2185,7 @@ export class SpectrogramSession {
       contentHash,
       lastUse: ++this.useSeq,
       // AMS-D3: the reconfiguring graph moves its hold to the new id. Other graphs on the old id (a warm sibling)
-      // lose it with the old analysis, as before — their close then names a dead id, so they carry nothing over.
+      // keep the old analysis (SRR-D5) — their close names it, so they carry nothing over.
       openCount: 1,
       tiles: new Map(),
       assemblyChunks,
@@ -2144,7 +2206,7 @@ export class SpectrogramSession {
         )
       }
     }
-    this.diag(`reconfigure solo=${solote} source=${source} ms=${Date.now() - started}`)
+    this.diag(`reconfigure solo=${solote} source=${source} ms=${Date.now() - started}${kept ? " oldKept=1" : ""}`)
 
     await this.evictLru(analysisId)
     return {
@@ -2279,6 +2341,8 @@ export class SpectrogramSession {
     if (entry !== undefined) {
       entry.lastUse = ++this.useSeq
       entry.openCount = Math.max(0, entry.openCount - 1)
+      // SRR-D5: оставленный сменой параметров — закрыть по затишью (Save закрывает и сразу открывает снова).
+      if (entry.openCount === 0 && entry.leftByReconfigure === true) this.scheduleBudgetCheck(entry.filePath)
     }
     return { type: "spectrogram:closed", requestId: aMessage.requestId, analysisId: aMessage.analysisId }
   }

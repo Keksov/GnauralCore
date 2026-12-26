@@ -70,6 +70,8 @@ const DURATION_SEC = 48
 interface Acquired {
   readonly handle: SpectrogramWavHandle
   released: boolean
+  /** How many times release() was called: the sound of two analyses is let go once (SRR-D5). */
+  releases: number
 }
 
 const stack = () => {
@@ -81,11 +83,18 @@ const stack = () => {
 
   const commands: Record<string, unknown>[] = []
   const held = new Set<string>()
-  const behaviour = { ignoresSamplesKey: false } // a worker built before SRE1.1
+  const behaviour = {
+    ignoresSamplesKey: false, // a worker built before SRE1.1
+    refuses: null as string | null, // the error of every open-analysis
+  }
   const worker = {
     send: async (aCommand: Record<string, unknown>): Promise<WorkerResponse> => {
       commands.push(aCommand)
+      if (aCommand.cmd === "get-tile") {
+        return { ok: true, frameStart: 0, frameCount: 1, binCount: 1, binsB64: "" } as WorkerResponse
+      }
       if (aCommand.cmd === "open-analysis") {
+        if (behaviour.refuses !== null) return { ok: false, error: behaviour.refuses } as WorkerResponse
         let samplesKey = `c:${String(aCommand.tileContentHash)}#0`
         if (aCommand.samplesKey !== undefined && !behaviour.ignoresSamplesKey) {
           samplesKey = String(aCommand.samplesKey)
@@ -141,9 +150,11 @@ const stack = () => {
           renderInputXml: xml,
           release: async () => {
             entry.released = true
+            entry.releases += 1
           },
         },
         released: false,
+        releases: 0,
       }
       acquired.push(entry)
       return entry.handle
@@ -185,11 +196,26 @@ const stack = () => {
     if (reply.type !== "spectrogram:reconfigured") throw new Error(`expected reconfigured, got ${JSON.stringify(reply)}`)
     return reply
   }
-  /** Open at aWindow, edit, open again: the patch must have run (else every later check proves nothing). */
+  const close = (aAnalysisId: string) =>
+    session.handle({ type: "spectrogram:close", requestId: `c${(seq += 1)}`, analysisId: aAnalysisId })
+  /** The reply to a tile request: "tile", or the error the graph would show. */
+  const tile = async (aAnalysisId: string): Promise<string> => {
+    const reply = await session.handle({
+      type: "spectrogram:get-tile", requestId: `t${(seq += 1)}`, analysisId: aAnalysisId,
+      timeStartSec: 0, timeEndSec: 1, zoom: 0, viewBinCount: 1,
+    })
+    return reply.type === "spectrogram:tile" ? "tile" : reply.type === "spectrogram:error" ? reply.error : reply.type
+  }
+  const tryReconfigure = (aAnalysisId: string, aWindow: number) =>
+    session.handle({ type: "spectrogram:reconfigure", requestId: `r${(seq += 1)}`, analysisId: aAnalysisId, window: aWindow })
+  const closed = (aAnalysisId: string): number =>
+    commands.filter((aCommand) => aCommand.cmd === "close-analysis" && aCommand.analysisId === aAnalysisId).length
+  /** Open at aWindow, edit, close and open again, as a graph does on a Save: the patch must have run (else every later check proves nothing). */
   const openAndPatch = async (aWindow: number, aEdits: Readonly<Record<number, number>>): Promise<string> => {
     const first = await open(aWindow)
     state.xml = schedule(aEdits)
     const patchesBefore = diag.filter((aLine) => aLine.startsWith("patch ") && aLine.includes("ranges=")).length
+    await close(first.analysis.analysisId) // one graph, one hold (SRR-D5: a second one keeps the old analysis alive)
     const second = await open(aWindow)
     expect(diag.filter((aLine) => aLine.startsWith("patch ") && aLine.includes("ranges=")).length).toBe(patchesBefore + 1)
     expect(second.analysis.analysisId).toBe(first.analysis.analysisId)
@@ -199,7 +225,16 @@ const stack = () => {
     await session.dispose()
     rmSync(dir, { recursive: true, force: true })
   }
-  return { state, hashOf, commands, held, behaviour, acquired, ranges, assemblies, diag, open, reconfigure, openAndPatch, dispose }
+  return { state, hashOf, commands, held, behaviour, acquired, ranges, assemblies, diag, open, close, tile, tryReconfigure, closed, reconfigure, openAndPatch, dispose }
+}
+
+/** Wait for a condition of the session's background work (it waits for the file to go quiet, 1.5 s). */
+const until = async (aCondition: () => boolean, aWhat: string): Promise<void> => {
+  const deadline = Date.now() + 15_000
+  while (!aCondition()) {
+    if (Date.now() > deadline) throw new Error(`not reached: ${aWhat}`)
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
 }
 
 describe("reconfigure after an edit reopens the CURRENT audio (F-0108, stand-ins)", () => {
@@ -332,6 +367,94 @@ describe("reconfigure after an edit reopens the CURRENT audio (F-0108, stand-ins
       for (const window of windows) ids.push((await s.open(window)).analysis.analysisId)
       await s.reconfigure(ids[0]!, 16384)
       expect(s.diag.filter((aLine) => aLine.startsWith("analysis evicted"))).toEqual([])
+    } finally {
+      await s.dispose()
+    }
+  })
+})
+
+// ---------------------------------------------------------------------------------------------------
+// spectrum-reconfigure-race SRR1.2 (F-0177, SRR-D5, QA-I84): the minimap shares the analysis of the first channel of
+// the overall spectrum and re-opens 300 ms after a change of the params. The reconfigure used to delete the shared
+// analysis at once, and every request of the minimap in between was refused: «no active analysis».
+
+const NO_ANALYSIS = "no active analysis; send spectrogram:open first"
+
+describe("a reconfigure leaves the analysis another graph holds (F-0177, stand-ins)", () => {
+  test("the sibling's tiles keep coming; its close ends the old analysis, the sound is let go once, with the last one", async () => {
+    const s = stack()
+    try {
+      const oldId = (await s.open(2048)).analysis.analysisId
+      expect((await s.open(2048)).analysis.analysisId).toBe(oldId) // the sibling: a warm hit, one analysis for two graphs
+
+      const newId = (await s.reconfigure(oldId, 4096)).analysis.analysisId
+      expect(await s.tile(oldId)).toBe("tile")
+      expect(await s.tile(newId)).toBe("tile")
+      expect(s.closed(oldId)).toBe(0)
+      expect(s.diag).toContainEqual(expect.stringMatching(/^reconfigure solo=mix source=shared ms=\d+ oldKept=1$/))
+
+      await s.close(oldId)
+      await until(() => s.closed(oldId) > 0, "the old analysis closed in the worker")
+      expect(await s.tile(oldId)).toBe(NO_ANALYSIS)
+      expect(await s.tile(newId)).toBe("tile")
+      expect(s.acquired.length).toBe(1)
+      expect(s.acquired[0]!.releases).toBe(0) // the new analysis still reads this sound
+    } finally {
+      await s.dispose()
+    }
+    expect(s.acquired[0]!.releases).toBe(1)
+  }, 30_000)
+
+  test("a Save between: the sibling re-opens the old params in place, by a patch, and the analysis stays", async () => {
+    const s = stack()
+    try {
+      const oldId = (await s.open(2048)).analysis.analysisId
+      await s.open(2048)
+      await s.reconfigure(oldId, 4096)
+      await s.close(oldId)
+      s.state.xml = schedule({ 3: 0.95 })
+      const again = await s.open(2048)
+      expect(again.analysis.analysisId).toBe(oldId)
+      expect(again.patchedWindows?.length ?? 0).toBeGreaterThan(0)
+      // Held again, it is an ordinary analysis: the quiet check after its close leaves it warm.
+      await s.close(oldId)
+      await new Promise((resolve) => setTimeout(resolve, 2500))
+      expect(s.closed(oldId)).toBe(0)
+    } finally {
+      await s.dispose()
+    }
+  }, 30_000)
+
+  test("the only holder: the old analysis is closed at once, after the new one opened, as before", async () => {
+    const s = stack()
+    try {
+      const oldId = (await s.open(2048)).analysis.analysisId
+      const mark = s.commands.length
+      const newId = (await s.reconfigure(oldId, 4096)).analysis.analysisId
+      expect(s.commands.slice(mark).map((aCommand) => [aCommand.cmd, aCommand.analysisId])).toEqual([
+        ["open-analysis", newId],
+        ["close-analysis", oldId],
+      ])
+      expect(await s.tile(oldId)).toBe(NO_ANALYSIS)
+      expect(s.acquired[0]!.releases).toBe(0)
+    } finally {
+      await s.dispose()
+    }
+    expect(s.acquired[0]!.releases).toBe(1)
+  })
+
+  test("a refused change: the sibling keeps the analysis; without a sibling it is closed (SRR-D4)", async () => {
+    const s = stack()
+    try {
+      const id = (await s.open(2048)).analysis.analysisId
+      await s.open(2048)
+      s.behaviour.refuses = "bad window"
+      expect(await s.tryReconfigure(id, 4096)).toMatchObject({ type: "spectrogram:error", error: "reconfigure (reopen) failed: bad window" })
+      expect(await s.tile(id)).toBe("tile")
+      expect(await s.tryReconfigure(id, 4096)).toMatchObject({ type: "spectrogram:error" }) // now the only holder
+      expect(await s.tile(id)).toBe(NO_ANALYSIS)
+      expect(s.closed(id)).toBe(1)
+      expect(s.acquired[0]!.releases).toBe(1)
     } finally {
       await s.dispose()
     }
