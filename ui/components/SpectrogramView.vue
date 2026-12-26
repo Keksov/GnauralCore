@@ -161,6 +161,7 @@ import { useRenderStallPlace } from '../composables/render-stall-state'
 import type { SpectrogramAnalysisInfo, SpectrogramAnalysisParams, SpectrogramAreaResult } from '../protocol'
 import AppTooltip from '@tooltip/AppTooltip.vue'
 
+import { createLatestParams } from '../composables/spectrogram-latest-params'
 import { useSpectrogram } from '../composables/use-spectrogram'
 import { resynthDiag } from '../composables/resynth-diag'
 import { amplitudeToDb, type AudioPeak } from '../composables/audio-model'
@@ -1033,50 +1034,56 @@ async function openForPath(aFilePath: string | null, aKeepFrame = false): Promis
   const mySeq = ++openSeq
   reopening = true
   try {
-    await openNewest(mySeq, aFilePath, aKeepFrame)
+    await latestParams.open((aTakeParams) => openNewest(mySeq, aFilePath, aKeepFrame, aTakeParams))
   } finally {
     if (mySeq === openSeq) reopening = false
   }
 }
-async function openNewest(aSeq: number, aFilePath: string | null, aKeepFrame: boolean): Promise<void> {
+/** Whether the file is open now: a superseded, refused or empty call answers false. */
+async function openNewest(
+  aSeq: number,
+  aFilePath: string | null,
+  aKeepFrame: boolean,
+  aTakeParams: () => SpectrogramAnalysisParams | undefined,
+): Promise<boolean> {
   const keep = aKeepFrame && aFilePath !== null && aFilePath !== '' // nothing to reload onto otherwise
   await spec.close(keep ? { keepFrame: true } : undefined)
-  if (aSeq !== openSeq) return
+  if (aSeq !== openSeq) return false
   if (aFilePath === null || aFilePath === '') {
     scheduleDraw()
-    return
+    return false
   }
   try {
     const info = await spec.open({
       filePath: aFilePath,
       soloVoiceIds: props.soloVoiceIds,
-      ...(props.analysis ?? { window: 2048, hop: 512 }),
+      ...(aTakeParams() ?? { window: 2048, hop: 512 }),
     })
-    if (aSeq !== openSeq) return
+    if (aSeq !== openSeq) return false
     // Initialize the (possibly shared) time window once per file; a sibling track that
     // already set it wins so stacked tracks stay in sync (SF8.1).
     if (shared === null || shared.view.value === null) {
       view.value = fullWindow(info.durationSec)
     }
     applyView()
+    return true
   } catch {
     // surfaced via spec.error
+    return false
   }
 }
 
-let reconfiguring = false
-async function reconfigureAnalysis(): Promise<void> {
-  if (props.analysis === undefined || spec.analysis.value === null || reconfiguring) return
-  reconfiguring = true
-  try {
-    await spec.reconfigure(props.analysis)
+// SLC-D2 (F-0178): a params change made while the previous request (an open or a change) is unanswered
+// is not lost — after each answer the graph compares what it sent with what is selected now.
+const latestParams = createLatestParams<SpectrogramAnalysisParams>({
+  wanted: () => props.analysis,
+  changeable: () => spec.analysis.value !== null,
+  change: async (aParams) => {
+    resynthDiag(spec.diagId, 'trigger: analysis params changed -> reconfigure')
+    await spec.reconfigure(aParams) // a refusal is surfaced via spec.error
     applyView()
-  } catch {
-    // surfaced via spec.error
-  } finally {
-    reconfiguring = false
-  }
-}
+  },
+})
 
 watch(() => props.filePath, (value) => {
   resynthDiag(spec.diagId, 'trigger: filePath changed')
@@ -1159,22 +1166,14 @@ watch(
 )
 
 // analysis params changed -> re-analyse the open source (reconfigure), then refetch.
-// Debounced so dragging a control coalesces into one re-analysis (U4.2).
+// Debounced so dragging a control coalesces into one re-analysis (U4.2, spectrogram-latest-params.ts).
 // Owner 2026-07-16: key on the SERIALIZED content, not the object reference. The parent binds
 // :analysis to a function-call result (laneSpectrogramAnalysis(...)) that is a fresh object every
 // render, and re-renders at the playhead rate — a `watch(() => props.analysis, …, {deep})` fired on
 // each new reference even when the params were identical, so every playhead tick reconfigured +
 // refetched + fully repainted the spectrum. Content-keyed, it fires only on a real params change.
-let reconfigureTimer: ReturnType<typeof setTimeout> | null = null
 const analysisKey = computed(() => JSON.stringify(props.analysis ?? null))
-watch(analysisKey, () => {
-  if (reconfigureTimer !== null) clearTimeout(reconfigureTimer)
-  reconfigureTimer = setTimeout(() => {
-    reconfigureTimer = null
-    resynthDiag(spec.diagId, 'trigger: analysis params changed -> reconfigure')
-    void reconfigureAnalysis()
-  }, 150)
-})
+watch(analysisKey, () => latestParams.touched())
 
 onMounted(() => {
   if (typeof ResizeObserver !== 'undefined' && canvasEl.value !== null) {
@@ -1200,10 +1199,7 @@ onBeforeUnmount(() => {
   bodyFrame.cancel()
   cursorFrame.cancel()
   if (wfFetchTimer !== null) { clearTimeout(wfFetchTimer); wfFetchTimer = null }
-  if (reconfigureTimer !== null) {
-    clearTimeout(reconfigureTimer)
-    reconfigureTimer = null
-  }
+  latestParams.dispose()
   if (resizeObserver !== null) {
     resizeObserver.disconnect()
     resizeObserver = null
