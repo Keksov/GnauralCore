@@ -65,6 +65,13 @@ const INAUDIBLE_VOICE_TAGS = ["mindwave_color", "mindwave_hidden", "entrycount"]
 // wholesale would let the cache answer one wav with another's audio.
 const PCM_VOICE_TYPE = 2
 
+// sam-voice SAM-D14: the version of the SAM formula (GnauralSynth.pas, vtSam). The cache key does not know
+// the engine's version, and an engine without type 7 plays such a voice as a binaural one — its WAV must
+// not be served as the sound of the new engine. Changing the formula means raising this number; nobody has
+// to clear a cache by hand. Only a schedule with an AUDIBLE SAM voice carries the mark.
+const SAM_VOICE_TYPE = 7
+const SAM_FORMULA_VERSION = 1
+
 /** Replace the BODY of every listed tag with nothing, leaving the tags themselves in place. */
 function blankTags(aXml: string, aTags: readonly string[]): string {
   let out = aXml
@@ -149,6 +156,16 @@ export function audibleScopeXml(aXml: string): string {
   })
 }
 
+/** SAM-D14: `sam:<version>` when a SAM voice will sound in this render, '' otherwise. */
+function samFormulaDiscriminator(aXml: string): string {
+  for (const block of aXml.match(VOICE_BLOCK) ?? []) {
+    if (Number(VOICE_TYPE.exec(block)?.[1] ?? Number.NaN) !== SAM_VOICE_TYPE) continue
+    if (VOICE_MUTE_VALUE.exec(block)?.[1]?.trim() === "1") continue
+    return `sam:${SAM_FORMULA_VERSION}`
+  }
+  return ""
+}
+
 /**
  * The content-addressed fingerprint of a .gnaural render input (wave-spectrum-cache WC-D2, narrowed
  * to audible scope by IR-D2). ONE definition, shared by MindWaveCore's HTTP render path and
@@ -169,8 +186,10 @@ export function gnauralAudibleFingerprint(aXml: string): string {
   // voices are reduced), because a muted voice still takes part in "which voice is longest".
   // The NUL cannot occur in an XML document, so the marker cannot collide with any file's own text.
   const endRule = endRuleDiscriminator(aXml)
+  const samFormula = samFormulaDiscriminator(aXml) // SAM-D14: by the same trick, empty for everyone else
   return createHash("sha1")
     .update(canonicalizeInaudible(audibleScopeXml(aXml)))
     .update(endRule === "" ? "" : `\u0000${endRule}`)
+    .update(samFormula === "" ? "" : `\u0000${samFormula}`)
     .digest("hex")
 }

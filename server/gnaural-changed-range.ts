@@ -28,8 +28,8 @@
 // the SAMPLES differ all the way to the end, and splicing only the local window would leave an
 // audible click at the seam of a WAV the player and the exporter also use.
 //
-// What does NOT carry: volumes (applied per sample from the control values, never accumulated) and
-// PCM position (set from the absolute frame index at every tick). A volume-only edit, or any edit to
+// What does NOT carry: volumes and the depth of a SAM voice (applied per sample from the control values,
+// never accumulated) and PCM position (set from the absolute frame index at every tick). A volume-only edit, or any edit to
 // a PCM voice, really is local in the samples too.
 //
 // The GRAPHS go stale over exactly the same stretch (F-0168, SST-D11). There used to be a second,
@@ -90,6 +90,8 @@ interface ParsedEntry {
   readonly beatfreq: number
   readonly volumeLeft: number
   readonly volumeRight: number
+  /** sam-voice SAM-D6: `mindwave_sam_depth`, NaN when absent or not a number (the engine takes its default). */
+  readonly samDepth: number
 }
 
 interface ParsedVoice {
@@ -111,9 +113,10 @@ interface ParsedSchedule {
 const VOICE_BLOCK = /<voice\b[^>]*>[\s\S]*?<\/voice>/g
 const VOICE_ID = /<id>\s*(-?\d+)\s*<\/id>/
 const VOICE_TYPE = /<type>\s*(-?\d+)\s*<\/type>/
-// TVoiceType: 0 binaural, 2 PCM, 3/4 isochronic. Binaural and isochronic drive a sine from an
-// accumulated phase; PCM (and the noise/water types, which never reach here) do not.
-const PHASE_CARRYING_TYPES = new Set([0, 3, 4])
+// TVoiceType: 0 binaural, 2 PCM, 3/4 isochronic, 7 SAM. Binaural and isochronic drive a sine from an
+// accumulated phase, SAM two of them (the carrier and the swing, SAM-D3); PCM (and the noise/water
+// types, which never reach here) do not.
+const PHASE_CARRYING_TYPES = new Set([0, 3, 4, 7])
 const ENTRIES_BODY = /<entries\b[^>]*>([\s\S]*?)<\/entries>/
 const ENTRIES_ANY = /<entries\b[^>]*>[\s\S]*?<\/entries>|<entries\b[^>]*\/>/
 const ENTRY_TAG = /<entry\b[^>]*>/g
@@ -134,6 +137,12 @@ const attr = (aEntry: string, aName: string): number => {
   return Number(match[1])
 }
 
+/** SAM-D6: absent, empty and not-a-number are one and the same thing to the engine — its default depth. */
+const samDepthAttr = (aEntry: string): number => {
+  const match = /\bmindwave_sam_depth\s*=\s*["']([^"']*)["']/.exec(aEntry)
+  return match === null || match[1]!.trim() === "" ? Number.NaN : Number(match[1])
+}
+
 function parseEntries(aVoiceBlock: string): readonly ParsedEntry[] | null {
   if (PREPARSE_ENTRY.test(aVoiceBlock)) return null
   const body = ENTRIES_BODY.exec(aVoiceBlock)
@@ -146,6 +155,7 @@ function parseEntries(aVoiceBlock: string): readonly ParsedEntry[] | null {
       beatfreq: attr(tag, "beatfreq"),
       volumeLeft: attr(tag, "volume_left"),
       volumeRight: attr(tag, "volume_right"),
+      samDepth: samDepthAttr(tag),
     }
     // A duration we cannot read makes every absolute time after it meaningless -> give up.
     if (!Number.isFinite(entry.duration)) return null
@@ -185,11 +195,15 @@ function parseSchedule(aXml: string): ParsedSchedule {
 }
 
 // NaN === NaN is false, so an unreadable attribute counts as "changed" — the safe direction.
+// The depth alone is compared with Object.is (SAM-D15): it is ABSENT from every entry of every other
+// voice, and "none against none" counted as a change would turn any edit into a wide re-render. It is a
+// start value like the volume: the predecessor interpolates toward it, and the phase does not carry it.
 const sameStartValues = (aLeft: ParsedEntry, aRight: ParsedEntry): boolean =>
   aLeft.basefreq === aRight.basefreq &&
   aLeft.beatfreq === aRight.beatfreq &&
   aLeft.volumeLeft === aRight.volumeLeft &&
-  aLeft.volumeRight === aRight.volumeRight
+  aLeft.volumeRight === aRight.volumeRight &&
+  Object.is(aLeft.samDepth, aRight.samDepth)
 
 const sameEntry = (aLeft: ParsedEntry, aRight: ParsedEntry): boolean =>
   aLeft.duration === aRight.duration && sameStartValues(aLeft, aRight)

@@ -190,3 +190,32 @@ describe("canonicalizeInaudible (F-0009)", () => {
       .not.toBe(gnauralAudibleFingerprint(base))
   })
 })
+
+// sam-voice SAM2.2 (SAM-D14): движок без типа 7 играет SAM как бинауральный голос, а версии движка ключ
+// кэша не знает — без метки старый WAV отдавался бы за новый звук. Метка стоит только там, где SAM слышен.
+describe("отпечаток и голос SAM (sam-voice SAM-D14)", () => {
+  const typed = (aType: number, aMute: string, aDepth = ""): string =>
+    `<voice><id>0</id><type>${aType}</type><voice_mute>${aMute}</voice_mute><entries>` +
+    `<entry duration="60" volume_left="0.5" volume_right="0.5" beatfreq="10" basefreq="200"${aDepth}/></entries></voice>`
+  const file = (...aVoices: string[]): string =>
+    `<gnaural><loops>1</loops><overallvolume_left>1.0</overallvolume_left>${aVoices.join("")}</gnaural>`
+  const DEPTH = ' mindwave_sam_depth="90"'
+
+  test("без слышимого SAM отпечаток прежний побайтово (эталон снят кодом до правки)", () => {
+    expect(gnauralAudibleFingerprint(file(typed(0, "0")))).toBe("12d79c7dd5c6ea10dc78745d139b36e69b59603c")
+    expect(gnauralAudibleFingerprint(file(typed(0, "0"), typed(7, "1", DEPTH)))).toBe("45a282ddaf8ed9911a42d1decdbc168f337890de")
+  })
+
+  test("слышимый SAM несёт метку, замьюченный и чужой тип с тем же атрибутом — нет", () => {
+    // Первое число — отпечаток, под которым прежний движок сохранил бы этот же текст бинауральным звуком.
+    expect(gnauralAudibleFingerprint(file(typed(7, "0", DEPTH)))).not.toBe("33b5f239baa35dbc1782f02442050eaca087c1a0")
+    expect(gnauralAudibleFingerprint(file(typed(7, "1", DEPTH)))).toBe("df7fc700082fb81cdee5f5fb31fd619ef1d285c4")
+    expect(gnauralAudibleFingerprint(file(typed(0, "0", DEPTH)))).toBe("9d2762855fb4991a2793780d5ded88f6b80a6075")
+  })
+
+  test("глубина слышимого голоса двигает отпечаток, замьюченного — нет", () => {
+    const other = ' mindwave_sam_depth="45"'
+    expect(gnauralAudibleFingerprint(file(typed(7, "0", other)))).not.toBe(gnauralAudibleFingerprint(file(typed(7, "0", DEPTH))))
+    expect(gnauralAudibleFingerprint(file(typed(7, "1", other)))).toBe(gnauralAudibleFingerprint(file(typed(7, "1", DEPTH))))
+  })
+})

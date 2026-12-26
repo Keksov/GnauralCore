@@ -374,3 +374,61 @@ describe("computeChangedRange: неслышимые теги (F-0009)", () => {
     expect(computeChangedRange(base, base.replace("<type>0", "<type>2")).kind).toBe("full")
   })
 })
+
+// sam-voice SAM2.2 (SAM-D14, SAM-D15): тип 7 несёт фазу (даже две — несущую и качание), а глубина точки —
+// такое же «стартовое значение», как громкость: слышна в своих двух отрезках, вперёд не тянется.
+describe("computeChangedRange: голос SAM (sam-voice)", () => {
+  const SAM = 7
+  /** Глубина по точкам; undefined — атрибута нет. */
+  const samVoice = (aDepths: readonly (string | undefined)[], aPoints: readonly Point[] = BASE_POINTS): string => {
+    let k = -1
+    return voice(0, aPoints, SAM).replace(/"\/>/g, () => {
+      k += 1
+      const depth = aDepths[k]
+      return depth === undefined ? '"/>' : `" mindwave_sam_depth="${depth}"/>`
+    })
+  }
+  const base = schedule([samVoice(["90", "90", "90", "90"])])
+
+  test("правка глубины средней точки — свои два отрезка, а не «изменений нет» и не хвост", () => {
+    // Точка на 20 с: отрезок [10,20) идёт К ней, отрезок [20,30) начинается с неё.
+    expect(computeChangedRange(base, schedule([samVoice(["90", "90", "45", "90"])]))).toEqual({
+      kind: "range",
+      audioIntervals: [frames(10, 30)],
+      voiceIds: [0],
+    })
+  })
+
+  test("правка глубины ПЕРВОЙ точки затрагивает и хвост цикла", () => {
+    expect(computeChangedRange(base, schedule([samVoice(["45", "90", "90", "90"])]))).toEqual({
+      kind: "range",
+      audioIntervals: [frames(0, 10), frames(30, 40)],
+      voiceIds: [0],
+    })
+  })
+
+  test("появившийся и исчезнувший атрибут — изменение, даже если число равно умолчанию", () => {
+    const without = schedule([samVoice(["90", "90", undefined, "90"])])
+    const expected = { kind: "range" as const, audioIntervals: [frames(10, 30)], voiceIds: [0] }
+    expect(computeChangedRange(base, without)).toEqual(expected)
+    expect(computeChangedRange(without, base)).toEqual(expected)
+  })
+
+  test("атрибута нет ни там ни там — диапазон тот же, что у прежнего кода", () => {
+    const bare = schedule([samVoice([])])
+    expect(computeChangedRange(bare, bare)).toEqual({ kind: "none" })
+    const quieter = schedule([samVoice([], withPointAt(2, { vol: 0.25 }))])
+    expect(computeChangedRange(bare, quieter)).toEqual({ kind: "range", audioIntervals: [frames(10, 30)], voiceIds: [0] })
+  })
+
+  test("правка несущей, биения и времени у типа 7 — до конца расписания: фаза накоплена", () => {
+    const depths = ["90", "90", "90", "90"]
+    for (const patch of [{ base: 210 }, { beat: 4 }, { timeSec: 22 }]) {
+      expect(computeChangedRange(base, schedule([samVoice(depths, withPointAt(2, patch))]))).toEqual({
+        kind: "range",
+        audioIntervals: [frames(10, 40)],
+        voiceIds: [0],
+      })
+    }
+  })
+})

@@ -115,7 +115,10 @@ const parseScheduleEntry = (value: unknown): GnauralScheduleEntry | null => {
     !isNumber(value.volLStart) ||
     !isNumber(value.volLEnd) ||
     !isNumber(value.volRStart) ||
-    !isNumber(value.volREnd)
+    !isNumber(value.volREnd) ||
+    // sam-voice SAM-D7: only a SAM voice has a depth; a present one must be a number.
+    (value.samDepthStart !== undefined && !isNumber(value.samDepthStart)) ||
+    (value.samDepthEnd !== undefined && !isNumber(value.samDepthEnd))
   ) {
     return null
   }
@@ -132,6 +135,8 @@ const parseScheduleEntry = (value: unknown): GnauralScheduleEntry | null => {
     volLEnd: value.volLEnd,
     volRStart: value.volRStart,
     volREnd: value.volREnd,
+    ...(value.samDepthStart === undefined ? {} : { samDepthStart: value.samDepthStart }),
+    ...(value.samDepthEnd === undefined ? {} : { samDepthEnd: value.samDepthEnd }),
   }
 }
 
