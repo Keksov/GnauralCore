@@ -240,6 +240,18 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
   const debounceMs = aOptions.refetchDebounceMs ?? 80
 
   let analysisId: string | null = null
+  // spectrum-reconfigure-race SRR-D2 (F-0177): чьи тайлы лежат в кэше и рисуются. Совпадает с `analysisId`, кроме
+  // смены параметров: сервер прежний анализ уже удаляет, просить у него нечего (`analysisId` = null), а его
+  // картинка остаётся на экране, пока не придёт новая.
+  let tilesAnalysisId: string | null = null
+  // Чем открыт анализ — для SRR-D4: смена не удалась, прежнего анализа тоже нет, следующая открывает файл заново.
+  let openedWith: OpenParams | null = null
+  let reopenOnChange = false
+  // Смена параметров, на которую сервер ещё не ответил: `openSeq` её начала (перебитая — уже не наша) и её конец.
+  let changeSeq: number | null = null
+  let changeSettled: Promise<void> = Promise.resolve()
+  const changing = (): boolean => changeSeq !== null && changeSeq === openSeq
+  const reconfigureRequests = new Set<string>()
   // IR4.2: the analysis this instance had open before the last close(). The cached tiles still
   // belong to it, so a re-open that returns the same id can keep them (see open()).
   let closedAnalysisId: string | null = null
@@ -295,7 +307,7 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
   }
 
   function assembleVisibleTiles(): void {
-    if (analysisId === null || currentView === null || analysis.value === null) {
+    if (tilesAnalysisId === null || currentView === null || analysis.value === null) {
       // Nothing to plan against — but between close({keepFrame}) and the re-open's answer that is
       // exactly the state the kept raster lives in. See keepFrameWhileRecomputing().
       if (keepFrameWhileRecomputing()) return
@@ -303,7 +315,7 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
       return
     }
     const reqs = planVisibleTiles({
-      analysisId,
+      analysisId: tilesAnalysisId,
       frameCount: analysis.value.frameCount,
       durationSec: analysis.value.durationSec,
       timeStartSec: currentView.timeStartSec,
@@ -313,7 +325,7 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
       windowOverride: currentView.windowOverride ?? 0,
       tileFrames,
     })
-    const analysisIdLocal = analysisId
+    const analysisIdLocal = tilesAnalysisId
     const present = new Set<SpectrogramTile>()
     for (const r of reqs) {
       // Exact match first; otherwise reuse any cached tile for the same
@@ -408,12 +420,17 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
   function handleServerMessage(aMessage: SpectrogramServerMessage): void {
     if (disposed) {
       // AMS-D3: размонтирован с открытием в полёте — дослушать только эти ответы и закрыть то, что они открыли.
+      // SRR-D5: и смены параметров — их ответ тоже держит анализ (новый) за этим графиком.
       const wasOpen = openRequests.has(aMessage.requestId)
       forgetOpen(aMessage.requestId)
-      if (wasOpen && aMessage.type === 'spectrogram:opened') {
+      const wasChange = reconfigureRequests.delete(aMessage.requestId)
+      if (
+        (wasOpen && aMessage.type === 'spectrogram:opened') ||
+        (wasChange && aMessage.type === 'spectrogram:reconfigured')
+      ) {
         releaseOrphanOpen(aMessage.analysis.analysisId)
       }
-      if (openRequests.size === 0) stopListening()
+      if (openRequests.size === 0 && reconfigureRequests.size === 0) stopListening()
       return
     }
     const waiter = controlWaiters.get(aMessage.requestId)
@@ -600,6 +617,9 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
       if (analysisId !== null) releaseOrphanOpen(analysisId)
       analysis.value = resp.analysis
       analysisId = resp.analysis.analysisId
+      tilesAnalysisId = analysisId
+      openedWith = aParams
+      reopenOnChange = false
       // IR4.2: a Save re-opens the SAME analysis id when the backend could prove the edit was
       // confined to `patchedWindows` — then only the tiles overlapping those windows are stale and
       // the rest of the graph keeps its content. Any other outcome (a different id, no windows) is
@@ -658,26 +678,48 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
   async function reconfigure(aParams: SpectrogramAnalysisParams): Promise<SpectrogramAnalysisInfo> {
     // ET4.1: в фоне анализа нет (закрыт уходом); возврат переоткроет его с текущими параметрами.
     if (!panelActive.value) throw new Error('spectrogram: panel inactive')
-    if (analysisId === null) throw new Error('spectrogram: no open analysis to reconfigure')
+    if (analysisId === null) {
+      if (reopenOnChange && openedWith !== null) return await reopenAfterFailedChange({ ...openedWith, ...aParams })
+      throw new Error('spectrogram: no open analysis to reconfigure')
+    }
     error.value = null
     errorFailure.value = NO_RENDER_FAILURE
     opening = true
     updateLoading()
+    // SRR-D2 (F-0177, QA-I84): смена даёт анализу новый номер, прежний сервер удаляет, а сообщения он разбирает по
+    // очереди. Значит, с этой строки прежний номер мёртв: неотправленные тайлы этого графика снимаются (чужие в общей
+    // очереди остаются), а подкачка, пики и запросы под курсором ждут ответа (`changing`). Уже ушедшие тайлы сервер
+    // отдаст до смены.
+    const leavingId = analysisId
+    analysisId = null
+    tileClearInstance(instanceId)
+    const mySeq = openSeq
+    changeSeq = mySeq
     const requestId = nextRequestId()
-    let resp: SpectrogramServerMessage
+    reconfigureRequests.add(requestId)
+    let settle = (): void => undefined
+    changeSettled = new Promise<void>((aResolve) => { settle = aResolve })
     try {
-      resp = await sendControl(
-        { type: 'spectrogram:reconfigure', requestId, analysisId, ...aParams },
+      const resp = await sendControl(
+        { type: 'spectrogram:reconfigure', requestId, analysisId: leavingId, ...aParams },
         requestId,
       )
-    } catch (aError) {
-      opening = false
-      updateLoading()
-      throw aError
-    }
-    if (resp.type === 'spectrogram:reconfigured') {
+      if (mySeq !== openSeq) {
+        // Перебита закрытием или новым открытием: состояние уже чужое. Закрытие прежнего номера не ушло (его и нет),
+        // поэтому новый анализ, который сервер записал за этим графиком, возвращается здесь (AMS-D3).
+        if (resp.type === 'spectrogram:reconfigured') releaseOrphanOpen(resp.analysis.analysisId)
+        throw new Error('spectrogram: reconfigure superseded')
+      }
+      if (resp.type !== 'spectrogram:reconfigured') {
+        const message = resp.type === 'spectrogram:error' ? resp.error : 'spectrogram: reconfigure failed'
+        error.value = message
+        errorFailure.value = resp.type === 'spectrogram:error' ? renderFailureOf(resp) : NO_RENDER_FAILURE
+        throw new Error(message)
+      }
       analysis.value = resp.analysis
       analysisId = resp.analysis.analysisId
+      tilesAnalysisId = analysisId
+      openedWith = { ...openedWith, ...aParams }
       // re-analysis invalidates every cached tile
       resynthDiag(diagId, 'reconfigured (cache cleared)', { cached: cache.size })
       cache.clear()
@@ -685,13 +727,38 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
       tiles.value = []
       if (currentView !== null) scheduleRefetch()
       return resp.analysis
+    } catch (aError) {
+      if (mySeq === openSeq) {
+        // SRR-D4: сервер при отказе закрывает и прежний анализ — номер не возвращается, на графике остаются прежняя
+        // картинка и причина отказа, а следующая смена параметров откроет файл заново.
+        reopenOnChange = true
+        opening = false
+        updateLoading()
+      }
+      throw aError
+    } finally {
+      reconfigureRequests.delete(requestId)
+      if (changeSeq === mySeq) changeSeq = null
+      settle()
     }
-    opening = false
-    updateLoading()
-    const message = resp.type === 'spectrogram:error' ? resp.error : 'spectrogram: reconfigure failed'
-    error.value = message
-    errorFailure.value = resp.type === 'spectrogram:error' ? renderFailureOf(resp) : NO_RENDER_FAILURE
-    throw new Error(message)
+  }
+
+  /** SRR-D4: прежняя смена не удалась, анализа на сервере нет — эта открывает файл заново, уже с новыми параметрами. */
+  async function reopenAfterFailedChange(aParams: OpenParams): Promise<SpectrogramAnalysisInfo> {
+    const shown = analysis.value
+    try {
+      return await open(aParams)
+    } catch (aError) {
+      // И это открытие отказано: `analysis` остаётся, иначе вид не пришёл бы сюда со следующей сменой. Закрытие и
+      // удачное открытие признак снимают — тогда состояние уже не наше.
+      if (reopenOnChange) analysis.value = shown
+      throw aError
+    }
+  }
+
+  /** Дождаться ответа на смену параметров: до него просить не у кого. */
+  async function afterChange(): Promise<void> {
+    while (changing()) await changeSettled
   }
 
   function refetch(): void {
@@ -700,6 +767,8 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
       refetchWhenActive = true
       return
     }
+    // SRR-D2: идёт смена параметров — просить не у кого; подкачку с текущим видом начнёт её ответ.
+    if (changing()) return
     // The prepare (open/reconfigure) step is over once we start fetching tiles;
     // from here loading reflects pending tiles.
     opening = false
@@ -808,6 +877,7 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
     aTimeSec: number,
     aFrequencyHz: number,
   ): Promise<SpectrogramPointResult | null> {
+    if (changing()) await afterChange() // SRR-D2
     if (analysisId === null) return null
     const requestId = nextRequestId()
     const resp = await sendControl(
@@ -823,6 +893,7 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
     aFreqStartHz: number,
     aFreqEndHz: number,
   ): Promise<SpectrogramAreaResult | null> {
+    if (changing()) await afterChange() // SRR-D2
     if (analysisId === null) return null
     const requestId = nextRequestId()
     const resp = await sendControl(
@@ -847,6 +918,7 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
     aBuckets: number,
   ): Promise<AudioPeak[]> {
     await untilActive() // ET4.1: пики фоновой панели — по возврату
+    if (changing()) await afterChange() // SRR-D2
     if (analysisId === null || aBuckets <= 0) return []
     const requestId = nextRequestId()
     const resp = await sendControl(
@@ -877,7 +949,10 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
     currentView = null
     // IR8.5: a close supersedes any open still in flight — its response must not resurrect state on
     // an instance the caller has just torn down (or is about to re-open from scratch).
+    if (changing()) closedAnalysisId = tilesAnalysisId // SRR-D2: кадр держится и здесь (keepFrameWhileRecomputing)
     openSeq += 1
+    tilesAnalysisId = null
+    reopenOnChange = false
     // SRD-D5: и серверу — рендер перебитого открытия больше никто здесь не ждёт. Оставленное фону пережидает и сам
     // уход, и закрытие, с которого начинается возврат: то же ли просит график, видно только по новому открытию.
     cancelOpensInFlight('close', (aOpen) => aOpen.leftToBackground && !aOpen.reopened)
@@ -928,7 +1003,7 @@ export function useSpectrogram(aOptions: UseSpectrogramOptions = {}): UseSpectro
     if (panelActive.value) cancelOpensInFlight('unmount', () => false)
     else leaveOpensToBackground()
     // AMS-D3: открытие в полёте — подписка живёт до его ответа (handleServerMessage закроет открытое).
-    if (openRequests.size === 0) stopListening()
+    if (openRequests.size === 0 && reconfigureRequests.size === 0) stopListening()
     controlWaiters.clear()
     pendingTiles.clear()
     tileClearInstance(instanceId)
