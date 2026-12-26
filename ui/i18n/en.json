@@ -167,6 +167,7 @@
     "undoField_beatFreqHalf": "Beat",
     "undoField_volL": "Vol L",
     "undoField_volR": "Vol R",
+    "undoField_samDepth": "Depth, °",
     "gtrackPointNumber": "Point {n}",
     "gtrackPointNumberEditor": "Point number: type or step with the arrows to jump to a point",
     "gtrackFollowViewport": "Show the selected point",

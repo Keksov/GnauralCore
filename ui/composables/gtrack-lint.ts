@@ -16,7 +16,8 @@
 // (XML-level checks — entrycount vs actual, on-disk file existence — need the raw XML / filesystem
 //  and are handled outside this pure module.)
 
-import type { GTrackPoint, GTrackSchedule, GTrackVoice } from './gtrack-model'
+import type { GTrackPoint, GTrackPointField, GTrackSchedule, GTrackVoice } from './gtrack-model'
+import { SAM_DEPTH_MAX, SAM_DEPTH_MIN, samDepthPart } from './sam-depth'
 
 /** LP3.2: список правил нужен и в рантайме — санитайзеру скрытий и диалогу вариантов. */
 export const GTRACK_LINT_RULES = [
@@ -136,6 +137,11 @@ function lintVoice(voice: GTrackVoice, schedule: GTrackSchedule, opts: Required<
     }
     if (p.volL < -1e-6 || p.volL > 1.0001) bad.push(`volL=${fmt(p.volL)} out of [0,1]`)
     if (p.volR < -1e-6 || p.volR > 1.0001) bad.push(`volR=${fmt(p.volR)} out of [0,1]`)
+    // sam-voice SAM-D3: the engine clamps the depth to 0..180, so a value outside is not what is heard.
+    if (p.samDepth !== undefined) {
+      if (!Number.isFinite(p.samDepth)) bad.push(`samDepth=${p.samDepth}`)
+      else if (p.samDepth < SAM_DEPTH_MIN || p.samDepth > SAM_DEPTH_MAX) bad.push(`samDepth=${fmt(p.samDepth)} out of [${SAM_DEPTH_MIN},${SAM_DEPTH_MAX}]`)
+    }
     if (p.baseFreq < 0) bad.push(`baseFreq=${fmt(p.baseFreq)} < 0`)
     if (p.beatFreqHalf < 0) bad.push(`beatFreqHalf=${fmt(p.beatFreqHalf)} < 0`)
     if (bad.length > 0) {
@@ -243,7 +249,7 @@ export interface GTrackFixTarget {
   readonly schedule: GTrackSchedule
   edit(mutator: () => void, kind?: string): void
   insertPoint(voiceId: number, timeSec: number): number
-  setPointFields(voiceId: number, index: number, patch: Partial<Record<'timeSec' | 'baseFreq' | 'beatFreqHalf' | 'volL' | 'volR', number>>): void
+  setPointFields(voiceId: number, index: number, patch: Partial<Record<GTrackPointField, number>>): void
   /** LP2.1 (LP-D7): нужен схлопыванию кластера. У модели метод есть с самого начала — просто не
    *  был объявлен здесь, потому что первым двум фиксам удалять было нечего. */
   removePoint(voiceId: number, index: number): void
@@ -365,6 +371,7 @@ export function applyZeroRunFix(m: GTrackFixTarget, voiceId: number, pointIndex:
         beatFreqHalf: survivor.beatFreqHalf,
         volL: survivor.volL,
         volR: survivor.volR,
+        ...samDepthPart(survivor.samDepth),
       })
       // С конца к началу: удаление с головы сдвинуло бы ещё не удалённые индексы.
       for (let i = runEnd; i > pointIndex; i -= 1) m.removePoint(voiceId, i)

@@ -816,7 +816,9 @@ function rowHasTip(row: JournalRow): boolean {
     || row.schedChanges.length > 0 || row.lifecycleChanges.length > 0 || row.kindNote !== ''
 }
 
-function fmtField(field: string, value: number): number {
+// sam-voice SAM-D15: a point without a depth has nothing to print — a dash, not a zero.
+function fmtField(field: string, value: number | null): number | string {
+  if (value === null) return '—'
   return fmt(field === 'beatFreqHalf' ? value * 2 : value)
 }
 
@@ -844,6 +846,7 @@ function pointRows(p: GTrackPoint): Array<[string, number]> {
     [t('audio.undoField_beatFreqHalf'), fmt(p.beatFreqHalf * 2)],
     [t('audio.undoField_volL'), fmt(p.volL)],
     [t('audio.undoField_volR'), fmt(p.volR)],
+    ...(p.samDepth === undefined ? [] : [[t('audio.undoField_samDepth'), fmt(p.samDepth)] as [string, number]]),
   ]
 }
 
@@ -1446,6 +1449,7 @@ function mergeVariantLabel(point: GTrackPoint | null): string {
   return `t ${fmt(point.timeSec)} · ${t('audio.undoField_baseFreq')} ${fmt(point.baseFreq)}`
     + ` · ${t('audio.undoField_beatFreqHalf')} ${fmt(point.beatFreqHalf * 2)}`
     + ` · L ${fmt(point.volL)} R ${fmt(point.volR)}`
+    + (point.samDepth === undefined ? '' : ` · ${t('audio.undoField_samDepth')} ${fmt(point.samDepth)}`)
 }
 
 function mergeConflictTitle(c: MergeConflict): string {

@@ -29,6 +29,7 @@
 // NP7.7 (NP-D32) — и вопрос, ЧТО СКАЗАТЬ после клика: теряет ли он значение у курсора в пользу первой
 // точки на цикличном расписании (`clickValueWrapsToFirst`).
 import { newPointId, type GTrackPoint } from './gtrack-model'
+import { samDepthBetween, samDepthPart } from './sam-depth'
 import {
   REVEAL_MARGIN_FRACTION,
   clampWindow,
@@ -67,6 +68,7 @@ export function curvePointAt(
     beatFreqHalf: aPoint.beatFreqHalf,
     volL: aPoint.volL,
     volR: aPoint.volR,
+    ...samDepthPart(aPoint.samDepth),
   })
   const first = aPoints[0]!
   if (aTimeSec <= first.timeSec) return at(first)
@@ -86,6 +88,7 @@ export function curvePointAt(
       beatFreqHalf: lerp(a.beatFreqHalf, b.beatFreqHalf),
       volL: lerp(a.volL, b.volL),
       volR: lerp(a.volR, b.volR),
+      ...samDepthPart(samDepthBetween(a.samDepth, b.samDepth, f)),
     }
   }
   // Недостижимо при упорядоченных по времени точках (модель держит их отсортированными), но

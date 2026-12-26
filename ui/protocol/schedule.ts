@@ -14,6 +14,10 @@ export interface GnauralScheduleEntry {
   readonly volLEnd: number
   readonly volRStart: number
   readonly volREnd: number
+  /** sam-voice SAM-D7: depth of the spatial modulation, degrees. Present ONLY at entries of a SAM voice —
+   *  every other entry carries no such key, so schedules and journals without SAM keep every byte. */
+  readonly samDepthStart?: number
+  readonly samDepthEnd?: number
   /** undo-branch-merge BM-D2: editor-only point identity, present ONLY in undo-log snapshot
    *  payloads (id of this entry's START point; endPointId — of the LAST entry's end point).
    *  Never produced by the FPC parser or written to .gnaural; the server is content-agnostic. */

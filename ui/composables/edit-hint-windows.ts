@@ -34,6 +34,8 @@ const entrySignature = (aEntry: GnauralScheduleEntry): string =>
     aEntry.volLEnd,
     aEntry.volRStart,
     aEntry.volREnd,
+    aEntry.samDepthStart ?? '', // SAM-D15: «none» against «none» is no change
+    aEntry.samDepthEnd ?? '',
   ].join(',')
 
 /** Merge overlapping/touching windows so one continuous edit is one band, not several. */

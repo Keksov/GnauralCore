@@ -29,6 +29,7 @@ import { isGtrackLanesTemplatePending, takeGtrackLanesTemplate } from './gtrack-
 import { addPointAfter as addPointAfterOp, type NewPointDefaults } from './point-table-ops'
 // NP6.2 (NP-D14): правило режима Free Hand — какую кривую взял клик и что с ней делать. Тоже чистое.
 import { curvePointAt, planFreeHandPoint } from './free-hand-point'
+import { samDepthPart } from './sam-depth'
 import { useNewProjectDefaultsStore } from '../stores/new-project-defaults'
 import { createLaneFileWrite } from './lane-file-write'
 import { createLaneSelection, multiSelectionKey } from './lane-selection'
@@ -2795,6 +2796,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
           beatFreqHalf: base.beatFreqHalf,
           volL: base.volL,
           volR: base.volR,
+          ...samDepthPart(base.samDepth),
           ...patch,
         })
     }, 'point-insert')

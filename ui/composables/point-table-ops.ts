@@ -9,6 +9,7 @@
 // TE-D8: Delete and Paste offer a TAIL MODE — keep the following points where they are ('in-place')
 // or close/open the gap by shifting the tail ('ripple'). Insert and Append are always in-place.
 import { newPointId, type GTrackPoint } from './gtrack-model'
+import { samDepthBetween, samDepthPart } from './sam-depth'
 
 /** What happens to the points AFTER the affected span (TE-D8). */
 export type TailMode = 'in-place' | 'ripple'
@@ -20,6 +21,8 @@ export interface ClipboardPoint {
   readonly beatFreqHalf: number
   readonly volL: number
   readonly volR: number
+  /** sam-voice: present when the copied point had a depth (SAM-D7). */
+  readonly samDepth?: number
 }
 
 const sortedUnique = (indices: readonly number[]): number[] => [...new Set(indices)].sort((a, b) => a - b)
@@ -49,6 +52,7 @@ export function copyPoints(points: readonly GTrackPoint[], indices: readonly num
     beatFreqHalf: p.beatFreqHalf,
     volL: p.volL,
     volR: p.volR,
+    ...samDepthPart(p.samDepth),
   }))
 }
 
@@ -126,6 +130,7 @@ export function insertAfter(points: readonly GTrackPoint[], index: number): GTra
     beatFreqHalf: (a.beatFreqHalf + b.beatFreqHalf) / 2,
     volL: (a.volL + b.volL) / 2,
     volR: (a.volR + b.volR) / 2,
+    ...samDepthPart(samDepthBetween(a.samDepth, b.samDepth, 0.5)),
   }
   const next = points.map((p) => ({ ...p }))
   next.splice(index + 1, 0, mid)
@@ -261,6 +266,7 @@ export function pasteAt(
     beatFreqHalf: b.beatFreqHalf,
     volL: b.volL,
     volR: b.volR,
+    ...samDepthPart(b.samDepth),
   }))
 
   // ripple: the anchor has moved away, so the block takes its place BEFORE it.

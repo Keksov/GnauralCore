@@ -167,6 +167,7 @@
     "undoField_beatFreqHalf": "Бит",
     "undoField_volL": "Гром. L",
     "undoField_volR": "Гром. R",
+    "undoField_samDepth": "Глубина, °",
     "gtrackPointNumber": "Точка {n}",
     "gtrackPointNumberEditor": "Номер точки: введите или шагайте стрелками — переход к точке голоса",
     "gtrackFollowViewport": "Показывать выбранную точку",

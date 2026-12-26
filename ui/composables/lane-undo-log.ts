@@ -603,7 +603,7 @@ export function createLaneUndoLog(aDeps: LaneUndoLogDeps) {
 
   /** Id-free content projection — live and reconstructed states may differ only in point ids. */
   function pointsContent(points: readonly GTrackPoint[]): string {
-    return JSON.stringify(points.map((p) => [p.timeSec, p.baseFreq, p.beatFreqHalf, p.volL, p.volR]))
+    return JSON.stringify(points.map((p) => [p.timeSec, p.baseFreq, p.beatFreqHalf, p.volL, p.volR, p.samDepth ?? null]))
   }
 
   /** Reconstruct the state of `cid` (snapshot anchor + redo) and apply it as a checkout edit. */
