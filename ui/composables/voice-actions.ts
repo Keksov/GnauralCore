@@ -21,13 +21,13 @@
 //     голос» обязано называть ОДИН. Своего правила здесь не заводится: берётся NP-D12
 //     (`resolveCurrentVoiceId`), применённое к ЭТОЙ дорожке.
 //
-// Модуль чистый: ни Vue, ни Quasar, ни сети. Из соседей берутся две чистые функции и номер типа PCM, типы —
+// Модуль чистый: ни Vue, ни Quasar, ни сети. Из соседей берутся две чистые функции и номера типов PCM и SAM, типы —
 // `import type` (в собранном модуле их нет вовсе).
 import { resolveCurrentVoiceId } from './current-voice'
 import { voiceDisplayName } from './track-editor-model'
 import type { GTrackVoice } from './gtrack-model'
 import type { GTrackNewLaneConfig } from './use-gtrack-lanes'
-import { PCM_TYPE_INDEX } from './voice-types'
+import { PCM_TYPE_INDEX, SAM_TYPE_INDEX } from './voice-types'
 
 /**
  * NP-D9, первая половина («дорожка modes ['base','beat'], соло off»): раскладка дорожки, которую
@@ -58,9 +58,14 @@ export const NEW_VOICE_LANE: GTrackNewLaneConfig = { modes: ['base', 'beat'], so
  */
 export const NEW_PCM_VOICE_LANE: GTrackNewLaneConfig = { modes: ['clips'], soloMode: 'off' }
 
-/** Раскладка дорожки голоса, созданного диалогом «Добавить голос…»: NP-D9, а для PCM-голоса — «Клипы». */
+/** sam-voice SAM-D17 (владелец: «включай график «Глубина» сразу у нового голоса SAM»): NP-D9 и кривая глубины. */
+export const NEW_SAM_VOICE_LANE: GTrackNewLaneConfig = { ...NEW_VOICE_LANE, modes: [...NEW_VOICE_LANE.modes, 'depth'] }
+
+/** Раскладка дорожки НОВОГО голоса по его типу — из диалога «Добавить голос…» и из заготовки проекта (её тип задают
+ *  Настройки): NP-D9, для PCM — «Клипы», для SAM — ещё и «Глубина». */
 export function newVoiceLaneFor(aSpec: { readonly typeIndex: number }): GTrackNewLaneConfig {
-  return aSpec.typeIndex === PCM_TYPE_INDEX ? NEW_PCM_VOICE_LANE : NEW_VOICE_LANE
+  if (aSpec.typeIndex === PCM_TYPE_INDEX) return NEW_PCM_VOICE_LANE
+  return aSpec.typeIndex === SAM_TYPE_INDEX ? NEW_SAM_VOICE_LANE : NEW_VOICE_LANE
 }
 
 /** Что жест удаления знает о голосе ДО того, как что-либо произошло. */

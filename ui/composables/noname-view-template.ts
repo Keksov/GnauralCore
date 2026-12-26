@@ -16,8 +16,8 @@
 // NP-D9 — «GT-D13 для открываемых чужих файлов не меняется». Чужой файл сюда не попадает никогда —
 // ни один из двух потребителей о нём не знает, а метка дорожек гаснет при несовпадении пути.
 //
-// СВОИХ ЗНАЧЕНИЙ ЗДЕСЬ НЕТ. Раскладка дорожки — `NEW_VOICE_LANE` (`voice-actions.ts`, единственный
-// экземпляр правила NP-D9), раскладка общих блоков — `OVERALL_GRAPHS_TEMPLATE`
+// СВОИХ ЗНАЧЕНИЙ ЗДЕСЬ НЕТ. Раскладка дорожки — `newVoiceLaneFor` (`voice-actions.ts`, единственный
+// экземпляр правила NP-D9; SAM-D17 — по типу голоса, как у «Добавить голос…»), раскладка общих блоков — `OVERALL_GRAPHS_TEMPLATE`
 // (`overall-graphs-state.ts`). Здесь только сборка.
 //
 // NP7.15 (NP-D44) — ТРЕТИЙ ПОТРЕБИТЕЛЬ И ОДНА ДОРОГА СБРОСА. Решение владельца: «Проект → Сохранить
@@ -37,7 +37,7 @@ import { applyGtrackLanesTemplate } from './gtrack-lanes-template'
 import { buildNonameTemplateSchedule, type NewProjectDefaults } from './noname-template'
 import { dropBackgroundGtrackLanes, storeTemplateLanesFor } from './use-gtrack-lanes'
 import { applyOverallGraphsTemplate, storeOverallGraphsTemplate } from './use-overall-graphs'
-import { NEW_VOICE_LANE } from './voice-actions'
+import { newVoiceLaneFor } from './voice-actions'
 
 /**
  * NP-D9: документ по этому пути РОВНО СЕЙЧАС написан заготовкой — показать её вид и сделать его
@@ -65,7 +65,7 @@ import { NEW_VOICE_LANE } from './voice-actions'
 export function applyNonameViewTemplate(aPath: string, aDefaults: NewProjectDefaults): void {
   // Дорожки — ПЕРВЫМИ: метка обязана стоять до того, как расписание заготовки доедет до редактора и
   // слой дорожек перестроит модель. Общие блоки своей гонки не боятся — они накладываются сразу.
-  applyGtrackLanesTemplate(aPath, NEW_VOICE_LANE)
+  applyGtrackLanesTemplate(aPath, newVoiceLaneFor({ typeIndex: aDefaults.voiceTypeIndex }))
   storeNonameLanesTemplate(aPath, aDefaults)
   // Половина общих блоков пишет секцию сама — второй записи той же секции здесь не нужно.
   applyOverallGraphsTemplate(aPath)
@@ -82,7 +82,7 @@ export function applyNonameViewTemplate(aPath: string, aDefaults: NewProjectDefa
 function storeNonameLanesTemplate(aPath: string, aDefaults: NewProjectDefaults): void {
   try {
     const voiceIds = buildNonameTemplateSchedule(aDefaults).voices.map((aVoice) => aVoice.id)
-    storeTemplateLanesFor(aPath, voiceIds, NEW_VOICE_LANE)
+    storeTemplateLanesFor(aPath, voiceIds, newVoiceLaneFor({ typeIndex: aDefaults.voiceTypeIndex }))
   } catch (error) {
     console.warn('[noname-view-template] раскладка дорожек заготовки не записана:', error)
   }
