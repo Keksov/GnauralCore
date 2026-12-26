@@ -124,7 +124,7 @@ public
     property    PcmSkippedCount: Integer read FpcmSkippedCount;
 
     // PS2.1 (synth-parallel-render): offline-only. canRenderParallel = single-loop && all voices
-    // binaural/PCM (their update is decoupled from per-sample state). renderOfflineData renders the
+    // binaural/PCM/SAM (their update is decoupled from per-sample state). renderOfflineData renders the
     // whole 16-bit stereo stream: the all-normal BULK via a voice-parallel path (aThreads workers),
     // the completion/wrap TAIL via the unchanged fillBuffer — bit-identical to the sequential render.
     function    canRenderParallel: Boolean;
@@ -354,8 +354,8 @@ end;
 * seedVoicePhasesAt (IR2.1) — bring the voice states to their exact values at aStartFrame without
 * synthesizing the audio before it, so a ranged render starts where a full render would have been.
 *
-* Within the canRenderParallel voice set (single-loop, binaural/PCM only) the ONLY state carried
-* sample by sample is the binaural phase pair FsinPosL/R; everything else parRenderVoice needs it
+* Within the canRenderParallel voice set (single-loop, binaural/PCM/SAM only) the ONLY state carried
+* sample by sample is the phase pair FsinPosL/R of a binaural or SAM voice; everything else parRenderVoice needs it
 * recomputes from the absolute frame index at each 16-frame tick — the entry walk is bidirectional,
 * the interpolation factor is (csc - absoluteStart)/duration, and the PCM position is
 * csc - absoluteStart. So PCM voices need no seeding at all and the entry index does not either.
@@ -381,7 +381,7 @@ var
     tick, ticks: Int64;
     entry: TScheduleEntry;
     isStaticVoice: Boolean;
-    facL, facR, factor, bfreq, bhalf: Double;
+    facL, facR, factor, bfreq, bhalf, phi: Double;
 begin
     if aStartFrame <= 0 then
         Exit;
@@ -393,7 +393,8 @@ begin
         voice := Fschedule.getVoice(v);
         // NP-D19: молчащий голос fillBuffer не синтезирует вовсе — значит и фазе его сеять нечего
         // (она никогда не двигалась). Это ровно тот же пропуск, что у замьюченного выше.
-        if (voice.VoiceType <> vtBinaural) or voice.isSilent or voice.IsExternalStdin then
+        // sam-voice: у голоса SAM те же два накопителя (несущая и качание), шаг и заворот те же.
+        if not (voice.VoiceType in [vtBinaural, vtSam]) or voice.isSilent or voice.IsExternalStdin then
             Continue;
         // NP-D19: голос без длительности держит entry 0 всё расписание — обход entries ему не
         // положен (иначе при двух entry с duration="0" посев ушёл бы на entry 1, а fillBuffer
@@ -427,8 +428,14 @@ begin
                 factor := 0;
             bfreq := entry.basefreqStart + entry.basefreqSpread * factor;
             bhalf := entry.beatfreqHalfStart + entry.beatfreqHalfSpread * factor;
-            facL := (bfreq + bhalf) * BB_SAMPLE_FACTOR;
-            facR := (bfreq - bhalf) * BB_SAMPLE_FACTOR;
+            // Глубина фазу не копит, поэтому посеву она не нужна: phi здесь — выброшенный выход.
+            if voice.VoiceType = vtSam then
+                samControl(bfreq, bhalf * 2, 0, facL, facR, phi)
+            else
+            begin
+                facL := (bfreq + bhalf) * BB_SAMPLE_FACTOR;
+                facR := (bfreq - bhalf) * BB_SAMPLE_FACTOR;
+            end;
 
             for j := 1 to BB_UPDATE_PERIOD do
             begin
@@ -1103,7 +1110,7 @@ end;
 
 {*******************************************************************************
 * canRenderParallel (PS2.1 / PS-D8) — offline parallel path is usable only when the schedule is
-* single-loop AND every voice is binaural or PCM (their periodic-update is decoupled from per-sample
+* single-loop AND every voice is binaural, PCM or SAM (their periodic-update is decoupled from per-sample
 * state). iso/pink/water/external stay on the sequential fillBuffer (fallback).
 *******************************************************************************}
 function TGnauralSynth.canRenderParallel: Boolean;
@@ -1118,7 +1125,7 @@ begin
     begin
         if Fschedule.getVoice(v).IsExternalStdin then Exit;
         vt := Fschedule.getVoice(v).VoiceType;
-        if (vt <> vtBinaural) and (vt <> vtPCM) then Exit;
+        if not (vt in [vtBinaural, vtPCM, vtSam]) then Exit;
     end;
     Result := True;
 end;
@@ -1144,6 +1151,7 @@ end;
 type
     TVoiceCtrl = record
         LfacL, LfacR, volL, volR: Double;
+        samPhi: Double;         // sam-voice: vtSam only
         pcmPos: Cardinal;
         // NP-D40: голос с длительностью уже прошёл свою последнюю точку — на этом тике он молчит,
         // как в fillBuffer (Fended): синтеза нет, состояние заморожено, вклад в сумму ноль.
@@ -1243,6 +1251,13 @@ begin
             aCtx^.ctrl[aV][tick].LfacL := (bfreq + bhalf) * BB_SAMPLE_FACTOR;
             aCtx^.ctrl[aV][tick].LfacR := (bfreq - bhalf) * BB_SAMPLE_FACTOR;
         end
+        else if voice.VoiceType = vtSam then
+        begin
+            bfreq := entry.basefreqStart + entry.basefreqSpread * factor;
+            bhalf := entry.beatfreqHalfStart + entry.beatfreqHalfSpread * factor;
+            samControl(bfreq, bhalf * 2, entry.samDepthStart + entry.samDepthSpread * factor,
+                aCtx^.ctrl[aV][tick].LfacL, aCtx^.ctrl[aV][tick].LfacR, aCtx^.ctrl[aV][tick].samPhi);
+        end
         else // vtPCM
         begin
             if s.FvoiceStates[aV].Fpcm.FrameCount > 0 then
@@ -1276,7 +1291,9 @@ begin
             s.FvoiceStates[aV].FcurBeatfreqLfactor := aCtx^.ctrl[aV][i].LfacL;
             s.FvoiceStates[aV].FcurBeatfreqRfactor := aCtx^.ctrl[aV][i].LfacR;
             if voice.VoiceType = vtPCM then
-                s.FvoiceStates[aV].FpcmPos := aCtx^.ctrl[aV][i].pcmPos;
+                s.FvoiceStates[aV].FpcmPos := aCtx^.ctrl[aV][i].pcmPos
+            else if voice.VoiceType = vtSam then
+                s.FvoiceStates[aV].FcurSamPhi := aCtx^.ctrl[aV][i].samPhi;
         end;
         synthVoiceSample(s.FvoiceStates[aV], voice.VoiceType, sL, sR);
         if voice.Mono then
@@ -1453,7 +1470,7 @@ begin
     begin
         if Fschedule.getVoice(v).IsExternalStdin then Exit;
         vt := Fschedule.getVoice(v).VoiceType;
-        if (vt <> vtBinaural) and (vt <> vtPCM) and (vt <> vtPinkNoise) then Exit;
+        if not (vt in [vtBinaural, vtPCM, vtPinkNoise, vtSam]) then Exit;
     end;
     Result := True;
 end;

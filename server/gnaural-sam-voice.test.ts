@@ -14,7 +14,9 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 
 import { gnauralExeLocksEnabled } from "./gnaural-exe-locks"
+import { computeChangedRange, frameToSec } from "./gnaural-changed-range"
 import { resolveGnauralExecutablePath } from "./gnaural-path"
+import { spliceWavFromRecipe, type WavSpliceChunk } from "./wav-splice"
 import { SAM_DEPTH_DEFAULT, SAM_DEPTH_MAX, SAM_DEPTH_MIN } from "../ui/composables/sam-depth"
 
 const { gnauralExePath, gnauralCwd } = resolveGnauralExecutablePath()
@@ -239,6 +241,140 @@ describe.if(HAS_EXE)("движок: голос SAM", () => {
     expect(issues("abc")).toEqual(["attr-not-a-number mindwave_sam_depth"])
     for (const fine of [undefined, "0", "90", "180"]) expect(issues(fine)).toEqual([])
     expect(issues("200", 0)).toEqual([])
+  }, TEST_TIMEOUT_MS)
+})
+
+// --- SAM3.3: параллельный рендер и рендер с середины -----------------------------------------------
+
+/** Точка голоса со всеми величинами: [длительность, несущая, биение, глубина]. */
+type SamPoint = readonly [number, number, number, number]
+
+const LEAD: readonly SamPoint[] = [[5, 200, 4, 30], [6, 260.5, 7.25, 180], [5, 180, 0.7, 0], [6, 331.7, 10, 95.5]]
+/** Кончается на 9-й секунде, пока остальные звучат: после конца его фаза замирает (NP-D40). */
+const SHORT: readonly SamPoint[] = [[4, 150, 3, 170], [5, 420, 12, 60]]
+
+const xmlVoice = (aId: number, aType: number, aPoints: readonly SamPoint[], aDescription = "v"): string =>
+  `<voice><id>${aId}</id><type>${aType}</type><description>${aDescription}</description>` +
+  `<voice_mute>0</voice_mute><voice_mono>0</voice_mono><entries>` +
+  aPoints
+    .map(([d, base, beat, depth]) => `<entry duration="${d}" basefreq="${base}" beatfreq="${beat}"` +
+      ` volume_left="0.3" volume_right="0.2"${aType === SAM ? ` mindwave_sam_depth="${depth}"` : ""}/>`)
+    .join("") +
+  "</entries></voice>"
+
+const mix = (...aVoices: readonly string[]): string =>
+  '<?xml version="1.0" encoding="UTF-8"?>\n<gnaural><title>SAM mix</title><loops>1</loops>' +
+  "<overallvolume_left>1.0</overallvolume_left><overallvolume_right>1.0</overallvolume_right>" +
+  `<stereoswap>0</stereoswap>${aVoices.join("")}</gnaural>\n`
+
+/** Только то, что берёт параллельный путь: SAM, бинауральный, PCM. */
+const parallelMix = (aLead: readonly SamPoint[] = LEAD): string => {
+  const clip = join(dir, "clip.wav")
+  if (!existsSync(clip)) {
+    writeFileSync(clip, run(schedule(entry(3, 6, "90"), 0), (aFile, aOut) => [aFile, "-o", aOut]).out)
+  }
+  return mix(xmlVoice(0, SAM, aLead), xmlVoice(1, SAM, SHORT), xmlVoice(2, 0, LEAD), xmlVoice(3, 2, LEAD, "clip.wav"))
+}
+
+interface Rendered {
+  readonly path: string
+  readonly pcm: Buffer
+  readonly firstFrame: number
+  /** Счёт единиц работы в итоговой строке пульса: у последовательного пути — по одной на кусок в 4096 кадров. */
+  readonly serial: number
+}
+
+/** `aThreads` задан явно: 1 — последовательный путь, 4 — параллельный, если расписание его берёт. */
+function renderMix(aXml: string, aThreads: number, aRange?: readonly [number, number]): Rendered {
+  seq += 1
+  const file = join(dir, `mix-${seq}.gnaural`)
+  const path = join(dir, `mix-${seq}.wav`)
+  writeFileSync(file, aXml)
+  const args = aRange === undefined ? [] : ["--range", String(aRange[0]), String(aRange[1])]
+  const proc = Bun.spawnSync([gnauralExePath, file, "-o", path, ...args], {
+    cwd: gnauralCwd,
+    env: { ...process.env, GNAURAL_RENDER_THREADS: String(aThreads) },
+    timeout: RENDER_TIMEOUT_MS,
+  })
+  const stdout = proc.stdout.toString()
+  if (proc.exitCode !== 0) throw new Error(`gnaural exit ${proc.exitCode}: ${proc.stderr.toString()}`)
+  return {
+    path,
+    pcm: readFileSync(path).subarray(WAV_HEADER_BYTES),
+    firstFrame: Number(/Range: firstFrame=(\d+)/.exec(stdout)?.[1] ?? 0),
+    serial: Number(/^Pulse: stage=end .* serial=(\d+) /m.exec(stdout)?.[1] ?? Number.NaN),
+  }
+}
+
+/** Первый разошедшийся кадр; -1 — равны. Diff двух мегабайтных буферов силами expect нечитаем. */
+function firstDifference(aA: Buffer, aB: Buffer): number {
+  if (aA.length !== aB.length) return Math.min(aA.length, aB.length) / BYTES_PER_FRAME
+  if (aA.equals(aB)) return -1
+  let at = 0
+  while (aA[at] === aB[at]) at += 1
+  return Math.floor(at / BYTES_PER_FRAME)
+}
+
+const sliceFrom = (aFull: Buffer, aPart: Rendered): Buffer =>
+  aFull.subarray(aPart.firstFrame * BYTES_PER_FRAME, aPart.firstFrame * BYTES_PER_FRAME + aPart.pcm.length)
+
+describe.if(HAS_EXE)("движок: SAM в параллельном рендере и с середины (SAM3.3)", () => {
+  test("параллельный путь берёт SAM и совпадает с последовательным байт в байт", () => {
+    const xml = parallelMix()
+    const sequential = renderMix(xml, 1)
+    const parallel = renderMix(xml, 4)
+    const chunks = Math.ceil(sequential.pcm.length / BYTES_PER_FRAME / 4096)
+    // Путь доказан счётом единиц работы, а не равенством: молчаливый отказ от параллельного пути равенство
+    // дал бы сам собой.
+    expect(sequential.serial).toBeGreaterThanOrEqual(chunks)
+    expect(parallel.serial).toBeLessThan(chunks)
+    expect(firstDifference(parallel.pcm, sequential.pcm)).toBe(-1)
+  }, TEST_TIMEOUT_MS)
+
+  test("рендер с середины равен тому же куску полного: внутри отрезка, на точке, после конца короткого голоса", () => {
+    const xml = parallelMix()
+    const full = renderMix(xml, 1)
+    for (const window of [[2.3, 4.1], [5, 8], [8.5, 9.5], [12.7, 15], [16, 30]] as const) {
+      const part = renderMix(xml, 4, window)
+      expect(part.pcm.length).toBeGreaterThan(SAMPLE_RATE)
+      expect(`${window}: ${firstDifference(part.pcm, sliceFrom(full.pcm, part))}`).toBe(`${window}: -1`)
+    }
+  }, TEST_TIMEOUT_MS)
+
+  test("рядом с розовым шумом (последовательное окно) рендер с середины тоже точен", () => {
+    const xml = mix(xmlVoice(0, SAM, LEAD), xmlVoice(1, 1, LEAD), xmlVoice(2, SAM, SHORT))
+    const full = renderMix(xml, 4)
+    for (const window of [[2.3, 4.1], [5, 8], [12.7, 15]] as const) {
+      const part = renderMix(xml, 4, window)
+      expect(`${window}: ${firstDifference(part.pcm, sliceFrom(full.pcm, part))}`).toBe(`${window}: -1`)
+    }
+  }, TEST_TIMEOUT_MS)
+
+  test("заплатка после правки частоты и после правки глубины даёт тот же звук, что полный рендер", async () => {
+    const edit = (aChange: (aPoint: SamPoint) => SamPoint): SamPoint[] => LEAD.map((p, i) => (i === 2 ? aChange(p) : p))
+    const beforeXml = parallelMix()
+    const before = renderMix(beforeXml, 4)
+    for (const [name, lead, toEnd] of [
+      ["частота", edit(([d, , beat, depth]) => [d, 187.3, beat, depth]), true],
+      ["глубина", edit(([d, base, beat]) => [d, base, beat, 120]), false],
+    ] as const) {
+      const afterXml = parallelMix(lead)
+      const changed = computeChangedRange(beforeXml, afterXml)
+      if (changed.kind !== "range") throw new Error(`${name}: ожидался диапазон, получен ${changed.kind}`)
+      const chunks: WavSpliceChunk[] = changed.audioIntervals.map((aInterval) => {
+        const part = renderMix(afterXml, 4, [frameToSec(aInterval.startFrame), frameToSec(aInterval.endFrame)])
+        return { path: part.path, firstFrame: part.firstFrame, frameCount: part.pcm.length / BYTES_PER_FRAME }
+      })
+      // Правка глубины фазу не сдвигает и кончается вместе со своими отрезками (16 с), правка частоты — нет.
+      const lastSec = Math.max(...chunks.map((c) => (c.firstFrame + c.frameCount) / SAMPLE_RATE))
+      expect(`${name}: ${lastSec > 21.9}`).toBe(`${name}: ${toEnd}`)
+
+      const patched = join(dir, `patched-${toEnd}.wav`)
+      await spliceWavFromRecipe({ previousWavPath: before.path, chunks }, patched)
+      const truth = renderMix(afterXml, 1)
+      expect(`${name}: ${firstDifference(truth.pcm, before.pcm) >= 0}`).toBe(`${name}: true`)
+      expect(`${name}: ${firstDifference(readFileSync(patched).subarray(WAV_HEADER_BYTES), truth.pcm)}`).toBe(`${name}: -1`)
+    }
   }, TEST_TIMEOUT_MS)
 })
 
