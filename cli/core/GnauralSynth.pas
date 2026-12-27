@@ -97,7 +97,7 @@ private
     procedure   voiceTick(aV: Integer; aVoice: TVoice);
     procedure   initVoiceStates;
     procedure   resetAllVoiceEntries;
-    procedure   seedVoicePhasesAt(aStartFrame: Int64);
+    procedure   seedStateAt(aStartFrame: Int64);
     // IR9.2: position the pink-noise generator + each pink voice's low-pass at aStartFrame.
     procedure   seedNoiseStateAt(aStartFrame: Int64);
     procedure   waterTick(aV: Integer; aMother: PSmallInt; aLength: Integer; aLowcut: Single);
@@ -111,9 +111,7 @@ private
     function    finishFrame: Int64;
     function    segmentedFrames(aThreads: Integer): Int64;
     procedure   renderSegments(aSink: TFrameSink; aThreads: Integer; aStart, aEnd: Int64);
-    function    renderOfflineWindow(aStream: TStream; aThreads: Integer;
-                    aStartFrame, aEndFrame: Int64;
-                    out aFirstFrame, aFrameCount: Int64): Boolean;
+    procedure   playFrames(aSink: TFrameSink; aFrames: Int64);
 
 public
     constructor Create(aSchedule: TGnauralSchedule; aPcmLoadPolicy: TPcmLoadPolicy);
@@ -163,29 +161,19 @@ public
     // A whole render to a file, bit-identical on any number of threads (GRS-D3, GRS-D4).
     procedure   renderToSink(aSink: TFrameSink; aThreads: Integer);
 
-    // PS2.1 (synth-parallel-render): offline-only. canRenderParallel = single-loop && all voices
-    // binaural/PCM/SAM/«Шум» (their update is decoupled from per-sample state).
-    function    canRenderParallel: Boolean;
-    // IR9.2: which schedules can be rendered BY RANGE — a different question from canRenderParallel
-    // (see the implementation). Adds pink noise, which cannot be voice-parallel but can be sought.
+    // IR9.2: which schedules can be rendered BY RANGE — whose state at a frame can be reached without the
+    // sound before it (see the implementation).
     function    canRenderRange: Boolean;
 
     // IR2.1 (incremental-resynth): render ONLY the frames a schedule edit can have changed, instead
-    // of the whole timeline, with the state at aStartFrame seeded exactly:
-    // for the canRenderParallel voice set the only per-sample accumulator is the binaural phase, and
-    // everything else (entry walk, interpolation factor, PCM position) is a closed-form function of
-    // the absolute frame index. Output is byte-identical to the matching slice of a full render —
+    // of the whole timeline, with the state at aStartFrame seeded exactly (seedStateAt).
+    // Output is byte-identical to the matching slice of a full render —
     // required, because the spliced WAV is also what the audio player and the exporter hand out.
     // aStartFrame is snapped DOWN and aEndFrame UP to the 16-frame update-tick grid, and a window
     // that reaches the completion/wrap tail is extended to the end of the render; aFirstFrame /
     // aFrameCount report what was actually written. False = the ranged path does not apply (caller
     // renders in full).
-    function    renderOfflineRange(aStream: TStream; aThreads: Integer;
-                    aStartFrame, aEndFrame: Int64;
-                    out aFirstFrame, aFrameCount: Int64): Boolean;
-    // IR9.2: the ranged path for schedules the voice-parallel renderer cannot take (pink noise).
-    // Byte-identical to the SEQUENTIAL full render, which is what those schedules produce.
-    function    renderSequentialWindow(aStream: TStream;
+    function    renderRangeToSink(aSink: TFrameSink; aThreads: Integer;
                     aStartFrame, aEndFrame: Int64;
                     out aFirstFrame, aFrameCount: Int64): Boolean;
     end;
@@ -197,8 +185,8 @@ implementation
 {*******************************************************************************
 * voiceEndFrame (NP-D40) — кадр конца голоса с длительностью: absoluteEnd его последнего entry.
 * Голос «кончился» на тике, где счётчик кадров СТРОГО больше этого числа, — то же сравнение, каким
-* обход entries до NP-D40 объявлял конец расписания. Одно определение на последовательный рендер,
-* параллельный и оба посева состояния, чтобы они не разошлись. Звать только для hasDuration.
+* обход entries до NP-D40 объявлял конец расписания. Одно определение на синтез, разведчика
+* и посев состояния, чтобы они не разошлись. Звать только для hasDuration.
 *******************************************************************************}
 function voiceEndFrame(aVoice: TVoice): Cardinal; inline;
 begin
@@ -417,110 +405,51 @@ begin
 end;
 
 {*******************************************************************************
-* seedVoicePhasesAt (IR2.1) — bring the voice states to their exact values at aStartFrame without
-* synthesizing the audio before it, so a ranged render starts where a full render would have been.
+* seedStateAt (IR2.1) — bring a fresh synth to its exact state at aStartFrame without synthesizing the
+* audio before it, so a ranged render starts where a full render would have been. Only for a schedule
+* canRenderRange accepts, and for a frame before the completion.
 *
-* Within the canRenderParallel voice set (single-loop, binaural/PCM/SAM/«Шум» only) the ONLY state carried
-* sample by sample is the phase pair FsinPosL/R of a binaural or SAM voice and, in a «Шум» voice, its frame,
-* wave and filters (GnauralNoiseVoice, below); everything else parRenderVoice needs it
-* recomputes from the absolute frame index at each 16-frame tick — the entry walk is bidirectional,
-* the interpolation factor is (csc - absoluteStart)/duration, and the PCM position is
-* csc - absoluteStart. So PCM voices need no seeding at all and the entry index does not either.
-*
-* The phase is replayed with the SAME expressions as parRenderVoice (control) and synthVoiceSample
-* (per-sample advance + wrap), because bit-exactness is the whole point: `pos := pos + factor` and
-* the single conditional 2*pi subtraction are floating-point steps whose result depends on being
-* performed exactly this many times, in exactly this order. What is skipped is sin() and the mixing
-* — not the state arithmetic. Muted voices are skipped: fillBuffer freezes their state entirely.
-*
-* A «Шум» voice (noise-voice NV-D11, NV-D12, NV-D25) has one integer per tick to replay — the wave; its noise is
-* a function of the frame, and its filters are rebuilt from the grid before aStartFrame.
-*
-* Cost is ~2 double additions per frame per BINAURAL voice (ForestMeditation: one such voice), which
-* is roughly two orders of magnitude cheaper than synthesizing the skipped audio.
+* The phases and the wave of «Шум» are replayed by the scout of the render by time (scoutVoice): the same
+* floating-point steps, exactly this many times, in exactly this order. Pink noise is positioned in closed
+* form (seedNoiseStateAt). Everything else — the entry, the interpolation factor, the PCM position — the
+* first update of the window recomputes from the frame number.
 *******************************************************************************}
-procedure TGnauralSynth.seedVoicePhasesAt(aStartFrame: Int64);
+procedure TGnauralSynth.seedStateAt(aStartFrame: Int64);
 const
     { SLW-D7: a chunk at the end of a 4-hour schedule replays ~660 million frames per binaural voice
       here before its first block; the pulse gets a unit of work every 2^16 ticks (~1 M frames). }
     SEED_TICKS_PER_PULSE = 65536;
 var
-    v, ce, j: Integer;
-    csc: Cardinal;
+    v: Integer;
     voice: TVoice;
-    st: PVoiceSynthState;
-    tick, ticks, playedFrames: Int64;
-    entry: PScheduleEntry;
-    isStaticVoice: Boolean;
-    facL, facR, factor, bfreq, bhalf, phi: Double;
+    tick, ticks, take: Int64;
 begin
-    if aStartFrame <= 0 then
-        Exit;
     ticks := aStartFrame div BB_UPDATE_PERIOD;
     for v := 0 to FvoiceCount - 1 do
     begin
-        st := @FvoiceStates[v];
-        if st^.Fmuted then
-            Continue;
         voice := Fschedule.getVoice(v);
-        // NP-D19: молчащий голос fillBuffer не синтезирует вовсе — значит и фазе его сеять нечего
-        // (она никогда не двигалась). Это ровно тот же пропуск, что у замьюченного выше.
-        // sam-voice: у голоса SAM те же два накопителя (несущая и качание), шаг и заворот те же.
-        if not (voice.VoiceType in [vtBinaural, vtSam, vtNoise]) or voice.isSilent or voice.IsExternalStdin then
+        if FvoiceStates[v].Fmuted or voice.isSilent
+            or not (voice.VoiceType in [vtBinaural, vtSam, vtNoise]) then
             Continue;
-        // NP-D19: голос без длительности держит entry 0 всё расписание — обход entries ему не
-        // положен (иначе при двух entry с duration="0" посев ушёл бы на entry 1, а fillBuffer
-        // остался бы на нулевом). entryFactor сам даёт 0, то есть ровно те значения,
-        // которые держит fillBuffer.
-        isStaticVoice := voice.isStatic;
-
-        ce := st^.FcurEntry;
-        if isStaticVoice then
-            ce := 0;
         pulseWhat('seed phase ' + pulseVoiceName(v));
-        playedFrames := aStartFrame;
-        for tick := 0 to ticks - 1 do
+        tick := 0;
+        while tick < ticks do
         begin
-            if (tick mod SEED_TICKS_PER_PULSE) = SEED_TICKS_PER_PULSE - 1 then
-                pulseTick;
-            csc := Cardinal(tick * BB_UPDATE_PERIOD);
-            // NP-D40: с тика, где голос прошёл свою последнюю точку, fillBuffer его больше не
-            // синтезирует — фаза замирает. Перехода петли до aStartFrame нет (ranged-путь только
-            // для одной петли, и окно лежит внутри неё). Замереть она должна точно: на кадре завершения
-            // счётчик уже обнулён, и fillBuffer играет этим голосом ещё один отсчёт.
-            if (not isStaticVoice) and (csc > voiceEndFrame(voice)) then
-            begin
-                playedFrames := csc;
-                Break;
-            end;
-            if not isStaticVoice then
-                ce := entryWalk(voice, ce, csc);
-            entry := voice.entryAt(ce);
-            factor := entryFactor(entry, csc);
-            if voice.VoiceType = vtNoise then
-            begin
-                noiseVoiceAdvance(st^.Fnoise, entry^.noiseFlowRateStart + entry^.noiseFlowRateSpread * factor);
-                Continue;
-            end;
-            bfreq := entry^.basefreqStart + entry^.basefreqSpread * factor;
-            bhalf := entry^.beatfreqHalfStart + entry^.beatfreqHalfSpread * factor;
-            // Глубина фазу не копит, поэтому посеву она не нужна: phi здесь — выброшенный выход.
-            if voice.VoiceType = vtSam then
-                samControl(bfreq, bhalf * 2, 0, facL, facR, phi)
-            else
-                binauralControl(bfreq, bhalf, facL, facR);
-
-            for j := 1 to BB_UPDATE_PERIOD do
-            begin
-                st^.FsinPosL := phaseStep(st^.FsinPosL, facL);
-                st^.FsinPosR := phaseStep(st^.FsinPosR, facR);
-            end;
+            take := ticks - tick;
+            if take > SEED_TICKS_PER_PULSE then
+                take := SEED_TICKS_PER_PULSE;
+            scoutVoice(v, Cardinal(tick * BB_UPDATE_PERIOD), Integer(take));
+            Inc(tick, take);
+            pulseTick;
         end;
-        st^.FcurEntry := ce;
-        if voice.VoiceType = vtNoise then
-            noiseVoiceSeek(st^.Fnoise, playedFrames);
-        pulseTick;
     end;
+    bbSeedRand(Frand, BB_RAND_SEED_1, BB_RAND_SEED_2);
+    seedNoiseStateAt(aStartFrame);
+    rebuildNoiseFilters;
+    FcurrentSampleCount := Cardinal(aStartFrame);
+    { fillBuffer decrements this BEFORE testing it for zero, so 1 — the constructor's value — is what
+      makes the window's first sample open a control tick, exactly as frame 0 does in a full render. }
+    FupdatePeriod := 1;
 end;
 
 {*******************************************************************************
@@ -613,7 +542,7 @@ end;
 {*******************************************************************************
 * synthVoiceSample — one voice's per-sample stereo synthesis (PS1.1 / PS-D7).
 * Extracted verbatim from fillBuffer's per-sample section so the SAME routine is
-* reused by the future parallel offline renderer. Pure w.r.t. this voice's state
+* reused by the offline renderers. Pure w.r.t. this voice's state
 * (aSt), the synth's generator (aRand, pink noise) + type. Mono mixing, volume
 * and accumulation stay in the caller. Advances per-voice per-sample state
 * (FsinPosL/R, FpcmPos, iso phase/envelope).
@@ -1040,8 +969,6 @@ begin
                 if (not FvoiceStates[v].Fmuted) and (not voice.isSilent) and
                    (not FvoiceStates[v].Fended) then
                 begin
-                    // PS1.1: per-sample synthesis extracted to synthVoiceSample (reused by the
-                    // future parallel renderer); mono mix + volume + accumulation stay below.
                     if voice.VoiceType = vtPCM then
                         FreadingVoice^ := v;
                     synthVoiceSample(FvoiceStates[v], Frand, voice.VoiceType, sampleL, sampleR);
@@ -1335,6 +1262,7 @@ const
     { NV-D12: «Шум» rebuilds its filters on this very grid, so a segment that starts on it needs no warm-up
       of its own. }
     SEGMENT_FRAMES = 65536;
+    PLAY_TO_THE_END = -1;                   // playFrames
 
 type
     TSegmentRender = class;
@@ -1601,14 +1529,8 @@ end;
 * everything here, the plain sequential render.
 *******************************************************************************}
 procedure TGnauralSynth.renderToSink(aSink: TFrameSink; aThreads: Integer);
-const
-    { The size of the sequential chunk decides the silence after the completion frame: the last chunk is
-      written whole. }
-    CHUNK_FRAMES = 4096;
 var
-    samples: array of SmallInt;
     written: Int64;
-    take: Integer;
 begin
     pulseSetTotal(plannedRenderFrames);
     written := segmentedFrames(aThreads);
@@ -1619,26 +1541,44 @@ begin
     end
     else
         pulseWhat('all voices (sequential)');
+    // NP-D20: у расписания без длительности своего конца нет, isCompleted не наступит никогда. Длину
+    // задаёт --fallback-duration, и пишется РОВНО она.
+    if FrenderLimitFrames > 0 then
+        playFrames(aSink, FrenderLimitFrames - written)
+    else
+        playFrames(aSink, PLAY_TO_THE_END);
+end;
 
+{ The next aFrames frames by fillBuffer here, in chunks; PLAY_TO_THE_END — whole chunks up to the one with
+  the completion frame. }
+procedure TGnauralSynth.playFrames(aSink: TFrameSink; aFrames: Int64);
+const
+    { The last chunk is written whole, so its size decides the silence after the completion frame. }
+    CHUNK_FRAMES = 4096;
+var
+    samples: array of SmallInt;
+    take: Integer;
+begin
     samples := nil;
     SetLength(samples, CHUNK_FRAMES * 2);
     while True do
     begin
         take := CHUNK_FRAMES;
-        // NP-D20: у расписания без длительности своего конца нет, isCompleted не наступит никогда. Длину
-        // задаёт --fallback-duration, и пишется РОВНО она: последний кусок урезан по остатку.
-        if FrenderLimitFrames > 0 then
+        if aFrames = PLAY_TO_THE_END then
         begin
-            if FrenderLimitFrames - written < take then
-                take := Integer(FrenderLimitFrames - written);
-            if take = 0 then
+            if Fcompleted then
                 Break;
         end
-        else if Fcompleted then
-            Break;
+        else
+        begin
+            if aFrames < take then
+                take := Integer(aFrames);
+            if take = 0 then
+                Break;
+            Dec(aFrames, take);
+        end;
         fillBuffer(@samples[0], Cardinal(take));
         aSink(@samples[0], take);
-        Inc(written, take);
         pulseAddDone(take);
         pulseTick;
     end;
@@ -1684,355 +1624,16 @@ begin
 end;
 
 {*******************************************************************************
-* canRenderParallel (PS2.1 / PS-D8) — offline parallel path is usable only when the schedule is
-* single-loop AND every voice is binaural, PCM, SAM or «Шум» (their periodic-update is decoupled from per-sample
-* state). iso/pink/water/external stay on the sequential fillBuffer (fallback).
-*******************************************************************************}
-function TGnauralSynth.canRenderParallel: Boolean;
-var
-    v: Integer;
-    vt: TVoiceType;
-begin
-    Result := False;
-    if Fschedule = nil then Exit;
-    if Fschedule.LoopCount <> 1 then Exit;
-    for v := 0 to FvoiceCount - 1 do
-    begin
-        if Fschedule.getVoice(v).IsExternalStdin then Exit;
-        vt := Fschedule.getVoice(v).VoiceType;
-        if not (vt in [vtBinaural, vtPCM, vtSam, vtNoise]) then Exit;
-    end;
-    Result := True;
-end;
-
-{*******************************************************************************
-* PS2.1 Stage B — worker pool for the offline voice-parallel renderer.
+* canRenderRange (IR9.2) — which schedules can be rendered BY RANGE: a single loop of voices whose state
+* at any frame can be reached without the sound before it (seedStateAt).
 *
-* Shared context lives on the renderOfflineData stack; workers hold a pointer for the render's
-* duration. Two barrier phases per block:
-*   ppSynthVoices — workers + coordinator CLAIM live voices (work-stealing over ctx.live via
-*     TInterlocked.Increment) and, per claimed voice, first build its control row (the per-voice
-*     periodic-update: entry-walk carries FcurEntry, vol/freq interpolation at each 16-frame tick —
-*     per-voice-independent, so it parallelizes with the synth), then run the per-sample synth into
-*     the voice's PRIVATE accL/accR row. No cross-voice state: these voices touch only their own
-*     TVoiceSynthState (the canRenderParallel gate excludes noise/water/iso/external).
-*   ppSumFrames — static frame slices; each slice sums its frames over live voices in ASCENDING
-*     voice order (float addition is not associative — this preserves fillBuffer's exact sum order),
-*     applies master gain + clamp and writes the interleaved output. Frames are independent here,
-*     so slicing by frame is bit-safe.
-* Muted voices are excluded up front (ctx.live), matching fillBuffer exactly: no synthesis, no
-* state advance, no sum contribution. Events give the necessary memory ordering (full fences).
-*******************************************************************************}
-type
-    TVoiceCtrl = record
-        LfacL, LfacR, volL, volR: Double;
-        samPhi: Double;         // sam-voice: vtSam only
-        noiseFlow, noiseRate, noiseWidth: Double;   // noise-voice: vtNoise only
-        pcmPos: Cardinal;
-        // NP-D40: голос с длительностью уже прошёл свою последнюю точку — на этом тике он молчит,
-        // как в fillBuffer (Fended): синтеза нет, состояние заморожено, вклад в сумму ноль.
-        ended: Boolean;
-    end;
-
-    TParPhase = (ppSynthVoices, ppSumFrames);
-
-    TParRenderCtx = record
-        synth       : TGnauralSynth;
-        live        : array of Integer;               // unmuted voice indices, ascending
-        ctrl        : array of array of TVoiceCtrl;   // [voice][tick] control snapshots
-        accL, accR  : array of array of Double;       // [voice][frame] per-voice contributions
-        outBuf      : array of SmallInt;              // interleaved L/R output of the block
-        blockStart  : Int64;                          // absolute frame index of the block start
-        frames      : Integer;                        // frames in the current block
-        ticks       : Integer;                        // frames div BB_UPDATE_PERIOD
-        phase       : TParPhase;
-        nextLive    : LongInt;                        // ppSynthVoices: shared claim counter
-        sliceCount  : Integer;                        // ppSumFrames: slice count (= thread count)
-        errorFlag   : LongInt;                        // 0 = ok; first worker error wins
-        errorMsg    : string;
-    end;
-    PParRenderCtx = ^TParRenderCtx;
-
-    TRenderWorker = class(TThread)
-    private
-        Fctx        : PParRenderCtx;
-        FsliceIndex : Integer;
-        FwakeEvent  : TEvent;
-        FdoneEvent  : TEvent;
-        Fquit       : Boolean;
-    protected
-        procedure   Execute; override;
-    public
-        constructor CreateWorker(aCtx: PParRenderCtx; aSliceIndex: Integer);
-        destructor  Destroy; override;
-        procedure   kick;
-        procedure   waitDone;
-        procedure   shutdown;
-    end;
-
-{*******************************************************************************
-* parRenderVoice — one voice's whole block: control row (periodic-update), then per-sample synth
-* into the voice's private accumulator row. Same expressions as the sequential fillBuffer path.
-*******************************************************************************}
-procedure parRenderVoice(aCtx: PParRenderCtx; aV: Integer);
-var
-    s: TGnauralSynth;
-    voice: TVoice;
-    entry: TScheduleEntry;
-    ce, tick, k, i: Integer;
-    csc: Cardinal;
-    isStaticVoice, ended: Boolean;
-    factor, bfreq, bhalf: Double;
-    sL, sR: Double;
-begin
-    s := aCtx^.synth;
-    voice := s.Fschedule.getVoice(aV);
-
-    // Control row: the per-voice periodic-update at each 16-frame tick. The entry walk carries
-    // FcurEntry across blocks; the bulk has no wrap by construction (all frames pre-completion).
-    // NP-D19: голос без длительности держит entry 0 всё расписание — обхода entries у него нет,
-    // ровно как в fillBuffer (иначе при двух entry с duration="0" контрольная строка ушла бы на
-    // entry 1 и параллельный рендер разошёлся бы с последовательным). Голос БЕЗ entries сюда не
-    // доходит вовсе: renderOfflineWindow не берёт его в ctx.live.
-    isStaticVoice := voice.isStatic;
-    ce := s.FvoiceStates[aV].FcurEntry;
-    if isStaticVoice then
-        ce := 0;
-    ended := False;
-    for tick := 0 to aCtx^.ticks - 1 do
-    begin
-        csc := Cardinal(aCtx^.blockStart + Int64(tick) * BB_UPDATE_PERIOD);
-        if not isStaticVoice then
-        begin
-            while (ce > 0) and (csc < voice.getEntry(ce).absoluteStart) do Dec(ce);
-            while (ce < voice.EntryCount - 1) and (csc > voice.getEntry(ce).absoluteEnd) do Inc(ce);
-            // NP-D40: то же условие, что Fended в fillBuffer. Перехода петли в балке нет (все его
-            // кадры строго до завершения), так что кончившийся голос здесь уже не оживает.
-            ended := csc > voiceEndFrame(voice);
-        end;
-        aCtx^.ctrl[aV][tick].ended := ended;
-        if ended then
-            Continue;
-        entry := voice.getEntry(ce);
-        if entry.duration > 0 then
-            factor := (csc - entry.absoluteStart) / (entry.duration * BB_AUDIOSAMPLERATE)
-        else
-            factor := 0;
-        aCtx^.ctrl[aV][tick].volL := entry.volLstart + entry.volLspread * factor;
-        aCtx^.ctrl[aV][tick].volR := entry.volRstart + entry.volRspread * factor;
-        if voice.VoiceType = vtBinaural then
-        begin
-            bfreq := entry.basefreqStart + entry.basefreqSpread * factor;
-            bhalf := entry.beatfreqHalfStart + entry.beatfreqHalfSpread * factor;
-            aCtx^.ctrl[aV][tick].LfacL := (bfreq + bhalf) * BB_SAMPLE_FACTOR;
-            aCtx^.ctrl[aV][tick].LfacR := (bfreq - bhalf) * BB_SAMPLE_FACTOR;
-        end
-        else if voice.VoiceType = vtSam then
-        begin
-            bfreq := entry.basefreqStart + entry.basefreqSpread * factor;
-            bhalf := entry.beatfreqHalfStart + entry.beatfreqHalfSpread * factor;
-            samControl(bfreq, bhalf * 2, entry.samDepthStart + entry.samDepthSpread * factor,
-                aCtx^.ctrl[aV][tick].LfacL, aCtx^.ctrl[aV][tick].LfacR, aCtx^.ctrl[aV][tick].samPhi);
-        end
-        else if voice.VoiceType = vtNoise then
-        begin
-            aCtx^.ctrl[aV][tick].noiseFlow := entry.noiseFlowStart + entry.noiseFlowSpread * factor;
-            aCtx^.ctrl[aV][tick].noiseRate := entry.noiseFlowRateStart + entry.noiseFlowRateSpread * factor;
-            aCtx^.ctrl[aV][tick].noiseWidth := entry.noiseWidthStart + entry.noiseWidthSpread * factor;
-        end
-        else // vtPCM
-        begin
-            if s.FvoiceStates[aV].Fpcm.FrameCount > 0 then
-            begin
-                if csc >= entry.absoluteStart then
-                    aCtx^.ctrl[aV][tick].pcmPos := csc - entry.absoluteStart
-                else
-                    aCtx^.ctrl[aV][tick].pcmPos := 0;
-            end;
-        end;
-    end;
-    s.FvoiceStates[aV].FcurEntry := ce;
-    s.FvoiceStates[aV].Fended := ended;
-
-    // Per-sample synth into the private accumulator row.
-    for k := 0 to aCtx^.frames - 1 do
-    begin
-        i := k div BB_UPDATE_PERIOD;
-        // NP-D40: молчащий голос не синтезируется (фаза и позиция PCM заморожены, как в fillBuffer)
-        // и кладёт в сумму +0.0. Прибавление +0.0 не меняет ни одного конечного числа, а -0.0
-        // превращает в +0.0 — Round от обоих ноль, так что кадр вывода тот же, что у fillBuffer,
-        // где этого слагаемого нет вовсе.
-        if aCtx^.ctrl[aV][i].ended then
-        begin
-            aCtx^.accL[aV][k] := 0;
-            aCtx^.accR[aV][k] := 0;
-            Continue;
-        end;
-        if (k mod BB_UPDATE_PERIOD) = 0 then
-        begin
-            s.FvoiceStates[aV].FcurBeatfreqLfactor := aCtx^.ctrl[aV][i].LfacL;
-            s.FvoiceStates[aV].FcurBeatfreqRfactor := aCtx^.ctrl[aV][i].LfacR;
-            if voice.VoiceType = vtPCM then
-                s.FvoiceStates[aV].FpcmPos := aCtx^.ctrl[aV][i].pcmPos
-            else if voice.VoiceType = vtSam then
-                s.FvoiceStates[aV].FcurSamPhi := aCtx^.ctrl[aV][i].samPhi
-            else if voice.VoiceType = vtNoise then
-                noiseVoiceControl(s.FvoiceStates[aV].Fnoise, aCtx^.ctrl[aV][i].noiseFlow,
-                    aCtx^.ctrl[aV][i].noiseRate, aCtx^.ctrl[aV][i].noiseWidth);
-        end;
-        synthVoiceSample(s.FvoiceStates[aV], s.Frand, voice.VoiceType, sL, sR);
-        if voice.Mono then
-        begin
-            sL := (sL + sR) * 0.5;
-            sR := sL;
-        end;
-        aCtx^.accL[aV][k] := sL * aCtx^.ctrl[aV][i].volL;
-        aCtx^.accR[aV][k] := sR * aCtx^.ctrl[aV][i].volR;
-    end;
-end;
-
-{*******************************************************************************
-* parClaimVoices — work-stealing loop over the live voices (dynamic balance: one expensive
-* binaural voice does not serialize the cheap PCM ones behind it).
-*******************************************************************************}
-procedure parClaimVoices(aCtx: PParRenderCtx; aSlot: Integer);
-var
-    idx: LongInt;
-begin
-    repeat
-        idx := TInterlocked.Increment(aCtx^.nextLive) - 1;
-        if idx > High(aCtx^.live) then Break;
-        // SLW-D7: this worker's unit (voice x block) and when it took it — the pulse names the voice
-        // of the oldest unfinished one; a finished unit is the pulse's serial.
-        pulseSlotBegin(aSlot, aCtx^.live[idx]);
-        try
-            parRenderVoice(aCtx, aCtx^.live[idx]);
-        finally
-            pulseSlotEnd(aSlot);
-        end;
-    until False;
-end;
-
-{*******************************************************************************
-* parSumFrameSlice — sum this slice's frames over live voices in ascending voice order (the
-* sequential sum order), apply master gain + clamp and write the interleaved output.
-*******************************************************************************}
-procedure parSumFrameSlice(aCtx: PParRenderCtx; aSliceIndex: Integer);
-var
-    s: TGnauralSynth;
-    k, k0, k1, li, v: Integer;
-    sumL, sumR: Double;
-    outL, outR: SmallInt;
-begin
-    s := aCtx^.synth;
-    k0 := (aCtx^.frames * aSliceIndex) div aCtx^.sliceCount;
-    k1 := (aCtx^.frames * (aSliceIndex + 1)) div aCtx^.sliceCount;
-    for k := k0 to k1 - 1 do
-    begin
-        sumL := 0;
-        sumR := 0;
-        for li := 0 to High(aCtx^.live) do
-        begin
-            v := aCtx^.live[li];
-            sumL := sumL + aCtx^.accL[v][k];
-            sumR := sumR + aCtx^.accR[v][k];
-        end;
-        outL := SmallInt(Max(-32767, Min(32767, Round(sumL * s.FmasterVolLeft))));
-        outR := SmallInt(Max(-32767, Min(32767, Round(sumR * s.FmasterVolRight))));
-        if not s.FstereoSwap then
-        begin
-            aCtx^.outBuf[k * 2]     := outL;
-            aCtx^.outBuf[k * 2 + 1] := outR;
-        end
-        else
-        begin
-            aCtx^.outBuf[k * 2]     := outR;
-            aCtx^.outBuf[k * 2 + 1] := outL;
-        end;
-    end;
-end;
-
-{ TRenderWorker }
-
-constructor TRenderWorker.CreateWorker(aCtx: PParRenderCtx; aSliceIndex: Integer);
-begin
-    Fctx := aCtx;
-    FsliceIndex := aSliceIndex;
-    Fquit := False;
-    // Events BEFORE the thread starts (Execute blocks on FwakeEvent immediately).
-    FwakeEvent := TEvent.Create(nil, False, False, '');
-    FdoneEvent := TEvent.Create(nil, False, False, '');
-    inherited Create(False);
-end;
-
-destructor TRenderWorker.Destroy;
-begin
-    inherited Destroy;   // thread already exited via shutdown -> no self-wait
-    FwakeEvent.Free;
-    FdoneEvent.Free;
-end;
-
-procedure TRenderWorker.Execute;
-begin
-    while True do
-    begin
-        FwakeEvent.WaitFor(High(Cardinal));
-        if Fquit then
-            Break;
-        // An exception escaping Execute would kill the thread silently and hang the
-        // coordinator's waitDone — catch, record (first error wins), and ALWAYS signal done.
-        try
-            case Fctx^.phase of
-                ppSynthVoices: parClaimVoices(Fctx, FsliceIndex);
-                ppSumFrames:   parSumFrameSlice(Fctx, FsliceIndex);
-            end;
-        except
-            on E: Exception do
-                if TInterlocked.CompareExchange(Fctx^.errorFlag, 1, 0) = 0 then
-                    Fctx^.errorMsg := E.ClassName + ': ' + E.Message;
-        end;
-        FdoneEvent.SetEvent;
-    end;
-end;
-
-procedure TRenderWorker.kick;
-begin
-    FwakeEvent.SetEvent;
-end;
-
-procedure TRenderWorker.waitDone;
-begin
-    FdoneEvent.WaitFor(High(Cardinal));
-end;
-
-procedure TRenderWorker.shutdown;
-begin
-    Fquit := True;
-    FwakeEvent.SetEvent;   // banked if the worker is mid-phase (auto-reset stays signaled)
-    WaitFor;
-end;
-
-{*******************************************************************************
-* renderOfflineRange (IR2.1) — the ranged entry point; see the interface comment.
-*******************************************************************************}
-{*******************************************************************************
-* IR9.2 — which schedules can be rendered BY RANGE. Deliberately a different question from
-* canRenderParallel, which asks whether voices can be synthesized CONCURRENTLY.
-*
-* Pink noise fails the parallel test for a reason that has nothing to do with seeking: the voices
-* share one global generator, so running them in threads would make the draw order — and therefore
-* the output — depend on scheduling. It passes the ranged test, because a ranged render can walk the
-* voices in the same order the sequential renderer does, and IR9.1/IR9.2 can put the generator and
-* the filters exactly where that walk expects them.
-*
-* Still refused: water/rain (draws depend on the data, so the position in the stream is not a
-* closed form), isochronic (a pulse counter, a half-period flag and an envelope, all driven by a
-* period that changes with beatfreq), and external stdin.
+* Refused: water/rain (draws depend on the data, so the position in the stream is not a closed form),
+* isochronic (a pulse counter, a half-period flag and an envelope, all driven by a period that changes
+* with beatfreq), and external stdin.
 *******************************************************************************}
 function TGnauralSynth.canRenderRange: Boolean;
 var
     v: Integer;
-    vt: TVoiceType;
 begin
     Result := False;
     if Fschedule = nil then Exit;
@@ -2040,285 +1641,85 @@ begin
     for v := 0 to FvoiceCount - 1 do
     begin
         if Fschedule.getVoice(v).IsExternalStdin then Exit;
-        vt := Fschedule.getVoice(v).VoiceType;
-        if not (vt in [vtBinaural, vtPCM, vtPinkNoise, vtSam, vtNoise]) then Exit;
+        if not (Fschedule.getVoice(v).VoiceType in [vtBinaural, vtPCM, vtPinkNoise, vtSam, vtNoise]) then Exit;
     end;
     Result := True;
 end;
 
-function TGnauralSynth.renderOfflineRange(aStream: TStream; aThreads: Integer;
-    aStartFrame, aEndFrame: Int64;
-    out aFirstFrame, aFrameCount: Int64): Boolean;
-begin
-    { The voice-parallel path stays the preferred one — it is what makes a full render fast — but it
-      cannot carry pink noise (see canRenderRange). Such schedules take the sequential window. }
-    if canRenderParallel then
-        Result := renderOfflineWindow(aStream, aThreads, aStartFrame, aEndFrame,
-            aFirstFrame, aFrameCount)
-    else
-        Result := renderSequentialWindow(aStream, aStartFrame, aEndFrame,
-            aFirstFrame, aFrameCount);
-end;
-
 {*******************************************************************************
-* IR9.2 — the ranged render for schedules the parallel path cannot take (today: pink noise).
+* renderRangeToSink (IR2.1) — see the interface comment. The bounds only decide where the render begins and
+* ends, never how a frame is computed.
 *
-* Byte-identity is against the SEQUENTIAL full render, because that is what those schedules produce:
-* the writer falls back to fillBuffer when canRenderParallel is false. So this seeds the state at the
-* window start and then runs fillBuffer itself — the same routine, over the same frames, in the same
-* order. Nothing about how a frame is computed changes; only where the loop begins.
-*
-* The window snaps outward to the update-tick grid for the same reason the parallel one does: control
-* values are recomputed once per tick and then held.
+* A window that reaches the last whole segment before the completion runs to the end of the render: the
+* chunks of the tail are byte-identical only from there on, so a start beyond it is pulled back to it. A
+* schedule with pink noise never had that extension (IR9.2) — its window stops at TotalTime.
 *******************************************************************************}
-function TGnauralSynth.renderSequentialWindow(aStream: TStream;
+function TGnauralSynth.renderRangeToSink(aSink: TFrameSink; aThreads: Integer;
     aStartFrame, aEndFrame: Int64;
     out aFirstFrame, aFrameCount: Int64): Boolean;
-const
-    CHUNK = 4096;
 var
-    buf: array of SmallInt;
-    winStart, winEnd, pos: Int64;
-    take: Integer;
+    v: Integer;
+    hasPinkNoise, toTheEnd: Boolean;
+    winStart, winEnd, tailStart, ticksEnd: Int64;
 begin
     Result := False;
     aFirstFrame := 0;
     aFrameCount := 0;
     if not canRenderRange then Exit;
+    hasPinkNoise := False;
+    for v := 0 to FvoiceCount - 1 do
+        if Fschedule.getVoice(v).VoiceType = vtPinkNoise then
+            hasPinkNoise := True;
 
-    winStart := aStartFrame;
-    if winStart < 0 then winStart := 0;
-    winStart := (winStart div BB_UPDATE_PERIOD) * BB_UPDATE_PERIOD;
-
-    if aEndFrame < 0 then
-        winEnd := FtotalSamples
-    else
-    begin
-        winEnd := ((aEndFrame + BB_UPDATE_PERIOD - 1) div BB_UPDATE_PERIOD) * BB_UPDATE_PERIOD;
-        if winEnd > FtotalSamples then winEnd := FtotalSamples;
-    end;
-    if winEnd <= winStart then Exit;
-    pulseSetTotal(winEnd - winStart);
-
-    { A render to a file starts the stream from its seeds; so does this window, independently of
-      anything drawn earlier in the process. }
-    bbSeedRand(Frand, BB_RAND_SEED_1, BB_RAND_SEED_2);
-    resetAllVoiceEntries;
-    seedVoicePhasesAt(winStart);
-    seedNoiseStateAt(winStart);
-    FcurrentSampleCount := Cardinal(winStart);
-    { fillBuffer decrements this BEFORE testing it for zero, so 1 — the constructor's value — is what
-      makes the window's first sample open a control tick, exactly as frame 0 does in a full render.
-      Setting it to 0 instead underflows the counter and the tick never fires. }
-    FupdatePeriod := 1;
-
-    // SLW-D7: the window is all this writes; every chunk is a unit of work of the pulse.
-    pulseWhat('all voices (sequential)');
-    SetLength(buf, CHUNK * 2);
-    pos := winStart;
-    while pos < winEnd do
-    begin
-        take := CHUNK;
-        if pos + take > winEnd then
-            take := Integer(winEnd - pos);
-        fillBuffer(@buf[0], take);
-        aStream.WriteBuffer(buf[0], take * 2 * SizeOf(SmallInt));
-        Inc(pos, take);
-        pulseAddDone(take);
-        pulseTick;
-    end;
-
-    aFirstFrame := winStart;
-    aFrameCount := winEnd - winStart;
-    Result := True;
-end;
-
-{*******************************************************************************
-* renderOfflineWindow (PS2.1, windowed by IR2.1) — render frames [aStartFrame, aEndFrame) of the
-* 16-bit stereo stream. aStartFrame = 0 and aEndFrame < 0 is the whole render, which MUST stay byte-identical: the window bounds only decide where the block loop starts and
-* stops, never how a frame is computed.
-*******************************************************************************}
-function TGnauralSynth.renderOfflineWindow(aStream: TStream; aThreads: Integer;
-    aStartFrame, aEndFrame: Int64;
-    out aFirstFrame, aFrameCount: Int64): Boolean;
-const
-    // Big blocks amortize the two pool barriers per block. The TAIL still writes the sequential
-    // renderer's 4096-frame chunks: the final chunk is zero-padded past completion, so the chunk
-    // size determines the file's trailing silence — it must match to stay byte-identical.
-    BLK        = 65536;
-    TICKS      = BLK div BB_UPDATE_PERIOD;   // 4096
-    TAIL_CHUNK = 4096;
-var
-    ctx: TParRenderCtx;
-    workers: array of TRenderWorker;
-    tailBuf: array of SmallInt;
-    needTail: Boolean;
-    v, w, chunk, bulkBlocks: Integer;
-    Emax, completionFrame, bulkFrames: Int64;
-    pos, winStart, winEnd, bulkEnd: Int64;
-    names: array of string;
-begin
-    Result := False;
-    aFirstFrame := 0;
-    aFrameCount := 0;
-    if not canRenderParallel then Exit;
-    if aThreads <= 1 then Exit;
-
-    // Single-loop completion tick: first update tick where currentSampleCount > the loop end.
-    // NP-D40: конец петли — самый длинный голос с длительностью (FloopEndFrame, тот же, по которому
-    // завершает fillBuffer); до NP-D40 здесь был минимум — тогда расписание кончалось по самому
-    // короткому голосу. Голоса короче молчат с середины балка — это делает parRenderVoice (ended).
-    // NP-D19/NP-D20: считают его ТОЛЬКО голоса с длительностью. Если таких голосов нет вовсе, конца
-    // у расписания нет: параллельный путь честно отказывается (Exit False), и писатель уходит на
-    // последовательный, где длину задаёт бюджет --fallback-duration.
-    if FfirstTimedVoice < 0 then Exit;
-    Emax := FloopEndFrame;
-    completionFrame := ((Emax div BB_UPDATE_PERIOD) + 1) * BB_UPDATE_PERIOD;
-    bulkBlocks := (completionFrame div BLK) - 1;   // conservative: a full block before completion
-    if bulkBlocks < 1 then Exit;                   // too short to bother -> caller renders sequentially
-    bulkFrames := Int64(bulkBlocks) * BLK;
-
-    // IR2.1 window. The start snaps DOWN to the 16-frame update-tick grid so the ranged render lands
-    // on the same absolute ticks a full render uses (parRenderVoice derives every control value from
-    // the absolute frame index, so block ALIGNMENT is free — only the tick grid must match). The end
-    // snaps UP for the same reason. A window that reaches past bulkFrames must go through the
-    // completion/wrap TAIL, and the tail's 4096-frame chunking is only byte-identical when it starts
-    // where the full render starts it — so such a window is extended to the end of the render, and a
-    // start beyond bulkFrames is pulled back to it. The caller is told what it actually got.
     winStart := aStartFrame;
     if winStart < 0 then
         winStart := 0;
     winStart := (winStart div BB_UPDATE_PERIOD) * BB_UPDATE_PERIOD;
-    if winStart > bulkFrames then
-        winStart := bulkFrames;
-    if aEndFrame < 0 then
-        winEnd := -1
+    winEnd := ((aEndFrame + BB_UPDATE_PERIOD - 1) div BB_UPDATE_PERIOD) * BB_UPDATE_PERIOD;
+    toTheEnd := False;
+    if hasPinkNoise then
+    begin
+        if (aEndFrame < 0) or (winEnd > FtotalSamples) then
+            winEnd := FtotalSamples;
+        if winEnd <= winStart then Exit;
+    end
     else
     begin
-        winEnd := ((aEndFrame + BB_UPDATE_PERIOD - 1) div BB_UPDATE_PERIOD) * BB_UPDATE_PERIOD;
-        if winEnd <= winStart then
+        // NP-D20: without a voice with a duration the render has no end of its own.
+        if FfirstTimedVoice < 0 then Exit;
+        tailStart := (finishFrame div SEGMENT_FRAMES - 1) * SEGMENT_FRAMES;
+        if tailStart < SEGMENT_FRAMES then Exit;    // too short to bother: the caller renders in full
+        if winStart > tailStart then
+            winStart := tailStart;
+        if (aEndFrame >= 0) and (winEnd <= winStart) then
             winEnd := winStart + BB_UPDATE_PERIOD;
+        toTheEnd := (aEndFrame < 0) or (winEnd > tailStart);
+        if toTheEnd then
+            winEnd := tailStart;
     end;
-    needTail := (winEnd < 0) or (winEnd > bulkFrames);
-    if needTail then
-        bulkEnd := bulkFrames
-    else
-        bulkEnd := winEnd;
+
     aFirstFrame := winStart;
-    // SLW-D7: what this window writes. The tail starts at bulkFrames (a multiple of its 4096-frame
-    // chunk) and runs whole to the completion, so a window that reaches it ends where a whole render
-    // ends: plannedRenderFrames.
-    if needTail then
-        pulseSetTotal(plannedRenderFrames - winStart)
+    if toTheEnd then
+        aFrameCount := plannedRenderFrames - winStart
     else
-        pulseSetTotal(bulkEnd - winStart);
+        aFrameCount := winEnd - winStart;
+    pulseSetTotal(aFrameCount);
+    seedStateAt(winStart);
 
-    // Live voices (unmuted), ascending. fillBuffer neither synthesizes nor sums muted voices and
-    // their state stays frozen — excluding them here reproduces that exactly. In offline -o mode
-    // mutes only come from the schedule XML, fixed for the whole render.
-    // NP-D19: голос без entries исключается здесь по той же причине, по которой исключён
-    // замьюченный — fillBuffer его не синтезирует и в сумму не кладёт. Это не оптимизация: без
-    // исключения parRenderVoice позвал бы getEntry(0) и уронил бы рендер.
-    ctx.synth := Self;
-    SetLength(ctx.live, 0);
-    for v := 0 to FvoiceCount - 1 do
-        if (not FvoiceStates[v].Fmuted) and (not Fschedule.getVoice(v).isSilent) then
-        begin
-            SetLength(ctx.live, Length(ctx.live) + 1);
-            ctx.live[High(ctx.live)] := v;
-        end;
-    SetLength(ctx.ctrl, FvoiceCount, TICKS);
-    SetLength(ctx.accL, FvoiceCount, BLK);
-    SetLength(ctx.accR, FvoiceCount, BLK);
-    SetLength(ctx.outBuf, BLK * 2);
-    ctx.frames := BLK;
-    ctx.ticks := TICKS;
-    ctx.sliceCount := aThreads;
-    ctx.errorFlag := 0;
-    ctx.errorMsg := '';
-    Result := True;
-
-    // IR2.1: bring the voice states to where a full render would have left them at winStart. A
-    // no-op for the full render (winStart = 0).
-    seedVoicePhasesAt(winStart);
-
-    // SLW-D7: the pulse names a busy worker's voice; one slot per worker, the coordinator's is 0.
-    names := nil;
-    SetLength(names, FvoiceCount);
-    for v := 0 to FvoiceCount - 1 do
-        names[v] := pulseVoiceName(v);
-    pulseSetVoiceNames(names);
-    pulseSlotsReset(aThreads);
-
-    SetLength(workers, aThreads - 1);
-    for w := 0 to High(workers) do
-        workers[w] := nil;
-    try
-        for w := 0 to High(workers) do
-            workers[w] := TRenderWorker.CreateWorker(@ctx, w + 1);   // coordinator = slice 0
-
-        pos := winStart;
-        while pos < bulkEnd do
-        begin
-            // Full render: bulkEnd - winStart is a whole number of BLK blocks, so this is the old
-            // `for bi := 0 to bulkBlocks - 1` loop. A ranged window can end on a short final block;
-            // it is still a whole number of 16-frame ticks, which is all parRenderVoice requires.
-            chunk := BLK;
-            if bulkEnd - pos < chunk then
-                chunk := Integer(bulkEnd - pos);
-            ctx.blockStart := pos;
-            ctx.frames := chunk;
-            ctx.ticks := chunk div BB_UPDATE_PERIOD;
-            // Between the phases no worker holds a voice: the pulse then names the block.
-            pulseWhat('mix block at frame ' + IntToStr(pos));
-            // Phase 1: per-voice control row + per-sample synth (work-stealing).
-            ctx.phase := ppSynthVoices;
-            ctx.nextLive := 0;
-            for w := 0 to High(workers) do workers[w].kick;
-            parClaimVoices(@ctx, 0);
-            for w := 0 to High(workers) do workers[w].waitDone;
-            if ctx.errorFlag <> 0 then
-                raise Exception.Create('parallel render failed: ' + ctx.errorMsg);
-            // Phase 2: fixed-order per-frame sum + clamp, static frame slices.
-            ctx.phase := ppSumFrames;
-            for w := 0 to High(workers) do workers[w].kick;
-            parSumFrameSlice(@ctx, 0);
-            for w := 0 to High(workers) do workers[w].waitDone;
-            if ctx.errorFlag <> 0 then
-                raise Exception.Create('parallel render failed: ' + ctx.errorMsg);
-            aStream.WriteBuffer(ctx.outBuf[0], chunk * 2 * SizeOf(SmallInt));
-            Inc(aFrameCount, chunk);
-            Inc(pos, chunk);
-            pulseAddDone(chunk);
-        end;
-    finally
-        for w := 0 to High(workers) do
-            if workers[w] <> nil then
-            begin
-                workers[w].shutdown;
-                workers[w].Free;
-            end;
-        pulseSlotsReset(0);
-    end;
-
-    // Handoff: shared timeline state = bulk end; completion/wrap TAIL via the unchanged fillBuffer
-    // in the sequential renderer's chunk size (see const note). A ranged window that stops before
-    // the tail skips this entirely; one that reaches it renders the tail whole (its chunking is only
-    // byte-identical from bulkFrames on).
-    if not needTail then
-        Exit;
-    FcurrentSampleCount := Cardinal(bulkFrames);
-    FupdatePeriod := 1;
-    pulseWhat('tail (sequential)');
-    SetLength(tailBuf, TAIL_CHUNK * 2);
-    while not Fcompleted do
+    // A segment holds whole updates; TotalTime of a schedule with pink noise need not end on one.
+    ticksEnd := (winEnd div BB_UPDATE_PERIOD) * BB_UPDATE_PERIOD;
+    if (aThreads > 1) and (ticksEnd - winStart >= SEGMENT_FRAMES) then
+        renderSegments(aSink, aThreads, winStart, ticksEnd)
+    else
+        ticksEnd := winStart;
+    pulseWhat('all voices (sequential)');
+    playFrames(aSink, winEnd - ticksEnd);
+    if toTheEnd then
     begin
-        fillBuffer(@tailBuf[0], TAIL_CHUNK);
-        aStream.WriteBuffer(tailBuf[0], TAIL_CHUNK * 2 * SizeOf(SmallInt));
-        Inc(aFrameCount, TAIL_CHUNK);
-        pulseAddDone(TAIL_CHUNK);
-        pulseTick;
+        pulseWhat('tail (sequential)');
+        playFrames(aSink, PLAY_TO_THE_END);
     end;
+    Result := True;
 end;
 
 { Real-time control methods }

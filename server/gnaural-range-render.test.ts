@@ -220,7 +220,7 @@ describe.skipIf(!canRun)("Gnaural --range (incremental-resynth IR2.1)", () => {
   }, 240_000)
 
   test("bounds are snapped to the 16-frame update-tick grid, not to the request", async () => {
-    // parRenderVoice derives every control value from the absolute frame index, so a window must
+    // fillBuffer derives every control value from the absolute frame index, so a window must
     // start on the same tick grid a full render uses. The CLI reports what it actually rendered.
     const dir = await workDir()
     const full = await render(join(dir, "full.wav"))
@@ -234,7 +234,7 @@ describe.skipIf(!canRun)("Gnaural --range (incremental-resynth IR2.1)", () => {
   }, 120_000)
 
   test("PCM voices need no seeding — a window of a binaural+PCM mix is still exact (IR-D12)", async () => {
-    // The claim seedVoicePhasesAt rests on: a PCM voice's position is set from the ABSOLUTE frame
+    // The claim seedStateAt rests on: a PCM voice's position is set from the ABSOLUTE frame
     // index at every 16-frame tick (pcmPos = csc - entry.absoluteStart), so it carries nothing
     // across the skipped audio and costs nothing to seed. This is the shape that matters in
     // practice — ForestMeditation is one binaural voice plus thirty PCM ones.

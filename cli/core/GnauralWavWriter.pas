@@ -157,16 +157,20 @@ begin
     aFirstFrame := 0;
     aFrameCount := 0;
     threads := resolveRenderThreads;
-    // The ranged path IS the parallel path (it seeds the same per-voice state parRenderVoice
-    // consumes), so a forced-sequential override or an unqualified schedule means "no range".
+    // GRS-D9: a forced-sequential override (GNAURAL_RENDER_THREADS=1) means "no range", as before.
     if threads <= 1 then
         Exit(False);
 
     fs := TFileStream.Create(aFileName, fmCreate);
     try
         writeHeader(fs, 0);
-        Result := Fsynth.renderOfflineRange(fs, threads, aStartFrame, aEndFrame,
-            aFirstFrame, aFrameCount);
+        Fstream := fs;
+        try
+            Result := Fsynth.renderRangeToSink(@writeFrames, threads, aStartFrame, aEndFrame,
+                aFirstFrame, aFrameCount);
+        finally
+            Fstream := nil;
+        end;
         if not Result then
             Exit;
         dataSize := Cardinal(fs.Position - 44);

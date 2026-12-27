@@ -20,8 +20,8 @@ unit GnauralPulse;
     done    frames written to the output so far.
     total   frames the writer WILL write (the tail of silence, --fallback-duration, <loops>, the
             --range window); -1 while it is not known yet (during load).
-    serial  units of work finished since the process started: a segment of the render by time (or a
-            voice x block of --range), a chunk of the sequential one, a parsed voice, a loaded clip, a portion of a
+    serial  units of work finished since the process started: a segment of the render by time,
+            a chunk of the sequential one, a parsed voice, a loaded clip, a portion of a
             decoded clip, a stretch of the phase seed of --range. Monotonic within the process.
             The server judges a render by how long serial stands still, not by how fast it moves.
     what    what the engine is busy with now: the clip being loaded, the generator, or the PCM voice
@@ -78,7 +78,6 @@ procedure pulseAddDone(aFrames: Int64);
 { The parallel renderer: names of the voices (index -> text) and one slot per worker. }
 procedure pulseSetVoiceNames(const aNames: array of string);
 procedure pulseSlotsReset(aCount: Integer);
-procedure pulseSlotBegin(aSlot, aVoice: Integer);
 { The render by time (GRS-D11, plan gnaural-render-speed): a worker's unit is a segment with all voices. The
   pulse names the PCM voice whose samples the worker read last — only a file can hold it up — or, before
   any, the segment. pulseSlotVoice is the cell the worker writes that voice's index to: a plain store
@@ -391,14 +390,6 @@ begin
     if aCount < 0 then
         aCount := 0;
     GslotCount := aCount;
-end;
-
-procedure pulseSlotBegin(aSlot, aVoice: Integer);
-begin
-    if (aSlot < 0) or (aSlot >= PULSE_MAX_SLOTS) then
-        Exit;
-    Gslots[aSlot].start := Int64(GetTickCount64);
-    Gslots[aSlot].voice := aVoice;
 end;
 
 procedure pulseSegmentBegin(aSlot: Integer; aFrame: Int64);

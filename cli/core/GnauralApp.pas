@@ -81,7 +81,7 @@ uses
     // (rtl/objpas/sysutils/osutilsh.inc); CP_UTF8 и SetTextCodePage — в System
     // (rtl/inc/systemh.inc); CtrlZMarksEOF — тоже System, через rtl/win/syswinh.inc.
     // Classes даёт TThread, SyncObjs — TCriticalSection и TEvent; оба юнита уже
-    // собираются в этом проекте (GnauralSynth.pas, TRenderWorker), новых зависимостей сборки нет.
+    // собираются в этом проекте (GnauralSynth.pas, TSegmentWorker), новых зависимостей сборки нет.
     {$IFDEF WINDOWS}
     Windows,
     {$ENDIF}
@@ -275,7 +275,7 @@ end;
 *     (Thread.FFatalException := AcquireExceptionObject, rtl/objpas/classes/classes.inc) — поток
 *     умер бы МОЛЧА, а «команд нет» неотличимо от «читать больше некому». Ошибка кладётся в очередь
 *     маркером sikFatal, а событие взводится в finally ВСЕГДА: главный поток обязан проснуться даже
-*     тогда, когда не удалась сама укладка маркера. Образец — TRenderWorker.Execute
+*     тогда, когда не удалась сама укладка маркера. Образец — TSegmentWorker.Execute
 *     (GnauralSynth.pas): явный except и обязательный сигнал.
 *
 * (в) В STDOUT ПИШЕТ ТОЛЬКО ГЛАВНЫЙ ПОТОК. Input/Output/ErrOutput — threadvar
@@ -839,7 +839,7 @@ begin
 
     GstdinLock := TCriticalSection.Create;
 
-    // Событие с АВТОСБРОСОМ (как FwakeEvent у TRenderWorker). Ручной сброс потребовал бы
+    // Событие с АВТОСБРОСОМ (как ready у TSegmentBuffer). Ручной сброс потребовал бы
     // ResetEvent перед вычерпыванием, и строка, положенная читателем МЕЖДУ сбросом и снимком,
     // теряла бы своё пробуждение — на холостом движке цикл ждёт бесконечно, и потеря была бы
     // вечной. При автосбросе SetEvent, случившийся пока главный поток разбирает снимок, остаётся
@@ -1266,7 +1266,7 @@ begin
         // ожидания — тик прогресса; когда не играет ничего, просыпаться незачем вовсе, и цикл спит
         // до первой команды (холостой движок просыпается 0 раз в секунду вместо 10).
         // High(Cardinal) — то же самое, что INFINITE, но без Windows (ESR-D6; так же ждёт
-        // TRenderWorker в GnauralSynth.pas).
+        // TSegmentWorker в GnauralSynth.pas).
         if FaudioOutput <> nil then
             waitMs := PROGRESS_TICK_MS
         else
