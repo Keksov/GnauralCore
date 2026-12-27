@@ -63,6 +63,7 @@ import {
   writeProjectShadowFor,
 } from './use-project'
 import { useUndoJournalSettings } from './use-undo-journal-settings'
+import { VOICE_POINT_PARAMS } from './voice-point-params'
 
 /** VL5.1 (undo-versioned-log): a pre-window history row for the panel — a commit older than the
  *  in-memory undo window, living only in the log. Delta rows carry the mapped step (tooltips). */
@@ -603,7 +604,7 @@ export function createLaneUndoLog(aDeps: LaneUndoLogDeps) {
 
   /** Id-free content projection — live and reconstructed states may differ only in point ids. */
   function pointsContent(points: readonly GTrackPoint[]): string {
-    return JSON.stringify(points.map((p) => [p.timeSec, p.baseFreq, p.beatFreqHalf, p.volL, p.volR, p.samDepth ?? null]))
+    return JSON.stringify(points.map((p) => [p.timeSec, p.baseFreq, p.beatFreqHalf, p.volL, p.volR, ...VOICE_POINT_PARAMS.map((param) => p[param.key] ?? null)]))
   }
 
   /** Reconstruct the state of `cid` (snapshot anchor + redo) and apply it as a checkout edit. */

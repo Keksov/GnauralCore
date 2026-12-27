@@ -16,7 +16,7 @@ import { GTRACK_MODES, pointValue, valuePatchForMode, voicePlottedInMode, type G
 import { findPreparseVoiceIds } from './gtrack-xml'
 import { applyEndClickFix, applyLoopClickFix, applyLoopClickFixReverse, applyZeroRunFix, clipUnloadableDiagnostics, filterIgnored, lintSchedule, mergeDiagnostics, type ClipEntryLike, type GTrackDiagnostic } from './gtrack-lint'
 import { getClipSummaryStore } from './clip-summary-store'
-import { PCM_TYPE_INDEX, SAM_TYPE_INDEX } from './voice-types'
+import { PCM_TYPE_INDEX } from './voice-types'
 import { pointTimeWithinEngineLimit } from './voice-duration-limit'
 import { applyLaneAudioView, giveClipsToNewAudioLanes, laneIsAudioOnly, laneModesShowClips, type LaneAudioView } from './lane-audio-view'
 import { perfLog, perfLogVerbose, perfNow, scheduleSize } from './perf-log'
@@ -30,7 +30,7 @@ import { addPointAfter as addPointAfterOp, type NewPointDefaults } from './point
 // NP6.2 (NP-D14): правило режима Free Hand — какую кривую взял клик и что с ней делать. Тоже чистое.
 import { curvePointAt, planFreeHandPoint } from './free-hand-point'
 import type { PointValuePatch } from './point-inspector-model'
-import { SAM_DEPTH_DEFAULT, samDepthPart } from './sam-depth'
+import { defaultPointValues, pointValues } from './voice-point-params'
 import { useNewProjectDefaultsStore } from '../stores/new-project-defaults'
 import { createLaneFileWrite } from './lane-file-write'
 import { createLaneSelection, multiSelectionKey } from './lane-selection'
@@ -2654,7 +2654,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
         beatFreqHalf: patch.beatFreqHalf,
         volL: patch.volL,
         volR: patch.volR,
-        ...samDepthPart(patch.samDepth),
+        ...pointValues(patch),
       })
       const sel = selection.value
       if (sel !== null && sel.voiceId === aRef.voiceId) {
@@ -2798,7 +2798,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
           beatFreqHalf: base.beatFreqHalf,
           volL: base.volL,
           volR: base.volR,
-          ...samDepthPart(base.samDepth),
+          ...pointValues(base),
           ...patch,
         })
     }, 'point-insert')
@@ -2820,8 +2820,8 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       beatFreqHalf: defaults.beatFreqHalf,
       volL: defaults.volL,
       volR: defaults.volR,
-      // sam-voice: без глубины у точки жест на кривой «Глубина» потерял бы своё значение (valuePatchForMode).
-      ...samDepthPart(aVoice.typeIndex === SAM_TYPE_INDEX ? SAM_DEPTH_DEFAULT : undefined),
+      // Без полей своего типа (у SAM — глубины) жест на их кривой потерял бы своё значение (valuePatchForMode).
+      ...defaultPointValues(aVoice.typeIndex),
     }
   }
   /** GT3.6: remove the currently selected point (Delete key). False when blocked (min 2 points). */

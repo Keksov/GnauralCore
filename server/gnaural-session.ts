@@ -6,6 +6,7 @@ import {
 } from "./audio-file-utils"
 import { resolveGnauralExecutablePath } from "./gnaural-path"
 import { isRecord, parseJsonLine } from "../../SharedPasCore/ts/json-line"
+import { VOICE_POINT_PARAMS, entryPointValues, entryValues, type VoicePointEntryValues } from "../ui/composables/voice-point-params"
 import type {
   AudioFileKind,
   AudioProgressEvent,
@@ -116,9 +117,9 @@ const parseScheduleEntry = (value: unknown): GnauralScheduleEntry | null => {
     !isNumber(value.volLEnd) ||
     !isNumber(value.volRStart) ||
     !isNumber(value.volREnd) ||
-    // sam-voice SAM-D7: only a SAM voice has a depth; a present one must be a number.
-    (value.samDepthStart !== undefined && !isNumber(value.samDepthStart)) ||
-    (value.samDepthEnd !== undefined && !isNumber(value.samDepthEnd))
+    // SAM-D7: only a voice of its own type has such a field (SAM — the depth); a present one must be a number.
+    VOICE_POINT_PARAMS.some(({ startKey, endKey }) =>
+      (value[startKey] !== undefined && !isNumber(value[startKey])) || (value[endKey] !== undefined && !isNumber(value[endKey])))
   ) {
     return null
   }
@@ -135,8 +136,7 @@ const parseScheduleEntry = (value: unknown): GnauralScheduleEntry | null => {
     volLEnd: value.volLEnd,
     volRStart: value.volRStart,
     volREnd: value.volREnd,
-    ...(value.samDepthStart === undefined ? {} : { samDepthStart: value.samDepthStart }),
-    ...(value.samDepthEnd === undefined ? {} : { samDepthEnd: value.samDepthEnd }),
+    ...entryValues(entryPointValues(value as VoicePointEntryValues, "start"), entryPointValues(value as VoicePointEntryValues, "end")),
   }
 }
 

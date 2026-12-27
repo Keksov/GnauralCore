@@ -21,6 +21,7 @@
 import type { GTrackPoint, GTrackSchedule, GTrackVoice } from './gtrack-model'
 import { pointBeatFreq } from './gtrack-model'
 import { audioRefMatchesResolved } from './audio-file-ref'
+import { voicePointParamsIn } from './voice-point-params'
 import { PCM_TYPE_INDEX } from './voice-types'
 
 export class GTrackXmlError extends Error {}
@@ -78,8 +79,8 @@ function voiceEntryLines(voice: GTrackVoice, indent: string, cyclic: boolean): s
     ` beatfreq="${formatXmlNumber(pointBeatFreq(p))}"` +
     ` volume_left="${formatXmlNumber(p.volL)}"` +
     ` volume_right="${formatXmlNumber(p.volR)}"` +
-    // sam-voice SAM-D6/SAM-D7: our attribute, written only where the point has a depth (a SAM voice).
-    `${p.samDepth === undefined ? '' : ` mindwave_sam_depth="${formatXmlNumber(p.samDepth)}"`}/>`
+    // SAM-D6/SAM-D7: our attributes, written only where the point has the field (a SAM voice — the depth).
+    `${voicePointParamsIn(p).map((param) => ` ${param.attribute}="${formatXmlNumber(p[param.key]!)}"`).join('')}/>`
   for (let k = 0; k < pts.length - 1; k += 1) {
     lines.push(entry(pts[k]!, pts[k + 1]!.timeSec - pts[k]!.timeSec))
   }

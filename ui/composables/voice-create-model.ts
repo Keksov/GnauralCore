@@ -40,8 +40,8 @@ import {
   type PointInspectorSnapshot,
 } from './point-inspector-model'
 import { duplicateVoiceDescription } from './voice-actions'
-import { SAM_DEPTH_DEFAULT, samDepthPart } from './sam-depth'
-import { PCM_TYPE_INDEX, SAM_TYPE_INDEX, VOICE_TYPES, voiceTypeTakesMono } from './voice-types'
+import { mapPointValues, pointValues, settlePointValues } from './voice-point-params'
+import { PCM_TYPE_INDEX, VOICE_TYPES, voiceTypeTakesMono } from './voice-types'
 
 /**
  * Сколько стартовых точек просит владелец — «две/одну/ноль» (п. 7). Тип перечислением, а не
@@ -290,8 +290,8 @@ function voicePointSnapshot(aState: VoiceCreateState, aPoint: VoiceCreatePoint, 
     beatFreq: round3(beatFromHalf(aPoint.beatFreqHalf)), // показ = полная частота (GT-D6)
     volL: round3(aPoint.volL),
     volR: round3(aPoint.volR),
-    // sam-voice: поле глубины есть у формы, только пока выбран тип SAM.
-    ...samDepthPart(aState.typeIndex === SAM_TYPE_INDEX ? round3(aPoint.samDepth ?? SAM_DEPTH_DEFAULT) : undefined),
+    // Поля отдельного типа (у SAM — глубина) есть у формы, только пока он выбран.
+    ...mapPointValues(settlePointValues(aPoint, aState.typeIndex), round3),
   }
 
   return {
@@ -384,8 +384,8 @@ function applyVoiceCreateForm(aState: VoiceCreateState, aPointIndex: number, aVa
   if (aState.points[aPointIndex] === undefined) return false
 
   const patch = tableValuesToPointPatch(aValues)
-  // sam-voice: форма без поля глубины (не SAM) её не присылает — набранная раньше остаётся у точки.
-  const samDepth = patch.samDepth ?? aState.points[aPointIndex].samDepth
+  // Форма другого типа полей SAM не присылает — набранная раньше глубина остаётся у точки.
+  const own = { ...pointValues(aState.points[aPointIndex]), ...pointValues(patch) }
   aState.points[aPointIndex] = {
     // zero-anchor-chunks ZAC-D1: время первой точки не правится — у живой формы его держит
     // `movePointCrossing`, у черновика то же правило здесь; вторая точка, уведённая к нулю, встаёт
@@ -395,7 +395,7 @@ function applyVoiceCreateForm(aState: VoiceCreateState, aPointIndex: number, aVa
     beatFreqHalf: patch.beatFreqHalf,
     volL: patch.volL,
     volR: patch.volR,
-    ...samDepthPart(samDepth),
+    ...own,
   }
   sortActivePoints(aState)
   return true
@@ -456,11 +456,9 @@ export function buildVoiceCreateSpec(aState: VoiceCreateState): GTrackVoiceSpec 
     color: aState.color,
     // Разрешённого пути у нового голоса нет ни у одного типа: PCM его получит через свою ручку.
     audioFilePath: '',
-    points: aState.points.slice(0, aState.pointCount).map((aPoint) => {
-      // sam-voice: тип меняют и после набора глубины, поэтому решает он, а не наличие поля в черновике.
-      const { samDepth, ...point } = aPoint
-      return { ...point, ...samDepthPart(voiceType.index === SAM_TYPE_INDEX ? samDepth ?? SAM_DEPTH_DEFAULT : undefined) }
-    }),
+    // Тип меняют и после набора глубины, поэтому решает он, а не наличие поля в черновике. Копия — чтобы в голос не
+    // ушёл объект самого черновика.
+    points: aState.points.slice(0, aState.pointCount).map((aPoint) => ({ ...settlePointValues(aPoint, voiceType.index) })),
   }
 }
 

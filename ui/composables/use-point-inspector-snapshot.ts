@@ -11,7 +11,7 @@ import { useFollowViewport } from './use-follow-viewport'
 import { pointMirrorsFirst, type PointClipInfo, type PointFormValues, type PointInspectorSnapshot, type PointTableGroup, type PointTableRow } from './point-inspector-model'
 import { getClipSummaryStore } from './clip-summary-store'
 import { pcmClipPointInfo } from './pcm-clip-point-info'
-import { samDepthPart } from './sam-depth'
+import { mapPointValues } from './voice-point-params'
 import { PCM_TYPE_INDEX } from './voice-types'
 
 const r3 = (n: number): number => Number(n.toFixed(3))
@@ -50,7 +50,7 @@ export function usePointInspectorSnapshot(): ComputedRef<PointInspectorSnapshot>
           beatFreq: r3(point.beatFreqHalf * 2), // display = full beat (GT-D6)
           volL: r3(point.volL),
           volR: r3(point.volR),
-          ...samDepthPart(point.samDepth === undefined ? undefined : r3(point.samDepth)),
+          ...mapPointValues(point, r3),
         }
         // PTI-D4 + PS-D3: «#серийник позиция/всего». Живые: цель после PTI-D1 следует за личностью
         // точки, и номер честно перечитывается при вставках/удалениях соседей.
@@ -86,7 +86,7 @@ export function usePointInspectorSnapshot(): ComputedRef<PointInspectorSnapshot>
           beatFreq: r3(point.beatFreqHalf * 2),
           volL: r3(point.volL),
           volR: r3(point.volR),
-          ...samDepthPart(point.samDepth === undefined ? undefined : r3(point.samDepth)),
+          ...mapPointValues(point, r3),
         })
       }
       groups.push(...byVoice.values())

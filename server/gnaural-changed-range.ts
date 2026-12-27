@@ -45,6 +45,7 @@
 // that falls mid-tick therefore keeps sounding with the PREVIOUS entry's values until the tick ends,
 // which is why every interval below is snapped OUTWARD to the tick grid — measured, not assumed: an
 // unsnapped range left 8 differing frames outside itself.
+import { VOICE_POINT_PARAMS } from "../ui/composables/voice-point-params"
 import { canonicalizeInaudible } from "./gnaural-audible-scope"
 
 const SAMPLE_RATE = 44100
@@ -90,8 +91,9 @@ interface ParsedEntry {
   readonly beatfreq: number
   readonly volumeLeft: number
   readonly volumeRight: number
-  /** sam-voice SAM-D6: `mindwave_sam_depth`, NaN when absent or not a number (the engine takes its default). */
-  readonly samDepth: number
+  /** SAM-D6: the attributes only one voice type has (SAM — the depth), in the order of VOICE_POINT_PARAMS; NaN when
+   *  absent or not a number (the engine takes its default). */
+  readonly own: readonly number[]
 }
 
 interface ParsedVoice {
@@ -137,11 +139,13 @@ const attr = (aEntry: string, aName: string): number => {
   return Number(match[1])
 }
 
-/** SAM-D6: absent, empty and not-a-number are one and the same thing to the engine — its default depth. */
-const samDepthAttr = (aEntry: string): number => {
-  const match = /\bmindwave_sam_depth\s*=\s*["']([^"']*)["']/.exec(aEntry)
-  return match === null || match[1]!.trim() === "" ? Number.NaN : Number(match[1])
-}
+// SAM-D6: absent, empty and not-a-number are one and the same thing to the engine — its default value.
+const OWN_ATTRIBUTES = VOICE_POINT_PARAMS.map((param) => new RegExp(`\\b${param.attribute}\\s*=\\s*["']([^"']*)["']`))
+const ownAttrs = (aEntry: string): number[] =>
+  OWN_ATTRIBUTES.map((pattern) => {
+    const match = pattern.exec(aEntry)
+    return match === null || match[1]!.trim() === "" ? Number.NaN : Number(match[1])
+  })
 
 function parseEntries(aVoiceBlock: string): readonly ParsedEntry[] | null {
   if (PREPARSE_ENTRY.test(aVoiceBlock)) return null
@@ -155,7 +159,7 @@ function parseEntries(aVoiceBlock: string): readonly ParsedEntry[] | null {
       beatfreq: attr(tag, "beatfreq"),
       volumeLeft: attr(tag, "volume_left"),
       volumeRight: attr(tag, "volume_right"),
-      samDepth: samDepthAttr(tag),
+      own: ownAttrs(tag),
     }
     // A duration we cannot read makes every absolute time after it meaningless -> give up.
     if (!Number.isFinite(entry.duration)) return null
@@ -195,7 +199,7 @@ function parseSchedule(aXml: string): ParsedSchedule {
 }
 
 // NaN === NaN is false, so an unreadable attribute counts as "changed" — the safe direction.
-// The depth alone is compared with Object.is (SAM-D15): it is ABSENT from every entry of every other
+// The attributes of one voice type are compared with Object.is (SAM-D15): a depth is ABSENT from every entry of every other
 // voice, and "none against none" counted as a change would turn any edit into a wide re-render. It is a
 // start value like the volume: the predecessor interpolates toward it, and the phase does not carry it.
 const sameStartValues = (aLeft: ParsedEntry, aRight: ParsedEntry): boolean =>
@@ -203,7 +207,7 @@ const sameStartValues = (aLeft: ParsedEntry, aRight: ParsedEntry): boolean =>
   aLeft.beatfreq === aRight.beatfreq &&
   aLeft.volumeLeft === aRight.volumeLeft &&
   aLeft.volumeRight === aRight.volumeRight &&
-  Object.is(aLeft.samDepth, aRight.samDepth)
+  aLeft.own.every((value, index) => Object.is(value, aRight.own[index]))
 
 const sameEntry = (aLeft: ParsedEntry, aRight: ParsedEntry): boolean =>
   aLeft.duration === aRight.duration && sameStartValues(aLeft, aRight)

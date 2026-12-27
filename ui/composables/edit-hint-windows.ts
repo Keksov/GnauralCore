@@ -16,6 +16,7 @@
 // Pure model transform — no Vue, no canvas.
 
 import type { GnauralScheduleData, GnauralScheduleEntry } from '../protocol'
+import { VOICE_POINT_PARAMS } from './voice-point-params'
 
 export interface EditHintWindow {
   readonly startSec: number
@@ -34,8 +35,8 @@ const entrySignature = (aEntry: GnauralScheduleEntry): string =>
     aEntry.volLEnd,
     aEntry.volRStart,
     aEntry.volREnd,
-    aEntry.samDepthStart ?? '', // SAM-D15: «none» against «none» is no change
-    aEntry.samDepthEnd ?? '',
+    // SAM-D15: «none» against «none» is no change
+    ...VOICE_POINT_PARAMS.flatMap((param) => [aEntry[param.startKey] ?? '', aEntry[param.endKey] ?? '']),
   ].join(',')
 
 /** Merge overlapping/touching windows so one continuous edit is one band, not several. */

@@ -23,8 +23,8 @@
 import type { GTrackPoint, GTrackSchedule, GTrackVoice } from './gtrack-model'
 import { scheduleSignature } from './gtrack-model'
 import { formatXmlNumber, serializeVoiceBlock } from './gtrack-xml'
-import { SAM_DEPTH_DEFAULT, samDepthPart } from './sam-depth'
-import { SAM_TYPE_INDEX, VOICE_TYPES } from './voice-types'
+import { defaultPointValues, mapPointValues } from './voice-point-params'
+import { VOICE_TYPES } from './voice-types'
 
 /**
  * NP-D16: «Умолчания нового проекта» из Настроек — ОДИН объект, который клиент шлёт и в
@@ -95,8 +95,9 @@ export function buildNonameTemplateSchedule(aDefaults: NewProjectDefaults): GTra
     beatFreqHalf: aDefaults.beatFreq / 2,
     volL: aDefaults.volL,
     volR: aDefaults.volR,
-    // sam-voice: глубины среди умолчаний Настроек нет — новая точка SAM получает ту же, что у движка (SAM-D11).
-    ...samDepthPart(voiceType.index === SAM_TYPE_INDEX ? SAM_DEPTH_DEFAULT : undefined),
+    // Полей отдельных типов (у SAM — глубины) среди умолчаний Настроек нет — новая точка получает те же, что у
+    // движка (SAM-D11).
+    ...defaultPointValues(voiceType.index),
   })
 
   const voice: GTrackVoice = {
@@ -216,7 +217,7 @@ export function nonameTemplateSignature(aDefaults: NewProjectDefaults): string {
         beatFreqHalf: beatFreqHalfThroughFileAndDump(aPoint.beatFreqHalf),
         volL: throughFileAndDump(aPoint.volL),
         volR: throughFileAndDump(aPoint.volR),
-        ...samDepthPart(aPoint.samDepth === undefined ? undefined : throughFileAndDump(aPoint.samDepth)),
+        ...mapPointValues(aPoint, throughFileAndDump),
       })),
     })),
   })

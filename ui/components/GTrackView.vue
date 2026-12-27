@@ -132,6 +132,7 @@ import { CLIP_LABEL_PAD_PX, clipFileName, clipLabelMeasure, drawClipCapsules, dr
 import { CLIP_NAME_GAP_PX, clipLaneNameColumn, clipNameLabelAt, type ClipNameLabel, type ClipNameSource } from '../composables/clip-name-labels'
 import { pcmClipTooltip } from '../composables/pcm-clip-tooltip'
 import { GTRACK_AXIS_MARGIN, GTRACK_DRAG_THRESHOLD_PX } from '../composables/gtrack-plot-margins'
+import { voicePointParamsIn } from '../composables/voice-point-params'
 import { PCM_TYPE_INDEX } from '../composables/voice-types'
 // pcm-viz PCV2.3 (PCV-D8): the capsule's fill is the clip's timbre colour on the project-wide scale.
 import { pcmTimbreColor, type PcmTimbreScale } from '../composables/pcm-timbre'
@@ -1440,7 +1441,7 @@ const hoverTooltip = computed<{ name: string; rows: TooltipRow[] } | null>(() =>
     { label: t('audio.gtrackPointTime'), value: formatTimeSec(p.timeSec) },
     { label: t('audio.gtrackPointBase'), value: `${p.baseFreq.toFixed(1)} Hz` },
     { label: t('audio.gtrackPointBeat'), value: `${pointBeatFreq(p).toFixed(1)} Hz` },
-    ...(p.samDepth === undefined ? [] : [{ label: t('audio.gtrackMode_depth'), value: `${p.samDepth.toFixed(1)}°` }]),
+    ...voicePointParamsIn(p).map((param) => ({ label: t(param.nameKey), value: `${p[param.key]!.toFixed(1)}${param.unit}` })),
     { label: 'L/R', value: `${p.volL.toFixed(3)} / ${p.volR.toFixed(3)}` },
     { label: t('audio.gtrackMode_volume'), value: pointVolume(p).toFixed(2) },
   ]

@@ -17,7 +17,7 @@
 //  and are handled outside this pure module.)
 
 import type { GTrackPoint, GTrackPointField, GTrackSchedule, GTrackVoice } from './gtrack-model'
-import { SAM_DEPTH_MAX, SAM_DEPTH_MIN, samDepthPart } from './sam-depth'
+import { pointValues, voicePointParamsIn } from './voice-point-params'
 
 /** LP3.2: список правил нужен и в рантайме — санитайзеру скрытий и диалогу вариантов. */
 export const GTRACK_LINT_RULES = [
@@ -137,10 +137,11 @@ function lintVoice(voice: GTrackVoice, schedule: GTrackSchedule, opts: Required<
     }
     if (p.volL < -1e-6 || p.volL > 1.0001) bad.push(`volL=${fmt(p.volL)} out of [0,1]`)
     if (p.volR < -1e-6 || p.volR > 1.0001) bad.push(`volR=${fmt(p.volR)} out of [0,1]`)
-    // sam-voice SAM-D3: the engine clamps the depth to 0..180, so a value outside is not what is heard.
-    if (p.samDepth !== undefined) {
-      if (!Number.isFinite(p.samDepth)) bad.push(`samDepth=${p.samDepth}`)
-      else if (p.samDepth < SAM_DEPTH_MIN || p.samDepth > SAM_DEPTH_MAX) bad.push(`samDepth=${fmt(p.samDepth)} out of [${SAM_DEPTH_MIN},${SAM_DEPTH_MAX}]`)
+    // SAM-D3: the engine clamps the field of a voice type to its bounds, so a value outside is not what is heard.
+    for (const { key, min, max } of voicePointParamsIn(p)) {
+      const value = p[key]!
+      if (!Number.isFinite(value)) bad.push(`${key}=${value}`)
+      else if (value < min || value > max) bad.push(`${key}=${fmt(value)} out of [${min},${max}]`)
     }
     if (p.baseFreq < 0) bad.push(`baseFreq=${fmt(p.baseFreq)} < 0`)
     if (p.beatFreqHalf < 0) bad.push(`beatFreqHalf=${fmt(p.beatFreqHalf)} < 0`)
@@ -371,7 +372,7 @@ export function applyZeroRunFix(m: GTrackFixTarget, voiceId: number, pointIndex:
         beatFreqHalf: survivor.beatFreqHalf,
         volL: survivor.volL,
         volR: survivor.volR,
-        ...samDepthPart(survivor.samDepth),
+        ...pointValues(survivor),
       })
       // С конца к началу: удаление с головы сдвинуло бы ещё не удалённые индексы.
       for (let i = runEnd; i > pointIndex; i -= 1) m.removePoint(voiceId, i)

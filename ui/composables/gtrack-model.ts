@@ -17,8 +17,20 @@
 import type { GnauralScheduleData, GnauralScheduleEntry, GnauralScheduleVoice } from '../protocol'
 import { perfLogVerbose, perfNow, scheduleSize } from './perf-log'
 import { voicePaletteColor } from './gtrack-voice-color'
-import { SAM_DEPTH_DEFAULT, clampSamDepth, samDepthBetween, samDepthPart } from './sam-depth'
-import { SAM_TYPE_INDEX } from './voice-types'
+import {
+  VOICE_POINT_PARAMS,
+  entryPointValues,
+  entryValues,
+  mapPointValues,
+  pointValues,
+  pointValuesBetween,
+  samePointValues,
+  settlePointValues,
+  voicePointParam,
+  withPointValues,
+  type VoicePointParamKey,
+  type VoicePointValues,
+} from './voice-point-params'
 // NP5.5: ТОЛЬКО ТИП записи секции `voiceState` — её форму возит lifecycle-дельта (см.
 // GTrackVoiceLifecycleDelta). Импорт типовой, то есть стирается ещё до сборки: во время выполнения
 // зависимость идёт СТРОГО В ОБРАТНУЮ СТОРОНУ (voice-state-model -> voice-lifecycle-lanes -> сюда),
@@ -26,8 +38,9 @@ import { SAM_TYPE_INDEX } from './voice-types'
 // которого уводит VSD-D6.
 import type { VoiceStateEntry } from './voice-state-model'
 
-/** A single editable vertex-point of a voice's schedule curve. */
-export interface GTrackPoint {
+/** A single editable vertex-point of a voice's schedule curve. The fields only one voice type has (SAM-D2, SAM-D7) come
+ *  from the table in voice-point-params: a point of any other voice has no such KEY — never `undefined` spelled out. */
+export interface GTrackPoint extends VoicePointValues {
   /** undo-branch-merge BM-D2: stable identity for point-level deltas and three-way merges.
    *  Session-entropy ids (like step ids) — unique across forks and restarts. Never serialized
    *  into the .gnaural file; carried by log snapshots via optional entry fields (pointId /
@@ -45,9 +58,6 @@ export interface GTrackPoint {
   beatFreqHalf: number
   volL: number
   volR: number
-  /** sam-voice SAM-D2/SAM-D7: depth of the spatial modulation, degrees. Only points of a SAM voice have it;
-   *  absent means the KEY is absent (sam-depth.ts) — never `undefined` spelled out. */
-  samDepth?: number
 }
 
 // BM-D2: session-unique point-id source (the same idiom as step ids below).
@@ -57,7 +67,7 @@ export function newPointId(): string {
 }
 
 /** The numeric fields of a point that can be edited individually. */
-export type GTrackPointField = 'timeSec' | 'baseFreq' | 'beatFreqHalf' | 'volL' | 'volR' | 'samDepth'
+export type GTrackPointField = 'timeSec' | 'baseFreq' | 'beatFreqHalf' | 'volL' | 'volR' | VoicePointParamKey
 
 export interface GTrackVoice {
   readonly id: number
@@ -116,18 +126,22 @@ export interface GTrackSchedule {
   voices: GTrackVoice[]
 }
 
-const POINT_FIELDS: readonly GTrackPointField[] = ['timeSec', 'baseFreq', 'beatFreqHalf', 'volL', 'volR', 'samDepth']
+const COMMON_POINT_FIELDS = ['timeSec', 'baseFreq', 'beatFreqHalf', 'volL', 'volR'] as const
+/** Every field a point can have: the common ones, then those of the voice types (NV-D13), in one fixed order. */
+const pointFields = (): GTrackPointField[] => [...COMMON_POINT_FIELDS, ...VOICE_POINT_PARAMS.map((param) => param.key)]
 
 /** new-project NP-D7/NP-D14: the VALUE fields — everything a point carries except its time.
  *  appendPoint is handed all of them (there is nothing to interpolate past the end) and insertPoint may
  *  be handed any subset; both validate through this list instead of repeating the field names.
  *  sam-voice SAM-D15: the depth stays optional even for appendPoint — only a SAM voice has one. */
-export type GTrackPointValues = Pick<GTrackPoint, 'baseFreq' | 'beatFreqHalf' | 'volL' | 'volR' | 'samDepth'>
-const POINT_VALUE_FIELDS: readonly (keyof GTrackPointValues)[] = ['baseFreq', 'beatFreqHalf', 'volL', 'volR', 'samDepth']
+export type GTrackPointValues = Omit<GTrackPoint, 'id' | 'serial' | 'timeSec'>
+const pointValueFields = (): (keyof GTrackPointValues)[] =>
+  pointFields().filter((field): field is keyof GTrackPointValues => field !== 'timeSec')
 
 /** sam-voice SAM-D15: are all the numbers of this point usable? The depth is judged only when it is there. */
 function pointIsFinite(p: Omit<GTrackPoint, 'id' | 'serial'>): boolean {
-  return POINT_FIELDS.every((field) => (field === 'samDepth' && p.samDepth === undefined) || Number.isFinite(p[field]))
+  return COMMON_POINT_FIELDS.every((field) => Number.isFinite(p[field]))
+    && VOICE_POINT_PARAMS.every(({ key }) => p[key] === undefined || Number.isFinite(p[key]))
 }
 
 // ---------------------------------------------------------------------------
@@ -162,7 +176,7 @@ export function segmentsToPoints(entries: readonly GnauralScheduleEntry[], cycli
     beatFreqHalf: e.beatFreqHalfStart,
     volL: e.volLStart,
     volR: e.volRStart,
-    ...samDepthPart(e.samDepthStart),
+    ...entryPointValues(e, 'start'),
   }))
   // JF-D16: with the wrap OFF the file's last entry is TERMINAL — its start already IS the last
   // point, so there is nothing to synthesize. Under the wrap the last point exists only as the last
@@ -182,7 +196,7 @@ export function segmentsToPoints(entries: readonly GnauralScheduleEntry[], cycli
     beatFreqHalf: last.beatFreqHalfEnd,
     volL: last.volLEnd,
     volR: last.volREnd,
-    ...samDepthPart(last.samDepthEnd),
+    ...entryPointValues(last, 'end'),
   })
   return points
 }
@@ -205,8 +219,7 @@ export function pointsToSegments(points: readonly GTrackPoint[], cyclic = true):
       volLEnd: b.volL,
       volRStart: a.volR,
       volREnd: b.volR,
-      ...(a.samDepth !== undefined ? { samDepthStart: a.samDepth } : {}),
-      ...(b.samDepth !== undefined ? { samDepthEnd: b.samDepth } : {}),
+      ...entryValues(a, b),
     })
   }
   // JF-D16: with the wrap OFF the last point needs a home of its own — a terminal, zero-duration
@@ -232,7 +245,7 @@ export function pointsToSegments(points: readonly GTrackPoint[], cyclic = true):
       volLEnd: last.volL,
       volRStart: last.volR,
       volREnd: last.volR,
-      ...(last.samDepth !== undefined ? { samDepthStart: last.samDepth, samDepthEnd: last.samDepth } : {}),
+      ...entryValues(last, last),
     })
   }
   return segments
@@ -385,30 +398,28 @@ function quantizePointForFile(p: GTrackPoint): GTrackPoint {
   const beatFreqHalf = quantizeGnauralValue(p.beatFreqHalf)
   const volL = quantizeGnauralValue(p.volL)
   const volR = quantizeGnauralValue(p.volR)
-  const samDepth = p.samDepth === undefined ? undefined : quantizeGnauralValue(p.samDepth)
+  const own = mapPointValues(p, quantizeGnauralValue)
   if (
     timeSec === p.timeSec && baseFreq === p.baseFreq && beatFreqHalf === p.beatFreqHalf
-    && volL === p.volL && volR === p.volR && samDepth === p.samDepth
+    && volL === p.volL && volR === p.volR && samePointValues(own, p)
   ) return p
-  return { ...p, timeSec, baseFreq, beatFreqHalf, volL, volR, ...samDepthPart(samDepth) }
+  return { ...p, timeSec, baseFreq, beatFreqHalf, volL, volR, ...own }
 }
 
 /**
- * sam-voice SAM-D8: every point of a SAM voice HAS a depth, and a point of any other voice has none. A point that
- * came without one (pasted from a binaural voice, the first point of an empty voice) gets the engine's default, one
- * out of range — the bound the engine would play. That is what the dump will say of the saved file, and a model that
+ * sam-voice SAM-D8: every point of a voice HAS the fields of its type (a SAM point — a depth), and no other type's. A
+ * point that came without one (pasted from a binaural voice, the first point of an empty voice) gets the engine's
+ * default, one out of range — the bound the engine would play. That is what the dump will say of the saved file, and a model that
  * says otherwise is rebuilt on reload, journal and all (JF7.6). Run at commit, so no gesture has to remember it.
  */
-function settleSamDepth(v: GTrackVoice): GTrackVoice {
-  const isSam = v.typeIndex === SAM_TYPE_INDEX
+function settleVoicePoints(v: GTrackVoice): GTrackVoice {
   let points: GTrackPoint[] | null = null
   for (let i = 0; i < v.points.length; i += 1) {
     const p = v.points[i]!
-    const depth = isSam ? clampSamDepth(p.samDepth ?? SAM_DEPTH_DEFAULT) : undefined
-    if (p.samDepth === depth) continue
+    const settled = settlePointValues(p, v.typeIndex)
+    if (settled === p) continue
     if (points === null) points = [...v.points]
-    const { samDepth: _replaced, ...rest } = p
-    points[i] = { ...rest, ...samDepthPart(depth) }
+    points[i] = settled
   }
   return points === null ? v : { ...v, points }
 }
@@ -445,17 +456,15 @@ function mirrorCyclicTail(v: GTrackVoice): GTrackVoice {
   const last = v.points[n - 1]!
   if (
     last.baseFreq === first.baseFreq && last.beatFreqHalf === first.beatFreqHalf
-    && last.volL === first.volL && last.volR === first.volR && last.samDepth === first.samDepth
+    && last.volL === first.volL && last.volR === first.volR && samePointValues(last, first)
   ) return v
   const points = [...v.points]
-  const { samDepth: _dropped, ...lastRest } = last // the first point may have none, and then neither has the last
   points[n - 1] = {
-    ...lastRest,
+    ...withPointValues(last, first), // a field the first point lacks, the last one loses too
     baseFreq: first.baseFreq,
     beatFreqHalf: first.beatFreqHalf,
     volL: first.volL,
     volR: first.volR,
-    ...samDepthPart(first.samDepth),
   }
   return { ...v, points }
 }
@@ -474,7 +483,7 @@ function scheduleDuration(voices: readonly GTrackVoice[]): number {
 /** BM-D3 (id-invariance): signatures are computed over an id-less projection whose JSON is
  *  byte-identical to the pre-id serialization — existing snapshot anchors and file-derived
  *  signatures keep converging. The explicit field-by-field rebuild also pins the key order. SAM-D7: the
- *  depth joins it only where a point has one, by the same rule as `cyclic` below. */
+ *  fields of a voice type join it only where a point has them, by the same rule as `cyclic` below. */
 function signature(schedule: GTrackSchedule, tag = 'signature'): string {
   const start = perfNow()
   // JF-D16 (signature compatibility): `cyclic` joins the signature ONLY when it is off. Destructuring
@@ -493,7 +502,7 @@ function signature(schedule: GTrackSchedule, tag = 'signature'): string {
         beatFreqHalf: p.beatFreqHalf,
         volL: p.volL,
         volR: p.volR,
-        ...samDepthPart(p.samDepth),
+        ...pointValues(p),
       })),
     })),
   })
@@ -797,7 +806,7 @@ let stepSeq = 0
 /** Value equality of the point fields (ids excluded) — shared with the merge planner (BM2.1). */
 export const pointFieldsEqual = (a: GTrackPoint, b: GTrackPoint): boolean => {
   return a.timeSec === b.timeSec && a.baseFreq === b.baseFreq && a.beatFreqHalf === b.beatFreqHalf &&
-    a.volL === b.volL && a.volR === b.volR && a.samDepth === b.samDepth
+    a.volL === b.volL && a.volR === b.volR && samePointValues(a, b)
 }
 
 /** BM-D4: diff two point lists by id into the compact delta form. */
@@ -1025,6 +1034,7 @@ export interface GTrackStepPointChange {
 }
 
 export function describeStepChanges(step: GTrackUndoStep, maxChanges = 8): GTrackStepPointChange[] {
+  const allFields = pointFields()
   const out: GTrackStepPointChange[] = []
   for (const d of step.voices) {
     if (out.length >= maxChanges) break
@@ -1038,7 +1048,7 @@ export function describeStepChanges(step: GTrackUndoStep, maxChanges = 8): GTrac
         if (out.length >= maxChanges) break
         if (pd.before !== null && pd.after !== null) {
           const fields: GTrackStepFieldChange[] = []
-          for (const f of POINT_FIELDS) {
+          for (const f of allFields) {
             if (pd.before[f] !== pd.after[f]) fields.push({ field: f, before: pd.before[f] ?? null, after: pd.after[f] ?? null })
           }
           // PS-D3: a moved point names its old position too (the delta pins both indexes exactly).
@@ -1066,7 +1076,7 @@ export function describeStepChanges(step: GTrackUndoStep, maxChanges = 8): GTrac
     if (b.length === a.length) {
       for (let i = 0; i < a.length && out.length < maxChanges; i += 1) {
         const fields: GTrackStepFieldChange[] = []
-        for (const f of POINT_FIELDS) {
+        for (const f of allFields) {
           if (b[i]![f] !== a[i]![f]) fields.push({ field: f, before: b[i]![f] ?? null, after: a[i]![f] ?? null })
         }
         if (fields.length > 0) out.push({ voiceId: d.voiceId, change: 'changed', index: i, point: a[i]!, fields })
@@ -1207,13 +1217,14 @@ export function stepHasDeltaTip(step: GTrackUndoStep): boolean {
  *  or applying its display cap — so the journal can label a multi-point step "N points" instead of
  *  listing (and truncating) them. */
 export function describeStepChangeCount(step: GTrackUndoStep): number {
+  const allFields = pointFields()
   let n = 0
   for (const d of step.voices) {
     if (isLifecycleDelta(d)) continue // NP-D6: не правка точек — см. describeStepChanges
     if (isPointsDelta(d)) {
       for (const pd of d.points) {
         if (pd.before !== null && pd.after !== null) {
-          if (POINT_FIELDS.some((f) => pd.before![f] !== pd.after![f])) n += 1
+          if (allFields.some((f) => pd.before![f] !== pd.after![f])) n += 1
         } else if (pd.after !== null || pd.before !== null) {
           n += 1
         }
@@ -1224,7 +1235,7 @@ export function describeStepChangeCount(step: GTrackUndoStep): number {
     const a = d.after.points
     if (b.length === a.length) {
       for (let i = 0; i < a.length; i += 1) {
-        if (POINT_FIELDS.some((f) => b[i]![f] !== a[i]![f])) n += 1
+        if (allFields.some((f) => b[i]![f] !== a[i]![f])) n += 1
       }
       continue
     }
@@ -1259,12 +1270,13 @@ export function describeUniformFieldChanges(step: GTrackUndoStep): GTrackStepUni
     if (cur.before !== before) cur.beforeUniform = false
     if (cur.after !== after) cur.afterUniform = false
   }
+  const allFields = pointFields()
   for (const d of step.voices) {
     if (isLifecycleDelta(d)) continue // NP-D6: не правка точек — см. describeStepChanges
     if (isPointsDelta(d)) {
       for (const pd of d.points) {
         if (pd.before === null || pd.after === null) continue
-        for (const f of POINT_FIELDS) {
+        for (const f of allFields) {
           if (pd.before[f] !== pd.after[f]) note(f, pd.before[f], pd.after[f])
         }
       }
@@ -1274,7 +1286,7 @@ export function describeUniformFieldChanges(step: GTrackUndoStep): GTrackStepUni
     const a = d.after.points
     if (b.length !== a.length) continue // add/remove: no field-level SET to report
     for (let i = 0; i < a.length; i += 1) {
-      for (const f of POINT_FIELDS) {
+      for (const f of allFields) {
         if (b[i]![f] !== a[i]![f]) note(f, b[i]![f], a[i]![f])
       }
     }
@@ -1719,8 +1731,8 @@ export class GTrackModel {
         // JF-D16: the tail mirror is exactly what the WRAP does. With the wrap off the last point is
         // literal and stored in its own terminal entry, so mirroring it would destroy the very edit
         // the flag exists to make possible.
-        // SAM-D8: the depth is settled first — the mirror below copies the first point's into the last.
-        const quantized = quantizeVoiceForFile(settleSamDepth(v))
+        // SAM-D8: the fields of the voice type are settled first — the mirror below copies the first point's into the last.
+        const quantized = quantizeVoiceForFile(settleVoicePoints(v))
         const q = this.current.cyclic ? mirrorCyclicTail(quantized) : quantized
         if (q !== v) {
           if (voices === null) voices = [...this.current.voices]
@@ -2021,13 +2033,14 @@ export class GTrackModel {
   public setPointFields(voiceId: number, index: number, patch: Partial<Record<GTrackPointField, number>>): void {
     this.ensureOpen()
     this.assertEditable(voiceId)
-    for (const field of POINT_FIELDS) {
+    const fields = pointFields()
+    for (const field of fields) {
       const v = patch[field]
       if (v !== undefined && !Number.isFinite(v)) throw new Error(`gtrack: non-finite value for ${field}`)
     }
     this.replacePoint(voiceId, index, (p) => {
       const next = { ...p }
-      for (const field of POINT_FIELDS) {
+      for (const field of fields) {
         const v = patch[field]
         if (v !== undefined) next[field] = v
       }
@@ -2123,7 +2136,7 @@ export class GTrackModel {
     this.ensureOpen()
     this.assertEditable(voiceId)
     if (!Number.isFinite(timeSec)) throw new Error('gtrack: non-finite insert time')
-    for (const field of POINT_VALUE_FIELDS) {
+    for (const field of pointValueFields()) {
       const v = values[field]
       if (v !== undefined && !Number.isFinite(v)) throw new Error(`gtrack: non-finite value for ${field}`)
     }
@@ -2149,7 +2162,8 @@ export class GTrackModel {
       beatFreqHalf: values.beatFreqHalf ?? lerp(a.beatFreqHalf, b.beatFreqHalf),
       volL: values.volL ?? lerp(a.volL, b.volL),
       volR: values.volR ?? lerp(a.volR, b.volR),
-      ...samDepthPart(values.samDepth ?? samDepthBetween(a.samDepth, b.samDepth, f)),
+      ...pointValuesBetween(a, b, f),
+      ...pointValues(values),
     }
     const index = seg + 1
     this.replaceVoice(voiceId, (v) => {
@@ -2179,8 +2193,8 @@ export class GTrackModel {
     this.ensureOpen()
     this.assertEditable(voiceId)
     if (!Number.isFinite(timeSec)) throw new Error('gtrack: non-finite append time')
-    for (const field of POINT_VALUE_FIELDS) {
-      if (field === 'samDepth' && values.samDepth === undefined) continue // SAM-D15
+    for (const field of pointValueFields()) {
+      if (values[field] === undefined && voicePointParam(field) !== undefined) continue // SAM-D15
       if (!Number.isFinite(values[field])) throw new Error(`gtrack: non-finite value for ${field}`)
     }
     const pts = this.findVoice(voiceId).points
@@ -2209,7 +2223,7 @@ export class GTrackModel {
       beatFreqHalf: values.beatFreqHalf,
       volL: values.volL,
       volR: values.volR,
-      ...samDepthPart(values.samDepth),
+      ...pointValues(values),
     }
     const index = pts.length
     this.replaceVoice(voiceId, (v) => ({ ...v, points: [...v.points, appended] }))
@@ -2302,7 +2316,7 @@ export class GTrackModel {
         beatFreqHalf: p.beatFreqHalf,
         volL: p.volL,
         volR: p.volR,
-        ...samDepthPart(p.samDepth),
+        ...pointValues(p),
       })),
       preparse: false, // a voice the editor made is concrete by construction — no generator behind it
     }

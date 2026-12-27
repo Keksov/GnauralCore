@@ -679,6 +679,7 @@ import { useMainUndoJournalSource, type UndoJournalSource } from '../composables
 import type { GTrackDeepUndoRow } from '../composables/use-gtrack-lanes'
 import { describeStepOrderBreach } from '../composables/undo-journal-order'
 import { describeStepChanges, describeStepChangeCount, describeStepScheduleChanges, describeStepVoiceLifecycle, describeStepVoiceMonoChanges, describeStepVoiceNameChanges, describeUniformFieldChanges, type GTrackPoint, type GTrackStepPointChange, type GTrackStepScheduleFieldChange, type GTrackStepUniformFieldChange, type GTrackStepVoiceLifecycleChange, type GTrackStepVoiceMonoChange, type GTrackStepVoiceNameChange, type GTrackUndoStep } from '../composables/gtrack-model'
+import { voicePointParamsIn } from '../composables/voice-point-params'
 import { mergeConflictKey, type MergeChoice, type MergeConflict, type PlannedBranchMerge } from '../composables/undo-branch-merge'
 import { perfLog, perfNow } from '../composables/perf-log'
 import { journalDiag } from '../composables/journal-diag'
@@ -846,7 +847,7 @@ function pointRows(p: GTrackPoint): Array<[string, number]> {
     [t('audio.undoField_beatFreqHalf'), fmt(p.beatFreqHalf * 2)],
     [t('audio.undoField_volL'), fmt(p.volL)],
     [t('audio.undoField_volR'), fmt(p.volR)],
-    ...(p.samDepth === undefined ? [] : [[t('audio.undoField_samDepth'), fmt(p.samDepth)] as [string, number]]),
+    ...voicePointParamsIn(p).map((param): [string, number] => [t(param.journalKey), fmt(p[param.key]!)]),
   ]
 }
 
@@ -1449,7 +1450,7 @@ function mergeVariantLabel(point: GTrackPoint | null): string {
   return `t ${fmt(point.timeSec)} · ${t('audio.undoField_baseFreq')} ${fmt(point.baseFreq)}`
     + ` · ${t('audio.undoField_beatFreqHalf')} ${fmt(point.beatFreqHalf * 2)}`
     + ` · L ${fmt(point.volL)} R ${fmt(point.volR)}`
-    + (point.samDepth === undefined ? '' : ` · ${t('audio.undoField_samDepth')} ${fmt(point.samDepth)}`)
+    + voicePointParamsIn(point).map((param) => ` · ${t(param.journalKey)} ${fmt(point[param.key]!)}`).join('')
 }
 
 function mergeConflictTitle(c: MergeConflict): string {

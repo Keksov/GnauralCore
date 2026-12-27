@@ -3,7 +3,14 @@
 // it is unit-testable.
 
 import { pointBalance, pointBeatFreq, pointVolume, type GTrackPoint, type GTrackVoice } from './gtrack-model'
-import { SAM_DEPTH_DEFAULT, SAM_DEPTH_MAX, SAM_DEPTH_MIN, clampSamDepth } from './sam-depth'
+import {
+  clampVoicePointValue,
+  isVoicePointMode,
+  voicePointParam,
+  voicePointParamOfMode,
+  type VoicePointMode,
+  type VoicePointParamKey,
+} from './voice-point-params'
 import { PCM_TYPE_INDEX, SAM_TYPE_INDEX } from './voice-types'
 
 /**
@@ -12,7 +19,7 @@ import { PCM_TYPE_INDEX, SAM_TYPE_INDEX } from './voice-types'
  * Placed before 'volume' in the canonical order, so a lane showing both stacks the clips above the curve.
  * sam-voice SAM-D13: 'depth' — the modulation depth of SAM voices, 0..180°; only they are drawn on it.
  */
-export type GTrackMode = 'base' | 'beat' | 'depth' | 'clips' | 'volume' | 'balance'
+export type GTrackMode = 'base' | 'beat' | VoicePointMode | 'clips' | 'volume' | 'balance'
 export const GTRACK_MODES: readonly GTrackMode[] = ['base', 'beat', 'depth', 'clips', 'volume', 'balance']
 
 /** PCV-D15: the modes drawn on the 0..1 volume axis with the volume's value, drag and balance corridor. */
@@ -45,7 +52,8 @@ export function voiceHasBeatBand(aVoice: Pick<GTrackVoice, 'typeIndex'>): boolea
 export function voicePlottedInMode(aVoice: Pick<GTrackVoice, 'typeIndex'>, aMode: GTrackMode): boolean {
   const pcm = aVoice.typeIndex === PCM_TYPE_INDEX
   if (aMode === 'clips') return pcm
-  if (aMode === 'depth') return aVoice.typeIndex === SAM_TYPE_INDEX
+  const own = voicePointParamOfMode(aMode)
+  if (own !== undefined) return aVoice.typeIndex === own.typeIndex
   return !(pcm && (aMode === 'base' || aMode === 'beat'))
 }
 
@@ -64,13 +72,15 @@ export type GTrackBaseScale = 'log' | 'linear'
 
 /** The value a point contributes under a display mode (GT-D6 derived axes). */
 export function pointValue(p: GTrackPoint, mode: GTrackMode): number {
+  if (isVoicePointMode(mode)) {
+    const param = voicePointParamOfMode(mode)!
+    return p[param.key] ?? param.defaultValue
+  }
   switch (mode) {
     case 'base':
       return p.baseFreq
     case 'beat':
       return pointBeatFreq(p)
-    case 'depth':
-      return p.samDepth ?? SAM_DEPTH_DEFAULT
     case 'clips':
     case 'volume':
       return pointVolume(p)
@@ -80,13 +90,13 @@ export function pointValue(p: GTrackPoint, mode: GTrackMode): number {
 }
 
 /** GT3.2: fields a drag can change (a subset of GTrackPointField, excluding timeSec). */
-export type GTrackValuePatch = Partial<Record<'baseFreq' | 'beatFreqHalf' | 'volL' | 'volR' | 'samDepth', number>>
+export type GTrackValuePatch = Partial<Record<'baseFreq' | 'beatFreqHalf' | 'volL' | 'volR' | VoicePointParamKey, number>>
 
 /**
  * Inverse of pointValue (GT-D6): map a dragged mode-value back to the raw point fields.
  * - base  -> baseFreq (>= 0)
  * - beat  -> beatFreqHalf = value / 2 (>= 0)
- * - depth -> samDepth, 0..180 (SAM-D3); a point without a depth (not a SAM voice's) — no-op
+ * - depth -> samDepth within its bounds (voice-point-params); a point without the field (another voice's) — no-op
  * - volume-> scale volL/volR to the new mean, preserving the L/R ratio (balance); mono sets both
  * - balance-> re-split the current total volL+volR by the balance in [-1, 1]; mono / silence: no-op
  * Volumes are clamped to [0, 1].
@@ -98,13 +108,15 @@ export function valuePatchForMode(
   mono: boolean,
 ): GTrackValuePatch {
   const clampVol = (v: number): number => Math.max(0, Math.min(1, v))
+  if (isVoicePointMode(mode)) {
+    const param = voicePointParamOfMode(mode)!
+    return p[param.key] === undefined ? {} : { [param.key]: clampVoicePointValue(param, value) }
+  }
   switch (mode) {
     case 'base':
       return { baseFreq: Math.max(0, value) }
     case 'beat':
       return { beatFreqHalf: Math.max(0, value / 2) }
-    case 'depth':
-      return p.samDepth === undefined ? {} : { samDepth: clampSamDepth(value) }
     case 'clips':
     case 'volume': {
       const target = clampVol(value)
@@ -254,24 +266,19 @@ export function unitToValue(unit: number, axis: GTrackAxis): number {
  * inside the data's own corridor. A (near-)flat curve gets a wider span so it's editable at all
  * (e.g. wakeup.gnaural, whose voice is 36 points all at 100 Hz). View mode is unchanged (data-fit).
  */
-/** GT10.40: the fine (unmodified) spinner step per numeric field — freqs 0.1, volumes/time 0.01. */
+/** GT10.40: the fine (unmodified) spinner step per common numeric field — freqs 0.1, volumes/time 0.01. The fields of a
+ *  voice type bring both their steps with them (voice-point-params). */
 const FIELD_FINE_STEP: Readonly<Record<string, number>> = {
   timeSec: 0.01,
   baseFreq: 0.1,
   beatFreq: 0.1,
-  samDepth: 1,
   volL: 0.01,
   volR: 0.01,
 }
 
-/** sam-voice: the «big» step where it is not 1 — a degree is the FINE step of the depth. */
-const FIELD_BIG_STEP: Readonly<Record<string, number>> = {
-  samDepth: 10,
-}
-
 /**
  * PGS-D8 (point-inspector-group-step): a raw numeric value coerced into a field's sane range —
- * non-finite → 0, never negative, volume (volL/volR) capped at 1, depth at 180 — and rounded to 3 decimals so
+ * non-finite → 0, never negative, volume (volL/volR) capped at 1, a voice type's field at its own bounds — and rounded to 3 decimals so
  * fine-step arithmetic and typed input don't leave float dust. Pure; shared by stepFieldValue (the
  * spinner steps) and the table-header group SET (absolute bulk value across selected points).
  */
@@ -279,19 +286,21 @@ export function clampFieldValue(field: string, value: number): number {
   let next = Math.round((Number.isFinite(value) ? value : 0) * 1000) / 1000
   next = Math.max(0, next)
   if (field === 'volL' || field === 'volR') next = Math.min(1, next)
-  if (field === 'samDepth') next = clampSamDepth(next)
+  const own = voicePointParam(field)
+  if (own !== undefined) next = clampVoicePointValue(own, next)
   return next
 }
 
 /**
  * PGS-D5 (point-inspector-group-step): the value after ONE spinner step on a numeric field. `big`
- * (Alt) steps by ±1 — the GT10.22 "big step" (the depth by ±10); otherwise by the field's fine step (FIELD_FINE_STEP,
+ * (Alt) steps by ±1 — the GT10.22 "big step" (a voice type's field by its own); otherwise by the field's fine step (FIELD_FINE_STEP,
  * unknown field → 1). Result is clamped/rounded via clampFieldValue. Pure so it is unit-testable;
  * callers (single form, table row Alt+Arrow, table header group step) just assign the result.
  */
 export function stepFieldValue(current: number, field: string, direction: 1 | -1, big: boolean): number {
   const base = Number.isFinite(current) ? current : 0
-  const step = big ? (FIELD_BIG_STEP[field] ?? 1) : (FIELD_FINE_STEP[field] ?? 1)
+  const own = voicePointParam(field)
+  const step = big ? (own?.bigStep ?? 1) : (own?.fineStep ?? FIELD_FINE_STEP[field] ?? 1)
   return clampFieldValue(field, base + direction * step)
 }
 
@@ -381,8 +390,10 @@ export function gtrackAxis(
   if (mode === 'balance') {
     return { min: -1, max: 1, scale: 'linear', topLabel: 'R', midLabel: 'C', botLabel: 'L' }
   }
-  if (mode === 'depth') {
-    return { min: SAM_DEPTH_MIN, max: SAM_DEPTH_MAX, scale: 'linear', topLabel: '180°', midLabel: '90°', botLabel: '0°' }
+  const own = voicePointParamOfMode(mode)
+  if (own !== undefined) {
+    const [topLabel, midLabel, botLabel] = own.axisLabels
+    return { min: own.min, max: own.max, scale: 'linear', topLabel, midLabel, botLabel }
   }
   // base / beat — collect the value range across all points.
   // GT11.17: a non-positive base value is NO LONGER skipped. It used to be (log10(0) = -Inf), which
