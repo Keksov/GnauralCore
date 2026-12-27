@@ -84,6 +84,8 @@ type
         noiseWidthSpread      : Double;
     end;
 
+    PScheduleEntry = ^TScheduleEntry;
+
     TStringArray = array of string;
 
     {***************************************************************************
@@ -121,6 +123,9 @@ public
 
     procedure   addEntry(const aEntry: TScheduleEntry);
     function    getEntry(aIndex: Integer): TScheduleEntry;
+    // The same entry in place, without copying its fields and without the range check: for the synthesis,
+    // which walks the entries of a loaded schedule. Valid until the next addEntry.
+    function    entryAt(aIndex: Integer): PScheduleEntry; inline;
 
     { NP-D19 / NP-D20 (new-project, владелец 2026-09-16: «Пустой голос не должен ронять движок»).
       Три состояния голоса — и синтез спрашивает ровно про них, каждое ОДНИМ предикатом, чтобы
@@ -345,6 +350,11 @@ begin
         raise Exception.CreateFmt('Voice entry index out of range: %d', [aIndex]);
 
     Result := Fentries[aIndex];
+end;
+
+function TVoice.entryAt(aIndex: Integer): PScheduleEntry; inline;
+begin
+    Result := @Fentries[aIndex];
 end;
 
 {*******************************************************************************

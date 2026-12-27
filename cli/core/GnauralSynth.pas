@@ -68,12 +68,17 @@ private
     FpcmCopiedCount         : Integer;
     FpcmSkippedCount        : Integer;
     FpcmLoadPolicy          : TPcmLoadPolicy;
+    // GRS-D6 (gnaural-render-speed): the generator all pink-noise voices of this synth draw from, in
+    // voice order. Taken from the live stream (GbbRandLive) and returned to it on destruction.
+    Frand                   : TBbRand;
 
 private
+    procedure   externalTick(aV: Integer; aVoice: TVoice);
+    procedure   voiceTick(aV: Integer; aVoice: TVoice);
     procedure   initVoiceStates;
     procedure   resetAllVoiceEntries;
     procedure   seedVoicePhasesAt(aStartFrame: Int64);
-    // IR9.2: position the shared noise generator + each pink voice's low-pass at aStartFrame.
+    // IR9.2: position the pink-noise generator + each pink voice's low-pass at aStartFrame.
     procedure   seedNoiseStateAt(aStartFrame: Int64);
     function    renderOfflineWindow(aStream: TStream; aThreads: Integer;
                     aStartFrame, aEndFrame: Int64;
@@ -167,7 +172,29 @@ implementation
 *******************************************************************************}
 function voiceEndFrame(aVoice: TVoice): Cardinal; inline;
 begin
-    Result := aVoice.getEntry(aVoice.EntryCount - 1).absoluteEnd;
+    Result := aVoice.entryAt(aVoice.EntryCount - 1)^.absoluteEnd;
+end;
+
+{*******************************************************************************
+* entryWalk / entryFactor (GRS-D7) — the entry the voice is in at frame aCount of the loop, walking from
+* aIndex, and how far inside it. The walk stops at the last entry: leaving it means the voice has ended
+* (NP-D40), not the loop. Shared by the synthesis and by the walks that carry the state without sound.
+*******************************************************************************}
+function entryWalk(aVoice: TVoice; aIndex: Integer; aCount: Cardinal): Integer; inline;
+begin
+    while (aIndex > 0) and (aCount < aVoice.entryAt(aIndex)^.absoluteStart) do
+        Dec(aIndex);
+    while (aIndex < aVoice.EntryCount - 1) and (aCount > aVoice.entryAt(aIndex)^.absoluteEnd) do
+        Inc(aIndex);
+    Result := aIndex;
+end;
+
+function entryFactor(aEntry: PScheduleEntry; aCount: Cardinal): Double; inline;
+begin
+    if aEntry^.duration > 0 then
+        Result := (aCount - aEntry^.absoluteStart) / (aEntry^.duration * BB_AUDIOSAMPLERATE)
+    else
+        Result := 0;
 end;
 
 { TGnauralSynth }
@@ -178,6 +205,7 @@ var
 begin
     inherited Create;
     FpcmLoadPolicy := aPcmLoadPolicy;
+    Frand := GbbRandLive;
     Fschedule := aSchedule;
     FvoiceCount := aSchedule.VoiceCount;
     FupdatePeriod := 1;
@@ -217,6 +245,7 @@ begin
         SetLength(FvoiceStates[v].Fdrops, 0);
     end;
     SetLength(FvoiceStates, 0);
+    GbbRandLive := Frand;
     inherited Destroy;
 end;
 
@@ -386,8 +415,9 @@ var
     v, ce, j: Integer;
     csc: Cardinal;
     voice: TVoice;
+    st: PVoiceSynthState;
     tick, ticks, playedFrames: Int64;
-    entry: TScheduleEntry;
+    entry: PScheduleEntry;
     isStaticVoice: Boolean;
     facL, facR, factor, bfreq, bhalf, phi: Double;
 begin
@@ -396,7 +426,8 @@ begin
     ticks := aStartFrame div BB_UPDATE_PERIOD;
     for v := 0 to FvoiceCount - 1 do
     begin
-        if FvoiceStates[v].Fmuted then
+        st := @FvoiceStates[v];
+        if st^.Fmuted then
             Continue;
         voice := Fschedule.getVoice(v);
         // NP-D19: молчащий голос fillBuffer не синтезирует вовсе — значит и фазе его сеять нечего
@@ -406,11 +437,11 @@ begin
             Continue;
         // NP-D19: голос без длительности держит entry 0 всё расписание — обход entries ему не
         // положен (иначе при двух entry с duration="0" посев ушёл бы на entry 1, а fillBuffer
-        // остался бы на нулевом). Формула ниже сама даёт factor = 0, то есть ровно те значения,
+        // остался бы на нулевом). entryFactor сам даёт 0, то есть ровно те значения,
         // которые держит fillBuffer.
         isStaticVoice := voice.isStatic;
 
-        ce := FvoiceStates[v].FcurEntry;
+        ce := st^.FcurEntry;
         if isStaticVoice then
             ce := 0;
         pulseWhat('seed phase ' + pulseVoiceName(v));
@@ -430,50 +461,37 @@ begin
                 Break;
             end;
             if not isStaticVoice then
-            begin
-                while (ce > 0) and (csc < voice.getEntry(ce).absoluteStart) do Dec(ce);
-                while (ce < voice.EntryCount - 1) and (csc > voice.getEntry(ce).absoluteEnd) do Inc(ce);
-            end;
-            entry := voice.getEntry(ce);
-            if entry.duration > 0 then
-                factor := (csc - entry.absoluteStart) / (entry.duration * BB_AUDIOSAMPLERATE)
-            else
-                factor := 0;
+                ce := entryWalk(voice, ce, csc);
+            entry := voice.entryAt(ce);
+            factor := entryFactor(entry, csc);
             if voice.VoiceType = vtNoise then
             begin
-                noiseVoiceAdvance(FvoiceStates[v].Fnoise, entry.noiseFlowRateStart + entry.noiseFlowRateSpread * factor);
+                noiseVoiceAdvance(st^.Fnoise, entry^.noiseFlowRateStart + entry^.noiseFlowRateSpread * factor);
                 Continue;
             end;
-            bfreq := entry.basefreqStart + entry.basefreqSpread * factor;
-            bhalf := entry.beatfreqHalfStart + entry.beatfreqHalfSpread * factor;
+            bfreq := entry^.basefreqStart + entry^.basefreqSpread * factor;
+            bhalf := entry^.beatfreqHalfStart + entry^.beatfreqHalfSpread * factor;
             // Глубина фазу не копит, поэтому посеву она не нужна: phi здесь — выброшенный выход.
             if voice.VoiceType = vtSam then
                 samControl(bfreq, bhalf * 2, 0, facL, facR, phi)
             else
-            begin
-                facL := (bfreq + bhalf) * BB_SAMPLE_FACTOR;
-                facR := (bfreq - bhalf) * BB_SAMPLE_FACTOR;
-            end;
+                binauralControl(bfreq, bhalf, facL, facR);
 
             for j := 1 to BB_UPDATE_PERIOD do
             begin
-                FvoiceStates[v].FsinPosL := FvoiceStates[v].FsinPosL + facL;
-                if FvoiceStates[v].FsinPosL >= BB_TWO_PI then
-                    FvoiceStates[v].FsinPosL := FvoiceStates[v].FsinPosL - BB_TWO_PI;
-                FvoiceStates[v].FsinPosR := FvoiceStates[v].FsinPosR + facR;
-                if FvoiceStates[v].FsinPosR >= BB_TWO_PI then
-                    FvoiceStates[v].FsinPosR := FvoiceStates[v].FsinPosR - BB_TWO_PI;
+                phaseStep(st^.FsinPosL, facL);
+                phaseStep(st^.FsinPosR, facR);
             end;
         end;
-        FvoiceStates[v].FcurEntry := ce;
+        st^.FcurEntry := ce;
         if voice.VoiceType = vtNoise then
-            noiseVoiceSeek(FvoiceStates[v].Fnoise, playedFrames);
+            noiseVoiceSeek(st^.Fnoise, playedFrames);
         pulseTick;
     end;
 end;
 
 {*******************************************************************************
-* IR9.2 — put the shared noise generator and every pink voice's low-pass filter into exactly the
+* IR9.2 — put the pink-noise generator and every pink voice's low-pass filter into exactly the
 * state a full render reaches at aStartFrame.
 *
 * Two facts make this exact rather than approximate:
@@ -544,7 +562,7 @@ begin
             Inc(draws, silentFrom[v] * 2)
         else
             Inc(draws, jumpFrames * 2);
-    bbRandJump(QWord(draws));
+    bbRandJump(Frand, QWord(draws));
 
     for s := 1 to warmup do
     begin
@@ -552,8 +570,8 @@ begin
         for v := 0 to pinkCount - 1 do
             if frame < silentFrom[v] then
             begin
-                bbLoPass(FvoiceStates[pink[v]].FnoiseL, SarLongInt(bbRand, 15));
-                bbLoPass(FvoiceStates[pink[v]].FnoiseR, SarLongInt(bbRand, 15));
+                bbLoPass(FvoiceStates[pink[v]].FnoiseL, SarLongInt(bbRand(Frand), 15));
+                bbLoPass(FvoiceStates[pink[v]].FnoiseR, SarLongInt(bbRand(Frand), 15));
             end;
     end;
     pulseTick;
@@ -563,11 +581,11 @@ end;
 * synthVoiceSample — one voice's per-sample stereo synthesis (PS1.1 / PS-D7).
 * Extracted verbatim from fillBuffer's per-sample section so the SAME routine is
 * reused by the future parallel offline renderer. Pure w.r.t. this voice's state
-* (aSt) + type; the only global read is bbRand (pink noise). Mono mixing, volume
+* (aSt), the synth's generator (aRand, pink noise) + type. Mono mixing, volume
 * and accumulation stay in the caller. Advances per-voice per-sample state
 * (FsinPosL/R, FpcmPos, iso phase/envelope).
 *******************************************************************************}
-procedure synthVoiceSample(var aSt: TVoiceSynthState; aVoiceType: TVoiceType;
+procedure synthVoiceSample(var aSt: TVoiceSynthState; var aRand: TBbRand; aVoiceType: TVoiceType;
     out aSampleL, aSampleR: Double); inline;
 var
     pcmL, pcmR: SmallInt;
@@ -579,12 +597,8 @@ begin
     case aVoiceType of
         vtBinaural:
         begin
-            aSt.FsinPosL := aSt.FsinPosL + aSt.FcurBeatfreqLfactor;
-            if aSt.FsinPosL >= BB_TWO_PI then
-                aSt.FsinPosL := aSt.FsinPosL - BB_TWO_PI;
-            aSt.FsinPosR := aSt.FsinPosR + aSt.FcurBeatfreqRfactor;
-            if aSt.FsinPosR >= BB_TWO_PI then
-                aSt.FsinPosR := aSt.FsinPosR - BB_TWO_PI;
+            phaseStep(aSt.FsinPosL, aSt.FcurBeatfreqLfactor);
+            phaseStep(aSt.FsinPosR, aSt.FcurBeatfreqRfactor);
             aSampleL := sin(aSt.FsinPosL) * BB_SIN_SCALER;
             aSampleR := sin(aSt.FsinPosR) * BB_SIN_SCALER;
         end;
@@ -594,12 +608,8 @@ begin
         // движка ключ кэша не знает, и без этого сервер отдаст прежний звук за новый.
         vtSam:
         begin
-            aSt.FsinPosL := aSt.FsinPosL + aSt.FcurBeatfreqLfactor;
-            if aSt.FsinPosL >= BB_TWO_PI then
-                aSt.FsinPosL := aSt.FsinPosL - BB_TWO_PI;
-            aSt.FsinPosR := aSt.FsinPosR + aSt.FcurBeatfreqRfactor;
-            if aSt.FsinPosR >= BB_TWO_PI then
-                aSt.FsinPosR := aSt.FsinPosR - BB_TWO_PI;
+            phaseStep(aSt.FsinPosL, aSt.FcurBeatfreqLfactor);
+            phaseStep(aSt.FsinPosR, aSt.FcurBeatfreqRfactor);
             swing := aSt.FcurSamPhi * sin(aSt.FsinPosR);
             aSampleL := sin(aSt.FsinPosL + swing) * BB_SIN_SCALER;
             aSampleR := sin(aSt.FsinPosL - swing) * BB_SIN_SCALER;
@@ -610,8 +620,8 @@ begin
 
         vtPinkNoise:
         begin
-            aSampleL := bbLoPass(aSt.FnoiseL, SarLongInt(bbRand, 15));
-            aSampleR := bbLoPass(aSt.FnoiseR, SarLongInt(bbRand, 15));
+            aSampleL := bbLoPass(aSt.FnoiseL, SarLongInt(bbRand(aRand), 15));
+            aSampleR := bbLoPass(aSt.FnoiseR, SarLongInt(bbRand(aRand), 15));
         end;
 
         vtPCM:
@@ -631,21 +641,9 @@ begin
 
         vtIsoPulse, vtIsoPulseAlt:
         begin
-            aSt.FsinPosL := aSt.FsinPosL + aSt.FcurBeatfreqLfactor;
-            if aSt.FsinPosL >= BB_TWO_PI then
-                aSt.FsinPosL := aSt.FsinPosL - BB_TWO_PI;
+            phaseStep(aSt.FsinPosL, aSt.FcurBeatfreqLfactor);
             aSt.FsinPosR := aSt.FsinPosL;
-
-            Dec(aSt.FphaseSampleCount);
-            if aSt.FphaseSampleCount < 1 then
-            begin
-                aSt.FphaseSampleCount := aSt.FphaseSampleCountStart;
-                if aSt.FphaseFlag <> 0 then
-                    aSt.FphaseFlag := 0
-                else
-                    aSt.FphaseFlag := 1;
-                aSt.FphaseEnvelope := 0;
-            end;
+            isoCountStep(aSt.FphaseSampleCount, aSt.FphaseSampleCountStart, aSt.FphaseFlag, aSt.FphaseEnvelope);
 
             aSampleL := sin(aSt.FsinPosL) * BB_SIN_SCALER;
 
@@ -666,9 +664,7 @@ begin
                     aSampleR := sin(aSt.FsinPosR) * BB_SIN_SCALER * (1.0 - aSt.FphaseEnvelope);
             end;
 
-            aSt.FphaseEnvelope := aSt.FphaseEnvelope + 0.01;
-            if aSt.FphaseEnvelope > 1.0 then
-                aSt.FphaseEnvelope := 1.0;
+            isoEnvelopeStep(aSt.FphaseEnvelope);
         end;
 
         vtWaterdrops, vtRain:
@@ -680,27 +676,280 @@ begin
     end; // case voice type
 end;
 
-procedure TGnauralSynth.fillBuffer(aOutput: Pointer; aFrameCount: Cardinal);
+{*******************************************************************************
+* externalTick — the control update of a voice driven from stdin (seqlock slot, glide, finite hold).
+*******************************************************************************}
+procedure TGnauralSynth.externalTick(aV: Integer; aVoice: TVoice);
 var
-    k, v: Integer;
-    ce: Integer;
-    pOut: PSmallInt;
-    voice: TVoice;
-    entry: TScheduleEntry;
-    volL, volR: Double;
-    sumL, sumR: Double;
-    outL, outR: SmallInt;
-    sampleL, sampleR: Double;
-    dropMother, rainMother: PSmallInt;
-    factor, basefreq, beatfreqHalf: Double;
-    oldBeatfreq, newBeatfreq, phaseFactor: Double;
+    st: PVoiceSynthState;
+    basefreq, beatfreqHalf: Double;
     glideFactor: Double;
     extSeq: LongInt;
     extPendBase, extPendBeat, extPendVolL, extPendVolR: Double;
     extPendGlide, extPendDur: Cardinal;
 begin
-    dropMother := nil;
-    rainMother := nil;
+    st := @FvoiceStates[aV];
+    // Consume the pending entry (seqlock)
+    extSeq := TInterlocked.CompareExchange(st^.FextPendSeq, 0, 0);
+    if (extSeq and 1 = 0) and (extSeq <> st^.FextSeqSeen) then
+    begin
+        // Snapshot pending fields to locals before verifying seq
+        ReadWriteBarrier;
+        extPendBase  := st^.FextPendBase;
+        extPendBeat  := st^.FextPendBeat;
+        extPendVolL  := st^.FextPendVolL;
+        extPendVolR  := st^.FextPendVolR;
+        extPendGlide := st^.FextPendGlide;
+        extPendDur   := st^.FextPendDur;
+        ReadWriteBarrier;
+        // Verify seq unchanged - no torn write during snapshot
+        if TInterlocked.CompareExchange(st^.FextPendSeq, 0, 0) = extSeq then
+        begin
+            st^.FextSeqSeen := extSeq;
+            // Capture current interpolated position as new "from"
+            if (st^.FextGlideTotal > 0) and (st^.FextGlide > 0) then
+            begin
+                glideFactor := 1.0 - st^.FextGlide / st^.FextGlideTotal;
+                st^.FextFromBase := st^.FextFromBase + (st^.FextToBase - st^.FextFromBase) * glideFactor;
+                st^.FextFromBeat := st^.FextFromBeat + (st^.FextToBeat - st^.FextFromBeat) * glideFactor;
+                st^.FextFromVolL := st^.FextFromVolL + (st^.FextToVolL - st^.FextFromVolL) * glideFactor;
+                st^.FextFromVolR := st^.FextFromVolR + (st^.FextToVolR - st^.FextFromVolR) * glideFactor;
+            end
+            else
+            begin
+                // Holding at target — from = current target
+                st^.FextFromBase := st^.FextToBase;
+                st^.FextFromBeat := st^.FextToBeat;
+                st^.FextFromVolL := st^.FextToVolL;
+                st^.FextFromVolR := st^.FextToVolR;
+            end;
+            st^.FextToBase    := extPendBase;
+            st^.FextToBeat    := extPendBeat;
+            st^.FextToVolL    := extPendVolL;
+            st^.FextToVolR    := extPendVolR;
+            st^.FextGlideTotal := extPendGlide;
+            st^.FextGlide     := extPendGlide;
+            st^.FextDurLeft   := extPendDur;
+            st^.FextDurFinite := extPendDur > 0;
+        end;
+        // If seq changed, snapshot was torn - skip this cycle, retry next
+    end;
+
+    if not st^.Fmuted then
+    begin
+        if (st^.FextGlideTotal > 0) and (st^.FextGlide > 0) then
+            glideFactor := 1.0 - st^.FextGlide / st^.FextGlideTotal
+        else
+            glideFactor := 1.0;
+
+        basefreq := st^.FextFromBase + (st^.FextToBase - st^.FextFromBase) * glideFactor;
+        beatfreqHalf := (st^.FextFromBeat + (st^.FextToBeat - st^.FextFromBeat) * glideFactor) / 2;
+        st^.FcurVolL := st^.FextFromVolL + (st^.FextToVolL - st^.FextFromVolL) * glideFactor;
+        st^.FcurVolR := st^.FextFromVolR + (st^.FextToVolR - st^.FextFromVolR) * glideFactor;
+
+        case aVoice.VoiceType of
+            vtBinaural:
+            begin
+                st^.FcurBasefreq := basefreq;
+                st^.FcurBeatfreq := beatfreqHalf * 2;
+                binauralControl(basefreq, beatfreqHalf, st^.FcurBeatfreqLfactor, st^.FcurBeatfreqRfactor);
+            end;
+            vtSam:
+            begin
+                st^.FcurBasefreq := basefreq;
+                st^.FcurBeatfreq := beatfreqHalf * 2;
+                // SAM-D12: глубина — из <entry>, поток stdin её не меняет.
+                samControl(basefreq, beatfreqHalf * 2, aVoice.ExtInitSamDepth,
+                    st^.FcurBeatfreqLfactor, st^.FcurBeatfreqRfactor, st^.FcurSamPhi);
+            end;
+            vtNoise:
+                // NV-D21: тоже из <entry>.
+                noiseVoiceControl(st^.Fnoise, aVoice.ExtInitNoiseFlow,
+                    aVoice.ExtInitNoiseFlowRate, aVoice.ExtInitNoiseWidth);
+            vtIsoPulse, vtIsoPulseAlt:
+                isoControl(st^, basefreq, beatfreqHalf * 2);
+        end;
+    end;
+
+    // Advance finite hold: check glide BEFORE decrement so countdown
+    // starts only on ticks where glide was already 0 at entry.
+    if (st^.FextGlide = 0) and st^.FextDurFinite then
+    begin
+        if st^.FextDurLeft > Cardinal(BB_UPDATE_PERIOD) then
+            Dec(st^.FextDurLeft, BB_UPDATE_PERIOD)
+        else
+        begin
+            st^.FextDurLeft := 0;
+            st^.FextDurFinite := False;
+            st^.FextFromBase := aVoice.ExtInitBase;
+            st^.FextToBase := aVoice.ExtInitBase;
+            st^.FextFromBeat := aVoice.ExtInitBeat;
+            st^.FextToBeat := aVoice.ExtInitBeat;
+            st^.FextFromVolL := aVoice.ExtInitVolL;
+            st^.FextToVolL := aVoice.ExtInitVolL;
+            st^.FextFromVolR := aVoice.ExtInitVolR;
+            st^.FextToVolR := aVoice.ExtInitVolR;
+        end;
+    end;
+    // Advance glide countdown
+    if st^.FextGlide > 0 then
+    begin
+        if st^.FextGlide >= Cardinal(BB_UPDATE_PERIOD) then
+            Dec(st^.FextGlide, BB_UPDATE_PERIOD)
+        else
+            st^.FextGlide := 0;
+    end;
+end;
+
+{*******************************************************************************
+* voiceTick — the control update of one voice, every BB_UPDATE_PERIOD frames, before the voice's sample
+* of that frame. The first voice with a duration also ends the loop here (NP-D40), so the voices must be
+* ticked in ascending order.
+*******************************************************************************}
+procedure TGnauralSynth.voiceTick(aV: Integer; aVoice: TVoice);
+var
+    st: PVoiceSynthState;
+    entry: PScheduleEntry;
+    ce: Integer;
+    volL, volR: Double;
+    factor, basefreq, beatfreqHalf, newBeatfreq: Double;
+begin
+    if aVoice.IsExternalStdin then
+    begin
+        externalTick(aV, aVoice);
+        Exit;
+    end;
+    // NP-D19 (new-project, владелец 2026-09-16): у голоса НЕТ ни одного entry. Читать нечего, владеть
+    // временем нечем — голос просто молчит: ни периодического апдейта, ни синтеза, ни вклада в сумму,
+    // состояние не трогается. Ровно как у замьюченного.
+    if aVoice.isSilent then
+        Exit;
+
+    st := @FvoiceStates[aV];
+    ce := st^.FcurEntry;
+
+    // Clamp out-of-bounds entry
+    if ce >= aVoice.EntryCount then
+    begin
+        resetAllVoiceEntries;
+        ce := 0;
+    end;
+
+    if aVoice.isStatic then
+        // NP-D19: entries есть, но ни у одного нет длительности (одна точка).
+        // Голос ДЕРЖИТ значения первого entry всё расписание: обхода нет, конца
+        // нет — entryFactor сам даёт 0, то есть ровный тон. Раньше
+        // absoluteEnd = 0 у такого голоса заканчивал расписание на первом же
+        // тике и обрезал файл до 16 428 байт (замер NP1.1).
+        ce := 0
+    else
+    begin
+        // NP-D40 (владелец 2026-09-24): петля кончается, когда кончился САМЫЙ ДЛИННЫЙ
+        // голос с длительностью, а не первый кончившийся. Решение принимается на апдейте
+        // первого по порядку голоса hasDuration (см. FfirstTimedVoice): все голоса после
+        // него видят уже обнулённый счётчик и начинают петлю вместе. NP-D20: голоса с
+        // длительностью одни сюда и попадают; нет ни одного — FfirstTimedVoice = -1,
+        // Fcompleted не выставляется никогда, расписание играет до остановки (офлайн-
+        // рендеру конец задаёт --fallback-duration через FrenderLimitFrames).
+        if (aV = FfirstTimedVoice) and (FcurrentSampleCount > FloopEndFrame) then
+        begin
+            FcurrentSampleCount := 0;
+            resetAllVoiceEntries;
+            ce := 0;
+            Dec(FcurrentLoop);
+            if FcurrentLoop <= 0 then
+                Fcompleted := True;
+        end;
+        ce := entryWalk(aVoice, ce, FcurrentSampleCount);
+
+        // NP-D40: «Короткий замолкает». Голос, прошедший свою последнюю точку, молчит
+        // до конца петли: ни апдейта ниже, ни синтеза, ни вклада в сумму — как
+        // замьюченный. На следующей петле счётчик снова 0, и он играет с начала.
+        st^.Fended := FcurrentSampleCount > voiceEndFrame(aVoice);
+    end;
+
+    st^.FcurEntry := ce;
+
+    // Signal processing only for unmuted voices (NP-D40: и не кончившихся)
+    if st^.Fmuted or st^.Fended then
+        Exit;
+
+    entry := aVoice.entryAt(ce);
+    factor := entryFactor(entry, FcurrentSampleCount);
+
+    // Compute current volumes
+    volL := entry^.volLstart + entry^.volLspread * factor;
+    volR := entry^.volRstart + entry^.volRspread * factor;
+    if st^.FoverrideVolL >= 0 then volL := st^.FoverrideVolL;
+    if st^.FoverrideVolR >= 0 then volR := st^.FoverrideVolR;
+    st^.FcurVolL := volL;
+    st^.FcurVolR := volR;
+
+    case aVoice.VoiceType of
+        vtBinaural, vtSam:
+        begin
+            basefreq := entry^.basefreqStart + entry^.basefreqSpread * factor;
+            if st^.FoverrideBasefreq >= 0 then basefreq := st^.FoverrideBasefreq;
+            st^.FcurBasefreq := basefreq;
+
+            beatfreqHalf := entry^.beatfreqHalfStart + entry^.beatfreqHalfSpread * factor;
+            if st^.FoverrideBeatfreq >= 0 then
+                beatfreqHalf := st^.FoverrideBeatfreq / 2;
+            st^.FcurBeatfreq := beatfreqHalf * 2;
+
+            if aVoice.VoiceType = vtBinaural then
+                binauralControl(basefreq, beatfreqHalf, st^.FcurBeatfreqLfactor, st^.FcurBeatfreqRfactor)
+            else
+                samControl(basefreq, beatfreqHalf * 2, entry^.samDepthStart + entry^.samDepthSpread * factor,
+                    st^.FcurBeatfreqLfactor, st^.FcurBeatfreqRfactor, st^.FcurSamPhi);
+        end;
+
+        vtNoise:
+            noiseVoiceControl(st^.Fnoise,
+                entry^.noiseFlowStart + entry^.noiseFlowSpread * factor,
+                entry^.noiseFlowRateStart + entry^.noiseFlowRateSpread * factor,
+                entry^.noiseWidthStart + entry^.noiseWidthSpread * factor);
+
+        vtPCM:
+            if st^.Fpcm.FrameCount > 0 then
+            begin
+                if FcurrentSampleCount >= entry^.absoluteStart then
+                    st^.FpcmPos := FcurrentSampleCount - entry^.absoluteStart
+                else
+                    st^.FpcmPos := 0;
+            end;
+
+        vtIsoPulse, vtIsoPulseAlt:
+        begin
+            basefreq := entry^.basefreqStart + entry^.basefreqSpread * factor;
+            if st^.FoverrideBasefreq >= 0 then basefreq := st^.FoverrideBasefreq;
+            newBeatfreq := (entry^.beatfreqHalfStart + entry^.beatfreqHalfSpread * factor) * 2;
+            if st^.FoverrideBeatfreq >= 0 then newBeatfreq := st^.FoverrideBeatfreq;
+            isoControl(st^, basefreq, newBeatfreq);
+        end;
+
+        vtWaterdrops, vtRain:
+        begin
+            st^.FcurBasefreq := entry^.basefreqStart + entry^.basefreqSpread * factor;
+            if st^.FdropCount = 0 then
+                waterVoiceInit(st^, entry^.beatfreqHalfStart);
+            if aVoice.VoiceType = vtWaterdrops then
+                waterStep(st^, getDropMother, BB_DROPLEN, 8.0)
+            else
+                waterStep(st^, getRainMother, BB_RAINLEN, 0.15);
+        end;
+    end;
+end;
+
+procedure TGnauralSynth.fillBuffer(aOutput: Pointer; aFrameCount: Cardinal);
+var
+    k, v: Integer;
+    pOut: PSmallInt;
+    voice: TVoice;
+    sumL, sumR: Double;
+    outL, outR: SmallInt;
+    sampleL, sampleR: Double;
+begin
     pOut := PSmallInt(aOutput);
 
     for k := 0 to Integer(aFrameCount) - 1 do
@@ -725,362 +974,7 @@ begin
 
                 // ===== PERIODIC UPDATE (every BB_UPDATE_PERIOD samples) =====
                 if FupdatePeriod = 0 then
-                begin
-                    if voice.IsExternalStdin then
-                    begin
-                        // External stdin voice: consume pending entry (seqlock)
-                        extSeq := TInterlocked.CompareExchange(FvoiceStates[v].FextPendSeq, 0, 0);
-                        if (extSeq and 1 = 0) and (extSeq <> FvoiceStates[v].FextSeqSeen) then
-                        begin
-                            // Snapshot pending fields to locals before verifying seq
-                            ReadWriteBarrier;
-                            extPendBase  := FvoiceStates[v].FextPendBase;
-                            extPendBeat  := FvoiceStates[v].FextPendBeat;
-                            extPendVolL  := FvoiceStates[v].FextPendVolL;
-                            extPendVolR  := FvoiceStates[v].FextPendVolR;
-                            extPendGlide := FvoiceStates[v].FextPendGlide;
-                            extPendDur   := FvoiceStates[v].FextPendDur;
-                            ReadWriteBarrier;
-                            // Verify seq unchanged - no torn write during snapshot
-                            if TInterlocked.CompareExchange(FvoiceStates[v].FextPendSeq, 0, 0) = extSeq then
-                            begin
-                                FvoiceStates[v].FextSeqSeen := extSeq;
-                                // Capture current interpolated position as new "from"
-                                if (FvoiceStates[v].FextGlideTotal > 0) and
-                                   (FvoiceStates[v].FextGlide > 0) then
-                                begin
-                                    glideFactor := 1.0 - FvoiceStates[v].FextGlide /
-                                        FvoiceStates[v].FextGlideTotal;
-                                    FvoiceStates[v].FextFromBase :=
-                                        FvoiceStates[v].FextFromBase +
-                                        (FvoiceStates[v].FextToBase -
-                                         FvoiceStates[v].FextFromBase) * glideFactor;
-                                    FvoiceStates[v].FextFromBeat :=
-                                        FvoiceStates[v].FextFromBeat +
-                                        (FvoiceStates[v].FextToBeat -
-                                         FvoiceStates[v].FextFromBeat) * glideFactor;
-                                    FvoiceStates[v].FextFromVolL :=
-                                        FvoiceStates[v].FextFromVolL +
-                                        (FvoiceStates[v].FextToVolL -
-                                         FvoiceStates[v].FextFromVolL) * glideFactor;
-                                    FvoiceStates[v].FextFromVolR :=
-                                        FvoiceStates[v].FextFromVolR +
-                                        (FvoiceStates[v].FextToVolR -
-                                         FvoiceStates[v].FextFromVolR) * glideFactor;
-                                end
-                                else
-                                begin
-                                    // Holding at target — from = current target
-                                    FvoiceStates[v].FextFromBase := FvoiceStates[v].FextToBase;
-                                    FvoiceStates[v].FextFromBeat := FvoiceStates[v].FextToBeat;
-                                    FvoiceStates[v].FextFromVolL := FvoiceStates[v].FextToVolL;
-                                    FvoiceStates[v].FextFromVolR := FvoiceStates[v].FextToVolR;
-                                end;
-                                FvoiceStates[v].FextToBase    := extPendBase;
-                                FvoiceStates[v].FextToBeat    := extPendBeat;
-                                FvoiceStates[v].FextToVolL    := extPendVolL;
-                                FvoiceStates[v].FextToVolR    := extPendVolR;
-                                FvoiceStates[v].FextGlideTotal := extPendGlide;
-                                FvoiceStates[v].FextGlide     := extPendGlide;
-                                FvoiceStates[v].FextDurLeft   := extPendDur;
-                                FvoiceStates[v].FextDurFinite := extPendDur > 0;
-                            end;
-                            // If seq changed, snapshot was torn - skip this cycle, retry next
-                        end;
-
-                        if not FvoiceStates[v].Fmuted then
-                        begin
-                            if (FvoiceStates[v].FextGlideTotal > 0) and
-                               (FvoiceStates[v].FextGlide > 0) then
-                                glideFactor := 1.0 - FvoiceStates[v].FextGlide /
-                                    FvoiceStates[v].FextGlideTotal
-                            else
-                                glideFactor := 1.0;
-
-                            basefreq := FvoiceStates[v].FextFromBase +
-                                (FvoiceStates[v].FextToBase -
-                                 FvoiceStates[v].FextFromBase) * glideFactor;
-                            beatfreqHalf := (FvoiceStates[v].FextFromBeat +
-                                (FvoiceStates[v].FextToBeat -
-                                 FvoiceStates[v].FextFromBeat) * glideFactor) / 2;
-                            volL := FvoiceStates[v].FextFromVolL +
-                                (FvoiceStates[v].FextToVolL -
-                                 FvoiceStates[v].FextFromVolL) * glideFactor;
-                            volR := FvoiceStates[v].FextFromVolR +
-                                (FvoiceStates[v].FextToVolR -
-                                 FvoiceStates[v].FextFromVolR) * glideFactor;
-
-                            FvoiceStates[v].FcurVolL := volL;
-                            FvoiceStates[v].FcurVolR := volR;
-
-                            case voice.VoiceType of
-                                vtBinaural:
-                                begin
-                                    FvoiceStates[v].FcurBasefreq := basefreq;
-                                    FvoiceStates[v].FcurBeatfreq := beatfreqHalf * 2;
-                                    FvoiceStates[v].FcurBeatfreqLfactor :=
-                                        (basefreq + beatfreqHalf) * BB_SAMPLE_FACTOR;
-                                    FvoiceStates[v].FcurBeatfreqRfactor :=
-                                        (basefreq - beatfreqHalf) * BB_SAMPLE_FACTOR;
-                                end;
-                                vtSam:
-                                begin
-                                    FvoiceStates[v].FcurBasefreq := basefreq;
-                                    FvoiceStates[v].FcurBeatfreq := beatfreqHalf * 2;
-                                    // SAM-D12: глубина — из <entry>, поток stdin её не меняет.
-                                    samControl(basefreq, beatfreqHalf * 2, voice.ExtInitSamDepth,
-                                        FvoiceStates[v].FcurBeatfreqLfactor,
-                                        FvoiceStates[v].FcurBeatfreqRfactor,
-                                        FvoiceStates[v].FcurSamPhi);
-                                end;
-                                vtNoise:
-                                    // NV-D21: тоже из <entry>.
-                                    noiseVoiceControl(FvoiceStates[v].Fnoise, voice.ExtInitNoiseFlow,
-                                        voice.ExtInitNoiseFlowRate, voice.ExtInitNoiseWidth);
-                                vtIsoPulse, vtIsoPulseAlt:
-                                begin
-                                    FvoiceStates[v].FcurBasefreq := basefreq;
-                                    oldBeatfreq := FvoiceStates[v].FcurBeatfreq;
-                                    newBeatfreq := beatfreqHalf * 2;
-                                    if newBeatfreq < 0.0001 then newBeatfreq := 0.0001;
-                                    FvoiceStates[v].FcurBeatfreq := newBeatfreq;
-                                    if Abs(oldBeatfreq - newBeatfreq) > 1e-9 then
-                                    begin
-                                        if FvoiceStates[v].FphaseSampleCountStart > 0 then
-                                            phaseFactor := FvoiceStates[v].FphaseSampleCount /
-                                                FvoiceStates[v].FphaseSampleCountStart
-                                        else
-                                            phaseFactor := 0;
-                                        FvoiceStates[v].FphaseSampleCountStart :=
-                                            Round(BB_AUDIOSAMPLERATE / 2.0 / newBeatfreq);
-                                        FvoiceStates[v].FphaseSampleCount :=
-                                            Round(FvoiceStates[v].FphaseSampleCountStart * phaseFactor);
-                                    end;
-                                    FvoiceStates[v].FcurBeatfreqLfactor := basefreq * BB_SAMPLE_FACTOR;
-                                    FvoiceStates[v].FcurBeatfreqRfactor := basefreq * BB_SAMPLE_FACTOR;
-                                end;
-                            end; // case voice type (external)
-                        end; // if not muted (external)
-
-                        // Advance finite hold: check glide BEFORE decrement so countdown
-                        // starts only on ticks where glide was already 0 at entry.
-                        if (FvoiceStates[v].FextGlide = 0) and FvoiceStates[v].FextDurFinite then
-                        begin
-                            if FvoiceStates[v].FextDurLeft > Cardinal(BB_UPDATE_PERIOD) then
-                                Dec(FvoiceStates[v].FextDurLeft, BB_UPDATE_PERIOD)
-                            else
-                            begin
-                                FvoiceStates[v].FextDurLeft := 0;
-                                FvoiceStates[v].FextDurFinite := False;
-                                FvoiceStates[v].FextFromBase := voice.ExtInitBase;
-                                FvoiceStates[v].FextToBase := voice.ExtInitBase;
-                                FvoiceStates[v].FextFromBeat := voice.ExtInitBeat;
-                                FvoiceStates[v].FextToBeat := voice.ExtInitBeat;
-                                FvoiceStates[v].FextFromVolL := voice.ExtInitVolL;
-                                FvoiceStates[v].FextToVolL := voice.ExtInitVolL;
-                                FvoiceStates[v].FextFromVolR := voice.ExtInitVolR;
-                                FvoiceStates[v].FextToVolR := voice.ExtInitVolR;
-                            end;
-                        end;
-                        // Advance glide countdown
-                        if FvoiceStates[v].FextGlide > 0 then
-                        begin
-                            if FvoiceStates[v].FextGlide >= Cardinal(BB_UPDATE_PERIOD) then
-                                Dec(FvoiceStates[v].FextGlide, BB_UPDATE_PERIOD)
-                            else
-                                FvoiceStates[v].FextGlide := 0;
-                        end;
-                    end
-                    else if voice.isSilent then
-                    begin
-                        // NP-D19 (new-project, владелец 2026-09-16): у голоса НЕТ ни одного entry.
-                        // Читать нечего (getEntry(0) здесь и ронял рендер всего файла), владеть
-                        // временем нечем — голос просто молчит: ни периодического апдейта, ни
-                        // синтеза, ни вклада в сумму, состояние не трогается. Ровно как у
-                        // замьюченного; поэтому и параллельный рендер исключает его из ctx.live.
-                    end
-                    else
-                    begin
-                    ce := FvoiceStates[v].FcurEntry;
-
-                    // Clamp out-of-bounds entry
-                    if ce >= voice.EntryCount then
-                    begin
-                        resetAllVoiceEntries;
-                        ce := 0;
-                    end;
-
-                    if voice.isStatic then
-                    begin
-                        // NP-D19: entries есть, но ни у одного нет длительности (одна точка).
-                        // Голос ДЕРЖИТ значения первого entry всё расписание: обхода нет, конца
-                        // нет — формула ниже сама даёт factor = 0, то есть ровный тон. Раньше
-                        // absoluteEnd = 0 у такого голоса заканчивал расписание на первом же
-                        // тике и обрезал файл до 16 428 байт (замер NP1.1).
-                        ce := 0;
-                    end
-                    else
-                    begin
-                    // NP-D40 (владелец 2026-09-24): петля кончается, когда кончился САМЫЙ ДЛИННЫЙ
-                    // голос с длительностью, а не первый кончившийся. Решение принимается на апдейте
-                    // первого по порядку голоса hasDuration (см. FfirstTimedVoice): все голоса после
-                    // него видят уже обнулённый счётчик и начинают петлю вместе. NP-D20: голоса с
-                    // длительностью одни сюда и попадают; нет ни одного — FfirstTimedVoice = -1,
-                    // Fcompleted не выставляется никогда, расписание играет до остановки (офлайн-
-                    // рендеру конец задаёт --fallback-duration через FrenderLimitFrames).
-                    if (v = FfirstTimedVoice) and (FcurrentSampleCount > FloopEndFrame) then
-                    begin
-                        FcurrentSampleCount := 0;
-                        resetAllVoiceEntries;
-                        ce := 0;
-                        Dec(FcurrentLoop);
-                        if FcurrentLoop <= 0 then
-                            Fcompleted := True;
-                    end;
-
-                    // Walk backward if sample count is before current entry
-                    while (ce > 0) and (FcurrentSampleCount < voice.getEntry(ce).absoluteStart) do
-                    begin
-                        Dec(ce);
-                    end;
-
-                    // Walk forward if sample count is past current entry. Обход останавливается на
-                    // последнем entry: сойти с него — значит голос кончился (NP-D40), а не петля.
-                    while (ce < voice.EntryCount - 1) and
-                          (FcurrentSampleCount > voice.getEntry(ce).absoluteEnd) do
-                    begin
-                        Inc(ce);
-                    end;
-
-                    // NP-D40: «Короткий замолкает». Голос, прошедший свою последнюю точку, молчит
-                    // до конца петли: ни апдейта ниже, ни синтеза, ни вклада в сумму — как
-                    // замьюченный. На следующей петле счётчик снова 0, и он играет с начала.
-                    FvoiceStates[v].Fended := FcurrentSampleCount > voiceEndFrame(voice);
-                    end;
-
-                    FvoiceStates[v].FcurEntry := ce;
-
-                    // Signal processing only for unmuted voices (NP-D40: и не кончившихся)
-                    if (not FvoiceStates[v].Fmuted) and (not FvoiceStates[v].Fended) then
-                    begin
-                        entry := voice.getEntry(ce);
-
-                        // Interpolation factor [0..1] within current entry
-                        if entry.duration > 0 then
-                            factor := (FcurrentSampleCount - entry.absoluteStart) /
-                                      (entry.duration * BB_AUDIOSAMPLERATE)
-                        else
-                            factor := 0;
-
-                        // Compute current volumes
-                        volL := entry.volLstart + entry.volLspread * factor;
-                        volR := entry.volRstart + entry.volRspread * factor;
-                        if FvoiceStates[v].FoverrideVolL >= 0 then volL := FvoiceStates[v].FoverrideVolL;
-                        if FvoiceStates[v].FoverrideVolR >= 0 then volR := FvoiceStates[v].FoverrideVolR;
-                        FvoiceStates[v].FcurVolL := volL;
-                        FvoiceStates[v].FcurVolR := volR;
-
-                        case voice.VoiceType of
-                            vtBinaural:
-                            begin
-                                basefreq := entry.basefreqStart + entry.basefreqSpread * factor;
-                                if FvoiceStates[v].FoverrideBasefreq >= 0 then basefreq := FvoiceStates[v].FoverrideBasefreq;
-                                FvoiceStates[v].FcurBasefreq := basefreq;
-
-                                beatfreqHalf := entry.beatfreqHalfStart + entry.beatfreqHalfSpread * factor;
-                                if FvoiceStates[v].FoverrideBeatfreq >= 0 then
-                                    beatfreqHalf := FvoiceStates[v].FoverrideBeatfreq / 2;
-                                FvoiceStates[v].FcurBeatfreq := beatfreqHalf * 2;
-
-                                FvoiceStates[v].FcurBeatfreqLfactor := (basefreq + beatfreqHalf) * BB_SAMPLE_FACTOR;
-                                FvoiceStates[v].FcurBeatfreqRfactor := (basefreq - beatfreqHalf) * BB_SAMPLE_FACTOR;
-                            end;
-
-                            vtSam:
-                            begin
-                                basefreq := entry.basefreqStart + entry.basefreqSpread * factor;
-                                if FvoiceStates[v].FoverrideBasefreq >= 0 then basefreq := FvoiceStates[v].FoverrideBasefreq;
-                                FvoiceStates[v].FcurBasefreq := basefreq;
-
-                                beatfreqHalf := entry.beatfreqHalfStart + entry.beatfreqHalfSpread * factor;
-                                if FvoiceStates[v].FoverrideBeatfreq >= 0 then
-                                    beatfreqHalf := FvoiceStates[v].FoverrideBeatfreq / 2;
-                                FvoiceStates[v].FcurBeatfreq := beatfreqHalf * 2;
-
-                                samControl(basefreq, beatfreqHalf * 2,
-                                    entry.samDepthStart + entry.samDepthSpread * factor,
-                                    FvoiceStates[v].FcurBeatfreqLfactor,
-                                    FvoiceStates[v].FcurBeatfreqRfactor,
-                                    FvoiceStates[v].FcurSamPhi);
-                            end;
-
-                            vtNoise:
-                                noiseVoiceControl(FvoiceStates[v].Fnoise,
-                                    entry.noiseFlowStart + entry.noiseFlowSpread * factor,
-                                    entry.noiseFlowRateStart + entry.noiseFlowRateSpread * factor,
-                                    entry.noiseWidthStart + entry.noiseWidthSpread * factor);
-
-                            vtPCM:
-                            begin
-                                if FvoiceStates[v].Fpcm.FrameCount > 0 then
-                                begin
-                                    if FcurrentSampleCount >= entry.absoluteStart then
-                                        FvoiceStates[v].FpcmPos := FcurrentSampleCount - entry.absoluteStart
-                                    else
-                                        FvoiceStates[v].FpcmPos := 0;
-                                end;
-                            end;
-
-                            vtIsoPulse, vtIsoPulseAlt:
-                            begin
-                                basefreq := entry.basefreqStart + entry.basefreqSpread * factor;
-                                if FvoiceStates[v].FoverrideBasefreq >= 0 then basefreq := FvoiceStates[v].FoverrideBasefreq;
-                                FvoiceStates[v].FcurBasefreq := basefreq;
-
-                                oldBeatfreq := FvoiceStates[v].FcurBeatfreq;
-                                newBeatfreq := (entry.beatfreqHalfStart + entry.beatfreqHalfSpread * factor) * 2;
-                                if FvoiceStates[v].FoverrideBeatfreq >= 0 then newBeatfreq := FvoiceStates[v].FoverrideBeatfreq;
-                                if newBeatfreq < 0.0001 then newBeatfreq := 0.0001;
-                                FvoiceStates[v].FcurBeatfreq := newBeatfreq;
-
-                                if Abs(oldBeatfreq - newBeatfreq) > 1e-9 then
-                                begin
-                                    if FvoiceStates[v].FphaseSampleCountStart > 0 then
-                                        phaseFactor := FvoiceStates[v].FphaseSampleCount /
-                                                       FvoiceStates[v].FphaseSampleCountStart
-                                    else
-                                        phaseFactor := 0;
-                                    FvoiceStates[v].FphaseSampleCountStart := Round(BB_AUDIOSAMPLERATE / 2.0 / newBeatfreq);
-                                    FvoiceStates[v].FphaseSampleCount := Round(FvoiceStates[v].FphaseSampleCountStart * phaseFactor);
-                                end;
-
-                                FvoiceStates[v].FcurBeatfreqLfactor := basefreq * BB_SAMPLE_FACTOR;
-                                FvoiceStates[v].FcurBeatfreqRfactor := basefreq * BB_SAMPLE_FACTOR;
-                            end;
-
-                            vtWaterdrops:
-                            begin
-                                FvoiceStates[v].FcurBasefreq := entry.basefreqStart + entry.basefreqSpread * factor;
-                                if FvoiceStates[v].FdropCount = 0 then
-                                    waterVoiceInit(FvoiceStates[v], entry.beatfreqHalfStart);
-                                if dropMother = nil then
-                                    dropMother := getDropMother;
-                                waterStep(FvoiceStates[v], dropMother, BB_DROPLEN, 8.0);
-                            end;
-
-                            vtRain:
-                            begin
-                                FvoiceStates[v].FcurBasefreq := entry.basefreqStart + entry.basefreqSpread * factor;
-                                if FvoiceStates[v].FdropCount = 0 then
-                                    waterVoiceInit(FvoiceStates[v], entry.beatfreqHalfStart);
-                                if rainMother = nil then
-                                    rainMother := getRainMother;
-                                waterStep(FvoiceStates[v], rainMother, BB_RAINLEN, 0.15);
-                            end;
-                        end; // case
-                    end; // if not muted (periodic)
-                    end; // else normal voice
-                end; // if updateperiod = 0
+                    voiceTick(v, voice);
 
                 // ===== PER-SAMPLE SYNTHESIS =====
                 // NP-D19: молчащий (без entries) голос пропускается так же, как замьюченный. Не
@@ -1093,7 +987,7 @@ begin
                 begin
                     // PS1.1: per-sample synthesis extracted to synthVoiceSample (reused by the
                     // future parallel renderer); mono mix + volume + accumulation stay below.
-                    synthVoiceSample(FvoiceStates[v], voice.VoiceType, sampleL, sampleR);
+                    synthVoiceSample(FvoiceStates[v], Frand, voice.VoiceType, sampleL, sampleR);
 
                     // Mono mixing
                     if voice.Mono then
@@ -1338,7 +1232,7 @@ begin
                 noiseVoiceControl(s.FvoiceStates[aV].Fnoise, aCtx^.ctrl[aV][i].noiseFlow,
                     aCtx^.ctrl[aV][i].noiseRate, aCtx^.ctrl[aV][i].noiseWidth);
         end;
-        synthVoiceSample(s.FvoiceStates[aV], voice.VoiceType, sL, sR);
+        synthVoiceSample(s.FvoiceStates[aV], s.Frand, voice.VoiceType, sL, sR);
         if voice.Mono then
         begin
             sL := (sL + sR) * 0.5;
@@ -1572,10 +1466,9 @@ begin
     if winEnd <= winStart then Exit;
     pulseSetTotal(winEnd - winStart);
 
-    { The generator is global and never re-seeded during a normal render — it runs from the unit's
-      initial gMcgn/gSrgn. Setting them explicitly to those same values is what makes this window
-      start where a full render would have, independently of anything drawn earlier in the process. }
-    bbSeedRand(3677, 127);
+    { A render to a file starts the stream from its seeds; so does this window, independently of
+      anything drawn earlier in the process. }
+    bbSeedRand(Frand, BB_RAND_SEED_1, BB_RAND_SEED_2);
     resetAllVoiceEntries;
     seedVoicePhasesAt(winStart);
     seedNoiseStateAt(winStart);

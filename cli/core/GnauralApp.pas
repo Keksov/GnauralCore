@@ -1585,6 +1585,7 @@ const
     cases: array[0..7] of QWord = (0, 1, 2, 3, 17, 1000, 44100 * 2, 1500 * 44100 * 2);
 var
     c, i: Integer;
+    rand: TBbRand;
     stepped, jumped: LongInt;
     n: QWord;
 begin
@@ -1592,14 +1593,14 @@ begin
     for c := 0 to High(cases) do
     begin
         n := cases[c];
-        bbSeedRand(3677, 127);
+        bbSeedRand(rand, BB_RAND_SEED_1, BB_RAND_SEED_2);
         for i := 1 to n do
-            bbRand;
-        stepped := bbRand;
+            bbRand(rand);
+        stepped := bbRand(rand);
 
-        bbSeedRand(3677, 127);
-        bbRandJump(n);
-        jumped := bbRand;
+        bbSeedRand(rand, BB_RAND_SEED_1, BB_RAND_SEED_2);
+        bbRandJump(rand, n);
+        jumped := bbRand(rand);
 
         if stepped = jumped then
             WriteLn('rand-jump n=', n, ' OK')

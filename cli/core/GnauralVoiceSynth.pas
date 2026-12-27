@@ -19,6 +19,12 @@ const
     BB_RAINLEN              = 44;
 
 type
+    { GRS-D6 (gnaural-render-speed): the pink-noise generator is a value, not a global — every synth owns
+      one, so a copy of the synth can replay its stretch of the stream in its own thread. }
+    TBbRand = record
+        mcgn, srgn          : LongWord;
+    end;
+
     TWaterdrop = record
         count               : Single;
         decrement           : Single;
@@ -88,6 +94,26 @@ type
         FextPendDur         : Cardinal;
         FextPendSeq         : LongInt;    // even=ready, odd=write-in-progress, 0=none
     end;
+    PVoiceSynthState = ^TVoiceSynthState;
+
+{ GRS-D7: the steps below are the ONE place of each formula — the synthesis (GnauralSynth.fillBuffer) and the
+  walks that carry the state without sound (the scout, the seeding of a window) call the same ones. }
+
+// A phase moves by one frame: one addition and at most one subtraction of 2*pi.
+procedure phaseStep(var aPos: Double; aFactor: Double); inline;
+
+// Binaural: the phase steps of the two ears.
+procedure binauralControl(aBasefreq, aBeatfreqHalf: Double; out aFactorL, aFactorR: Double); inline;
+
+// Isochronic: carrier step and the half-period counter. A changed beat rescales the counter in place,
+// so the pulse keeps its position inside the half-period.
+procedure isoControl(var aState: TVoiceSynthState; aBasefreq, aBeatfreq: Double);
+
+// Isochronic, one frame: the counter (a new half-period flips the flag and restarts the envelope) ...
+procedure isoCountStep(var aCount: Integer; aCountStart: Integer; var aFlag: Integer;
+    var aEnvelope: Double); inline;
+// ... and, after the sample is taken, the envelope.
+procedure isoEnvelopeStep(var aEnvelope: Double); inline;
 
 // sam-voice: the control values of a SAM voice — the ONE place where its frequencies and depth become
 // phase steps, for the schedule, the stdin voice and the offline renderers alike (SAM-D3, SAM-D4).
@@ -97,15 +123,15 @@ procedure samControl(aBasefreq, aBeatfreq, aDepthDeg: Double;
 // Initialize voice state to defaults
 procedure initVoiceSynthState(var aState: TVoiceSynthState);
 
-// Seed the shared RNG
-procedure bbSeedRand(aI1, aI2: LongWord);
+// Seed a generator
+procedure bbSeedRand(out aRand: TBbRand; aI1, aI2: LongWord);
 
 // Return a random signed integer in full range
-function  bbRand: LongInt;
+function  bbRand(var aRand: TBbRand): LongInt; inline;
 
-// IR9.1: advance the shared RNG by aCount draws in O(log n), bit-identical to calling bbRand that
+// IR9.1: advance a generator by aCount draws in O(log n), bit-identical to calling bbRand that
 // many times. Lets a ranged render start mid-stream without replaying the whole file's draws.
-procedure bbRandJump(aCount: QWord);
+procedure bbRandJump(var aRand: TBbRand; aCount: QWord);
 
 // Low-pass filter: returns filtered value, updating aState in-place
 function  bbLoPass(var aState: Integer; aValue: Integer): Integer;
@@ -120,38 +146,103 @@ procedure waterVoiceInit(var aState: TVoiceSynthState; aBeatfreqHalfStart: Doubl
 // Generate water/rain samples; writes result to aState.FwaterMixL/R
 procedure waterStep(var aState: TVoiceSynthState; aMotherArray: PSmallInt; aArrayLen: Integer; aLowcut: Single);
 
+const
+    BB_RAND_SEED_1          = 3677;
+    BB_RAND_SEED_2          = 127;
+
+var
+    // The stream live playback goes on with: a synth takes it when created and leaves it when destroyed, so
+    // the noise of the next start does not repeat the previous one. A render to a file creates its only
+    // synth in a new process, i.e. always starts from the seeds above.
+    GbbRandLive             : TBbRand = (mcgn: BB_RAND_SEED_1; srgn: BB_RAND_SEED_2);
+
 implementation
 
 var
-    gMcgn: LongWord = 3677;
-    gSrgn: LongWord = 127;
     gDropMother: array of SmallInt;
     gRainMother: array of SmallInt;
 
-procedure bbSeedRand(aI1, aI2: LongWord);
+procedure phaseStep(var aPos: Double; aFactor: Double); inline;
+begin
+    aPos := aPos + aFactor;
+    if aPos >= BB_TWO_PI then
+        aPos := aPos - BB_TWO_PI;
+end;
+
+procedure binauralControl(aBasefreq, aBeatfreqHalf: Double; out aFactorL, aFactorR: Double); inline;
+begin
+    aFactorL := (aBasefreq + aBeatfreqHalf) * BB_SAMPLE_FACTOR;
+    aFactorR := (aBasefreq - aBeatfreqHalf) * BB_SAMPLE_FACTOR;
+end;
+
+procedure isoControl(var aState: TVoiceSynthState; aBasefreq, aBeatfreq: Double);
+var
+    oldBeatfreq, phaseFactor: Double;
+begin
+    oldBeatfreq := aState.FcurBeatfreq;
+    if aBeatfreq < 0.0001 then
+        aBeatfreq := 0.0001;
+    aState.FcurBasefreq := aBasefreq;
+    aState.FcurBeatfreq := aBeatfreq;
+    if Abs(oldBeatfreq - aBeatfreq) > 1e-9 then
+    begin
+        if aState.FphaseSampleCountStart > 0 then
+            phaseFactor := aState.FphaseSampleCount / aState.FphaseSampleCountStart
+        else
+            phaseFactor := 0;
+        aState.FphaseSampleCountStart := Round(BB_AUDIOSAMPLERATE / 2.0 / aBeatfreq);
+        aState.FphaseSampleCount := Round(aState.FphaseSampleCountStart * phaseFactor);
+    end;
+    aState.FcurBeatfreqLfactor := aBasefreq * BB_SAMPLE_FACTOR;
+    aState.FcurBeatfreqRfactor := aBasefreq * BB_SAMPLE_FACTOR;
+end;
+
+procedure isoCountStep(var aCount: Integer; aCountStart: Integer; var aFlag: Integer;
+    var aEnvelope: Double); inline;
+begin
+    Dec(aCount);
+    if aCount < 1 then
+    begin
+        aCount := aCountStart;
+        if aFlag <> 0 then
+            aFlag := 0
+        else
+            aFlag := 1;
+        aEnvelope := 0;
+    end;
+end;
+
+procedure isoEnvelopeStep(var aEnvelope: Double); inline;
+begin
+    aEnvelope := aEnvelope + 0.01;
+    if aEnvelope > 1.0 then
+        aEnvelope := 1.0;
+end;
+
+procedure bbSeedRand(out aRand: TBbRand; aI1, aI2: LongWord);
 begin
     if aI1 = 0 then
-        gMcgn := 0
+        aRand.mcgn := 0
     else
-        gMcgn := aI1 or 1;
+        aRand.mcgn := aI1 or 1;
     if aI2 = LongWord(-1) then
         aI2 := aI1 + 1;
     if aI2 = 0 then
-        gSrgn := 0
+        aRand.srgn := 0
     else
-        gSrgn := (aI2 and $7FF) or 1;
+        aRand.srgn := (aI2 and $7FF) or 1;
 end;
 
-function bbRand: LongInt;
+function bbRand(var aRand: TBbRand): LongInt; inline;
 var
     r0, r1: LongWord;
 begin
-    r0 := gSrgn shr 15;
-    r1 := gSrgn xor r0;
+    r0 := aRand.srgn shr 15;
+    r1 := aRand.srgn xor r0;
     r0 := r1 shl 17;
-    gSrgn := r0 xor r1;
-    gMcgn := 69069 * gMcgn;
-    r1 := gMcgn xor gSrgn;
+    aRand.srgn := r0 xor r1;
+    aRand.mcgn := 69069 * aRand.mcgn;
+    r1 := aRand.mcgn xor aRand.srgn;
     Result := LongInt(r1);
 end;
 
@@ -159,13 +250,13 @@ end;
 * IR9.1 (incremental-resynth) — advance the generator by aCount draws in O(log n).
 *
 * Rendering only the edited stretch of a schedule means starting mid-stream, and a pink-noise voice
-* reads this GLOBAL generator twice per sample. Replaying every draw from the beginning would cost
+* reads this generator twice per sample. Replaying every draw from the beginning would cost
 * the whole file; both halves are jumpable in closed form instead:
 *
-*   gMcgn is a pure multiplicative congruential step, so n steps are 69069^n mod 2^32 — modular
+*   mcgn is a pure multiplicative congruential step, so n steps are 69069^n mod 2^32 — modular
 *   exponentiation by squaring.
 *
-*   gSrgn's step is XOR and SHIFT only, i.e. LINEAR over GF(2): the 32-bit word is a vector and the
+*   srgn's step is XOR and SHIFT only, i.e. LINEAR over GF(2): the 32-bit word is a vector and the
 *   step is a 32x32 binary matrix. n steps are that matrix to the n-th power, and a matrix is applied
 *   to a vector by XOR-ing the columns its set bits select. The matrix is built by stepping the 32
 *   unit vectors through the same code the scalar step uses, so it cannot drift from it.
@@ -206,7 +297,7 @@ begin
         aOut[bit] := bbSrgnApply(aLeft, aRight[bit]);
 end;
 
-procedure bbRandJump(aCount: QWord);
+procedure bbRandJump(var aRand: TBbRand; aCount: QWord);
 var
     baseCols, accCols, tmpCols: array[0..31] of LongWord;
     bit: Integer;
@@ -216,12 +307,12 @@ begin
     if aCount = 0 then
         Exit;
 
-    { gSrgn: identity matrix, then square-and-multiply over the step matrix. }
+    { srgn: identity matrix, then square-and-multiply over the step matrix. }
     for bit := 0 to 31 do
         accCols[bit] := LongWord(1) shl bit;
     bbSrgnStepColumns(baseCols);
 
-    { gMcgn: 69069^aCount by the same square-and-multiply, in plain modular arithmetic. }
+    { mcgn: 69069^aCount by the same square-and-multiply, in plain modular arithmetic. }
     mulAcc := 1;
     mulBase := 69069;
 
@@ -245,8 +336,8 @@ begin
         end;
     end;
 
-    gSrgn := bbSrgnApply(accCols, gSrgn);
-    gMcgn := mulAcc * gMcgn;
+    aRand.srgn := bbSrgnApply(accCols, aRand.srgn);
+    aRand.mcgn := mulAcc * aRand.mcgn;
 end;
 
 function bbLoPass(var aState: Integer; aValue: Integer): Integer;
