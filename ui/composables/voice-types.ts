@@ -55,6 +55,12 @@ export const SAM_TYPE_INDEX = voiceTypeIndexByName('sam')
 /** noise-voice: «Шум», the type with a colour, movement and width (NV-D1, NV-D2). Derived for the same reason. */
 export const NOISE_TYPE_INDEX = voiceTypeIndexByName('noise')
 
+/** noise-voice NV-D9: do the points of a voice of this type have a base frequency and a beat? Those of «Шум» do not, and
+ *  hold zeros there: an engine that does not know the type plays it as a binaural voice, and zeros make that silence. */
+export function voiceTypeHasFrequency(aTypeIndex: number): boolean {
+  return aTypeIndex !== NOISE_TYPE_INDEX
+}
+
 /**
  * sam-voice SAM-D9: may the interface turn «Моно» ON for a voice of this type? Not for SAM: its movement is the
  * difference between the ears, and the sum of the channels leaves a flutter of loudness in its place. A file that

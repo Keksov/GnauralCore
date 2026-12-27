@@ -34,7 +34,7 @@ import {
   pointValues,
   pointValuesBetween,
   samePointValues,
-  settlePointValues,
+  settlePoint,
   voicePointParam,
   withPointValues,
   type VoicePointParamKey,
@@ -428,7 +428,7 @@ function settleVoicePoints(v: GTrackVoice): GTrackVoice {
   let points: GTrackPoint[] | null = null
   for (let i = 0; i < v.points.length; i += 1) {
     const p = v.points[i]!
-    const settled = settlePointValues(p, v.typeIndex)
+    const settled = settlePoint(p, v.typeIndex)
     if (settled === p) continue
     if (points === null) points = [...v.points]
     points[i] = settled

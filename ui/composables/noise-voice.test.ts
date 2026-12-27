@@ -3,13 +3,16 @@
 // on the way is not an error but a silent loss, so each operation is named here. No value below is a default: one
 // restored from a constant instead of being carried would not match.
 import { describe, expect, test } from 'bun:test'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { createI18n } from 'vue-i18n'
 
 import type { GnauralScheduleData, GnauralScheduleEntry } from '../protocol'
 import en from '../i18n/en.json'
 import ru from '../i18n/ru.json'
 import { curvePointAt } from './free-hand-point'
-import { applyEndClickFix, applyZeroRunFix } from './gtrack-lint'
+import { applyEndClickFix, applyZeroRunFix, lintSchedule } from './gtrack-lint'
 import {
   GTrackModel,
   createGTrackHistory,
@@ -21,11 +24,20 @@ import {
   type GTrackSchedule,
 } from './gtrack-model'
 import { patchGnauralXml } from './gtrack-xml'
+import { buildNonameTemplateXml, nonameTemplateSignature } from './noname-template'
 import { VOICE_OWN_PROPS, defaultVoiceOwnValues, voiceOwnChangeLine, voiceOwnValues, type VoiceOwnKey } from './noise-voice'
+import { tableValuesToPointPatch } from './point-inspector-model'
 import { addPointAfter, copyPoints, deletePoints, insertAfter, pasteAt } from './point-table-ops'
+import { voiceFreqRange, voicesFreqRange } from './schedule-freq-range'
 import { planBranchMerge, resolveBranchMerge } from './undo-branch-merge'
+import { applyVoiceCreateAction, buildVoiceCreateSpec, createVoiceCreateState } from './voice-create-model'
 import { VOICE_POINT_PARAMS, defaultPointValues, pointValues, type VoicePointValues } from './voice-point-params'
 import { NOISE_TYPE_INDEX } from './voice-types'
+import { gnauralExeLocksEnabled } from '../../server/gnaural-exe-locks'
+import { resolveGnauralExecutablePath } from '../../server/gnaural-path'
+
+const { gnauralExePath, gnauralCwd } = resolveGnauralExecutablePath()
+const HAS_EXE = gnauralExeLocksEnabled('noise-voice.test.ts')
 
 const P = (noiseFlow: number, noiseFlowRate: number, noiseWidth: number): VoicePointValues => ({ noiseFlow, noiseFlowRate, noiseWidth })
 const A = P(10, 2, 20)
@@ -267,6 +279,135 @@ describe('properties of the voice', () => {
     const m = modelOf([A, B])
     expect(() => m.edit(() => m.setVoiceOwnValues(0, { noiseColor: 'purple' }), 'voice-own')).toThrow('unknown noiseColor purple')
   })
+})
+
+// NV3.3 (NV-D9, NV-D16): a point of «Шум» always has the three fields and never a frequency; a point of any other voice
+// never has the fields. Each gesture runs twice: on the model alone, and against what the engine says of the saved file.
+const NEW = { durationSec: 60, baseFreq: 200, beatFreq: 4, volL: 0.5, volR: 0.5, voiceTypeIndex: NOISE_TYPE_INDEX }
+const TONE = { baseFreq: 210, beatFreqHalf: 3, volL: 0.4, volR: 0.4 }
+const paste = (aModel: GTrackModel, aBlock: Parameters<typeof pasteAt>[2]): void =>
+  aModel.replaceVoicePoints(0, pasteAt(pointsOf(aModel), 1, aBlock, 'in-place')!)
+const GESTURES: Record<string, (aModel: GTrackModel) => void> = {
+  'paste of binaural rows': (m) => paste(m, [{ dtSec: 0, ...TONE }, { dtSec: 5, ...TONE }]),
+  'paste of its own rows': (m) => paste(m, copyPoints(modelOf([C, D]).schedule.voices[0]!.points, [0, 1])),
+  'the first point of an empty voice': (m) => m.replaceVoicePoints(0, addPointAfter([], null, { durationSec: 60, ...TONE })!.points),
+  'a point edited in the panel': (m) => m.setPointFields(0, 1, { ...tableValuesToPointPatch({ baseFreq: 300, beatFreq: 8, volL: 1, volR: 1 }) }),
+  'a value out of range': (m) => m.setPointFields(0, 0, P(140, 900, -3)),
+  'a fine value': (m) => m.setPointFields(0, 0, P(33.33333, 7.77777, 66.66666)),
+  // What applyVoiceXml of the track editor does with a parsed block that lacks the fields and has frequencies.
+  'an edit of the XML': (m) => {
+    m.setVoiceOwnValues(0, {})
+    m.replaceVoicePoints(0, [0, 30, 60].map((timeSec) => ({ id: '', timeSec, ...TONE })))
+  },
+  'a new voice': (m) => { m.addVoice(buildVoiceCreateSpec(createVoiceCreateState(NEW))) },
+}
+/** Everything a point of the voice may be asked for at once: the three fields within their bounds, and no frequency. */
+const settled = (aModel: GTrackModel): boolean => aModel.schedule.voices.every((voice) =>
+  VOICE_OWN_PROPS.every(({ key }) => key in voice) && voice.points.length > 0 && voice.points.every((p) =>
+    p.baseFreq === 0 && p.beatFreqHalf === 0 && (['noiseFlow', 'noiseFlowRate', 'noiseWidth'] as const).every((key) => Number.isFinite(p[key]))))
+
+describe('NV-D16, NV-D9: whatever the gesture, a commit leaves the three fields and no frequency', () => {
+  test.each(Object.keys(GESTURES))('%s', (aName) => {
+    const m = modelOf([A, B, C])
+    m.edit(() => GESTURES[aName]!(m), 'gesture')
+    expect(m.historySteps).toHaveLength(1)
+    expect(settled(m)).toBe(true)
+  })
+
+  test('which values they are: its own rows keep theirs, foreign ones take the defaults, one out of range is clamped', () => {
+    const after = (aName: string): VoicePointValues[] => {
+      const m = modelOf([A, B])
+      m.edit(() => GESTURES[aName]!(m), 'gesture')
+      return live(m)
+    }
+    expect(after('paste of its own rows')).toEqual(expect.arrayContaining([C, D]))
+    expect(after('paste of binaural rows').filter((v) => Bun.deepEquals(v, DEFAULTS))).toHaveLength(2)
+    expect(after('the first point of an empty voice')).toEqual([DEFAULTS])
+    expect(after('a point edited in the panel')).toEqual([A, B])
+    expect(after('a value out of range')).toEqual([P(100, 30, 0), B])
+  })
+
+  test('rows of «Шум» in a binaural voice leave no field behind and keep the frequencies of that voice', () => {
+    const data = dataOf([A, B])
+    const tone = new GTrackModel({ ...data, voices: [{ ...data.voices[0]!, type: 'binaural', typeIndex: 0 }] }, [], createGTrackHistory())
+    tone.edit(() => tone.replaceVoicePoints(0, [0, 10].map((timeSec) => ({ id: '', timeSec, ...TONE }))), 'point-insert')
+    tone.edit(() => paste(tone, copyPoints(modelOf([C, D]).schedule.voices[0]!.points, [0, 1])), 'point-insert')
+    expect(pointsOf(tone).length).toBeGreaterThan(2)
+    expect(pointsOf(tone).some((p) => VOICE_POINT_PARAMS.some(({ key }) => key in p))).toBe(false)
+    expect(pointsOf(tone)[0]!.baseFreq).toBe(210)
+  })
+
+  test('a voice already settled is not touched: the same points, no step', () => {
+    const m = modelOf([A, B])
+    const before = m.schedule.voices[0]!.points[1]
+    m.edit(() => m.setPointFields(0, 0, { volL: 0.2 }), 'point-edit')
+    expect(m.schedule.voices[0]!.points[1]).toBe(before!)
+    m.edit(() => m.setPointFields(0, 0, { baseFreq: 500 }), 'point-edit') // the zero comes back: nothing to record
+    expect(m.historySteps).toHaveLength(1)
+  })
+
+  test('the form of a new voice: defaults and no frequency at a base of 200 Hz; typed values stay; another type gets none', () => {
+    const state = createVoiceCreateState(NEW)
+    const points = (): readonly object[] => buildVoiceCreateSpec(state).points
+    expect(points()).toEqual([0, 60].map((timeSec) => expect.objectContaining({ timeSec, baseFreq: 0, beatFreqHalf: 0, ...DEFAULTS })))
+    const form = { timeSec: 60, baseFreq: 250, beatFreq: 6, volL: 0.5, volR: 0.5 }
+    applyVoiceCreateAction(state, 1, { kind: 'apply', values: { ...form, ...B } })
+    applyVoiceCreateAction(state, 1, { kind: 'apply', values: { ...form, volL: 0.3 } })
+    expect(points()[1]).toMatchObject({ baseFreq: 0, beatFreqHalf: 0, volL: 0.3, ...B })
+    state.typeIndex = 0
+    expect(points()[1]).toMatchObject({ baseFreq: 250, beatFreqHalf: 3 })
+    expect(points().some((p) => 'noiseFlow' in p)).toBe(false)
+  })
+
+  test('the auto range of the spectrum: «Шум» adds nothing to it and has none of its own', () => {
+    const noise = modelOf([A, B]).schedule.voices[0]!
+    const tone = { ...noise, id: 1, type: 'binaural', typeIndex: 0, points: noise.points.map((p) => ({ ...p, ...TONE })) }
+    expect(voiceFreqRange(noise)).toBeNull()
+    expect(voicesFreqRange([noise])).toBeNull()
+    expect(voicesFreqRange([noise, tone])).toEqual({ minHz: 207, maxHz: 213 })
+  })
+
+  test('the linter names a value out of its bounds and nothing within them', () => {
+    const named = (...aPoints: VoicePointValues[]): string[] =>
+      lintSchedule(modelOf(aPoints).schedule).filter((d) => d.rule === 'extreme-value').map((d) => String(d.messageParams?.details))
+    expect(named(P(0, 1, 0), P(100, 30, 100))).toEqual([])
+    for (const [bad, key] of [[P(101, 5, 5), 'noiseFlow'], [P(5, 0.5, 5), 'noiseFlowRate'], [P(5, 31, 5), 'noiseFlowRate'], [P(5, 5, -1), 'noiseWidth']] as const) {
+      expect(named(A, bad)).toHaveLength(1)
+      expect(named(A, bad)[0]).toContain(key)
+    }
+  })
+})
+
+// A difference of one value between the model and the dump of its file is a full rebuild on reload, and the journal goes
+// with it (JF7.6).
+describe.if(HAS_EXE)('the model after a gesture = the dump of the saved file', () => {
+  test('a new project and every gesture', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'noise-d16-'))
+    try {
+      const dumped = (aXml: string): GnauralScheduleData => {
+        const file = join(dir, 'x.gnaural')
+        writeFileSync(file, aXml)
+        const text = Bun.spawnSync([gnauralExePath, '--dump-schedule', file], { cwd: gnauralCwd }).stdout.toString()
+        return JSON.parse(text.slice(text.indexOf('{'))) as GnauralScheduleData
+      }
+      const template = buildNonameTemplateXml(NEW)
+      expect(template).toContain('basefreq="0" beatfreq="0"')
+      const opened = new GTrackModel(dumped(template))
+      expect(opened.currentSignature).toBe(nonameTemplateSignature(NEW))
+      expect([settled(opened), live(opened), own(opened)]).toEqual([true, [DEFAULTS, DEFAULTS], defaultVoiceOwnValues(NOISE_TYPE_INDEX)])
+
+      for (const [name, act] of Object.entries(GESTURES)) {
+        const m = new GTrackModel(dumped(template))
+        m.edit(() => act(m), 'gesture')
+        expect(`${name}: ${m.historySteps.length}`).toBe(`${name}: 1`)
+        const back = new GTrackModel(dumped(patchGnauralXml(template, m.schedule)))
+        expect(`${name}: ${back.currentSignature}`).toBe(`${name}: ${m.currentSignature}`)
+        expect(back.adoptUndoJournal(json(m.exportUndoJournal()))).toBe(true)
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }, 60_000)
 })
 
 describe('the file', () => {

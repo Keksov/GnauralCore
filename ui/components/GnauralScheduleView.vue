@@ -336,6 +336,7 @@ const WATER_ACTIVITY_VOICE_TYPES = new Set<GnauralScheduleVoice['type']>([
 ])
 const BROADBAND_VOICE_TYPES = new Set<GnauralScheduleVoice['type']>([
   'pink_noise',
+  'noise',
   'pcm',
 ])
 const MAIN_BG = '#f8fafc'

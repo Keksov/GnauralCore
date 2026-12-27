@@ -11,7 +11,7 @@
 // fragments to spread instead of bare assignments. Their keys always come in the order of the table.
 //
 // Pure data and transforms, no Vue: the server reads the table too (gnaural-session, gnaural-changed-range).
-import { NOISE_TYPE_INDEX, SAM_TYPE_INDEX } from './voice-types'
+import { NOISE_TYPE_INDEX, SAM_TYPE_INDEX, voiceTypeHasFrequency } from './voice-types'
 
 /** The values themselves, as a point holds them. */
 export interface VoicePointValues {
@@ -250,6 +250,17 @@ export function settlePointValues<T extends VoicePointValues>(aPoint: T, aTypeIn
     if (param.typeIndex === aTypeIndex) settled[param.key] = clampVoicePointValue(param, aPoint[param.key] ?? param.defaultValue)
   }
   return samePointValues(aPoint, settled) ? aPoint : withPointValues(aPoint, settled)
+}
+
+/** The whole point as a voice of this type holds it: the fields above and, where the type has no frequencies, zeros in
+ *  theirs (NV-D9). Run at every commit and on every new voice, so no gesture has to remember it. */
+export function settlePoint<T extends VoicePointValues & { readonly baseFreq: number; readonly beatFreqHalf: number }>(
+  aPoint: T,
+  aTypeIndex: number,
+): T {
+  const point = settlePointValues(aPoint, aTypeIndex)
+  if (voiceTypeHasFrequency(aTypeIndex) || (point.baseFreq === 0 && point.beatFreqHalf === 0)) return point
+  return { ...point, baseFreq: 0, beatFreqHalf: 0 }
 }
 
 /** Dump entry → the fields of the point at its start, or at its end. */

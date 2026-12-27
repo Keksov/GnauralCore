@@ -250,8 +250,7 @@ const isDuplicate = computed<boolean>(() => state.duplicateOf !== null)
 
 /** Те же подписи и тот же способ их собрать, что у вкладки Настроек (NewProjectSettingsTab.vue). */
 const voiceTypeOptions = computed(() =>
-  // noise-voice NV-D15: «Шум» появляется в списке шагом NV3.3 — вместе с полями своих точек.
-  VOICE_TYPES.filter((aType) => aType.name !== 'noise').map((aType) => ({ value: aType.index, label: t(`settings.newProjectVoiceTypes.${aType.name}`) })),
+  VOICE_TYPES.map((aType) => ({ value: aType.index, label: t(`settings.newProjectVoiceTypes.${aType.name}`) })),
 )
 
 const pointCountOptions = computed(() => [

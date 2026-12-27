@@ -23,7 +23,8 @@
 import type { GTrackPoint, GTrackSchedule, GTrackVoice } from './gtrack-model'
 import { scheduleSignature } from './gtrack-model'
 import { formatXmlNumber, serializeVoiceBlock } from './gtrack-xml'
-import { defaultPointValues, mapPointValues } from './voice-point-params'
+import { defaultVoiceOwnValues } from './noise-voice'
+import { mapPointValues, settlePoint } from './voice-point-params'
 import { VOICE_TYPES } from './voice-types'
 
 /**
@@ -88,17 +89,16 @@ export function buildNonameTemplateSchedule(aDefaults: NewProjectDefaults): GTra
   // GTrackPoint.id — сессионная идентичность для дельт журнала (BM-D2). В файл она не попадает
   // никогда и В ПОДПИСЬ НЕ ВХОДИТ (BM-D3: подпись считается по проекции без id), поэтому пустая
   // строка здесь не «заглушка на потом», а единственное честное значение: у заготовки нет сессии.
-  const point = (aTimeSec: number): GTrackPoint => ({
+  // Полей отдельных типов (у SAM — глубины, у «Шума» — движения, скорости и ширины) среди умолчаний Настроек нет: новая
+  // точка получает те же, что у движка (SAM-D11). Частот у «Шума» нет, и умолчание Настроек он не берёт (NV-D9).
+  const point = (aTimeSec: number): GTrackPoint => settlePoint({
     id: '',
     timeSec: aTimeSec,
     baseFreq: aDefaults.baseFreq,
     beatFreqHalf: aDefaults.beatFreq / 2,
     volL: aDefaults.volL,
     volR: aDefaults.volR,
-    // Полей отдельных типов (у SAM — глубины) среди умолчаний Настроек нет — новая точка получает те же, что у
-    // движка (SAM-D11).
-    ...defaultPointValues(voiceType.index),
-  })
+  }, voiceType.index)
 
   const voice: GTrackVoice = {
     id: 0,
@@ -112,6 +112,7 @@ export function buildNonameTemplateSchedule(aDefaults: NewProjectDefaults): GTra
     audioFilePath: '',
     points: [point(0), point(aDefaults.durationSec)],
     preparse: false,
+    ...defaultVoiceOwnValues(voiceType.index),
   }
 
   return {

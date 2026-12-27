@@ -9,7 +9,7 @@
 // entries[] model and is deliberately NOT migrated here, see plan SA1.1):
 //  - tonal voices contribute base ± beat/2 to the union; a SAM voice — base ± 2 beats (sam-voice SAM-D13): its
 //    phase swing puts sidebands at base ± k·beat, and the first two hold 99 % of the power at the full 180°;
-//  - broadband voices (pink_noise / pcm) look the same under any crop — excluded;
+//  - broadband voices (pink_noise / noise / pcm) look the same under any crop — excluded;
 //  - water voices (rain / waterdrops) are excluded because their fields are NOT
 //    frequencies: beatFreqHalf carries the drop count and baseFreq the trigger
 //    threshold (normalizeWaterDropCount / normalizeWaterTriggerThreshold), so a naive
@@ -33,6 +33,7 @@ export const WATER_ACTIVITY_VOICE_TYPES = new Set<string>([
 ])
 export const BROADBAND_VOICE_TYPES = new Set<string>([
   'pink_noise',
+  'noise',
   'pcm',
 ])
 

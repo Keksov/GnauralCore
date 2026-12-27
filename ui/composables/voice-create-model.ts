@@ -40,7 +40,7 @@ import {
   type PointInspectorSnapshot,
 } from './point-inspector-model'
 import { duplicateVoiceDescription } from './voice-actions'
-import { mapPointValues, pointValues, settlePointValues } from './voice-point-params'
+import { mapPointValues, pointValues, settlePoint, settlePointValues } from './voice-point-params'
 import { PCM_TYPE_INDEX, VOICE_TYPES, voiceTypeTakesMono } from './voice-types'
 
 /**
@@ -456,9 +456,9 @@ export function buildVoiceCreateSpec(aState: VoiceCreateState): GTrackVoiceSpec 
     color: aState.color,
     // Разрешённого пути у нового голоса нет ни у одного типа: PCM его получит через свою ручку.
     audioFilePath: '',
-    // Тип меняют и после набора глубины, поэтому решает он, а не наличие поля в черновике. Копия — чтобы в голос не
-    // ушёл объект самого черновика.
-    points: aState.points.slice(0, aState.pointCount).map((aPoint) => ({ ...settlePointValues(aPoint, voiceType.index) })),
+    // Тип меняют и после набора значений, поэтому решает он, а не наличие поля в черновике; у «Шума» частот нет
+    // (NV-D9). Копия — чтобы в голос не ушёл объект самого черновика.
+    points: aState.points.slice(0, aState.pointCount).map((aPoint) => ({ ...settlePoint(aPoint, voiceType.index) })),
   }
 }
 
