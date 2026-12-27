@@ -4,6 +4,7 @@
 
 import { pointBalance, pointBeatFreq, pointVolume, type GTrackPoint, type GTrackVoice } from './gtrack-model'
 import {
+  VOICE_POINT_PARAMS,
   clampVoicePointValue,
   isVoicePointMode,
   voicePointParam,
@@ -11,16 +12,17 @@ import {
   type VoicePointMode,
   type VoicePointParamKey,
 } from './voice-point-params'
-import { PCM_TYPE_INDEX, SAM_TYPE_INDEX } from './voice-types'
+import { PCM_TYPE_INDEX, SAM_TYPE_INDEX, voiceTypeHasFrequency } from './voice-types'
 
 /**
  * pcm-viz PCV-D15: 'clips' — the clip lane. Its axis, its point value and every drag are the VOLUME's
  * (`isVolumeAxisMode`); only the underlay differs (full-height clip blocks) and only PCM voices are drawn.
  * Placed before 'volume' in the canonical order, so a lane showing both stacks the clips above the curve.
- * sam-voice SAM-D13: 'depth' — the modulation depth of SAM voices, 0..180°; only they are drawn on it.
+ * sam-voice SAM-D13: 'depth' — the modulation depth of SAM voices, 0..180°; only they are drawn on it. noise-voice
+ * NV-D19: 'flow', 'flowRate', 'width' — the movement of «Шум», its speed and the width, likewise.
  */
 export type GTrackMode = 'base' | 'beat' | VoicePointMode | 'clips' | 'volume' | 'balance'
-export const GTRACK_MODES: readonly GTrackMode[] = ['base', 'beat', 'depth', 'clips', 'volume', 'balance']
+export const GTRACK_MODES: readonly GTrackMode[] = ['base', 'beat', 'depth', 'flow', 'flowRate', 'width', 'clips', 'volume', 'balance']
 
 /** PCV-D15: the modes drawn on the 0..1 volume axis with the volume's value, drag and balance corridor. */
 export function isVolumeAxisMode(aMode: GTrackMode): boolean {
@@ -28,18 +30,26 @@ export function isVolumeAxisMode(aMode: GTrackMode): boolean {
 }
 
 /**
- * PCV-D15, SAM-D13: the modes a menu OFFERS — «Клипы» only where there is a PCM voice to show, «Глубина» only where
- * there is a SAM one (`aHas`), or where the mode is already on (`aShown`, so it can be switched off). Every other
- * mode is always offered.
+ * SAM-D13, NV-D19: the modes that draw a field of these voices' own types — «Глубина» where there is a SAM voice,
+ * «Движение», «Скорость движения» and «Ширина» where there is a «Шум» one.
  */
-export function offeredModes(aHas: { readonly pcm: boolean; readonly sam: boolean }, aShown: readonly GTrackMode[] = []): GTrackMode[] {
-  return GTRACK_MODES.filter((m) => aShown.includes(m) || (m === 'clips' ? aHas.pcm : m === 'depth' ? aHas.sam : true))
+export function ownModesOf(aVoices: readonly Pick<GTrackVoice, 'typeIndex'>[]): VoicePointMode[] {
+  return VOICE_POINT_PARAMS.filter((param) => aVoices.some((v) => v.typeIndex === param.typeIndex)).map((param) => param.mode)
+}
+
+/**
+ * PCV-D15, SAM-D13: the modes a menu OFFERS — «Клипы» only where there is a PCM voice to show, a mode of one voice type
+ * only where there is such a voice (`aHas.own`, see ownModesOf), or where the mode is already on (`aShown`, so it can be
+ * switched off). Every other mode is always offered.
+ */
+export function offeredModes(aHas: { readonly pcm: boolean; readonly own: readonly VoicePointMode[] }, aShown: readonly GTrackMode[] = []): GTrackMode[] {
+  return GTRACK_MODES.filter((m) => aShown.includes(m) || (m === 'clips' ? aHas.pcm : isVoicePointMode(m) ? aHas.own.includes(m) : true))
 }
 
 /** sam-voice SAM-D16: the beat band is «base ± beat/2», the two carriers of a binaural voice. A SAM voice has one
- *  carrier in both ears, so there is no band to draw, to grab or to make room for on the axis. */
+ *  carrier in both ears, so there is no band to draw, to grab or to make room for on the axis. «Шум» has no carrier at all (NV-D9). */
 export function voiceHasBeatBand(aVoice: Pick<GTrackVoice, 'typeIndex'>): boolean {
-  return aVoice.typeIndex !== SAM_TYPE_INDEX
+  return aVoice.typeIndex !== SAM_TYPE_INDEX && voiceTypeHasFrequency(aVoice.typeIndex)
 }
 
 /**
@@ -48,13 +58,14 @@ export function voiceHasBeatBand(aVoice: Pick<GTrackVoice, 'typeIndex'>): boolea
  * Before this its 0 Hz line was pinned to the bottom edge with its launch points on it, which read as
  * a meaningless curve. Its points stay reachable where they mean something: volume and balance.
  * PCV-D15: the clip lane ('clips') is the other way round — it draws PCM voices only.
+ * noise-voice NV-D9: «Шум» has no frequency either, and is not plotted there for the same reason.
  */
 export function voicePlottedInMode(aVoice: Pick<GTrackVoice, 'typeIndex'>, aMode: GTrackMode): boolean {
   const pcm = aVoice.typeIndex === PCM_TYPE_INDEX
   if (aMode === 'clips') return pcm
   const own = voicePointParamOfMode(aMode)
   if (own !== undefined) return aVoice.typeIndex === own.typeIndex
-  return !(pcm && (aMode === 'base' || aMode === 'beat'))
+  return !((pcm || !voiceTypeHasFrequency(aVoice.typeIndex)) && (aMode === 'base' || aMode === 'beat'))
 }
 
 /** PCV-D17: the graph has voices but plots none of them (a frequency graph of PCM voices only). */

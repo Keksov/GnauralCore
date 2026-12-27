@@ -598,6 +598,8 @@
     "gtrackClipNoFrequency": "У клипов нет частоты — они видны в «Клипах», «Громкости» и «Балансе»",
     "gtrackClipNoClips": "На полосе нет клипов — режим для PCM-голосов",
     "gtrackDepthNoSam": "На полосе нет голосов SAM — глубина есть только у них",
+    "gtrackFlowNoNoise": "На полосе нет голосов «Шум» — движение, скорость и ширина есть только у них",
+    "gtrackNoiseNoFrequency": "У «Шума» нет частоты — он виден в «Движении», «Ширине», «Громкости» и «Балансе»",
     "gtrackClipFile": "Файл",
     "gtrackClipSounds": "Звучит",
     "gtrackClipSoundsOf": "{play} с из {entry} с",

@@ -36,7 +36,7 @@
     <!-- GT3.7 (owner req. 10): mark a lane that contains a generated (preparse) voice. -->
     <span v-if="hasPreparse" class="gtrack-view__badge">{{ t('audio.gtrackGenerated') }}</span>
     <!-- pcm-viz PCV-D17: a frequency graph of PCM voices only — nothing is plotted, so say why. -->
-    <span v-if="nothingToPlot" class="gtrack-view__no-plot" data-gtrack-no-plot="1">{{ t(mode === 'clips' ? 'audio.gtrackClipNoClips' : mode === 'depth' ? 'audio.gtrackDepthNoSam' : 'audio.gtrackClipNoFrequency') }}</span>
+    <span v-if="nothingToPlot" class="gtrack-view__no-plot" data-gtrack-no-plot="1">{{ t(noPlotKey) }}</span>
     <!-- ME1.1 (ME-D1, owner 2026-09-04: «иконка-глаз в каждом типе графика»): the hide-eye every
          schedule graph now carries, in the same top-right corner as the solo wave/spectrum ones
          (LS-D10, WaveformView.__actions). No gear beside it — a lane's gear lives in the track bar
@@ -132,8 +132,8 @@ import { CLIP_LABEL_PAD_PX, clipFileName, clipLabelMeasure, drawClipCapsules, dr
 import { CLIP_NAME_GAP_PX, clipLaneNameColumn, clipNameLabelAt, type ClipNameLabel, type ClipNameSource } from '../composables/clip-name-labels'
 import { pcmClipTooltip } from '../composables/pcm-clip-tooltip'
 import { GTRACK_AXIS_MARGIN, GTRACK_DRAG_THRESHOLD_PX } from '../composables/gtrack-plot-margins'
-import { pointHasFrequency, voicePointParamsIn, waveSeconds, type VoicePointParam } from '../composables/voice-point-params'
-import { PCM_TYPE_INDEX } from '../composables/voice-types'
+import { pointHasFrequency, voicePointParamOfMode, voicePointParamsIn, waveSeconds, type VoicePointParam } from '../composables/voice-point-params'
+import { PCM_TYPE_INDEX, SAM_TYPE_INDEX } from '../composables/voice-types'
 // pcm-viz PCV2.3 (PCV-D8): the capsule's fill is the clip's timbre colour on the project-wide scale.
 import { pcmTimbreColor, type PcmTimbreScale } from '../composables/pcm-timbre'
 import {
@@ -350,6 +350,13 @@ const hasData = computed(() => props.durationSec > 0 && props.voices.length > 0)
 // GT3.7: true when any voice in this lane is a locked generator (preparse) voice.
 const hasPreparse = computed(() => props.voices.some((v) => v.preparse))
 const nothingToPlot = computed(() => hasData.value && modeHasNothingToPlot(props.voices, props.mode))
+/** What an empty graph says: whose the mode is, or why these voices are not on it. */
+const noPlotKey = computed<string>(() => {
+  if (props.mode === 'clips') return 'audio.gtrackClipNoClips'
+  const own = voicePointParamOfMode(props.mode)
+  if (own !== undefined) return own.typeIndex === SAM_TYPE_INDEX ? 'audio.gtrackDepthNoSam' : 'audio.gtrackFlowNoNoise'
+  return props.voices.some((v) => v.typeIndex === PCM_TYPE_INDEX) ? 'audio.gtrackClipNoFrequency' : 'audio.gtrackNoiseNoFrequency'
+})
 // pcm-viz PCV2.1 (PCV-D5, PCV-D14): the clip files this graph draws capsules for — none unless it is a
 // volume graph with «Клипы» on. A PCM voice whose file the engine did not resolve (empty path) has
 // nothing to summarise; it keeps the plain curve.

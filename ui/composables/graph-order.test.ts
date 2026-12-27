@@ -1,7 +1,7 @@
 // graph-dragbars GD1.1 — the ordering model behind the per-graph drag bars (GD-D2).
 import { describe, expect, test } from 'bun:test'
 
-import { GTRACK_MODES } from './gtrack-render'
+import { GTRACK_MODES, offeredModes } from './gtrack-render'
 import {
   CANONICAL_LANE_GRAPHS,
   LANE_GRAPH_SPECTRUM,
@@ -80,9 +80,9 @@ describe('resolveOrder (GD-D2)', () => {
   })
   test('the common case: a lane whose curves were dragged gains its spectrum sub-lane', () => {
     // Everything the owner ever arranged is in `stored`; only the newly enabled sub-lane is not.
-    // PCV-D15: a lane without a PCM voice never shows «Клипы» — the four curve modes are what is on screen.
-    // SAM-D13: the same for a lane without a SAM voice and «Глубина».
-    const present = [...GTRACK_MODES.filter((m) => m !== 'clips' && m !== 'depth').map(modeGraphId), LANE_GRAPH_WAVE, LANE_GRAPH_SPECTRUM]
+    // PCV-D15, SAM-D13, NV-D19: a lane of ordinary voices never shows the modes of one voice type — the four common
+    // curves are what is on screen.
+    const present = [...offeredModes({ pcm: false, own: [] }).map(modeGraphId), LANE_GRAPH_WAVE, LANE_GRAPH_SPECTRUM]
     const dragged = [modeGraphId('volume'), modeGraphId('base'), modeGraphId('beat'), modeGraphId('balance'), LANE_GRAPH_WAVE]
     const out = resolveOrder(present, dragged)
     expect(out).toEqual([...dragged, LANE_GRAPH_SPECTRUM]) // lands under the wave, its neighbour

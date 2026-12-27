@@ -155,7 +155,7 @@ const SpectrogramOverridesView = defineAsyncComponent(() => import('./Spectrogra
 const hasDetail = computed(() => props.snapshot.form !== null || props.snapshot.overallForm !== null)
 
 // PCV-D15: «Клипы» — режим только PCM-дорожки, в «Все в типе…» его нет (превратил бы тональные дорожки в пустые графики).
-const allModes = computed(() => offeredModes({ pcm: false, sam: false }))
+const allModes = computed(() => offeredModes({ pcm: false, own: [] }))
 const presets = computed(() => [
   { kind: 'merge-all', icon: 'call_merge', label: t('audio.gtrackMergeAll'), action: { kind: 'merge-all' } as LanePanelAction },
   { kind: 'spread-all', icon: 'call_split', label: t('audio.gtrackSpreadAll'), action: { kind: 'spread-all' } as LanePanelAction },

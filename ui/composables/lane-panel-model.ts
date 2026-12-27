@@ -15,8 +15,8 @@
 // и переразрешается после пересборки модели (LNP-D12); здесь — чистое правило переразрешения.
 import { laneSoloGraphsShown, laneSoloHiddenParts, type LaneSoloGraphsInput } from './lane-solo-graphs'
 import type { SoloPart } from './lane-solo-audio'
-import { voiceHasBeatBand, type GTrackMode } from './gtrack-render'
-import { SAM_TYPE_INDEX } from './voice-types'
+import { ownModesOf, voiceHasBeatBand, type GTrackMode } from './gtrack-render'
+import type { VoicePointMode } from './voice-point-params'
 import { laneBlockId, resolveOrder } from './graph-order'
 import { laneAccentColor, laneOwnColor, laneStripeColor } from './gtrack-voice-color'
 import { laneAudioViewOf, laneIsAudioOnly, type LaneAudioView, type LaneAudioViewShown } from './lane-audio-view'
@@ -141,13 +141,14 @@ export interface LaneFormSnapshot {
   readonly hiddenParts: readonly SoloPart[]
   readonly curvesShown: boolean
   readonly beatBand: boolean
-  /** sam-voice SAM-D16: есть ли на полосе голос, у которого полоса бита бывает (не SAM). Пустая полоса — да. */
+  /** sam-voice SAM-D16: есть ли на полосе голос, у которого полоса бита бывает (не SAM и не «Шум»). Пустая полоса — да. */
   readonly beatBandAvailable: boolean
   readonly balanceBand: boolean
   readonly clipBand: boolean
   readonly clipBandAvailable: boolean
-  /** sam-voice SAM-D13: на полосе есть голос SAM — предлагается режим «Глубина». */
-  readonly depthAvailable: boolean
+  /** Режимы, которые есть у голосов этой полосы и не у всех: «Глубина» у SAM (SAM-D13), «Движение», «Скорость движения» и
+   *  «Ширина» у «Шума» (NV-D19). */
+  readonly ownModes: readonly VoicePointMode[]
   readonly clipStrip: boolean
   readonly clipStripAvailable: boolean
   /**
@@ -373,7 +374,7 @@ export function buildLaneFormSnapshot(
     balanceBand: aLane.balanceBand,
     clipBand: aLane.clipBand,
     clipBandAvailable: aLane.clipBandAvailable,
-    depthAvailable: laneVoices.some((aVoice) => aVoice.typeIndex === SAM_TYPE_INDEX),
+    ownModes: ownModesOf(laneVoices),
     clipStrip: aLane.clipStrip,
     clipStripAvailable: aLane.clipStripAvailable,
     audioOnly: laneIsAudioOnly(laneVoices),

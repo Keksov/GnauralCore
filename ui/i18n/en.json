@@ -598,6 +598,8 @@
     "gtrackClipNoFrequency": "Clips have no frequency — see them in Clips, Volume and Balance",
     "gtrackClipNoClips": "No clips on this lane — the mode is for PCM voices",
     "gtrackDepthNoSam": "No SAM voices on this lane — only they have a depth",
+    "gtrackFlowNoNoise": "No noise voices on this lane — only they have movement, speed and width",
+    "gtrackNoiseNoFrequency": "Noise has no frequency — see it in Movement, Width, Volume and Balance",
     "gtrackClipFile": "File",
     "gtrackClipSounds": "Sounds",
     "gtrackClipSoundsOf": "{play} s of {entry} s",

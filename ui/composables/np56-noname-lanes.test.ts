@@ -35,7 +35,7 @@ import { scheduleContentSignature } from './gtrack-model'
 import { applyNonameViewTemplate, resetNonameWithView, storeNonameViewTemplate } from './noname-view-template'
 import { applyGtrackLanesTemplate, isGtrackLanesTemplatePending, takeGtrackLanesTemplate } from './gtrack-lanes-template'
 import { NEW_VOICE_LANE } from './voice-actions'
-import { SAM_TYPE_INDEX } from './voice-types'
+import { NOISE_TYPE_INDEX, SAM_TYPE_INDEX } from './voice-types'
 import { DEFAULT_NEW_PROJECT_DEFAULTS } from '../stores/new-project-defaults'
 import { useStartupProjectStore } from '../stores/startup-project'
 import { useAudioStore } from '../stores/audio'
@@ -390,20 +390,23 @@ describe('NP5.6: голос ЗАГОТОВКИ получает дорожку b
     expect(storedModes(NONAME)).toEqual([['base', 'beat']])
   })
 
-  test('SAM-D17: заготовка с голосом SAM — ещё и «Глубина»: на экране и в хранилищах', async () => {
+  for (const [name, voiceTypeIndex, modes] of [
+    ['SAM-D17: заготовка с голосом SAM — ещё и «Глубина»', SAM_TYPE_INDEX, ['base', 'beat', 'depth']],
+    ['NV-D19: заготовка с «Шумом» — «Движение», «Ширина» и «Громкость»', NOISE_TYPE_INDEX, ['flow', 'width', 'volume']],
+  ] as const) test(`${name}: на экране и в хранилищах`, async () => {
     const h = makeHarness()
-    const defaults = { ...DEFAULT_NEW_PROJECT_DEFAULTS, voiceTypeIndex: SAM_TYPE_INDEX }
+    const defaults = { ...DEFAULT_NEW_PROJECT_DEFAULTS, voiceTypeIndex }
     // Мимо экрана — одни хранилища, ещё до всякого открытия.
     storeNonameViewTemplate(NONAME, defaults)
     await settle()
-    expect(storedModes(NONAME)).toEqual([['base', 'beat', 'depth']])
+    expect(storedModes(NONAME)).toEqual([[...modes]])
 
     // На экране раскладку даёт МЕТКА: хранилища заранее испорчены, чтобы не ответили вместо неё.
     applyNonameViewTemplate(NONAME, defaults)
     storage.set(LANES_STORAGE_KEY, JSON.stringify({ [NONAME]: [STALE_LANE] }))
     await h.open(NONAME, scheduleFixture(1, 210))
-    expect(laneShapes(h).map((aLane) => aLane.modes)).toEqual([['base', 'beat', 'depth']])
-    expect(sectionModes(NONAME)).toEqual([['base', 'beat', 'depth']])
+    expect(laneShapes(h).map((aLane) => aLane.modes)).toEqual([[...modes]])
+    expect(sectionModes(NONAME)).toEqual([[...modes]])
   })
 })
 

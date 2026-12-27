@@ -309,9 +309,9 @@ import ColorSwatchPicker from './ColorSwatchPicker.vue'
 
 import { SOLO_PARTS, soloActive, soloParts, type SoloPart } from '../composables/lane-solo-audio'
 import { offeredModes } from '../composables/gtrack-render'
+import { isVoicePointMode } from '../composables/voice-point-params'
 import { laneModeBands, type LaneBand } from '../composables/lane-view-bands'
 import type { LaneFormSnapshot, LanePanelAction } from '../composables/lane-panel-model'
-import type { GTrackMode } from '../composables/gtrack-render'
 import type { AudioClipView } from '../composables/lane-audio-view'
 import type { WaveformScale } from '../composables/waveform-form-model'
 
@@ -336,9 +336,10 @@ const WAVE_SCALE_OPTIONS: { label: string; value: WaveformScale; slot: string }[
 ]
 
 // LS-D15: по строке на режим кривых; полосы режима — на его строке (laneModeBands, PCV-D5). PCV-D15: «Клипы» —
-// строка только у дорожки с PCM-голосом (или там, где режим включён, — чтобы его можно было снять), offeredModes. SAM-D13: «Глубина» — так же, у дорожки с голосом SAM.
+// строка только у дорожки с PCM-голосом (или там, где режим включён, — чтобы его можно было снять), offeredModes. Так же — режимы одного типа
+// голоса: «Глубина» у дорожки с SAM (SAM-D13), «Движение», «Скорость движения» и «Ширина» — с «Шумом» (NV-D19).
 const modeRows = computed(() =>
-  offeredModes({ pcm: props.form.clipBandAvailable, sam: props.form.depthAvailable }, props.form.modes).map((mode) => ({
+  offeredModes({ pcm: props.form.clipBandAvailable, own: props.form.ownModes }, props.form.modes).map((mode) => ({
     mode,
     on: props.form.modes.includes(mode),
     label: t(`audio.gtrackMode_${mode}`),
@@ -362,8 +363,7 @@ const CLIP_VIEW_LABEL_KEY: Readonly<Record<AudioClipView, string>> = {
 const clipViewOptions = computed(() => CLIP_VIEWS.map((aView) => ({ label: t(CLIP_VIEW_LABEL_KEY[aView]), value: aView, slot: aView })))
 // «Полоса баланса» — подложка «Клипов» и «Громкости» (laneModeBands): инертна, пока график клипов скрыт.
 const balanceBandLive = computed(() => props.form.audioView.keepClipView !== 'hidden')
-const FREQUENCY_MODES: readonly GTrackMode[] = ['base', 'beat', 'depth']
-const staleFrequencyModes = computed(() => FREQUENCY_MODES.filter((aMode) => props.form.modes.includes(aMode)))
+const staleFrequencyModes = computed(() => props.form.modes.filter((aMode) => aMode === 'base' || aMode === 'beat' || isVoicePointMode(aMode)))
 
 function onBand(aBand: LaneBand, aOn: boolean): void {
   const laneId = props.form.laneId

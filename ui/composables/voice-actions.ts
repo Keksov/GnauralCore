@@ -27,7 +27,7 @@ import { resolveCurrentVoiceId } from './current-voice'
 import { voiceDisplayName } from './track-editor-model'
 import type { GTrackVoice } from './gtrack-model'
 import type { GTrackNewLaneConfig } from './use-gtrack-lanes'
-import { PCM_TYPE_INDEX, SAM_TYPE_INDEX } from './voice-types'
+import { NOISE_TYPE_INDEX, PCM_TYPE_INDEX, SAM_TYPE_INDEX } from './voice-types'
 
 /**
  * NP-D9, первая половина («дорожка modes ['base','beat'], соло off»): раскладка дорожки, которую
@@ -61,10 +61,15 @@ export const NEW_PCM_VOICE_LANE: GTrackNewLaneConfig = { modes: ['clips'], soloM
 /** sam-voice SAM-D17 (владелец: «включай график «Глубина» сразу у нового голоса SAM»): NP-D9 и кривая глубины. */
 export const NEW_SAM_VOICE_LANE: GTrackNewLaneConfig = { ...NEW_VOICE_LANE, modes: [...NEW_VOICE_LANE.modes, 'depth'] }
 
+/** noise-voice NV-D19: у «Шума» частоты нет, и полоса открывается с «Движением», «Шириной» и «Громкостью». Скорость включают
+ *  сами: при движении 0 % она ни на что не влияет. */
+export const NEW_NOISE_VOICE_LANE: GTrackNewLaneConfig = { modes: ['flow', 'width', 'volume'], soloMode: 'off' }
+
 /** Раскладка дорожки НОВОГО голоса по его типу — из диалога «Добавить голос…» и из заготовки проекта (её тип задают
- *  Настройки): NP-D9, для PCM — «Клипы», для SAM — ещё и «Глубина». */
+ *  Настройки): NP-D9, для PCM — «Клипы», для SAM — ещё и «Глубина», для «Шума» — свои кривые. */
 export function newVoiceLaneFor(aSpec: { readonly typeIndex: number }): GTrackNewLaneConfig {
   if (aSpec.typeIndex === PCM_TYPE_INDEX) return NEW_PCM_VOICE_LANE
+  if (aSpec.typeIndex === NOISE_TYPE_INDEX) return NEW_NOISE_VOICE_LANE
   return aSpec.typeIndex === SAM_TYPE_INDEX ? NEW_SAM_VOICE_LANE : NEW_VOICE_LANE
 }
 

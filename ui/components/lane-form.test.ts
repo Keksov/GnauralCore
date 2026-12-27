@@ -65,6 +65,7 @@ async function loadLaneForm(): Promise<Component> {
     './ColorSwatchPicker.vue': pickerStub,
     '../composables/lane-solo-audio': Bun.resolveSync('../composables/lane-solo-audio', DIR),
     '../composables/gtrack-render': Bun.resolveSync('../composables/gtrack-render', DIR),
+    '../composables/voice-point-params': Bun.resolveSync('../composables/voice-point-params', DIR),
     '../composables/lane-view-bands': Bun.resolveSync('../composables/lane-view-bands', DIR),
   }
   const { descriptor, errors } = parse(readFileSync(SFC_PATH, 'utf8'), { filename: SFC_PATH })
@@ -172,7 +173,7 @@ const FORM: LaneFormSnapshot = {
   balanceBand: true,
   clipBand: true,
   clipBandAvailable: true,
-  depthAvailable: false,
+  ownModes: [],
   clipStrip: false,
   clipStripAvailable: true,
   audioOnly: false,

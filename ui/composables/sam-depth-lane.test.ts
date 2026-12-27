@@ -12,7 +12,7 @@ import { effectScope, nextTick, ref } from 'vue'
 import type { GnauralScheduleData, GnauralScheduleEntry } from '../protocol'
 import type { GTrackPoint, GTrackVoice } from './gtrack-model'
 import {
-  GTRACK_MODES, gtrackAxis, modeHasNothingToPlot, offeredModes, pointValue, unitToValue, valuePatchForMode, valueToUnit,
+  GTRACK_MODES, gtrackAxis, modeHasNothingToPlot, offeredModes, ownModesOf, pointValue, unitToValue, valuePatchForMode, valueToUnit,
   voiceHasBeatBand, voicePlottedInMode,
 } from './gtrack-render'
 import { buildLaneFormSnapshot, type LanePanelLaneInput, type LanePanelVoiceInput } from './lane-panel-model'
@@ -29,9 +29,9 @@ const point = (samDepth?: number): GTrackPoint => ({
 
 describe('где режим есть', () => {
   test('предлагается полосе с SAM и там, где уже включён', () => {
-    expect(offeredModes({ pcm: false, sam: true })).toEqual(['base', 'beat', 'depth', 'volume', 'balance'])
-    expect(offeredModes({ pcm: false, sam: false })).not.toContain('depth')
-    expect(offeredModes({ pcm: false, sam: false }, ['depth'])).toContain('depth')
+    expect(offeredModes({ pcm: false, own: ownModesOf([type(SAM_TYPE_INDEX)]) })).toEqual(['base', 'beat', 'depth', 'volume', 'balance'])
+    expect(offeredModes({ pcm: false, own: [] })).not.toContain('depth')
+    expect(offeredModes({ pcm: false, own: [] }, ['depth'])).toContain('depth')
   })
 
   test('рисуются на нём одни голоса SAM; на прочих режимах SAM рисуется как тональный', () => {
@@ -81,7 +81,7 @@ describe('полосы бита у SAM нет (SAM-D16)', () => {
     }
     expect(span(SAM_TYPE_INDEX, true)).toEqual(span(SAM_TYPE_INDEX, false))
     expect(span(0, true)).not.toEqual(span(0, false))
-    expect(VOICE_TYPES.filter((v) => !voiceHasBeatBand(type(v.index))).map((v) => v.name)).toEqual(['sam'])
+    expect(VOICE_TYPES.filter((v) => !voiceHasBeatBand(type(v.index))).map((v) => v.name)).toEqual(['sam', 'noise'])
   })
 
   const lane = { id: 1, voiceIds: [SAM], modes: ['base'], beatBand: true, balanceBand: true, clipBand: false, clipBandAvailable: false, soloMode: 'off' } as unknown as LanePanelLaneInput
@@ -92,7 +92,7 @@ describe('полосы бита у SAM нет (SAM-D16)', () => {
     const sam = formOf([voiceIn(SAM, SAM_TYPE_INDEX)])
     const both = formOf([voiceIn(SAM, SAM_TYPE_INDEX), voiceIn(BIN, 0)])
     const bin = formOf([voiceIn(BIN, 0)])
-    expect([sam, both, bin].map((f) => [f.depthAvailable, f.beatBandAvailable])).toEqual([[true, false], [true, true], [false, true]])
+    expect([sam, both, bin].map((f) => [f.ownModes, f.beatBandAvailable])).toEqual([[['depth'], false], [['depth'], true], [[], true]])
     expect(laneModeBands('base', sam)).toEqual([])
     expect(laneModeBands('base', both)).toEqual([{ band: 'beat', on: true }])
   })

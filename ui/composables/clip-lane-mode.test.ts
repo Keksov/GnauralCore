@@ -18,12 +18,12 @@ const BINAURAL = { typeIndex: voiceTypeIndexByName('binaural') }
 
 describe('the mode list', () => {
   test('«Клипы» stands right before «Громкость» — a lane showing both stacks the clips above the curve', () => {
-    expect([...GTRACK_MODES]).toEqual(['base', 'beat', 'depth', 'clips', 'volume', 'balance'])
+    expect([...GTRACK_MODES]).toEqual(['base', 'beat', 'depth', 'flow', 'flowRate', 'width', 'clips', 'volume', 'balance'])
   })
   test('offered only where there is a PCM voice, or where it is already on (to be switched off)', () => {
-    expect(offeredModes({ pcm: false, sam: false })).toEqual(['base', 'beat', 'volume', 'balance'])
-    expect(offeredModes({ pcm: true, sam: false })).toEqual(['base', 'beat', 'clips', 'volume', 'balance'])
-    expect(offeredModes({ pcm: false, sam: false }, ['clips'])).toEqual(['base', 'beat', 'clips', 'volume', 'balance'])
+    expect(offeredModes({ pcm: false, own: [] })).toEqual(['base', 'beat', 'volume', 'balance'])
+    expect(offeredModes({ pcm: true, own: [] })).toEqual(['base', 'beat', 'clips', 'volume', 'balance'])
+    expect(offeredModes({ pcm: false, own: [] }, ['clips'])).toEqual(['base', 'beat', 'clips', 'volume', 'balance'])
   })
   test('the «Клипы» row carries the balance corridor; «Громкость» keeps balance and the capsules switch', () => {
     const state = { beatBand: false, balanceBand: true, clipBand: true, clipBandAvailable: true }
