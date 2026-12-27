@@ -29,6 +29,7 @@ export function useTrackEditorApi(patchVoiceState: (patch: VoiceStatePatch) => v
   return {
     setVoiceDescription: staging.setVoiceDescription,
     setVoiceMono: staging.setVoiceMono,
+    setVoiceOwnValue: staging.setVoiceOwnValue,
     setVoiceMuted: (voiceId, muted) => patchVoiceState({ voiceId, muted }),
     applyTableAction: staging.applyTableAction,
     // JF3.1 (JF-D7): the editor's undo IS the project journal's; the boolean it returns says only

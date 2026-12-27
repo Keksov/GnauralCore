@@ -768,6 +768,7 @@ describe('NP5.1: режим draft НЕ ПИШЕТ В МОДЕЛЬ — струк
     // NP7.10: третий — `./voice-actions`, ради правила имени копии; он тоже чистый, и это
     // проверяется здесь же, а не заявляется (его значимые импорты — только чистые соседи).
     expect(runtimeImports('composables/voice-create-model.ts').sort()).toEqual([
+      './noise-voice',
       './point-inspector-model',
       './voice-actions',
       './voice-point-params',
@@ -776,6 +777,8 @@ describe('NP5.1: режим draft НЕ ПИШЕТ В МОДЕЛЬ — струк
     // noise-voice NV-D13: `./voice-point-params` — поля точки отдельных типов голоса (у SAM — глубина): таблица и чистые
     // функции, единственный импорт — таблица типов.
     expect(runtimeImports('composables/voice-point-params.ts')).toEqual(['./voice-types'])
+    // NV-D26: `./noise-voice` — такой же список свойств голоса («Шум»: цвет, вид движения, уши).
+    expect(runtimeImports('composables/noise-voice.ts')).toEqual(['./voice-types'])
     // pcm-viz PCV2.8 (PCV-D16): `./voice-types` — номер типа PCM для раскладки дорожки нового голоса
     // (`newVoiceLaneFor`); это таблица типов движка без единого импорта — проверено ниже.
     expect(runtimeImports('composables/voice-actions.ts').sort()).toEqual([

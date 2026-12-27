@@ -115,8 +115,8 @@
         </span>
         <!-- Owner 2026-08-14: биения — СПРАВА от базовой частоты, парой.
              PCV-D20: у точки клипа пары нет — движок частоты у PCM-голоса не читает. Значения в буфере
-             остаются точкиными и уходят в правку как есть. -->
-        <div v-if="snapshot.clip === null" class="point-inspector-panel__pair">
+             остаются точкиными и уходят в правку как есть. У точки «Шума» частот нет вовсе (NV-D9). -->
+        <div v-if="snapshot.clip === null && pointHasFrequency(snapshot.form ?? {})" class="point-inspector-panel__pair">
           <span data-step-field="baseFreq" style="display: contents">
             <q-input
               v-model.number="form.baseFreq" class="point-inspector-panel__field"
@@ -139,17 +139,23 @@
         <!-- sam-voice (SAM4.1): у точки голоса SAM слева от общей громкости стоит глубина — поле своего типа голоса
              (voice-point-params). Парой, а не своей строкой: так форма не становится выше, и прокрутка там, где её не
              было, не появляется. Без таких полей обёртка для раскладки не существует (display: contents), и форма
-             прочих голосов прежняя. -->
-        <div :class="{ 'point-inspector-panel__pair': hasOwnFields }" :style="hasOwnFields ? undefined : { display: 'contents' }">
-          <span v-for="param in ownParams" :key="param.key" :data-step-field="param.key" style="display: contents">
+             прочих голосов прежняя. У «Шума» полей три (NV4.1): лишняя пара встаёт строкой выше, на место частот. -->
+        <div
+          v-for="(row, rowIndex) in ownRows" :key="rowIndex"
+          :class="{ 'point-inspector-panel__pair': row.params.length > 0 }" :style="row.params.length > 0 ? undefined : { display: 'contents' }"
+        >
+          <span v-for="param in row.params" :key="param.key" :data-step-field="param.key" style="display: contents">
             <q-input
               v-model.number="form[param.key]" class="point-inspector-panel__field"
               @update:model-value="(v) => liveField(param.key, v)"
               dense outlined type="number" :step="fieldStep(String(param.fineStep), String(param.bigStep))" :min="param.min" :max="param.max"
               :label="t(param.labelKey)" @blur="commitForm" @keyup.enter="commitForm"
-            />
+            >
+              <app-tooltip v-if="waveSeconds(param, form[param.key]) !== null">{{ t('audio.noiseFlowRateHint', { sec: waveSeconds(param, form[param.key]) }) }}</app-tooltip>
+            </q-input>
           </span>
           <q-input
+            v-if="row.volume"
             :model-value="Number(volume.toFixed(3))" class="point-inspector-panel__field"
             dense outlined type="number" :step="fieldStep('0.01')" min="0" max="1"
             :label="t('audio.gtrackMode_volume')"
@@ -234,7 +240,7 @@ import { ctrlStepValue } from '../composables/gtrack-render'
 import { formBufIsPristine } from '../composables/point-inspector-model'
 import { formatClipSec } from '../composables/pcm-clip-capsules'
 import type { PointFormValues, PointInspectorAction, PointInspectorSnapshot } from '../composables/point-inspector-model'
-import { VOICE_POINT_PARAMS, mapPointValues, voicePointParamsIn, type VoicePointParam, type VoicePointValues } from '../composables/voice-point-params'
+import { VOICE_POINT_PARAMS, mapPointValues, pointHasFrequency, voicePointParamsIn, waveSeconds, type VoicePointParam, type VoicePointValues } from '../composables/voice-point-params'
 import { useFieldBigStep } from '../composables/use-field-big-step'
 import { GNAURAL_MAX_POINT_TIME_SEC, pointTimeOverEngineLimit } from '../composables/voice-duration-limit'
 
@@ -457,7 +463,14 @@ const form = reactive<{ timeSec: number; baseFreq: number; beatFreq: number; vol
 )
 // The buffer has the fields of the voice's type exactly when the point has them (reseedForm): a SAM point — the depth.
 const ownParams = computed<readonly VoicePointParam[]>(() => voicePointParamsIn(props.snapshot.form ?? {}))
-const hasOwnFields = computed<boolean>(() => ownParams.value.length > 0)
+/** Those fields in rows of two; the general volume ends the last row, alone where the voice has none of them. */
+const ownRows = computed<ReadonlyArray<{ readonly params: readonly VoicePointParam[]; readonly volume: boolean }>>(() => {
+  const params = ownParams.value
+  const rows = []
+  let from = 0
+  for (; from + 2 <= params.length; from += 2) rows.push({ params: params.slice(from, from + 2), volume: false })
+  return [...rows, { params: params.slice(from), volume: true }]
+})
 // point-time-bound PTB-D3 (F-0121): a typed time the engine cannot count. The field says so in words and
 // the form applies nothing while it stands; the lanes layer refuses it too (the authority for every caller,
 // the detached window included) and takes an open live edit back to where the typing began.

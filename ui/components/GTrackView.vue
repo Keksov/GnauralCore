@@ -132,7 +132,7 @@ import { CLIP_LABEL_PAD_PX, clipFileName, clipLabelMeasure, drawClipCapsules, dr
 import { CLIP_NAME_GAP_PX, clipLaneNameColumn, clipNameLabelAt, type ClipNameLabel, type ClipNameSource } from '../composables/clip-name-labels'
 import { pcmClipTooltip } from '../composables/pcm-clip-tooltip'
 import { GTRACK_AXIS_MARGIN, GTRACK_DRAG_THRESHOLD_PX } from '../composables/gtrack-plot-margins'
-import { voicePointParamsIn } from '../composables/voice-point-params'
+import { pointHasFrequency, voicePointParamsIn, waveSeconds, type VoicePointParam } from '../composables/voice-point-params'
 import { PCM_TYPE_INDEX } from '../composables/voice-types'
 // pcm-viz PCV2.3 (PCV-D8): the capsule's fill is the clip's timbre colour on the project-wide scale.
 import { pcmTimbreColor, type PcmTimbreScale } from '../composables/pcm-timbre'
@@ -1418,6 +1418,12 @@ function clipHoverTooltip(hc: ClipHoverRef): { name: string; rows: TooltipRow[] 
   return pcmClipTooltip(voice, hc.pointIndex, clipStore.entry(voice.audioFilePath), t)
 }
 
+/** A field of the voice's type in the tooltip; a speed also says how long one wave is (noise-voice NV-D23). */
+function ownValueText(aParam: VoicePointParam, aValue: number): string {
+  const sec = waveSeconds(aParam, aValue)
+  return `${aValue.toFixed(1)}${aParam.unit}${sec === null ? '' : ` · ${t('audio.noiseWaveSec', { sec })}`}`
+}
+
 const hoverTooltip = computed<{ name: string; rows: TooltipRow[] } | null>(() => {
   // GT11.15 (owner 2026-07-15): a hovered beat-band edge describes the SAME point as a vertex does —
   // it is drawn at base ± beat/2 of it — so it gets the same readout. Vertex still wins when both are
@@ -1439,9 +1445,10 @@ const hoverTooltip = computed<{ name: string; rows: TooltipRow[] } | null>(() =>
       value: `${p.serial !== undefined ? `#${p.serial} ` : ''}${hp.pointIndex + 1}/${voice.points.length}`,
     },
     { label: t('audio.gtrackPointTime'), value: formatTimeSec(p.timeSec) },
-    { label: t('audio.gtrackPointBase'), value: `${p.baseFreq.toFixed(1)} Hz` },
-    { label: t('audio.gtrackPointBeat'), value: `${pointBeatFreq(p).toFixed(1)} Hz` },
-    ...voicePointParamsIn(p).map((param) => ({ label: t(param.nameKey), value: `${p[param.key]!.toFixed(1)}${param.unit}` })),
+    ...(pointHasFrequency(p)
+      ? [{ label: t('audio.gtrackPointBase'), value: `${p.baseFreq.toFixed(1)} Hz` }, { label: t('audio.gtrackPointBeat'), value: `${pointBeatFreq(p).toFixed(1)} Hz` }]
+      : []),
+    ...voicePointParamsIn(p).map((param) => ({ label: t(param.nameKey), value: ownValueText(param, p[param.key]!) })),
     { label: 'L/R', value: `${p.volL.toFixed(3)} / ${p.volR.toFixed(3)}` },
     { label: t('audio.gtrackMode_volume'), value: pointVolume(p).toFixed(2) },
   ]

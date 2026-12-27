@@ -126,12 +126,12 @@
                 dense
                 :model-value="voice.mono"
                 :label="t('audio.trackEditorMono')"
-                :disable="voice.preparse || (!voice.takesMono && !voice.mono)"
-                :data-mono-refused="voice.takesMono ? undefined : ''"
+                :disable="voice.preparse || (voice.monoRefusal !== null && !voice.mono)"
+                :data-mono-refused="voice.monoRefusal === null ? undefined : ''"
                 @update:model-value="(v: boolean) => emit('action', { kind: 'set-mono', voiceId: voice.id, mono: v })"
               >
-                <!-- sam-voice SAM-D9: у SAM моно не включается; включённое в файле выключить можно. -->
-                <app-tooltip v-if="!voice.takesMono">{{ t('audio.samMonoHint') }}</app-tooltip>
+                <!-- sam-voice SAM-D9, noise-voice NV-D18: у SAM и «Шума» моно не включается; включённое в файле выключить можно. -->
+                <app-tooltip v-if="voice.monoRefusal !== null">{{ t(voice.monoRefusal) }}</app-tooltip>
               </q-toggle>
               <q-toggle
                 dense
@@ -142,6 +142,13 @@
             </div>
             <!-- TE-D4: mute обходит модель и общий undo — говорим об этом прямо в UI. -->
             <div class="text-caption text-grey-7">{{ t('audio.trackEditorMuteHint') }}</div>
+
+            <!-- noise-voice NV4.1: свойства своего типа — у «Шума» цвет, вид движения и уши. Правка — один шаг журнала. -->
+            <voice-own-fields
+              :values="voice.own"
+              :disable="voice.preparse"
+              @change="(key, value) => emit('action', { kind: 'set-own', voiceId: voice.id, key, value })"
+            />
 
             <!-- TE5.1 (TE-D12, owner req.): аварийный люк — исходный XML ЭТОГО голоса. Показывается
                  так, как его записал бы редактор (документ, пропатченный живой моделью), а вставка
@@ -228,6 +235,7 @@ import {
   type TrackEditorXmlApi,
 } from '../composables/track-editor-model'
 import type { PointTableAction } from '../composables/point-inspector-model'
+import VoiceOwnFields from './VoiceOwnFields.vue'
 import type { VoiceXmlIssue } from '../composables/voice-xml-edit'
 import { GNAURAL_MAX_POINT_TIME_SEC } from '../composables/voice-duration-limit'
 

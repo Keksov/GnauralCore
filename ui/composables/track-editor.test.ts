@@ -216,7 +216,7 @@ describe('sam-voice SAM-D9: «Моно» у голоса SAM', () => {
       expect([mono(plain), mono(wasMono)]).toEqual([false, true])
       staging.retarget(gtracks.lanes.value.find((l) => l.voiceIds.includes(plain))!.id)
       await nextTick()
-      expect(staging.voices.value.find((row) => row.id === plain)!.takesMono).toBe(false)
+      expect(staging.voices.value.find((row) => row.id === plain)!.monoRefusal).toBe('audio.samMonoHint')
       staging.setVoiceMono(plain, true)
       expect(mono(plain)).toBe(false)
       expect(gtracks.undoSteps.value).toHaveLength(steps + 2)
@@ -225,6 +225,52 @@ describe('sam-voice SAM-D9: «Моно» у голоса SAM', () => {
       expect(mono(wasMono)).toBe(false)
     } finally {
       for (let i = 0; i < edits; i += 1) gtracks.undoEdit() // соседям — прежняя модель
+    }
+  })
+})
+
+describe('noise-voice NV4.1: «Шум» в редакторе дорожки', () => {
+  test('цвет, вид и уши правятся по одному, каждый — шаг журнала; «Моно» не включается, включённое выключается', async () => {
+    const gtracks = useSharedGtrackLanes()
+    const staging = useTrackEditor()
+    const own = { noiseColor: 'pink', noiseFlowKind: 'both', noiseFlowEars: 'common' }
+    const add = (typeIndex: number, mono: boolean): number =>
+      gtracks.addVoice({ type: typeIndex === 8 ? 'noise' : 'binaural', typeIndex, audioFilePath: '', description: `n-${typeIndex}-${mono}`, mono, color: null, points: [0, 60].map((timeSec) => ({ timeSec, baseFreq: 0, beatFreqHalf: 0, volL: 0.5, volR: 0.4 })) }, { modes: ['base'] })!
+    const [plain, wasMono, tone] = [add(8, false), add(8, true), add(0, false)]
+    const start = gtracks.undoSteps.value.length
+    let edits = 3
+    try {
+      const row = (id: number) => {
+        staging.retarget(gtracks.lanes.value.find((l) => l.voiceIds.includes(id))!.id)
+        return staging.voices.value.find((v) => v.id === id)!
+      }
+      expect([row(plain).own, row(plain).monoRefusal]).toEqual([own, 'audio.noiseMonoHint'])
+      expect([row(tone).own, row(tone).monoRefusal]).toEqual([{}, null])
+      expect(structuredClone(row(plain).own)).toEqual(own)
+
+      const points = JSON.stringify(gtracks.getVoice(plain)!.points)
+      const steps = (): number => gtracks.undoSteps.value.length - start
+      staging.setVoiceOwnValue(plain, 'noiseColor', 'brown')
+      staging.setVoiceOwnValue(plain, 'noiseFlowKind', 'loudness')
+      staging.setVoiceOwnValue(plain, 'noiseFlowEars', 'separate')
+      expect(row(plain).own).toEqual({ noiseColor: 'brown', noiseFlowKind: 'loudness', noiseFlowEars: 'separate' })
+      expect(JSON.stringify(gtracks.getVoice(plain)!.points)).toBe(points)
+      expect(steps()).toBe(3)
+      edits += 3
+      staging.setVoiceOwnValue(plain, 'noiseColor', 'brown') // то же значение — не правка
+      staging.setVoiceOwnValue(tone, 'noiseColor', 'white') // у другого типа свойства нет
+      staging.setVoiceMono(plain, true)
+      expect(steps()).toBe(3)
+      gtracks.undoEdit()
+      edits -= 1
+      expect(row(plain).own.noiseFlowEars).toBe('common')
+
+      staging.setVoiceMono(wasMono, false)
+      edits += 1
+      expect(gtracks.getVoice(wasMono)!.mono).toBe(false)
+    } finally {
+      for (let i = 0; i < edits; i += 1) gtracks.undoEdit() // соседям — прежняя модель
+      await nextTick()
     }
   })
 })

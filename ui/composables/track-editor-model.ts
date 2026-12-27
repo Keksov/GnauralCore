@@ -7,6 +7,7 @@
 // feature while every test stays green.
 //
 // Mirrors point-inspector-model.ts, which the detached «Параметры точки» already proved (PI-D8).
+import type { VoiceOwnKey, VoiceOwnValues } from './noise-voice'
 import type { PointTableAction, PointTableGroup } from './point-inspector-model'
 import type { VoiceXmlIssue } from './voice-xml-edit'
 import type { AudioFileRefCheck, VoiceXmlReplaceResult } from './use-track-editor'
@@ -16,8 +17,11 @@ export interface TrackEditorVoiceSnapshot {
   readonly id: number
   readonly description: string
   readonly mono: boolean
-  /** sam-voice SAM-D9: may mono be turned ON here; turning it off is always allowed. */
-  readonly takesMono: boolean
+  /** sam-voice SAM-D9: why mono is not turned ON here (the i18n key of the hint), `null` — it may be; turning it off is
+   *  always allowed. */
+  readonly monoRefusal: string | null
+  /** noise-voice NV4.1: the properties of the voice's type (colour, what moves, the ears); `{}` for the other types. */
+  readonly own: Readonly<VoiceOwnValues>
   /** A generator-produced voice: name/mono are read-only and the bar says so (TE2.2). */
   readonly preparse: boolean
   /** PVF4.2 (F-0036, QA-I43): this voice's name is a REFERENCE TO A FILE (vtPCM), not a caption —
@@ -63,6 +67,8 @@ export const EMPTY_TRACK_EDITOR_SNAPSHOT: TrackEditorSnapshot = {
 export type TrackEditorAction =
   | { readonly kind: 'rename'; readonly voiceId: number; readonly description: string }
   | { readonly kind: 'set-mono'; readonly voiceId: number; readonly mono: boolean }
+  /** noise-voice NV-D17: one property of the voice's type — one journal step. */
+  | { readonly kind: 'set-own'; readonly voiceId: number; readonly key: VoiceOwnKey; readonly value: string }
   // TD-D6: applied as AudioPage's voice-state patch, exactly like the track list does (TE-D4).
   | { readonly kind: 'set-mute'; readonly voiceId: number; readonly muted: boolean }
   // PointTableAction is already a plain object — it crosses the bridge as it is.

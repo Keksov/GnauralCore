@@ -119,6 +119,8 @@ export interface GTrackVoiceDuplicateOverrides {
   readonly description?: string
   readonly mono?: boolean
   readonly color?: string | null
+  /** noise-voice NV4.1: the properties of the voice's type, those of them that were changed. */
+  readonly own?: Readonly<VoiceOwnValues>
 }
 
 export interface GTrackSchedule {
@@ -2438,7 +2440,7 @@ export class GTrackModel {
       color: overrides.color === undefined ? src.color : overrides.color,
       audioFilePath: src.audioFilePath,
       points: src.points,
-      ...voiceOwnValues(src),
+      ...voiceOwnValues({ ...src, ...overrides.own }),
     }, at + 1, lanes)
   }
 

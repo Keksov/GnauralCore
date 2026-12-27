@@ -136,9 +136,9 @@
                     <app-tooltip v-if="row.pointIndex === 0">{{ t('audio.gtrackFirstPointTimeLocked') }}</app-tooltip>
                   </q-input>
                 </td>
-                <td class="point-table__col-num" data-step-field="baseFreq" :data-step-row="`${row.voiceId}:${row.pointIndex}`">
-                  <!-- PCV-D20: у строки PCM-голоса частот нет — движок их у клипа не читает. -->
-                  <span v-if="pcmVoices.has(row.voiceId)" class="text-grey point-table__no-value" data-pcm-no-freq>—</span>
+                <td v-if="freqColumns" class="point-table__col-num" data-step-field="baseFreq" :data-step-row="`${row.voiceId}:${row.pointIndex}`">
+                  <!-- PCV-D20: у строки PCM-голоса частот нет — движок их у клипа не читает. У строки «Шума» — тоже (NV-D9). -->
+                  <span v-if="!rowHasFreq(row)" class="text-grey point-table__no-value" :data-pcm-no-freq="pcmVoices.has(row.voiceId) ? '' : undefined">—</span>
                   <q-input
                     v-else
                     v-model.number="row.baseFreq" dense borderless type="number" input-class="text-right" :step="fieldStep('0.1')" min="0"
@@ -146,9 +146,9 @@
                     @blur="commitRowNow(row.voiceId, row.pointIndex)" @keyup.enter="commitRowNow(row.voiceId, row.pointIndex)"
                   />
                 </td>
-                <td class="point-table__col-num" data-step-field="beatFreq" :data-step-row="`${row.voiceId}:${row.pointIndex}`">
-                  <!-- PCV-D20: у строки PCM-голоса частот нет — движок их у клипа не читает. -->
-                  <span v-if="pcmVoices.has(row.voiceId)" class="text-grey point-table__no-value" data-pcm-no-freq>—</span>
+                <td v-if="freqColumns" class="point-table__col-num" data-step-field="beatFreq" :data-step-row="`${row.voiceId}:${row.pointIndex}`">
+                  <!-- PCV-D20: у строки PCM-голоса частот нет — движок их у клипа не читает. У строки «Шума» — тоже (NV-D9). -->
+                  <span v-if="!rowHasFreq(row)" class="text-grey point-table__no-value" :data-pcm-no-freq="pcmVoices.has(row.voiceId) ? '' : undefined">—</span>
                   <q-input
                     v-else
                     v-model.number="row.beatFreq" dense borderless type="number" input-class="text-right" :step="fieldStep('0.1')" min="0"
@@ -165,7 +165,9 @@
                     v-model.number="row[param.key]" dense borderless type="number" input-class="text-right" :step="fieldStep(String(param.fineStep), String(param.bigStep))" :min="param.min" :max="param.max"
                     @update:model-value="(v) => liveRowField(row.voiceId, row.pointIndex, param.key, v)"
                     @blur="commitRowNow(row.voiceId, row.pointIndex)" @keyup.enter="commitRowNow(row.voiceId, row.pointIndex)"
-                  />
+                  >
+                    <app-tooltip v-if="waveSeconds(param, row[param.key]) !== null">{{ t('audio.noiseFlowRateHint', { sec: waveSeconds(param, row[param.key]) }) }}</app-tooltip>
+                  </q-input>
                 </td>
                 <td class="point-table__col-num" data-step-field="volL" :data-step-row="`${row.voiceId}:${row.pointIndex}`">
                   <q-input
@@ -227,7 +229,7 @@ import PointTailModeDialog from './PointTailModeDialog.vue'
 import { clampFieldValue, ctrlStepValue, stepFieldValue } from '../composables/gtrack-render'
 import type { PointTableAction, PointTableGroup, PointRowValues, TableRowBuf } from '../composables/point-inspector-model'
 import { markRowBufCommitted, reconcileTableRows, rowBufIsPristine, tableValuesToPointPatch } from '../composables/point-inspector-model'
-import { VOICE_POINT_PARAMS, mapPointValues, voicePointParam, voicePointParamsIn, type VoicePointParam, type VoicePointParamKey } from '../composables/voice-point-params'
+import { VOICE_POINT_PARAMS, mapPointValues, pointHasFrequency, voicePointParam, voicePointParamsIn, waveSeconds, type VoicePointParam, type VoicePointParamKey } from '../composables/voice-point-params'
 import { useFieldBigStep } from '../composables/use-field-big-step'
 import { usePointTableClipboard, usePointTableTailPrefs } from '../composables/use-point-table-prefs'
 import { GNAURAL_MAX_POINT_TIME_SEC, pointTimeOverEngineLimit } from '../composables/voice-duration-limit'
@@ -402,9 +404,12 @@ function applyAllRows(): void {
 // only stages into the buffer and «Применить» commits — exactly like the per-row inputs.
 type ValueField = 'baseFreq' | 'beatFreq' | VoicePointParamKey | 'volL' | 'volR'
 const ownColumns = computed<readonly VoicePointParam[]>(() => VOICE_POINT_PARAMS.filter((param) => rows.value.some((r) => r[param.key] !== undefined)))
+/** noise-voice NV-D9: в таблице из одного «Шума» столбцов частоты нет; рядом с другими голосами у его строк в них «—». */
+const freqColumns = computed<boolean>(() => rows.value.length === 0 || rows.value.some(pointHasFrequency))
 const valueColumns = computed<ReadonlyArray<{ readonly field: ValueField; readonly label: string }>>(() => [
-  { field: 'baseFreq', label: 'audio.gtrackPointBase' },
-  { field: 'beatFreq', label: 'audio.gtrackPointBeat' },
+  ...(freqColumns.value
+    ? [{ field: 'baseFreq', label: 'audio.gtrackPointBase' }, { field: 'beatFreq', label: 'audio.gtrackPointBeat' }] as const
+    : []),
   ...ownColumns.value.map((param) => ({ field: param.key, label: param.labelKey })),
   { field: 'volL', label: 'audio.gtrackPointVolL' },
   { field: 'volR', label: 'audio.gtrackPointVolR' },
@@ -424,9 +429,10 @@ function setAllChecked(next: boolean | null): void {
 // PCV-D20: строки PCM-голоса (у них частоты не правятся) и отбор строк, которые задевает правка колонки:
 // стрелки, общее поле и его живая правка частот строки PCM не трогают. Так же поле отдельного типа не трогает строки без него.
 const pcmVoices = computed<ReadonlySet<number>>(() => new Set(props.groups.filter((g) => g.pcm === true).map((g) => g.voiceId)))
+const rowHasFreq = (row: TableRowBuf): boolean => !pcmVoices.value.has(row.voiceId) && pointHasFrequency(row)
 function columnTargets(field: ValueField): TableRowBuf[] {
   const freq = field === 'baseFreq' || field === 'beatFreq'
-  return rows.value.filter((r) => r.checked && !(freq && pcmVoices.value.has(r.voiceId)) && !(voicePointParam(field) !== undefined && r[field] === undefined))
+  return rows.value.filter((r) => r.checked && !(freq && !rowHasFreq(r)) && !(voicePointParam(field) !== undefined && r[field] === undefined))
 }
 
 function stepColumn(field: ValueField, direction: 1 | -1, ev: Event): void {

@@ -67,5 +67,12 @@ export function voiceTypeHasFrequency(aTypeIndex: number): boolean {
  * already says mono is played as it is, and the flag can be turned off.
  */
 export function voiceTypeTakesMono(aTypeIndex: number): boolean {
-  return aTypeIndex !== SAM_TYPE_INDEX
+  return monoRefusalKey(aTypeIndex) === null
+}
+
+/** Why «Моно» is not turned on for a voice of this type — the i18n key of the hint; `null` — it may be. «Шум»
+ *  (noise-voice NV-D18): width 0 % with a common wave gives the same sound without losing loudness. */
+export function monoRefusalKey(aTypeIndex: number): string | null {
+  if (aTypeIndex === SAM_TYPE_INDEX) return 'audio.samMonoHint'
+  return aTypeIndex === NOISE_TYPE_INDEX ? 'audio.noiseMonoHint' : null
 }

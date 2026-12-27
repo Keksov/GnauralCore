@@ -11,6 +11,7 @@ function makeApi(): { api: TrackEditorApi; calls: unknown[][] } {
   const api: TrackEditorApi = {
     setVoiceDescription: rec('setVoiceDescription'),
     setVoiceMono: rec('setVoiceMono'),
+    setVoiceOwnValue: rec('setVoiceOwnValue'),
     setVoiceMuted: rec('setVoiceMuted'),
     applyTableAction: rec('applyTableAction'),
     undo: rec('undo'),
@@ -29,6 +30,7 @@ describe('applyTrackEditorAction (TD1.1)', () => {
   const cases: ReadonlyArray<readonly [TrackEditorAction, unknown[]]> = [
     [{ kind: 'rename', voiceId: 3, description: 'bass' }, ['setVoiceDescription', 3, 'bass']],
     [{ kind: 'set-mono', voiceId: 3, mono: true }, ['setVoiceMono', 3, true]],
+    [{ kind: 'set-own', voiceId: 3, key: 'noiseColor', value: 'brown' }, ['setVoiceOwnValue', 3, 'noiseColor', 'brown']],
     // TD-D6: mute leaves the model path entirely — the host turns this into a voice-state patch.
     [{ kind: 'set-mute', voiceId: 3, muted: true }, ['setVoiceMuted', 3, true]],
     // The point table's own action rides inside ONE editor action, unwrapped here.

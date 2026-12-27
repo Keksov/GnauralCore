@@ -49,9 +49,9 @@ import {
 } from './point-table-ops'
 import { useSharedGtrackLanes, type GtrackLanes } from './use-gtrack-lanes'
 import { pointTimeWithinEngineLimit } from './voice-duration-limit'
-import { voiceOwnValues } from './noise-voice'
+import { voiceOwnValues, type VoiceOwnKey, type VoiceOwnValues } from './noise-voice'
 import { pointValues } from './voice-point-params'
-import { PCM_TYPE_INDEX, voiceTypeTakesMono } from './voice-types'
+import { PCM_TYPE_INDEX, monoRefusalKey, voiceTypeTakesMono } from './voice-types'
 import { useAudioStore } from '../stores/audio'
 
 /** One voice of the edited track, as the editor's bars render it. */
@@ -59,8 +59,10 @@ export interface TrackEditorVoiceRow {
   readonly id: number
   readonly description: string
   readonly mono: boolean
-  /** sam-voice SAM-D9: may mono be turned ON here; turning it off is always allowed. */
-  readonly takesMono: boolean
+  /** sam-voice SAM-D9: why mono is not turned ON here, `null` — it may be; turning it off is always allowed. */
+  readonly monoRefusal: string | null
+  /** noise-voice NV4.1: the properties of the voice's type. */
+  readonly own: Readonly<VoiceOwnValues>
   readonly preparse: boolean
   readonly pointCount: number
   /**
@@ -101,6 +103,7 @@ export interface TrackEditor {
   readonly retarget: (laneId: number | null) => void
   readonly setVoiceDescription: (voiceId: number, description: string) => void
   readonly setVoiceMono: (voiceId: number, mono: boolean) => void
+  readonly setVoiceOwnValue: (voiceId: number, key: VoiceOwnKey, value: string) => void
   /** TE3.3: the voice's points as the shared point table wants them (beat is the FULL beat, GT-D6). */
   readonly voiceGroups: (voiceId: number) => readonly PointTableGroup[]
   /** TE3.3: the commit adapter — the same PointTableAction the graph's group mode sends. */
@@ -193,7 +196,8 @@ export function buildTrackEditor(gtracks: GtrackLanes = useSharedGtrackLanes()):
         id: voice.id,
         description: voice.description,
         mono: voice.mono,
-        takesMono: voiceTypeTakesMono(voice.typeIndex),
+        monoRefusal: monoRefusalKey(voice.typeIndex),
+        own: voiceOwnValues(voice),
         preparse: voice.preparse,
         pointCount: voice.points.length,
         audioFileRef: voice.typeIndex === PCM_VOICE_TYPE_INDEX,
@@ -382,6 +386,12 @@ export function buildTrackEditor(gtracks: GtrackLanes = useSharedGtrackLanes()):
     const voice = liveVoice(voiceId)
     if (mono && voice !== null && !voiceTypeTakesMono(voice.typeIndex)) return
     editStaging('voice-mono', [voiceId], (m) => m.setVoiceMono(voiceId, mono))
+  }
+
+  /** noise-voice NV-D17: a property of the voice's type. A voice that has no such property is left alone. */
+  function setVoiceOwnValue(voiceId: number, key: VoiceOwnKey, value: string): void {
+    if (liveVoice(voiceId)?.[key] === undefined) return
+    editStaging('voice-own', [voiceId], (m) => m.setVoiceOwnValues(voiceId, { [key]: value }))
   }
 
   // --- TE5.1 (TE-D12): the per-voice XML escape hatch --------------------------------------------
@@ -660,6 +670,7 @@ export function buildTrackEditor(gtracks: GtrackLanes = useSharedGtrackLanes()):
     retarget,
     setVoiceDescription,
     setVoiceMono,
+    setVoiceOwnValue,
     voiceGroups,
     applyTableAction,
     readVoiceXml,

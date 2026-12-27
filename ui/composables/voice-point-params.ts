@@ -71,6 +71,8 @@ export interface VoicePointParam {
   readonly labelKey: string
   readonly nameKey: string
   readonly journalKey: string
+  /** For a speed in waves per minute (NV-D23): the hints name the length of one wave in seconds too. */
+  readonly wavesPerMinute?: true
 }
 
 export const VOICE_POINT_PARAMS: readonly VoicePointParam[] = [
@@ -128,9 +130,10 @@ export const VOICE_POINT_PARAMS: readonly VoicePointParam[] = [
     mode: 'flowRate',
     accumulates: true,
     axisLabels: ['30', '15.5', '1'],
-    labelKey: 'audio.gtrackPointFlowRate',
+    labelKey: 'audio.undoField_noiseFlowRate', // the short name: the long one does not fit a field
     nameKey: 'audio.gtrackPointFlowRate',
     journalKey: 'audio.undoField_noiseFlowRate',
+    wavesPerMinute: true,
   },
   {
     key: 'noiseWidth',
@@ -178,6 +181,18 @@ export function clampVoicePointValue(aParam: VoicePointParam, aValue: number): n
 /** The rows whose field the point has, in the order of the table. */
 export function voicePointParamsIn(aPoint: Values): VoicePointParam[] {
   return VOICE_POINT_PARAMS.filter((param) => aPoint[param.key] !== undefined)
+}
+
+/** Does the point have a base frequency and a beat? One of «Шум» does not (NV-D9): the form, the table and the tooltips
+ *  leave them out. Told by the point's own fields, which every point of such a voice has (NV-D16). */
+export function pointHasFrequency(aPoint: Values): boolean {
+  return voicePointParamsIn(aPoint).every((param) => voiceTypeHasFrequency(param.typeIndex))
+}
+
+/** NV-D23: the length of one wave, seconds, for the hint of a speed; `null` for the other fields and for no number. */
+export function waveSeconds(aParam: VoicePointParam, aValue: unknown): number | null {
+  if (aParam.wavesPerMinute !== true || typeof aValue !== 'number' || !Number.isFinite(aValue)) return null
+  return Number((60 / clampVoicePointValue(aParam, aValue)).toFixed(1))
 }
 
 /** The fields the point has, each passed through `aChange`, as a fragment to spread. */

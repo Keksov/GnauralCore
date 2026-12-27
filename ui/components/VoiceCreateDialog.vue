@@ -80,18 +80,18 @@
              (`createVoiceCreateState`), в голос уходит то же `mono`.
              Не украшение диалога: формы точек ниже читают его из ТОГО ЖЕ снимка, и слайдер баланса
              появляется и исчезает вместе с переключателем — как в живой панели. -->
-        <!-- sam-voice SAM-D9: у SAM моно не включается — показано «Стерео», подсказка говорит почему. -->
+        <!-- sam-voice SAM-D9, noise-voice NV-D18: у SAM и у «Шума» моно не включается — показано «Стерео», подсказка говорит почему. -->
         <div>
           <q-btn-toggle
             :model-value="voiceCreateMono(state)"
             dense unelevated no-caps
             toggle-color="primary"
             data-testid="voice-create-mono"
-            :disable="!takesMono"
+            :disable="monoRefusal !== null"
             :options="channelOptions"
             @update:model-value="(v: boolean) => { state.mono = v }"
           />
-          <app-tooltip v-if="!takesMono">{{ t('audio.samMonoHint') }}</app-tooltip>
+          <app-tooltip v-if="monoRefusal !== null">{{ t(monoRefusal) }}</app-tooltip>
         </div>
 
         <q-space />
@@ -111,6 +111,9 @@
           @update:model-value="onPickColor"
         />
       </div>
+
+      <!-- noise-voice NV4.1: свойства своего типа — у «Шума» цвет, вид движения и уши; у прочих типов блока нет. -->
+      <voice-own-fields :values="voiceCreateOwn(state)" @change="(aKey, aValue) => { state.own = { ...state.own, [aKey]: aValue } }" />
 
       <!-- СТАРТОВЫЕ ТОЧКИ — сам вопрос владельца, «две/одну/ноль». Порядок в переключателе прямой
            (0/1/2), а умолчание — две: это единственный выбор, при котором голос звучит переходом,
@@ -200,6 +203,7 @@ import PanelWindow from '@panel/PanelWindow.vue'
 import AppTooltip from '@tooltip/AppTooltip.vue'
 
 import PointInspectorView from './PointInspectorView.vue'
+import VoiceOwnFields from './VoiceOwnFields.vue'
 import {
   applyVoiceCreateAction,
   buildVoiceCreateSpec,
@@ -208,12 +212,13 @@ import {
   isPcmVoiceType,
   setVoiceCreatePointCount,
   voiceCreateMono,
+  voiceCreateOwn,
   voiceCreateSnapshots,
   type VoiceCreatePointCount,
   type VoiceCreateState,
   type VoiceDuplicateSpec,
 } from '../composables/voice-create-model'
-import { VOICE_TYPES, voiceTypeTakesMono } from '../composables/voice-types'
+import { VOICE_TYPES, monoRefusalKey } from '../composables/voice-types'
 import type { PointInspectorAction } from '../composables/point-inspector-model'
 import type { GTrackVoiceSpec } from '../composables/gtrack-model'
 import { useNewProjectDefaultsStore } from '../stores/new-project-defaults'
@@ -244,7 +249,7 @@ const state = reactive<VoiceCreateState>(
 )
 
 const isPcm = computed<boolean>(() => isPcmVoiceType(state.typeIndex))
-const takesMono = computed<boolean>(() => voiceTypeTakesMono(state.typeIndex))
+const monoRefusal = computed<string | null>(() => monoRefusalKey(state.typeIndex))
 /** NP7.10: режим — из объявленного поля черновика. */
 const isDuplicate = computed<boolean>(() => state.duplicateOf !== null)
 

@@ -140,7 +140,7 @@ describe('диалог создания: поле и «Моно» (SAM-D9)', () 
   })
 
   test('«Моно» не уходит в голос SAM ни при создании, ни при дублировании; у прочих типов — как выбрано', () => {
-    expect(VOICE_TYPES.filter((v) => !voiceTypeTakesMono(v.index)).map((v) => v.name)).toEqual(['sam'])
+    expect(VOICE_TYPES.filter((v) => !voiceTypeTakesMono(v.index)).map((v) => v.name)).toEqual(['sam', 'noise'])
     const state = createVoiceCreateState(NEW)
     state.mono = true
     expect(buildVoiceCreateSpec(state).mono).toBe(false)

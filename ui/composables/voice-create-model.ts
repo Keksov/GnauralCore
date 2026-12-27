@@ -40,6 +40,7 @@ import {
   type PointInspectorSnapshot,
 } from './point-inspector-model'
 import { duplicateVoiceDescription } from './voice-actions'
+import { settleVoiceOwnValues, voiceOwnValues, type VoiceOwnKey, type VoiceOwnValues } from './noise-voice'
 import { mapPointValues, pointValues, settlePoint, settlePointValues } from './voice-point-params'
 import { PCM_TYPE_INDEX, VOICE_TYPES, voiceTypeTakesMono } from './voice-types'
 
@@ -81,6 +82,9 @@ export interface VoiceCreateState {
   mono: boolean
   /** null = «цвет по палитре» (`voiceDotColor` выберет его по индексу голоса). */
   color: string | null
+  /** noise-voice NV4.1: выбранные свойства своего типа (у «Шума» — цвет, вид движения, уши). Здесь лежит только выбранное,
+   *  сменой типа оно не стирается; что получит голос, говорит `voiceCreateOwn`. */
+  own: VoiceOwnValues
   pointCount: VoiceCreatePointCount
   /**
    * ВСЕГДА ДВЕ. Хранятся обе и при `pointCount` 0 или 1: переключатель «две/одну/ноль» — это вопрос
@@ -135,6 +139,7 @@ export function createVoiceCreateState(aDefaults: NewProjectDefaults): VoiceCrea
     name: '',
     mono: false,
     color: null,
+    own: {},
     pointCount: 2,
     points: [seedPoint(aDefaults, 0), seedPoint(aDefaults, aDefaults.durationSec)],
   }
@@ -144,7 +149,7 @@ export function createVoiceCreateState(aDefaults: NewProjectDefaults): VoiceCrea
  * Что диалогу дублирования нужно знать об оригинале — ровно те поля, из которых выводится его
  * начальное состояние. Точек здесь нет нарочно: их копирует модель при подтверждении (см. `points`).
  */
-export type VoiceDuplicateOrigin = Pick<GTrackVoice, 'id' | 'typeIndex' | 'description' | 'mono' | 'color'>
+export type VoiceDuplicateOrigin = Pick<GTrackVoice, 'id' | 'typeIndex' | 'description' | 'mono' | 'color' | VoiceOwnKey>
 
 /**
  * NP7.10 (NP-D37) — НАЧАЛЬНОЕ СОСТОЯНИЕ ДИАЛОГА ИЗ ГОЛОСА-ОРИГИНАЛА.
@@ -186,6 +191,7 @@ export function createVoiceDuplicateState(
     name: isPcmVoiceType(aOrigin.typeIndex) ? aOrigin.description : duplicateVoiceDescription(aOrigin.description, aSuffix),
     mono: aOrigin.mono,
     color: aOrigin.color,
+    own: voiceOwnValues(aOrigin),
     pointCount: 0,
     points: [],
   }
@@ -281,6 +287,11 @@ export function voiceCreateSnapshots(aState: VoiceCreateState, aCyclic = false):
  *  другой — он снова в силе. */
 export function voiceCreateMono(aState: Pick<VoiceCreateState, 'mono' | 'typeIndex'>): boolean {
   return aState.mono && voiceTypeTakesMono(aState.typeIndex)
+}
+
+/** noise-voice NV4.1: свойства, которые голос ВПРАВДУ получит: у «Шума» все три, у прочих типов — ни одного. */
+export function voiceCreateOwn(aState: Pick<VoiceCreateState, 'own' | 'typeIndex'>): VoiceOwnValues {
+  return voiceOwnValues(settleVoiceOwnValues({ ...aState.own, typeIndex: aState.typeIndex }))
 }
 
 function voicePointSnapshot(aState: VoiceCreateState, aPoint: VoiceCreatePoint, aIndex: number, aCyclic: boolean): PointInspectorSnapshot {
@@ -456,6 +467,7 @@ export function buildVoiceCreateSpec(aState: VoiceCreateState): GTrackVoiceSpec 
     color: aState.color,
     // Разрешённого пути у нового голоса нет ни у одного типа: PCM его получит через свою ручку.
     audioFilePath: '',
+    ...voiceCreateOwn(aState),
     // Тип меняют и после набора значений, поэтому решает он, а не наличие поля в черновике; у «Шума» частот нет
     // (NV-D9). Копия — чтобы в голос не ушёл объект самого черновика.
     points: aState.points.slice(0, aState.pointCount).map((aPoint) => ({ ...settlePoint(aPoint, voiceType.index) })),
@@ -486,8 +498,9 @@ export function buildVoiceDuplicateSpec(aState: VoiceCreateState): VoiceDuplicat
   if (aState.duplicateOf === null) {
     throw new Error('voice-create: a new-voice draft has no original to duplicate')
   }
+  const own = voiceCreateOwn(aState)
   const overrides: GTrackVoiceDuplicateOverrides = isPcmVoiceType(aState.typeIndex)
     ? { mono: voiceCreateMono(aState), color: aState.color }
-    : { description: voiceCreateDescription(aState), mono: voiceCreateMono(aState), color: aState.color }
+    : { description: voiceCreateDescription(aState), mono: voiceCreateMono(aState), color: aState.color, ...(Object.keys(own).length > 0 ? { own } : {}) }
   return { voiceId: aState.duplicateOf, overrides }
 }
