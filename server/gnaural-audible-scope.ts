@@ -23,6 +23,7 @@
 
 import { createHash } from "node:crypto"
 
+import { NOISE_TYPE_INDEX, SAM_TYPE_INDEX } from "../ui/composables/voice-types"
 import { endRuleDiscriminator } from "./gnaural-fallback-duration"
 
 const VOICE_BLOCK = /<voice\b[^>]*>[\s\S]*?<\/voice>/g
@@ -65,12 +66,15 @@ const INAUDIBLE_VOICE_TAGS = ["mindwave_color", "mindwave_hidden", "entrycount"]
 // wholesale would let the cache answer one wav with another's audio.
 const PCM_VOICE_TYPE = 2
 
-// sam-voice SAM-D14: the version of the SAM formula (GnauralSynth.pas, vtSam). The cache key does not know
-// the engine's version, and an engine without type 7 plays such a voice as a binaural one — its WAV must
-// not be served as the sound of the new engine. Changing the formula means raising this number; nobody has
-// to clear a cache by hand. Only a schedule with an AUDIBLE SAM voice carries the mark.
-const SAM_VOICE_TYPE = 7
-const SAM_FORMULA_VERSION = 1
+// sam-voice SAM-D14, noise-voice NV-D20: the versions of the formulas of the voice types added since the cache exists
+// (GnauralSynth.pas, vtSam and vtNoise). The cache key does not know the engine's version, and an engine without such a
+// type plays the voice as a binaural one — its WAV must not be served as the sound of the new engine. Changing a formula
+// means raising its number; nobody has to clear a cache by hand. Only a schedule with an AUDIBLE voice of the type
+// carries the mark.
+const VOICE_FORMULAS = [
+  { type: SAM_TYPE_INDEX, mark: "sam:1" },
+  { type: NOISE_TYPE_INDEX, mark: "noise:1" },
+] as const
 
 /** Replace the BODY of every listed tag with nothing, leaving the tags themselves in place. */
 function blankTags(aXml: string, aTags: readonly string[]): string {
@@ -156,14 +160,13 @@ export function audibleScopeXml(aXml: string): string {
   })
 }
 
-/** SAM-D14: `sam:<version>` when a SAM voice will sound in this render, '' otherwise. */
-function samFormulaDiscriminator(aXml: string): string {
+/** The marks of the formulas that will sound in this render, in the order of the table above. */
+function formulaMarks(aXml: string): readonly string[] {
+  const audible = new Set<number>()
   for (const block of aXml.match(VOICE_BLOCK) ?? []) {
-    if (Number(VOICE_TYPE.exec(block)?.[1] ?? Number.NaN) !== SAM_VOICE_TYPE) continue
-    if (VOICE_MUTE_VALUE.exec(block)?.[1]?.trim() === "1") continue
-    return `sam:${SAM_FORMULA_VERSION}`
+    if (VOICE_MUTE_VALUE.exec(block)?.[1]?.trim() !== "1") audible.add(Number(VOICE_TYPE.exec(block)?.[1] ?? Number.NaN))
   }
-  return ""
+  return VOICE_FORMULAS.filter(({ type }) => audible.has(type)).map(({ mark }) => mark)
 }
 
 /**
@@ -186,10 +189,9 @@ export function gnauralAudibleFingerprint(aXml: string): string {
   // voices are reduced), because a muted voice still takes part in "which voice is longest".
   // The NUL cannot occur in an XML document, so the marker cannot collide with any file's own text.
   const endRule = endRuleDiscriminator(aXml)
-  const samFormula = samFormulaDiscriminator(aXml) // SAM-D14: by the same trick, empty for everyone else
-  return createHash("sha1")
+  const digest = createHash("sha1")
     .update(canonicalizeInaudible(audibleScopeXml(aXml)))
     .update(endRule === "" ? "" : `\u0000${endRule}`)
-    .update(samFormula === "" ? "" : `\u0000${samFormula}`)
-    .digest("hex")
+  for (const mark of formulaMarks(aXml)) digest.update(`\u0000${mark}`) // by the same trick, none for everyone else
+  return digest.digest("hex")
 }

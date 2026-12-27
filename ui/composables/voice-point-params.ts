@@ -63,6 +63,9 @@ export interface VoicePointParam {
   readonly unit: string
   /** The lane mode with this field on its axis, and the labels of that axis from top to bottom. */
   readonly mode: VoicePointMode
+  /** The engine ADDS this value up over time (noise-voice NV-D25: the speed of the wave), so an edit of its curve is heard
+   *  to the end of the record, not only between the neighbouring points. */
+  readonly accumulates?: true
   readonly axisLabels: readonly [string, string, string]
   /** i18n: the name with the unit (form, table), the bare name (graph tooltip), the name in the journal. */
   readonly labelKey: string
@@ -123,6 +126,7 @@ export const VOICE_POINT_PARAMS: readonly VoicePointParam[] = [
     bigStep: 5,
     unit: '', // the unit is words, so it stands in the name
     mode: 'flowRate',
+    accumulates: true,
     axisLabels: ['30', '15.5', '1'],
     labelKey: 'audio.gtrackPointFlowRate',
     nameKey: 'audio.gtrackPointFlowRate',

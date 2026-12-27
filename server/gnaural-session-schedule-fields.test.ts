@@ -56,6 +56,34 @@ test("поля нет в событии (расписание циклическ
   expect("cyclic" in (await throughSession(schedule({})))).toBe(false)
 })
 
+// noise-voice NV-D14: the session rebuilds the schedule from the fields it knows, so the fields of «Шум» are named here.
+// The engine learns the type at NV3.1; until then the event is written by hand.
+const noiseSchedule = (aTitle: string, aNoise: object): GnauralScheduleData => {
+  const entry = {
+    startSec: 0, endSec: 30, durationSec: 30, baseFreqStart: 0, baseFreqEnd: 0, beatFreqHalfStart: 0, beatFreqHalfEnd: 0,
+    volLStart: 1, volLEnd: 1, volRStart: 1, volREnd: 1,
+  }
+  const voice = {
+    id: 0, type: "binaural", typeIndex: 0, description: "", hidden: false, muted: false, mono: false, color: null, audioFilePath: "",
+    totalDurationSec: 30, entryCount: 1, entries: [entry],
+  }
+  const noise = {
+    ...voice, id: 1, type: "noise", typeIndex: 8, noiseColor: "brown", noiseFlowKind: "loudness", noiseFlowEars: "separate",
+    entries: [{ ...entry, noiseFlowStart: 10, noiseFlowEnd: 40, noiseFlowRateStart: 2, noiseFlowRateEnd: 12, noiseWidthStart: 20, noiseWidthEnd: 60 }],
+    ...aNoise,
+  }
+  return { ...schedule({}), title: aTitle, totalTimeSec: 30, voiceCount: 2, voices: [voice, noise] } as unknown as GnauralScheduleData
+}
+
+test("голос «Шум»: кривые и свойства доходят до клиента, у соседнего голоса их нет и они не требуются", async () => {
+  const sent = noiseSchedule("noise", {})
+  expect(await throughSession(sent)).toEqual(sent)
+})
+
+test("свойство не того рода — голос негоден, как и с любым другим полем", async () => {
+  expect((await throughSession(noiseSchedule("broken", { noiseColor: 5 }))).voices.map((v) => v.id)).toEqual([0])
+})
+
 const XML = (aFlag: string): string => `<?xml version="1.0" encoding="UTF-8"?>
 <gnaural>
   <title>real</title>

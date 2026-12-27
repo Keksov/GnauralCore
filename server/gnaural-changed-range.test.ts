@@ -432,3 +432,77 @@ describe("computeChangedRange: голос SAM (sam-voice)", () => {
     }
   })
 })
+
+// noise-voice NV2.3 (NV-D25): громкость, движение и ширина «Шума» действуют только между соседними точками, а скорость
+// движения копится: её правка слышна до конца записи. Перенос точки там, где скорость ровная, волну не сдвигает.
+describe("computeChangedRange: голос «Шум» (noise-voice)", () => {
+  const NOISE = 8
+  interface Curves { readonly flow?: string; readonly rate?: string; readonly width?: string }
+  const EVEN: Curves = { flow: "50", rate: "7.5", width: "100" }
+  /** The attributes of each entry; a field that is absent writes no attribute. */
+  const noiseVoice = (aCurves: readonly Curves[], aPoints: readonly Point[] = BASE_POINTS, aTags = ""): string => {
+    let k = 0
+    return voice(0, aPoints, NOISE).replace(/"\/>/g, () => {
+      const c = aCurves[k++] ?? {}
+      const one = (aName: string, aValue: string | undefined): string => (aValue === undefined ? "" : ` mindwave_noise_${aName}="${aValue}"`)
+      return `"${one("flow", c.flow)}${one("flow_rate", c.rate)}${one("width", c.width)}/>`
+    }).replace("<entrycount>", `${aTags}<entrycount>`)
+  }
+  const all = (aCurves: Curves = EVEN): Curves[] => [aCurves, aCurves, aCurves, aCurves]
+  const at = (aIndex: number, aPatch: Curves, aBase: readonly Curves[] = all()): Curves[] => aBase.map((c, i) => (i === aIndex ? { ...c, ...aPatch } : c))
+  const between = (aBefore: string, aAfter: string) => computeChangedRange(schedule([aBefore]), schedule([aAfter]))
+  const range = (...aIntervals: { startFrame: number; endFrame: number }[]) => ({ kind: "range" as const, voiceIds: [0], audioIntervals: aIntervals })
+  const base = noiseVoice(all())
+  const SLOPED = [{ ...EVEN, rate: "5" }, { ...EVEN, rate: "10" }, { ...EVEN, rate: "20" }, { ...EVEN, rate: "8" }]
+
+  test.each([["движение", { flow: "80" }], ["ширина", { width: "30" }]] as const)("правка одного поля (%s) — свои отрезки, а не «изменений нет»", (_name, aPatch) => {
+    expect(between(base, noiseVoice(at(2, aPatch)))).toEqual(range(frames(10, 30)))
+    expect(between(base, noiseVoice(at(0, aPatch)))).toEqual(range(frames(0, 10), frames(30, 40))) // петля целится в первую точку
+    // Там, где скорость меняется от точки к точке, — тоже местная: сама кривая скорости стоит на месте.
+    expect(between(noiseVoice(SLOPED), noiseVoice(at(2, aPatch, SLOPED)))).toEqual(range(frames(10, 30)))
+  })
+
+  test("правка скорости — от точки до конца записи, в том числе за концом голоса", () => {
+    expect(between(base, noiseVoice(at(1, { rate: "15" })))).toEqual(range(frames(0, 40)))
+    expect(between(base, noiseVoice(at(2, { rate: "15" })))).toEqual(range(frames(10, 40)))
+    const longer = voice(1, [point(0), point(60)])
+    expect(computeChangedRange(schedule([base, longer]), schedule([noiseVoice(at(2, { rate: "15" })), longer]))).toEqual(range(frames(10, 60)))
+  })
+
+  test("перенос, вставка и удаление точки при ровной скорости — местная правка", () => {
+    const moved = withPointAt(2, { timeSec: 24 })
+    expect(between(base, noiseVoice(all(), moved))).toEqual(range(frames(10, 30)))
+    const inserted = [...BASE_POINTS.slice(0, 2), point(15), ...BASE_POINTS.slice(2)]
+    const five = noiseVoice([...all(), EVEN], inserted)
+    expect(between(base, five)).toEqual(range(frames(10, 20)))
+    expect(between(five, base)).toEqual(range(frames(10, 20)))
+    // Ровная только вокруг правки — этого достаточно.
+    const levelHere = [{ ...EVEN, rate: "3" }, EVEN, EVEN, EVEN]
+    expect(between(noiseVoice(levelHere), noiseVoice(levelHere, moved))).toEqual(range(frames(10, 30)))
+  })
+
+  test("перенос, вставка и удаление там, где скорость меняется, — до конца записи", () => {
+    const moved = withPointAt(2, { timeSec: 24 })
+    expect(between(noiseVoice(SLOPED), noiseVoice(SLOPED, moved))).toEqual(range(frames(10, 40)))
+    const inserted = [...BASE_POINTS.slice(0, 2), point(15), ...BASE_POINTS.slice(2)]
+    const five = noiseVoice([...SLOPED.slice(0, 2), { ...EVEN, rate: "15" }, ...SLOPED.slice(2)], inserted)
+    expect(between(noiseVoice(SLOPED), five)).toEqual(range(frames(10, 40)))
+    expect(between(five, noiseVoice(SLOPED))).toEqual(range(frames(10, 40)))
+  })
+
+  test("появившийся и исчезнувший атрибут — изменение; скорость сравнивается числом движка", () => {
+    const without = noiseVoice(at(2, { flow: undefined }))
+    expect(between(base, without)).toEqual(range(frames(10, 30)))
+    expect(between(without, base)).toEqual(range(frames(10, 30)))
+    // 7,5 — умолчание: тег исчез, а волна стоит где стояла. 99 движок прижмёт к 30.
+    expect(between(base, noiseVoice(at(2, { rate: undefined })))).toEqual(range(frames(10, 30)))
+    expect(between(noiseVoice(all({ ...EVEN, rate: "30" })), noiseVoice(at(2, { rate: "99" }, all({ ...EVEN, rate: "30" }))))).toEqual(range(frames(10, 30)))
+  })
+
+  test("смена цвета, вида движения или ушей — полный пересчёт", () => {
+    for (const [tag, from, to] of [["color", "pink", "brown"], ["flow_kind", "both", "loudness"], ["flow_ears", "common", "separate"]]) {
+      const with_ = (aValue: string): string => noiseVoice(all(), BASE_POINTS, `<mindwave_noise_${tag}>${aValue}</mindwave_noise_${tag}>`)
+      expect(between(with_(from!), with_(to!))).toEqual({ kind: "full", reason: "voice 0: settings outside the entries changed" })
+    }
+  })
+})

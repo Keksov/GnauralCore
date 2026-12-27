@@ -28,7 +28,11 @@
 // the SAMPLES differ all the way to the end, and splicing only the local window would leave an
 // audible click at the seam of a WAV the player and the exporter also use.
 //
-// What does NOT carry: volumes and the depth of a SAM voice (applied per sample from the control values,
+// The speed of the movement of a «Шум» voice carries the same way (noise-voice NV-D25): the position of the wave is a sum
+// over the control ticks. Its sum does not depend on where the points stand, so a point dragged where the speed is level
+// stays a local edit, unlike a point of a phase-carrying voice.
+//
+// What does NOT carry: volumes, the movement and the width of a «Шум» voice and the depth of a SAM voice (applied per sample from the control values,
 // never accumulated) and PCM position (set from the absolute frame index at every tick). A volume-only edit, or any edit to
 // a PCM voice, really is local in the samples too.
 //
@@ -45,7 +49,7 @@
 // that falls mid-tick therefore keeps sounding with the PREVIOUS entry's values until the tick ends,
 // which is why every interval below is snapped OUTWARD to the tick grid — measured, not assumed: an
 // unsnapped range left 8 differing frames outside itself.
-import { VOICE_POINT_PARAMS } from "../ui/composables/voice-point-params"
+import { VOICE_POINT_PARAMS, clampVoicePointValue } from "../ui/composables/voice-point-params"
 import { canonicalizeInaudible } from "./gnaural-audible-scope"
 
 const SAMPLE_RATE = 44100
@@ -212,6 +216,32 @@ const sameStartValues = (aLeft: ParsedEntry, aRight: ParsedEntry): boolean =>
 const sameEntry = (aLeft: ParsedEntry, aRight: ParsedEntry): boolean =>
   aLeft.duration === aRight.duration && sameStartValues(aLeft, aRight)
 
+// noise-voice NV-D25: the values the engine adds up over time, as indices into `own`.
+const ACCUMULATED = VOICE_POINT_PARAMS.flatMap((param, index) => (param.accumulates === true ? [{ param, index }] : []))
+
+/**
+ * Did an edit move the curve of an accumulated value? `aFrom` is the first differing entry, `aSuffix` — how many at the
+ * end are the same, `aReachesBack` — whether the predecessor's stretch changed too. The curve stands where it was in two
+ * cases: every differing pair has the same duration and the same value, or the whole edited stretch is level at one
+ * value in both revisions. The engine's value is compared, not the text: an absent attribute is the default.
+ */
+function accumulatedMoved(aNow: readonly ParsedEntry[], aThen: readonly ParsedEntry[], aFrom: number, aSuffix: number, aReachesBack: boolean): boolean {
+  return ACCUMULATED.some(({ param, index }) => {
+    const valueOf = (aEntry: ParsedEntry): number =>
+      clampVoicePointValue(param, Number.isFinite(aEntry.own[index]) ? aEntry.own[index]! : param.defaultValue)
+    const edited = (aEntries: readonly ParsedEntry[]): readonly ParsedEntry[] => aEntries.slice(aFrom, aEntries.length - aSuffix)
+    const now = edited(aNow)
+    const then = edited(aThen)
+    if (now.length === then.length && now.every((entry, i) => entry.duration === then[i]!.duration && valueOf(entry) === valueOf(then[i]!))) return false
+    // What the edited stretch runs into (the first entry past the last one) and, reaching back, what it comes from.
+    const around = [aNow, aThen].flatMap((entries) => [
+      entries[entries.length - aSuffix] ?? entries[0],
+      ...(aReachesBack ? [entries[aFrom - 1] ?? entries[entries.length - 1]] : []),
+    ]).filter((entry): entry is ParsedEntry => entry !== undefined)
+    return new Set([...now, ...then, ...around].map(valueOf)).size > 1
+  })
+}
+
 const totalDuration = (aEntries: readonly ParsedEntry[]): number =>
   aEntries.reduce((sum, entry) => sum + entry.duration, 0)
 
@@ -377,7 +407,7 @@ export function computeChangedRange(aPreviousXml: string, aCurrentXml: string): 
         currentEntry.basefreq !== previousEntry.basefreq ||
         currentEntry.beatfreq !== previousEntry.beatfreq
     }
-    if (voice.carriesPhase && phaseMoved) {
+    if ((voice.carriesPhase && phaseMoved) || accumulatedMoved(now, then, prefix, suffix, startValuesChanged)) {
       audioIntervals.push({
         startFrame: Math.min(...local.map((each) => each.startFrame)),
         endFrame: tickCeil(secToFrame(Math.max(scheduleEndSec, bounds[now.length]!))),

@@ -6,6 +6,7 @@ import {
 } from "./audio-file-utils"
 import { resolveGnauralExecutablePath } from "./gnaural-path"
 import { isRecord, parseJsonLine } from "../../SharedPasCore/ts/json-line"
+import { VOICE_OWN_PROPS, voiceOwnValues, type VoiceOwnValues } from "../ui/composables/noise-voice"
 import { VOICE_POINT_PARAMS, entryPointValues, entryValues, type VoicePointEntryValues } from "../ui/composables/voice-point-params"
 import type {
   AudioFileKind,
@@ -156,7 +157,9 @@ const parseScheduleVoice = (value: unknown): GnauralScheduleVoice | null => {
     !(value.color === null || isString(value.color)) ||
     !isString(value.audioFilePath) ||
     !isNumber(value.totalDurationSec) ||
-    !isNumber(value.entryCount)
+    !isNumber(value.entryCount) ||
+    // noise-voice NV-D14: the same rule for the properties of one voice type (the colour of «Шум»).
+    VOICE_OWN_PROPS.some(({ key }) => value[key] !== undefined && !isString(value[key]))
   ) {
     return null
   }
@@ -177,6 +180,7 @@ const parseScheduleVoice = (value: unknown): GnauralScheduleVoice | null => {
     audioFilePath: value.audioFilePath,
     totalDurationSec: value.totalDurationSec,
     entryCount: value.entryCount,
+    ...voiceOwnValues(value as VoiceOwnValues),
     entries,
   }
 }

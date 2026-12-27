@@ -219,3 +219,33 @@ describe("отпечаток и голос SAM (sam-voice SAM-D14)", () => {
     expect(gnauralAudibleFingerprint(file(typed(7, "1", other)))).toBe(gnauralAudibleFingerprint(file(typed(7, "1", DEPTH))))
   })
 })
+
+// noise-voice NV2.3 (NV-D20): то же для «Шума» — тип 8, метка `noise:1`.
+describe("отпечаток и голос «Шум» (noise-voice NV-D20)", () => {
+  const typed = (aType: number, aMute: string, aExtra = "", aTags = ""): string =>
+    `<voice><id>0</id><type>${aType}</type><voice_mute>${aMute}</voice_mute>${aTags}<entries>` +
+    `<entry duration="60" volume_left="0.5" volume_right="0.5" beatfreq="0" basefreq="0"${aExtra}/></entries></voice>`
+  const file = (...aVoices: string[]): string =>
+    `<gnaural><loops>1</loops><overallvolume_left>1.0</overallvolume_left>${aVoices.join("")}</gnaural>`
+  const FLOW = ' mindwave_noise_flow="50"'
+
+  test("слышимый «Шум» несёт метку, замьюченный и чужой тип — отпечаток прежний побайтово (эталоны сняты прежним кодом)", () => {
+    expect(gnauralAudibleFingerprint(file(typed(8, "0", FLOW)))).not.toBe("18d36578373843c006f0ef96888887f7f863de54")
+    expect(gnauralAudibleFingerprint(file(typed(8, "1", FLOW)))).toBe("df7fc700082fb81cdee5f5fb31fd619ef1d285c4")
+    expect(gnauralAudibleFingerprint(file(typed(0, "0", FLOW)))).toBe("73be7d71f1be5805a7c57bd9808e1e1119603f88")
+    expect(gnauralAudibleFingerprint(file(typed(7, "0")))).toBe("741b1cb7e97a979628c5c27715e0caf475343f44") // метка SAM не сдвинулась
+  })
+
+  test("рядом с SAM метки стоят обе: отпечаток не равен ни одному из прежних", () => {
+    const both = file(typed(7, "0"), typed(8, "0"))
+    expect(gnauralAudibleFingerprint(both)).not.toBe("a606bf140a0c4b3b7537527b46f9a71b2476bc0c")
+  })
+
+  test("кривая и цвет слышимого голоса двигают отпечаток, замьюченного — нет", () => {
+    const other = (aMute: string): string => gnauralAudibleFingerprint(file(typed(8, aMute, ' mindwave_noise_flow="51"')))
+    const colored = (aMute: string): string => gnauralAudibleFingerprint(file(typed(8, aMute, FLOW, "<mindwave_noise_color>white</mindwave_noise_color>")))
+    const plain = (aMute: string): string => gnauralAudibleFingerprint(file(typed(8, aMute, FLOW)))
+    expect(new Set([plain("0"), other("0"), colored("0")]).size).toBe(3)
+    expect(new Set([plain("1"), other("1"), colored("1")]).size).toBe(1)
+  })
+})
