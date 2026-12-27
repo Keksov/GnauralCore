@@ -41,7 +41,7 @@ import { audioRefMatchesResolved, proposeAudioFileRef } from './audio-file-ref'
 import { audioApi } from '../audio-api'
 import type { GnauralScheduleData } from '../protocol'
 import type { PointTableAction, PointTableGroup } from './point-inspector-model'
-import { beatFromHalf, tableValuesToPointPatch } from './point-inspector-model'
+import { beatFromHalf, pointMirrorsFirst, tableValuesToPointPatch } from './point-inspector-model'
 import {
   deletePoints,
   insertAfter as insertAfterOp,
@@ -211,6 +211,7 @@ function buildTrackEditor(): TrackEditor {
       name: voice.description.trim() !== '' ? voice.description : `#${voice.id}`,
       // pcm-viz PCV-D20: у строк PCM-голоса частоты не правятся.
       ...(voice.typeIndex === PCM_TYPE_INDEX ? { pcm: true } : {}),
+      ...(pointMirrorsFirst(gtracks.cyclic.value, voice.points.length, voice.points.length - 1) ? { tailMirrorsFirst: true as const } : {}),
       rows: voice.points.map((p, index) => ({
         voiceId: voice.id,
         pointIndex: index,

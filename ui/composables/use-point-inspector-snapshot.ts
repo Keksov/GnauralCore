@@ -8,7 +8,7 @@ import { computed, watch, type ComputedRef } from 'vue'
 import { useSharedGtrackLanes, type GtrackLanes } from './use-gtrack-lanes'
 import { usePointInspector } from './use-point-inspector'
 import { useFollowViewport } from './use-follow-viewport'
-import type { PointClipInfo, PointFormValues, PointInspectorSnapshot, PointTableGroup, PointTableRow } from './point-inspector-model'
+import { pointMirrorsFirst, type PointClipInfo, type PointFormValues, type PointInspectorSnapshot, type PointTableGroup, type PointTableRow } from './point-inspector-model'
 import { getClipSummaryStore } from './clip-summary-store'
 import { pcmClipPointInfo } from './pcm-clip-point-info'
 import { samDepthPart } from './sam-depth'
@@ -17,7 +17,7 @@ import { PCM_TYPE_INDEX } from './voice-types'
 const r3 = (n: number): number => Number(n.toFixed(3))
 
 export function usePointInspectorSnapshot(): ComputedRef<PointInspectorSnapshot> {
-  const gtracks: Pick<GtrackLanes, 'canRedo' | 'canUndo' | 'getVoice' | 'multiSelection' | 'multiSelectionPoints'> = useSharedGtrackLanes()
+  const gtracks: Pick<GtrackLanes, 'canRedo' | 'canUndo' | 'cyclic' | 'getVoice' | 'multiSelection' | 'multiSelectionPoints'> = useSharedGtrackLanes()
   const inspector = usePointInspector()
   const { followViewport } = useFollowViewport()
   const clipStore = getClipSummaryStore()
@@ -38,6 +38,7 @@ export function usePointInspectorSnapshot(): ComputedRef<PointInspectorSnapshot>
     let pointNumber: number | null = null
     let pointSerial: number | null = null
     let pointCount: number | null = null
+    let mirrorsFirst = false
     let clip: PointClipInfo | null = null
     if (mode === 'single' && target !== null) {
       const voice = gtracks.getVoice(target.voiceId)
@@ -56,6 +57,7 @@ export function usePointInspectorSnapshot(): ComputedRef<PointInspectorSnapshot>
         pointNumber = target.pointIndex + 1
         pointSerial = point.serial ?? null
         pointCount = voice.points.length
+        mirrorsFirst = pointMirrorsFirst(gtracks.cyclic.value, voice.points.length, target.pointIndex)
         // PCV-D20: точка PCM-голоса — свой набор полей и сведение о клипе.
         if (voice.typeIndex === PCM_TYPE_INDEX) {
           clip = pcmClipPointInfo(voice, target.pointIndex, voice.audioFilePath === '' ? undefined : clipStore.entry(voice.audioFilePath))
@@ -65,7 +67,7 @@ export function usePointInspectorSnapshot(): ComputedRef<PointInspectorSnapshot>
 
     const groups: PointTableGroup[] = []
     if (mode === 'table') {
-      const byVoice = new Map<number, { voiceId: number; name: string; rows: PointTableRow[]; pcm?: boolean }>()
+      const byVoice = new Map<number, { voiceId: number; name: string; rows: PointTableRow[]; pcm?: boolean; tailMirrorsFirst?: true }>()
       for (const { voiceId, pointIndex, point } of gtracks.multiSelectionPoints.value) {
         let g = byVoice.get(voiceId)
         if (g === undefined) {
@@ -75,6 +77,7 @@ export function usePointInspectorSnapshot(): ComputedRef<PointInspectorSnapshot>
           g = { voiceId, name, rows: [], ...(v !== undefined && v.typeIndex === PCM_TYPE_INDEX ? { pcm: true } : {}) }
           byVoice.set(voiceId, g)
         }
+        if (pointMirrorsFirst(gtracks.cyclic.value, gtracks.getVoice(voiceId)?.points.length ?? 0, pointIndex)) g.tailMirrorsFirst = true
         g.rows.push({
           voiceId,
           pointIndex,
@@ -105,6 +108,7 @@ export function usePointInspectorSnapshot(): ComputedRef<PointInspectorSnapshot>
       pointNumber,
       pointSerial,
       pointCount,
+      mirrorsFirst,
       // NP7.9: у живого редактора одна форма и выбор, который по номеру и переезжает (PN1.1).
       canNavigate: true,
       // VF1.1: ref настройки читается ВНУТРИ computed — только тогда он от неё зависит и пуш

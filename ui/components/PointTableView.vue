@@ -181,6 +181,10 @@
                   />
                 </td>
               </tr>
+              <!-- QA-I01: значения последней строки — копия первой точки, правка молча возвращается. -->
+              <tr v-if="mirrorVoices.has(group.voiceId)" class="point-table__tail-note" data-point-mirrors-first>
+                <td :colspan="3 + valueColumns.length"><div class="point-table__tail-text">{{ t('audio.pointMirrorsFirst') }}</div></td>
+              </tr>
             </template>
           </template>
         </tbody>
@@ -256,6 +260,9 @@ function liveRowKeys(): ReadonlySet<string> {
 watch(() => props.groups, (groups) => {
   rows.value = reconcileTableRows(rows.value, groups, props.defaultChecked !== false, liveRowKeys())
 }, { immediate: true })
+
+/** Голоса, у которых среди строк есть последняя точка-копия первой (QA-I01): под их строками — пояснение. */
+const mirrorVoices = computed<ReadonlySet<number>>(() => new Set(props.groups.filter((g) => g.tailMirrorsFirst === true).map((g) => g.voiceId)))
 
 const displayGroups = computed(() => {
   const nameByVoice = new Map<number, string>(props.groups.map((g) => [g.voiceId, g.name]))
@@ -675,6 +682,8 @@ const { altBigStep, fieldStep } = useFieldBigStep((field, rowKey, direction) => 
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
+  /* Ширина видимой части — мера для пояснения под строками (.point-table__tail-text). */
+  container-type: inline-size;
 }
 
 .point-table__table :deep(.q-field__control) {
@@ -729,6 +738,22 @@ const { altBigStep, fieldStep } = useFieldBigStep((field, rowKey, direction) => 
   background: rgba(148, 163, 184, 0.12);
   font-weight: 600;
   padding: 4px 6px;
+}
+/* Пояснение под строками: переносится по ВИДИМОЙ ширине и стоит на месте при прокрутке вбок — таблица в узкой
+   панели шире окна, и текст по ширине таблицы обрезался бы краем. */
+.point-table__table .point-table__tail-note td {
+  color: var(--q-grey-5, #9e9e9e);
+  font-size: 12px;
+  /* Поля — у самого текста: поле ячейки не дало бы ему дойти до края прокрутки. */
+  padding: 0;
+  white-space: normal;
+}
+.point-table__tail-text {
+  box-sizing: border-box;
+  left: 0;
+  padding: 2px 16px;
+  position: sticky;
+  width: 100cqw;
 }
 .point-table__group-row:hover td {
   background: rgba(148, 163, 184, 0.2);

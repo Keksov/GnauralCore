@@ -35,6 +35,7 @@ const EMPTY_SNAPSHOT: PointInspectorSnapshot = {
   pointNumber: null,
   pointSerial: null,
   pointCount: null,
+  mirrorsFirst: false,
   // NP7.9: то же рассуждение, что у `editorOps` выше: окно обслуживает живой редактор, а номер
   // в заглушке не виден — шапка точки живёт в режиме single.
   canNavigate: true,

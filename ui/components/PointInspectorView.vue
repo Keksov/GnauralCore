@@ -93,6 +93,9 @@
         data-point-clip-info
         :data-clip-kind="snapshot.clip.kind"
       >{{ clipInfoText }}</div>
+      <!-- QA-I01: последняя точка на циклическом расписании. Её значения — копия первой, и правка молча возвращается;
+           форма говорит об этом до того, как число набрано. -->
+      <div v-if="snapshot.mirrorsFirst" class="point-inspector-panel__clip text-caption" data-point-mirrors-first>{{ t('audio.pointMirrorsFirst') }}</div>
       <div class="point-inspector-panel__body" :class="{ 'point-inspector-panel__body--columns': columnsLayout }">
         <!-- zero-anchor-chunks ZAC-D1 (F-0132): у ПЕРВОЙ точки голоса (позиционный номер 1 — и у живой
              точки, и у редактора первой точки в «Диалоге создания голоса») время только читается: она
@@ -445,7 +448,7 @@ onBeforeUnmount(() => {
 })
 // A mono/stereo or mode change resizes the CONTENT, not the panel box — no ResizeObserver tick fires,
 // so re-measure by hand once the new markup is in the DOM.
-watch(() => [props.snapshot.mode, props.snapshot.mono, props.snapshot.form?.samDepth === undefined], () => void nextTick(measure))
+watch(() => [props.snapshot.mode, props.snapshot.mono, props.snapshot.form?.samDepth === undefined, props.snapshot.mirrorsFirst], () => void nextTick(measure))
 
 // ---- single-point input buffer (PI-D8) ---------------------------------------------------------
 const form = reactive({ timeSec: 0, baseFreq: 0, beatFreq: 0, volL: 0, volR: 0, samDepth: SAM_DEPTH_DEFAULT as number })

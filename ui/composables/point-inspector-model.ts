@@ -38,10 +38,20 @@ export interface PointTableRow {
   readonly samDepth?: number
 }
 
+/**
+ * QA-I01: на циклическом расписании значения ПОСЛЕДНЕЙ точки голоса — копия первой (`mirrorCyclicTail`, gtrack-model.ts),
+ * своё у неё только время. Правка её значений молча возвращается, поэтому форма и таблица говорят об этом словами.
+ */
+export function pointMirrorsFirst(aCyclic: boolean, aPointCount: number, aPointIndex: number): boolean {
+  return aCyclic && aPointCount > 1 && aPointIndex === aPointCount - 1
+}
+
 export interface PointTableGroup {
   readonly voiceId: number
   readonly name: string
   readonly rows: readonly PointTableRow[]
+  /** Среди строк есть последняя точка, и её значения — копия первой (`pointMirrorsFirst`): под строками стоит пояснение. */
+  readonly tailMirrorsFirst?: true
   /** pcm-viz PCV-D20: голос — PCM: ячейки частот его строк не правятся (движок их у клипа не читает). */
   readonly pcm?: boolean
 }
@@ -115,6 +125,8 @@ export interface PointInspectorSnapshot {
    *  points that predate serials (display degrades to the positional part). */
   readonly pointSerial: number | null
   readonly pointCount: number | null
+  /** Точка формы — последняя на циклическом расписании: её значения повторяют первую (`pointMirrorsFirst`). */
+  readonly mirrorsFirst: boolean
   /**
    * new-project NP7.9 (NP-D36): может ли хост ПЕРЕВЕСТИ ЭТУ форму на другую точку — то есть живой
    * ли редактор номера в шапке («Точка [n]/N», PN1.3), или номер в ней только называет точку.

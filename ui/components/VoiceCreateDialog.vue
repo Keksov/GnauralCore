@@ -223,7 +223,7 @@ import { useVoiceCreatePanelState } from '../stores/voice-create-panel'
  * NP7.10: `seed` — готовый начальный черновик от хозяина; `null` (умолчание) — создание, черновик
  * сеется умолчаниями Настроек. Режим несёт само состояние (`duplicateOf`), проп только доставляет его.
  */
-const props = withDefaults(defineProps<{ seed?: VoiceCreateState | null }>(), { seed: null })
+const props = withDefaults(defineProps<{ seed?: VoiceCreateState | null; cyclic: boolean }>(), { seed: null })
 
 const emit = defineEmits<{ create: [spec: GTrackVoiceSpec]; duplicate: [spec: VoiceDuplicateSpec]; cancel: [] }>()
 
@@ -266,7 +266,7 @@ const channelOptions = computed(() => [
 ])
 
 /** Снимки для форм точек: снимок k — редактору k. Пустой список = форм нет (ноль точек). */
-const pointSnapshots = computed(() => voiceCreateSnapshots(state))
+const pointSnapshots = computed(() => voiceCreateSnapshots(state, props.cyclic))
 
 /**
  * ДЕЙСТВИЕ ПАНЕЛИ — наружу, как у всякого её хоста, и с АДРЕСОМ: какой из редакторов его прислал.

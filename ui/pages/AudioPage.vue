@@ -298,6 +298,7 @@
       v-if="voiceCreateOpen"
       :key="voiceCreateKey"
       :seed="voiceCreateSeed"
+      :cyclic="gtracks.cyclic.value"
       @create="handleVoiceCreate"
       @duplicate="handleVoiceDuplicateConfirm"
       @cancel="closeVoiceCreate"

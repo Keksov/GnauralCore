@@ -832,7 +832,7 @@ describe('NP5.1: режим draft НЕ ПИШЕТ В МОДЕЛЬ — струк
 
     expect(dialog.match(/<PointInspectorView\b/gu)?.length ?? 0).toBe(1)
     expect(dialog).toMatch(/v-for="\(snapshot, index\) in pointSnapshots"\s+:key="index"[\s\S]*?<PointInspectorView :snapshot="snapshot" @action="\(aAction\) => onPointAction\(index, aAction\)"/u)
-    expect(dialog).toContain('voiceCreateSnapshots(state)')
+    expect(dialog).toContain('voiceCreateSnapshots(state, props.cyclic)')
   })
 
   test('диалог: «Моно» — это mono=true, «Стерео» — mono=false; смысл поля не перевёрнут (NP-D35)', () => {
@@ -855,7 +855,7 @@ describe('NP5.1: режим draft НЕ ПИШЕТ В МОДЕЛЬ — струк
     // копируются целиком), подтверждение уходит СВОИМ событием (копию кладёт модель, не addVoice).
     const dialog = readUi('components/VoiceCreateDialog.vue')
 
-    expect(dialog).toContain("defineProps<{ seed?: VoiceCreateState | null }>()")
+    expect(dialog).toContain("defineProps<{ seed?: VoiceCreateState | null; cyclic: boolean }>()")
     expect(dialog).toContain('const isDuplicate = computed<boolean>(() => state.duplicateOf !== null)')
     expect(dialog).toMatch(/data-testid="voice-create-type"\s+:disable="isDuplicate"/u)
     // Переключатель точек и формы точек — ВНУТРИ ворот `!isDuplicate`, и ворота закрываются после форм.

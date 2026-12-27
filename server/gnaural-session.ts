@@ -195,6 +195,8 @@ const parseSchedule = (value: unknown): GnauralScheduleData | null => {
     !isNumber(value.overallVolL) ||
     !isNumber(value.overallVolR) ||
     typeof value.stereoSwap !== "boolean" ||
+    // F-0179: the dump carries the flag only when the wrap is OFF (JF-D16); absent means cyclic.
+    (value.cyclic !== undefined && typeof value.cyclic !== "boolean") ||
     !isNumber(value.voiceCount)
   ) {
     return null
@@ -213,6 +215,7 @@ const parseSchedule = (value: unknown): GnauralScheduleData | null => {
     overallVolL: value.overallVolL,
     overallVolR: value.overallVolR,
     stereoSwap: value.stereoSwap,
+    ...(value.cyclic === undefined ? {} : { cyclic: value.cyclic }),
     voiceCount: value.voiceCount,
     voices,
   }

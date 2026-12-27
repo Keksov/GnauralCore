@@ -33,6 +33,7 @@ import type { GTrackPoint, GTrackVoice, GTrackVoiceDuplicateOverrides, GTrackVoi
 import type { NewProjectDefaults } from './noname-template'
 import {
   beatFromHalf,
+  pointMirrorsFirst,
   tableValuesToPointPatch,
   type PointFormValues,
   type PointInspectorAction,
@@ -263,13 +264,15 @@ function sortActivePoints(aState: VoiceCreateState): void {
  * А ВОТ ЧТО У ЧЕРНОВИКА ЕСТЬ И РАБОТАЕТ КАК В РЕДАКТОРЕ: поля значений и `mono` (его переключатель
  * «Моно / Стерео» стоит в том же диалоге — слайдер баланса появляется и исчезает на глазах, и в
  * обоих редакторах сразу: поле одно на голос).
- */
-export function voiceCreateSnapshots(aState: VoiceCreateState): PointInspectorSnapshot[] {
+ *
+ * `aCyclic` — расписание, в которое голос ляжет, циклическое: значения второй точки станут копией первой (QA-I01),
+ * и её редактор говорит об этом до создания. */
+export function voiceCreateSnapshots(aState: VoiceCreateState, aCyclic = false): PointInspectorSnapshot[] {
   const out: PointInspectorSnapshot[] = []
   for (let index = 0; index < aState.pointCount; index += 1) {
     const point = aState.points[index]
     if (point === undefined) break
-    out.push(voicePointSnapshot(aState, point, index))
+    out.push(voicePointSnapshot(aState, point, index, aCyclic))
   }
   return out
 }
@@ -280,7 +283,7 @@ export function voiceCreateMono(aState: Pick<VoiceCreateState, 'mono' | 'typeInd
   return aState.mono && voiceTypeTakesMono(aState.typeIndex)
 }
 
-function voicePointSnapshot(aState: VoiceCreateState, aPoint: VoiceCreatePoint, aIndex: number): PointInspectorSnapshot {
+function voicePointSnapshot(aState: VoiceCreateState, aPoint: VoiceCreatePoint, aIndex: number, aCyclic: boolean): PointInspectorSnapshot {
   const form: PointFormValues = {
     timeSec: round3(aPoint.timeSec),
     baseFreq: round3(aPoint.baseFreq),
@@ -307,6 +310,7 @@ function voicePointSnapshot(aState: VoiceCreateState, aPoint: VoiceCreatePoint, 
     pointNumber: aIndex + 1,
     pointSerial: null,
     pointCount: aState.pointCount,
+    mirrorsFirst: pointMirrorsFirst(aCyclic, aState.pointCount, aIndex),
     canNavigate: false,
     followViewport: false,
     groups: [],
