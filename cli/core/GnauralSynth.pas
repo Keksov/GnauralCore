@@ -125,7 +125,7 @@ public
     property    PcmSkippedCount: Integer read FpcmSkippedCount;
 
     // PS2.1 (synth-parallel-render): offline-only. canRenderParallel = single-loop && all voices
-    // binaural/PCM/SAM (their update is decoupled from per-sample state). renderOfflineData renders the
+    // binaural/PCM/SAM/«Шум» (their update is decoupled from per-sample state). renderOfflineData renders the
     // whole 16-bit stereo stream: the all-normal BULK via a voice-parallel path (aThreads workers),
     // the completion/wrap TAIL via the unchanged fillBuffer — bit-identical to the sequential render.
     function    canRenderParallel: Boolean;
@@ -358,8 +358,9 @@ end;
 * seedVoicePhasesAt (IR2.1) — bring the voice states to their exact values at aStartFrame without
 * synthesizing the audio before it, so a ranged render starts where a full render would have been.
 *
-* Within the canRenderParallel voice set (single-loop, binaural/PCM/SAM only) the ONLY state carried
-* sample by sample is the phase pair FsinPosL/R of a binaural or SAM voice; everything else parRenderVoice needs it
+* Within the canRenderParallel voice set (single-loop, binaural/PCM/SAM/«Шум» only) the ONLY state carried
+* sample by sample is the phase pair FsinPosL/R of a binaural or SAM voice and, in a «Шум» voice, its frame,
+* wave and filters (GnauralNoiseVoice, below); everything else parRenderVoice needs it
 * recomputes from the absolute frame index at each 16-frame tick — the entry walk is bidirectional,
 * the interpolation factor is (csc - absoluteStart)/duration, and the PCM position is
 * csc - absoluteStart. So PCM voices need no seeding at all and the entry index does not either.
@@ -369,6 +370,9 @@ end;
 * the single conditional 2*pi subtraction are floating-point steps whose result depends on being
 * performed exactly this many times, in exactly this order. What is skipped is sin() and the mixing
 * — not the state arithmetic. Muted voices are skipped: fillBuffer freezes their state entirely.
+*
+* A «Шум» voice (noise-voice NV-D11, NV-D12, NV-D25) has one integer per tick to replay — the wave; its noise is
+* a function of the frame, and its filters are rebuilt from the grid before aStartFrame.
 *
 * Cost is ~2 double additions per frame per BINAURAL voice (ForestMeditation: one such voice), which
 * is roughly two orders of magnitude cheaper than synthesizing the skipped audio.
@@ -382,7 +386,7 @@ var
     v, ce, j: Integer;
     csc: Cardinal;
     voice: TVoice;
-    tick, ticks: Int64;
+    tick, ticks, playedFrames: Int64;
     entry: TScheduleEntry;
     isStaticVoice: Boolean;
     facL, facR, factor, bfreq, bhalf, phi: Double;
@@ -398,7 +402,7 @@ begin
         // NP-D19: молчащий голос fillBuffer не синтезирует вовсе — значит и фазе его сеять нечего
         // (она никогда не двигалась). Это ровно тот же пропуск, что у замьюченного выше.
         // sam-voice: у голоса SAM те же два накопителя (несущая и качание), шаг и заворот те же.
-        if not (voice.VoiceType in [vtBinaural, vtSam]) or voice.isSilent or voice.IsExternalStdin then
+        if not (voice.VoiceType in [vtBinaural, vtSam, vtNoise]) or voice.isSilent or voice.IsExternalStdin then
             Continue;
         // NP-D19: голос без длительности держит entry 0 всё расписание — обход entries ему не
         // положен (иначе при двух entry с duration="0" посев ушёл бы на entry 1, а fillBuffer
@@ -410,6 +414,7 @@ begin
         if isStaticVoice then
             ce := 0;
         pulseWhat('seed phase ' + pulseVoiceName(v));
+        playedFrames := aStartFrame;
         for tick := 0 to ticks - 1 do
         begin
             if (tick mod SEED_TICKS_PER_PULSE) = SEED_TICKS_PER_PULSE - 1 then
@@ -417,9 +422,13 @@ begin
             csc := Cardinal(tick * BB_UPDATE_PERIOD);
             // NP-D40: с тика, где голос прошёл свою последнюю точку, fillBuffer его больше не
             // синтезирует — фаза замирает. Перехода петли до aStartFrame нет (ranged-путь только
-            // для одной петли, и окно лежит внутри неё), так что замершая фаза уже не оживёт.
+            // для одной петли, и окно лежит внутри неё). Замереть она должна точно: на кадре завершения
+            // счётчик уже обнулён, и fillBuffer играет этим голосом ещё один отсчёт.
             if (not isStaticVoice) and (csc > voiceEndFrame(voice)) then
+            begin
+                playedFrames := csc;
                 Break;
+            end;
             if not isStaticVoice then
             begin
                 while (ce > 0) and (csc < voice.getEntry(ce).absoluteStart) do Dec(ce);
@@ -430,6 +439,11 @@ begin
                 factor := (csc - entry.absoluteStart) / (entry.duration * BB_AUDIOSAMPLERATE)
             else
                 factor := 0;
+            if voice.VoiceType = vtNoise then
+            begin
+                noiseVoiceAdvance(FvoiceStates[v].Fnoise, entry.noiseFlowRateStart + entry.noiseFlowRateSpread * factor);
+                Continue;
+            end;
             bfreq := entry.basefreqStart + entry.basefreqSpread * factor;
             bhalf := entry.beatfreqHalfStart + entry.beatfreqHalfSpread * factor;
             // Глубина фазу не копит, поэтому посеву она не нужна: phi здесь — выброшенный выход.
@@ -452,6 +466,8 @@ begin
             end;
         end;
         FvoiceStates[v].FcurEntry := ce;
+        if voice.VoiceType = vtNoise then
+            noiseVoiceSeek(FvoiceStates[v].Fnoise, playedFrames);
         pulseTick;
     end;
 end;
@@ -1127,7 +1143,7 @@ end;
 
 {*******************************************************************************
 * canRenderParallel (PS2.1 / PS-D8) — offline parallel path is usable only when the schedule is
-* single-loop AND every voice is binaural, PCM or SAM (their periodic-update is decoupled from per-sample
+* single-loop AND every voice is binaural, PCM, SAM or «Шум» (their periodic-update is decoupled from per-sample
 * state). iso/pink/water/external stay on the sequential fillBuffer (fallback).
 *******************************************************************************}
 function TGnauralSynth.canRenderParallel: Boolean;
@@ -1142,7 +1158,7 @@ begin
     begin
         if Fschedule.getVoice(v).IsExternalStdin then Exit;
         vt := Fschedule.getVoice(v).VoiceType;
-        if not (vt in [vtBinaural, vtPCM, vtSam]) then Exit;
+        if not (vt in [vtBinaural, vtPCM, vtSam, vtNoise]) then Exit;
     end;
     Result := True;
 end;
@@ -1156,7 +1172,7 @@ end;
 *     TInterlocked.Increment) and, per claimed voice, first build its control row (the per-voice
 *     periodic-update: entry-walk carries FcurEntry, vol/freq interpolation at each 16-frame tick —
 *     per-voice-independent, so it parallelizes with the synth), then run the per-sample synth into
-*     the voice's PRIVATE accL/accR row. No cross-voice state: binaural/PCM touch only their own
+*     the voice's PRIVATE accL/accR row. No cross-voice state: these voices touch only their own
 *     TVoiceSynthState (the canRenderParallel gate excludes noise/water/iso/external).
 *   ppSumFrames — static frame slices; each slice sums its frames over live voices in ASCENDING
 *     voice order (float addition is not associative — this preserves fillBuffer's exact sum order),
@@ -1169,6 +1185,7 @@ type
     TVoiceCtrl = record
         LfacL, LfacR, volL, volR: Double;
         samPhi: Double;         // sam-voice: vtSam only
+        noiseFlow, noiseRate, noiseWidth: Double;   // noise-voice: vtNoise only
         pcmPos: Cardinal;
         // NP-D40: голос с длительностью уже прошёл свою последнюю точку — на этом тике он молчит,
         // как в fillBuffer (Fended): синтеза нет, состояние заморожено, вклад в сумму ноль.
@@ -1275,6 +1292,12 @@ begin
             samControl(bfreq, bhalf * 2, entry.samDepthStart + entry.samDepthSpread * factor,
                 aCtx^.ctrl[aV][tick].LfacL, aCtx^.ctrl[aV][tick].LfacR, aCtx^.ctrl[aV][tick].samPhi);
         end
+        else if voice.VoiceType = vtNoise then
+        begin
+            aCtx^.ctrl[aV][tick].noiseFlow := entry.noiseFlowStart + entry.noiseFlowSpread * factor;
+            aCtx^.ctrl[aV][tick].noiseRate := entry.noiseFlowRateStart + entry.noiseFlowRateSpread * factor;
+            aCtx^.ctrl[aV][tick].noiseWidth := entry.noiseWidthStart + entry.noiseWidthSpread * factor;
+        end
         else // vtPCM
         begin
             if s.FvoiceStates[aV].Fpcm.FrameCount > 0 then
@@ -1310,7 +1333,10 @@ begin
             if voice.VoiceType = vtPCM then
                 s.FvoiceStates[aV].FpcmPos := aCtx^.ctrl[aV][i].pcmPos
             else if voice.VoiceType = vtSam then
-                s.FvoiceStates[aV].FcurSamPhi := aCtx^.ctrl[aV][i].samPhi;
+                s.FvoiceStates[aV].FcurSamPhi := aCtx^.ctrl[aV][i].samPhi
+            else if voice.VoiceType = vtNoise then
+                noiseVoiceControl(s.FvoiceStates[aV].Fnoise, aCtx^.ctrl[aV][i].noiseFlow,
+                    aCtx^.ctrl[aV][i].noiseRate, aCtx^.ctrl[aV][i].noiseWidth);
         end;
         synthVoiceSample(s.FvoiceStates[aV], voice.VoiceType, sL, sR);
         if voice.Mono then
@@ -1487,7 +1513,7 @@ begin
     begin
         if Fschedule.getVoice(v).IsExternalStdin then Exit;
         vt := Fschedule.getVoice(v).VoiceType;
-        if not (vt in [vtBinaural, vtPCM, vtPinkNoise, vtSam]) then Exit;
+        if not (vt in [vtBinaural, vtPCM, vtPinkNoise, vtSam, vtNoise]) then Exit;
     end;
     Result := True;
 end;

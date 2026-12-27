@@ -77,6 +77,12 @@ procedure noiseVoiceInit(out aVoice: TNoiseVoice; aVoiceId: LongInt; aColor: TNo
 { Значения точки в этот момент — раз в 16 отсчётов, до синтеза; затем волна идёт дальше (NV-D25). }
 procedure noiseVoiceControl(var aVoice: TNoiseVoice; aFlow, aRate, aWidth: Double);
 
+{ Волна проходит 16 отсчётов на скорости aRate — то же, что делает noiseVoiceControl, без остального. }
+procedure noiseVoiceAdvance(var aVoice: TNoiseVoice; aRate: Double);
+
+{ Рендер с середины: шум встаёт на отсчёт aFrame. Волну к нему подводит noiseVoiceAdvance. }
+procedure noiseVoiceSeek(var aVoice: TNoiseVoice; aFrame: Int64);
+
 { Один отсчёт обоих ушей, в единицах 16-битного отсчёта при громкости 1. }
 procedure noiseVoiceSample(var aVoice: TNoiseVoice; out aSampleL, aSampleR: Double);
 
@@ -235,6 +241,25 @@ begin
         aVoice.FkeyWaveR := aVoice.FkeyWaveL;
 end;
 
+procedure noiseVoiceAdvance(var aVoice: TNoiseVoice; aRate: Double);
+begin
+    // Две половины на волну, aRate волн в минуту.
+    Inc(aVoice.Fwave, Round(aRate * 2 / 60 * NOISE_UPDATE_PERIOD / NOISE_SAMPLE_RATE * NOISE_WAVE_UNIT));
+end;
+
+procedure noiseVoiceSeek(var aVoice: TNoiseVoice; aFrame: Int64);
+var
+    a, b: Double;
+begin
+    // От сетки до aFrame — те же шаги, что в полном рендере; на самой сетке их делает первый отсчёт.
+    aVoice.Fframe := aFrame and not Int64(NOISE_GRID_FRAMES - 1);
+    if aVoice.Fframe = aFrame then
+        Exit;
+    noiseVoiceWarmUp(aVoice);
+    while aVoice.Fframe < aFrame do
+        noiseVoiceStep(aVoice, a, b);
+end;
+
 procedure noiseVoiceControl(var aVoice: TNoiseVoice; aFlow, aRate, aWidth: Double);
 const
     DB_TO_EXP: Double = 0.11512925464970228420;     // ln(10) / 20
@@ -267,8 +292,7 @@ begin
     aVoice.FmixA := Cos(angle);
     aVoice.FmixB := Sin(angle);
 
-    // Две половины на волну, aRate волн в минуту.
-    Inc(aVoice.Fwave, Round(aRate * 2 / 60 * NOISE_UPDATE_PERIOD / NOISE_SAMPLE_RATE * NOISE_WAVE_UNIT));
+    noiseVoiceAdvance(aVoice, aRate);
 end;
 
 procedure noiseVoiceSample(var aVoice: TNoiseVoice; out aSampleL, aSampleR: Double);
