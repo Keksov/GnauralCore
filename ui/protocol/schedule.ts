@@ -18,6 +18,14 @@ export interface GnauralScheduleEntry {
    *  every other entry carries no such key, so schedules and journals without SAM keep every byte. */
   readonly samDepthStart?: number
   readonly samDepthEnd?: number
+  /** noise-voice NV-D14: movement and width in percent, the speed of the movement in waves per minute. Present ONLY at
+   *  entries of a «Шум» voice, by the same rule. */
+  readonly noiseFlowStart?: number
+  readonly noiseFlowEnd?: number
+  readonly noiseFlowRateStart?: number
+  readonly noiseFlowRateEnd?: number
+  readonly noiseWidthStart?: number
+  readonly noiseWidthEnd?: number
   /** undo-branch-merge BM-D2: editor-only point identity, present ONLY in undo-log snapshot
    *  payloads (id of this entry's START point; endPointId — of the LAST entry's end point).
    *  Never produced by the FPC parser or written to .gnaural; the server is content-agnostic. */
@@ -40,6 +48,11 @@ export interface GnauralScheduleVoice {
   readonly mono: boolean
   readonly color: string | null
   readonly audioFilePath: string
+  /** noise-voice NV-D14: white | pink | brown, what the movement changes (loudness | brightness | both), whether each ear
+   *  moves on its own (common | separate). Present ONLY at a «Шум» voice. */
+  readonly noiseColor?: string
+  readonly noiseFlowKind?: string
+  readonly noiseFlowEars?: string
   readonly totalDurationSec: number
   readonly entryCount: number
   readonly entries: readonly GnauralScheduleEntry[]

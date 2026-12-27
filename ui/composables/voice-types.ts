@@ -50,6 +50,10 @@ export const PCM_TYPE_INDEX = voiceTypeIndexByName('pcm')
 /** sam-voice: the one type whose points have a depth (SAM-D2). Derived for the same reason. */
 export const SAM_TYPE_INDEX = voiceTypeIndexByName('sam')
 
+/** noise-voice NV-D8: «Шум», the type with a colour, movement and width. The number is decided before the engine learns
+ *  it (NV-D15); the row of the table above comes with the engine's own (NV3.1). */
+export const NOISE_TYPE_INDEX = 8
+
 /**
  * sam-voice SAM-D9: may the interface turn «Моно» ON for a voice of this type? Not for SAM: its movement is the
  * difference between the ears, and the sum of the channels leaves a flutter of loudness in its place. A file that

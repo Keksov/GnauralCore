@@ -21,6 +21,7 @@
 import type { GTrackPoint, GTrackSchedule, GTrackVoice } from './gtrack-model'
 import { pointBeatFreq } from './gtrack-model'
 import { audioRefMatchesResolved } from './audio-file-ref'
+import { VOICE_OWN_PROPS, readVoiceOwnValue } from './noise-voice'
 import { voicePointParamsIn } from './voice-point-params'
 import { PCM_TYPE_INDEX } from './voice-types'
 
@@ -268,6 +269,33 @@ function applyVoiceMeta(body: string, voice: GTrackVoice): string {
     result = result.slice(0, monoFound.index) + `<voice_mono>${mono}</voice_mono>` +
       result.slice(monoFound.index + monoFound[0].length)
   }
+  return applyVoiceOwnTags(result, voice)
+}
+
+/**
+ * noise-voice NV-D17: the tags of the voice's own type (the colour of «Шум» and its neighbours). Unlike the fields above,
+ * an ABSENT tag is added — a file written by hand may lack it, and the edit would be lost without a word. Same byte
+ * discipline though: what the engine already reads from the block (an absent tag is its default) is left as it is.
+ */
+function applyVoiceOwnTags(body: string, voice: GTrackVoice): string {
+  let result = body
+  for (const prop of VOICE_OWN_PROPS) {
+    const value = voice[prop.key]
+    if (value === undefined) continue
+    const found = new RegExp(`<${prop.tag}>([\\s\\S]*?)</${prop.tag}>|<${prop.tag}\\s*/>`).exec(result)
+    if (readVoiceOwnValue(prop, found?.[1]) === value) continue
+    const tag = `<${prop.tag}>${value}</${prop.tag}>`
+    if (found !== null) {
+      result = result.slice(0, found.index) + tag + result.slice(found.index + found[0].length)
+      continue
+    }
+    const entries = /([ \t]*)<entries\b/.exec(result)
+    if (entries === null) throw new GTrackXmlError(`voice ${voice.id}: no <entries> block to put <${prop.tag}> before`)
+    const ownLine = entries.index === 0 || result[entries.index - 1] === '\n'
+    const at = ownLine ? entries.index : entries.index + entries[1]!.length
+    const eol = result[entries.index - 2] === '\r' ? '\r\n' : '\n'
+    result = result.slice(0, at) + (ownLine ? `${entries[1]}${tag}${eol}` : tag) + result.slice(at)
+  }
   return result
 }
 
@@ -354,6 +382,7 @@ export function serializeVoiceBlock(voice: GTrackVoice, cyclic: boolean, indent:
   tag('voice_mute', '0')
   tag('voice_mono', voice.mono ? '1' : '0')
   if (voice.color !== null && voice.color !== '') tag('mindwave_color', voice.color)
+  for (const prop of VOICE_OWN_PROPS) if (voice[prop.key] !== undefined) tag(prop.tag, voice[prop.key]!) // NV-D8
   // NP-D21: the entries themselves stay serializeVoiceEntries' business — including what a voice
   // with 0 points writes (`<entries></entries>`, NP1.1), the terminal entry a lone point gets in
   // either wrap mode (NP-D21) and the one the wrap-off form adds (JF-D16). A new block invents no

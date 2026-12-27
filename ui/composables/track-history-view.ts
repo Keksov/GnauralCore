@@ -6,6 +6,7 @@
 // Vue-free on purpose: the projection, the cursor mapping and the state reconstruction are the whole
 // rule, so they are tested here; the source (use-track-history-source) only feeds them and acts on
 // the answers.
+import { voiceOwnValues, type VoiceOwnValues } from './noise-voice'
 import {
   applyPointsDeltaSide,
   isLifecycleDelta,
@@ -17,7 +18,7 @@ import {
 } from './gtrack-model'
 
 /** One reconstructed voice state — the currency of the compensating restore. */
-export interface TrackVoiceState {
+export interface TrackVoiceState extends Readonly<VoiceOwnValues> {
   readonly description: string
   readonly mono: boolean
   readonly points: readonly GTrackPoint[]
@@ -73,7 +74,7 @@ export function filteredCursor(rows: readonly TrackHistoryRow[], globalCursor: n
 }
 
 const stateOfVoice = (voice: GTrackVoice): TrackVoiceState => {
-  return { description: voice.description, mono: voice.mono, points: voice.points.map((p) => ({ ...p })) }
+  return { description: voice.description, mono: voice.mono, points: voice.points.map((p) => ({ ...p })), ...voiceOwnValues(voice) }
 }
 
 const stateFromDelta = (state: TrackVoiceState, delta: GTrackStepVoiceDelta, side: 'before' | 'after'): TrackVoiceState => {

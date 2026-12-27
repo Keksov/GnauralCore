@@ -31,7 +31,7 @@ import {
   withPointValues,
   type VoicePointParam,
 } from './voice-point-params'
-import { SAM_TYPE_INDEX, VOICE_TYPES } from './voice-types'
+import { NOISE_TYPE_INDEX, SAM_TYPE_INDEX, VOICE_TYPES } from './voice-types'
 
 const RAIN = 6
 const TRIAL = {
@@ -176,7 +176,8 @@ test('every row is sound: unique names, a real voice type, the default within th
   }
   for (const param of VOICE_POINT_PARAMS) {
     expect(voicePointParam(param.key)).toBe(param)
-    expect(VOICE_TYPES.some((type) => type.index === param.typeIndex)).toBe(true)
+    // «Шум» enters the table of types together with the engine (noise-voice NV3.1)
+    expect(param.typeIndex === NOISE_TYPE_INDEX || VOICE_TYPES.some((type) => type.index === param.typeIndex)).toBe(true)
     expect(param.min).toBeLessThan(param.max)
     expect(param.defaultValue).toBeGreaterThanOrEqual(param.min)
     expect(param.defaultValue).toBeLessThanOrEqual(param.max)

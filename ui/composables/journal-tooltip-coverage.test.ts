@@ -18,6 +18,7 @@ import { createI18n } from 'vue-i18n'
 import type { GnauralScheduleData, GnauralScheduleEntry } from '../protocol'
 
 import { GTrackModel, stepHasDeltaTip } from './gtrack-model'
+import { defaultVoiceOwnValues } from './noise-voice'
 import { KIND_ICONS, KIND_TIP_SOURCE, kindTipNote, type KindLabelI18n } from './undo-journal-kind-label'
 import en from '../i18n/en.json'
 import ru from '../i18n/ru.json'
@@ -52,11 +53,16 @@ function entry(startSec: number, endSec: number): GnauralScheduleEntry {
 function fixture(): GnauralScheduleData {
   return {
     title: 'T', author: 'A', description: 'D', totalTimeSec: 30, loopCount: 1,
-    overallVolL: 1, overallVolR: 1, stereoSwap: false, voiceCount: 1,
+    overallVolL: 1, overallVolR: 1, stereoSwap: false, voiceCount: 2,
     voices: [{
       id: 7, type: 'tone', typeIndex: 0, description: 'voice', hidden: false, muted: false,
       mono: false, color: '#abcdef', audioFilePath: '', totalDurationSec: 30, entryCount: 3,
       entries: [entry(0, 10), entry(10, 20), entry(20, 30)],
+    }, {
+      // noise-voice: свойства своего типа есть только у голоса этого типа.
+      id: 8, type: 'noise', typeIndex: 8, description: 'noise', hidden: false, muted: false,
+      mono: false, color: '#abcdef', audioFilePath: '', totalDurationSec: 30, entryCount: 1,
+      entries: [entry(0, 30)], ...defaultVoiceOwnValues(8),
     }],
   }
 }
@@ -76,6 +82,7 @@ const DELTA_GESTURES: Record<string, (m: GTrackModel) => void> = {
   'point-remove': (m) => m.removePoint(7, 1),
   'voice-name': (m) => m.setVoiceDescription(7, 'переименованный'),
   'voice-mono': (m) => m.setVoiceMono(7, true),
+  'voice-own': (m) => m.setVoiceOwnValues(8, { noiseColor: 'brown' }),
   'voice-xml': (m) => { m.setVoiceDescription(7, 'из XML'); m.setVoiceMono(7, true) },
   'schedule-props': (m) => m.setScheduleMeta({ title: 'T2' }),
   'cyclic': (m) => m.setScheduleMeta({ cyclic: false }),

@@ -239,6 +239,11 @@
             class="undo-journal-panel__tip-head"
           >{{ monoLine(mc) }}</div>
           <div
+            v-for="oc in item.row.ownChanges"
+            :key="`o-${oc.voiceId}-${oc.key}`"
+            class="undo-journal-panel__tip-head"
+          >{{ voiceOwnChangeLine(oc, t) }}</div>
+          <div
             v-for="sc in item.row.schedChanges"
             :key="`s-${sc.field}`"
             class="undo-journal-panel__tip-head"
@@ -397,6 +402,11 @@
                   :key="`m-${mc.voiceId}`"
                   class="undo-journal-panel__tip-head"
                 >{{ monoLine(mc) }}</div>
+                <div
+                  v-for="oc in row.ownChanges"
+                  :key="`o-${oc.voiceId}-${oc.key}`"
+                  class="undo-journal-panel__tip-head"
+                >{{ voiceOwnChangeLine(oc, t) }}</div>
                 <div
                   v-for="sc in row.schedChanges"
                   :key="`s-${sc.field}`"
@@ -678,7 +688,8 @@ import type { ProjectUndoLogBranch } from '../protocol'
 import { useMainUndoJournalSource, type UndoJournalSource } from '../composables/undo-journal-source'
 import type { GTrackDeepUndoRow } from '../composables/use-gtrack-lanes'
 import { describeStepOrderBreach } from '../composables/undo-journal-order'
-import { describeStepChanges, describeStepChangeCount, describeStepScheduleChanges, describeStepVoiceLifecycle, describeStepVoiceMonoChanges, describeStepVoiceNameChanges, describeUniformFieldChanges, type GTrackPoint, type GTrackStepPointChange, type GTrackStepScheduleFieldChange, type GTrackStepUniformFieldChange, type GTrackStepVoiceLifecycleChange, type GTrackStepVoiceMonoChange, type GTrackStepVoiceNameChange, type GTrackUndoStep } from '../composables/gtrack-model'
+import { describeStepChanges, describeStepChangeCount, describeStepScheduleChanges, describeStepVoiceLifecycle, describeStepVoiceMonoChanges, describeStepVoiceNameChanges, describeStepVoiceOwnChanges, describeUniformFieldChanges, type GTrackPoint, type GTrackStepPointChange, type GTrackStepScheduleFieldChange, type GTrackStepUniformFieldChange, type GTrackStepVoiceLifecycleChange, type GTrackStepVoiceMonoChange, type GTrackStepVoiceNameChange, type GTrackUndoStep } from '../composables/gtrack-model'
+import { voiceOwnChangeLine, type VoiceOwnChange } from '../composables/noise-voice'
 import { voicePointParamsIn } from '../composables/voice-point-params'
 import { mergeConflictKey, type MergeChoice, type MergeConflict, type PlannedBranchMerge } from '../composables/undo-branch-merge'
 import { perfLog, perfNow } from '../composables/perf-log'
@@ -736,6 +747,7 @@ interface JournalRow {
   changes: GTrackStepPointChange[] // UG3.2b (req 12): the structured hover diff per point
   nameChanges: GTrackStepVoiceNameChange[] // VNC5.1 (F-0027, req 4): rename diff — «Название: "старое" → "новое"»
   monoChanges: GTrackStepVoiceMonoChange[] // VNC6.1 (req 5): «Моно: выкл → вкл» (voice-mono, voice-xml)
+  ownChanges: VoiceOwnChange[] // noise-voice NV-D17: «Цвет шума: розовый → коричневый» (voice-own, voice-xml)
   schedChanges: GTrackStepScheduleFieldChange[] // VNC6.1 (req 5): дельта свойств расписания (schedule-props, cyclic)
   lifecycleChanges: GTrackStepVoiceLifecycleChange[] // NP-D6: голос добавлен/удалён (voice-add, voice-remove)
   kindNote: string // VNC6.1 (req 5): статичное описание вида для операций без собственной дельты ('' = нет)
@@ -808,12 +820,12 @@ function schedLine(change: GTrackStepScheduleFieldChange): string {
   return `${label}: ${schedValue(change.before)} → ${schedValue(change.after)}`
 }
 
-/** Есть ли у строки хоть что-то для тултипа — общее условие обеих точек рендера. Те же пять
+/** Есть ли у строки хоть что-то для тултипа — общее условие обеих точек рендера. Те же шесть
  *  источников дельты перечисляет `stepHasDeltaTip` в gtrack-model.ts (по нему замок T-56 проверяет,
- *  что вид, помеченный 'delta', действительно объясняет себя) — шестой источник придётся добавить в
+ *  что вид, помеченный 'delta', действительно объясняет себя) — седьмой источник придётся добавить в
  *  оба места. (NP-D6 добавил пятый — жизненный цикл голоса — ровно так.) */
 function rowHasTip(row: JournalRow): boolean {
-  return row.changes.length > 0 || row.nameChanges.length > 0 || row.monoChanges.length > 0
+  return row.changes.length > 0 || row.nameChanges.length > 0 || row.monoChanges.length > 0 || row.ownChanges.length > 0
     || row.schedChanges.length > 0 || row.lifecycleChanges.length > 0 || row.kindNote !== ''
 }
 
@@ -911,6 +923,7 @@ function journalRowOf(
     changes,
     nameChanges: aStep === null ? [] : describeStepVoiceNameChanges(aStep),
     monoChanges: aStep === null ? [] : describeStepVoiceMonoChanges(aStep),
+    ownChanges: aStep === null ? [] : describeStepVoiceOwnChanges(aStep),
     schedChanges: aStep === null ? [] : describeStepScheduleChanges(aStep),
     lifecycleChanges: aStep === null ? [] : describeStepVoiceLifecycle(aStep),
     kindNote: kindNoteOf(aOp.kind),
@@ -945,6 +958,7 @@ const rows = computed<JournalRow[]>(() => {
     changes: [],
     nameChanges: [],
     monoChanges: [],
+    ownChanges: [],
     schedChanges: [],
     lifecycleChanges: [],
     kindNote: '',

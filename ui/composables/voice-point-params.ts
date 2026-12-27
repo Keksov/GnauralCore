@@ -11,24 +11,36 @@
 // fragments to spread instead of bare assignments. Their keys always come in the order of the table.
 //
 // Pure data and transforms, no Vue: the server reads the table too (gnaural-session, gnaural-changed-range).
-import { SAM_TYPE_INDEX } from './voice-types'
+import { NOISE_TYPE_INDEX, SAM_TYPE_INDEX } from './voice-types'
 
 /** The values themselves, as a point holds them. */
 export interface VoicePointValues {
   /** sam-voice SAM-D2: the largest phase difference between the ears, degrees. */
   samDepth?: number
+  /** noise-voice NV-D2: how much a «Шум» voice moves, percent. */
+  noiseFlow?: number
+  /** noise-voice NV-D23: the speed of that movement, waves per minute. */
+  noiseFlowRate?: number
+  /** noise-voice NV-D2: how different the ears are, percent. */
+  noiseWidth?: number
 }
 
 /** The same values as an entry of the dump carries them: at its start and at its end. */
 export interface VoicePointEntryValues {
   samDepthStart?: number
   samDepthEnd?: number
+  noiseFlowStart?: number
+  noiseFlowEnd?: number
+  noiseFlowRateStart?: number
+  noiseFlowRateEnd?: number
+  noiseWidthStart?: number
+  noiseWidthEnd?: number
 }
 
 export type VoicePointParamKey = keyof VoicePointValues
 
 /** The lane modes that draw one of these fields. */
-export type VoicePointMode = 'depth'
+export type VoicePointMode = 'depth' | 'flow' | 'flowRate' | 'width'
 
 export interface VoicePointParam {
   /** The field of a point, and of every form, row and clipboard entry made of one. */
@@ -78,6 +90,61 @@ export const VOICE_POINT_PARAMS: readonly VoicePointParam[] = [
     labelKey: 'audio.gtrackPointDepth',
     nameKey: 'audio.gtrackMode_depth',
     journalKey: 'audio.undoField_samDepth',
+  },
+  // noise-voice NV-D6, NV-D8, NV-D23: the bounds and the defaults of the three curves of «Шум».
+  {
+    key: 'noiseFlow',
+    startKey: 'noiseFlowStart',
+    endKey: 'noiseFlowEnd',
+    attribute: 'mindwave_noise_flow',
+    typeIndex: NOISE_TYPE_INDEX,
+    min: 0,
+    max: 100,
+    defaultValue: 0,
+    fineStep: 1,
+    bigStep: 10,
+    unit: ' %',
+    mode: 'flow',
+    axisLabels: ['100%', '50%', '0%'],
+    labelKey: 'audio.gtrackPointFlow',
+    nameKey: 'audio.gtrackMode_flow',
+    journalKey: 'audio.undoField_noiseFlow',
+  },
+  {
+    key: 'noiseFlowRate',
+    startKey: 'noiseFlowRateStart',
+    endKey: 'noiseFlowRateEnd',
+    attribute: 'mindwave_noise_flow_rate',
+    typeIndex: NOISE_TYPE_INDEX,
+    min: 1,
+    max: 30,
+    defaultValue: 7.5, // a wave of 8 s
+    fineStep: 0.5,
+    bigStep: 5,
+    unit: '', // the unit is words, so it stands in the name
+    mode: 'flowRate',
+    axisLabels: ['30', '15.5', '1'],
+    labelKey: 'audio.gtrackPointFlowRate',
+    nameKey: 'audio.gtrackPointFlowRate',
+    journalKey: 'audio.undoField_noiseFlowRate',
+  },
+  {
+    key: 'noiseWidth',
+    startKey: 'noiseWidthStart',
+    endKey: 'noiseWidthEnd',
+    attribute: 'mindwave_noise_width',
+    typeIndex: NOISE_TYPE_INDEX,
+    min: 0,
+    max: 100,
+    defaultValue: 100,
+    fineStep: 1,
+    bigStep: 10,
+    unit: ' %',
+    mode: 'width',
+    axisLabels: ['100%', '50%', '0%'],
+    labelKey: 'audio.gtrackPointWidth',
+    nameKey: 'audio.gtrackMode_width',
+    journalKey: 'audio.undoField_noiseWidth',
   },
 ]
 

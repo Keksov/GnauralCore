@@ -60,6 +60,7 @@ export const KIND_TIP_SOURCE: Record<string, 'delta' | 'static'> = {
   // Правки голоса (с 2026-08-20 читаются «Свойства голоса»): имя, mono, вставка XML целым блоком.
   'voice-name': 'delta',
   'voice-mono': 'delta',
+  'voice-own': 'delta', // noise-voice NV-D17: цвет шума, вид движения, уши
   'voice-xml': 'delta',
   // NP-D6: дельта у них СВОЯ — GTrackVoiceLifecycleDelta несёт весь голос, его позицию и членство
   // в дорожках, а describeStepVoiceLifecycle превращает это в строку тултипа. Статичного описания

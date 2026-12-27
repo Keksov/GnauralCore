@@ -47,8 +47,9 @@ import {
   insertAfter as insertAfterOp,
   pasteAt,
 } from './point-table-ops'
-import { useSharedGtrackLanes } from './use-gtrack-lanes'
+import { useSharedGtrackLanes, type GtrackLanes } from './use-gtrack-lanes'
 import { pointTimeWithinEngineLimit } from './voice-duration-limit'
+import { voiceOwnValues } from './noise-voice'
 import { pointValues } from './voice-point-params'
 import { PCM_TYPE_INDEX, voiceTypeTakesMono } from './voice-types'
 import { useAudioStore } from '../stores/audio'
@@ -148,8 +149,9 @@ export function useTrackEditor(): TrackEditor {
   return singleton
 }
 
-function buildTrackEditor(): TrackEditor {
-  const gtracks = useSharedGtrackLanes()
+/** The editor itself. The lanes are a parameter with the usual default, as in buildTrackHistorySource: the shared ones
+ *  are one object for the whole `bun test` run and follow the store of the first file that asked. */
+export function buildTrackEditor(gtracks: GtrackLanes = useSharedGtrackLanes()): TrackEditor {
   const audio = useAudioStore()
 
   // ORDER MATTERS HERE (owner, 2026-07-30: the audio tab went blank with «Cannot access 'capturedIds'
@@ -635,6 +637,7 @@ function buildTrackEditor(): TrackEditor {
       // набранной подписи.
       m.setVoiceAudioRef(voiceId, parsed.description, parsed.audioFilePath)
       m.setVoiceMono(voiceId, parsed.mono)
+      m.setVoiceOwnValues(voiceId, voiceOwnValues(parsed))
       m.replaceVoicePoints(voiceId, points)
     })
     void changed

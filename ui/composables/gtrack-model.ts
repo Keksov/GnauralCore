@@ -18,6 +18,15 @@ import type { GnauralScheduleData, GnauralScheduleEntry, GnauralScheduleVoice } 
 import { perfLogVerbose, perfNow, scheduleSize } from './perf-log'
 import { voicePaletteColor } from './gtrack-voice-color'
 import {
+  VOICE_OWN_PROPS,
+  describeVoiceOwnChanges,
+  sameVoiceOwnValues,
+  settleVoiceOwnValues,
+  voiceOwnValues,
+  type VoiceOwnChange,
+  type VoiceOwnValues,
+} from './noise-voice'
+import {
   VOICE_POINT_PARAMS,
   entryPointValues,
   entryValues,
@@ -69,7 +78,8 @@ export function newPointId(): string {
 /** The numeric fields of a point that can be edited individually. */
 export type GTrackPointField = 'timeSec' | 'baseFreq' | 'beatFreqHalf' | 'volL' | 'volR' | VoicePointParamKey
 
-export interface GTrackVoice {
+/** The properties only one voice type has (the colour of «Шум», NV-D26) are there by presence, like the fields of a point. */
+export interface GTrackVoice extends Readonly<VoiceOwnValues> {
   readonly id: number
   readonly type: string
   readonly typeIndex: number
@@ -90,7 +100,7 @@ export interface GTrackVoice {
  *  (`id`/`serial`, minted per BM-D2/PS-D2). `preparse` is not here either: a voice the editor makes
  *  is concrete by construction. Every remaining field is the caller's — NP-D16 keeps the owner's
  *  defaults in Настройки, so the model has no business inventing one. */
-export interface GTrackVoiceSpec {
+export interface GTrackVoiceSpec extends Readonly<VoiceOwnValues> {
   readonly type: string
   readonly typeIndex: number
   readonly description: string
@@ -287,6 +297,7 @@ function voiceToEditable(voice: GnauralScheduleVoice, preparseIds: ReadonlySet<n
     audioFilePath: voice.audioFilePath,
     points: segmentsToPoints(voice.entries, cyclic),
     preparse: preparseIds.has(voice.id),
+    ...voiceOwnValues(voice),
   }
 }
 
@@ -335,6 +346,7 @@ export function editableToSchedule(schedule: GTrackSchedule, withPointIds = fals
       mono: v.mono,
       color: v.color,
       audioFilePath: v.audioFilePath,
+      ...voiceOwnValues(v),
       totalDurationSec,
       entryCount: entries.length,
       entries,
@@ -1146,6 +1158,11 @@ export function describeStepVoiceMonoChanges(step: GTrackUndoStep): GTrackStepVo
   return out
 }
 
+/** noise-voice NV-D17: the properties of one voice type a step changed — the colour of «Шум» and its neighbours. */
+export function describeStepVoiceOwnChanges(step: GTrackUndoStep): VoiceOwnChange[] {
+  return step.voices.filter(isWholeVoiceDelta).flatMap((d) => describeVoiceOwnChanges(d.voiceId, d.before, d.after))
+}
+
 /** VNC6.1: свойства расписания для тултипов schedule-props и cyclic. Дельта шага несёт ТОЛЬКО
  *  изменённые ключи (JF6.2/JF6.4) — ровно то, что тултип и должен показать; порядок — как в
  *  SCHEDULE_META_FIELDS, чтобы две строки журнала читались одинаково. */
@@ -1206,6 +1223,7 @@ export function stepHasDeltaTip(step: GTrackUndoStep): boolean {
   return describeStepChanges(step, 1).length > 0
     || describeStepVoiceNameChanges(step).length > 0
     || describeStepVoiceMonoChanges(step).length > 0
+    || describeStepVoiceOwnChanges(step).length > 0
     || describeStepScheduleChanges(step).length > 0
     // NP-D6: пятый источник — появление/исчезновение голоса. Без него шаги voice-add/voice-remove
     // были бы видами, помеченными 'delta' и не несущими ни одной, — ровно то, что ловит T-56.
@@ -1732,7 +1750,7 @@ export class GTrackModel {
         // literal and stored in its own terminal entry, so mirroring it would destroy the very edit
         // the flag exists to make possible.
         // SAM-D8: the fields of the voice type are settled first — the mirror below copies the first point's into the last.
-        const quantized = quantizeVoiceForFile(settleVoicePoints(v))
+        const quantized = quantizeVoiceForFile(settleVoicePoints(settleVoiceOwnValues(v)))
         const q = this.current.cyclic ? mirrorCyclicTail(quantized) : quantized
         if (q !== v) {
           if (voices === null) voices = [...this.current.voices]
@@ -1775,7 +1793,7 @@ export class GTrackModel {
       // fix-preparse flag — the one voice-level mutation) keeps the legacy whole-voice form.
       const nonPointChange =
         bv.preparse !== av.preparse || bv.description !== av.description || bv.mono !== av.mono ||
-        bv.color !== av.color || bv.audioFilePath !== av.audioFilePath
+        bv.color !== av.color || bv.audioFilePath !== av.audioFilePath || !sameVoiceOwnValues(bv, av)
       // JPI2.2 (JPI-D7, owner 2026-08-05): a change whose two sides share NO point identity is not a
       // diff — it is a wholesale replacement of the voice, and recording it point-by-point produces
       // the «remove all N, insert all M» step that concatenates when replayed anywhere else
@@ -1996,6 +2014,18 @@ export class GTrackModel {
     this.ensureOpen()
     this.assertEditable(voiceId)
     this.replaceVoice(voiceId, (voice) => ({ ...voice, mono }))
+  }
+
+  /** noise-voice NV-D17: the properties of the voice's own type — the colour of «Шум» and its neighbours. A property of
+   *  another type is dropped at commit (settleVoiceOwnValues); a value the engine does not know is refused here. */
+  public setVoiceOwnValues(voiceId: number, values: Readonly<VoiceOwnValues>): void {
+    this.ensureOpen()
+    this.assertEditable(voiceId)
+    for (const prop of VOICE_OWN_PROPS) {
+      const value = values[prop.key]
+      if (value !== undefined && !prop.values.includes(value)) throw new Error(`gtrack: unknown ${prop.key} ${value}`)
+    }
+    this.replaceVoice(voiceId, (voice) => ({ ...voice, ...voiceOwnValues(values) }))
   }
 
   /** JF6.2 (JF-D16): the schedule's own cyclic flag — the first DOCUMENT-level edit the model has.
@@ -2319,6 +2349,7 @@ export class GTrackModel {
         ...pointValues(p),
       })),
       preparse: false, // a voice the editor made is concrete by construction — no generator behind it
+      ...voiceOwnValues(spec),
     }
     const at = Math.max(0, Math.min(Math.floor(index), this.current.voices.length))
     const voices = [...this.current.voices]
@@ -2407,6 +2438,7 @@ export class GTrackModel {
       color: overrides.color === undefined ? src.color : overrides.color,
       audioFilePath: src.audioFilePath,
       points: src.points,
+      ...voiceOwnValues(src),
     }, at + 1, lanes)
   }
 

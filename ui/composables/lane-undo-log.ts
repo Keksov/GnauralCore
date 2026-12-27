@@ -63,6 +63,7 @@ import {
   writeProjectShadowFor,
 } from './use-project'
 import { useUndoJournalSettings } from './use-undo-journal-settings'
+import { sameVoiceOwnValues, voiceOwnValues, type VoiceOwnValues } from './noise-voice'
 import { VOICE_POINT_PARAMS } from './voice-point-params'
 
 /** VL5.1 (undo-versioned-log): a pre-window history row for the panel — a commit older than the
@@ -621,13 +622,13 @@ export function createLaneUndoLog(aDeps: LaneUndoLogDeps) {
     // Voice-composition gate (UC-D6: voices are never added/removed by edits) + preparse locks.
     const targetVoices = new Map(temp.schedule.voices.map((v) => [v.id, v]))
     if (live.schedule.voices.length !== targetVoices.size) return 'mismatch'
-    const changed: Array<{ id: number; points: GTrackPoint[] }> = []
+    const changed: Array<{ id: number; points: GTrackPoint[]; own: VoiceOwnValues }> = []
     for (const liveVoice of live.schedule.voices) {
       const targetVoice = targetVoices.get(liveVoice.id)
       if (targetVoice === undefined) return 'mismatch'
-      if (pointsContent(liveVoice.points) !== pointsContent(targetVoice.points)) {
+      if (pointsContent(liveVoice.points) !== pointsContent(targetVoice.points) || !sameVoiceOwnValues(liveVoice, targetVoice)) {
         if (!live.isVoiceEditable(liveVoice.id)) return 'mismatch'
-        changed.push({ id: liveVoice.id, points: [...targetVoice.points] })
+        changed.push({ id: liveVoice.id, points: [...targetVoice.points], own: voiceOwnValues(targetVoice) })
       }
     }
     if (changed.length === 0) return 'ok'
@@ -642,7 +643,10 @@ export function createLaneUndoLog(aDeps: LaneUndoLogDeps) {
       liveSizes: live.schedule.voices.map((v) => `${v.id}:${v.points.length}`).join(','),
     })
     live.edit(() => {
-      for (const c of changed) live.replaceVoicePoints(c.id, c.points)
+      for (const c of changed) {
+        live.replaceVoicePoints(c.id, c.points)
+        live.setVoiceOwnValues(c.id, c.own)
+      }
     }, 'checkout')
     syncSchedule()
     refreshEditState() // the normal diff queues the checkout delta into the log

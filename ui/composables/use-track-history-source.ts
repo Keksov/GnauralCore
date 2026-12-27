@@ -12,6 +12,7 @@ import { computed, effectScope, type ComputedRef, type Ref } from 'vue'
 import { withDeltaIdMismatchReporter } from './gtrack-model'
 import { useSharedGtrackLanes, type GtrackLanes } from './use-gtrack-lanes'
 import { useTrackEditor } from './use-track-editor'
+import { voiceOwnValues } from './noise-voice'
 import {
   filteredCursor,
   filterStepsForVoices,
@@ -68,7 +69,7 @@ export function buildTrackHistorySource(
     const out = new Map<number, TrackVoiceState>()
     const ids = laneVoiceIdSet.value
     for (const v of gtracks.liveSchedule.value?.voices ?? []) {
-      if (ids.has(v.id)) out.set(v.id, { description: v.description, mono: v.mono, points: v.points })
+      if (ids.has(v.id)) out.set(v.id, { description: v.description, mono: v.mono, points: v.points, ...voiceOwnValues(v) })
     }
     return out
   }
@@ -117,6 +118,7 @@ export function buildTrackHistorySource(
           if (s === null) continue // NP-D6/NP1.4: жизненный цикл голоса откатывает не этот шаг
           m.setVoiceDescription(voiceId, s.description)
           m.setVoiceMono(voiceId, s.mono)
+          m.setVoiceOwnValues(voiceId, voiceOwnValues(s))
           m.replaceVoicePoints(voiceId, s.points.map((p) => ({ ...p })))
         }
       }, 'checkout')
