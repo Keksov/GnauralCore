@@ -20,13 +20,13 @@ unit GnauralPulse;
     done    frames written to the output so far.
     total   frames the writer WILL write (the tail of silence, --fallback-duration, <loops>, the
             --range window); -1 while it is not known yet (during load).
-    serial  units of work finished since the process started: a voice x block of the parallel
-            renderer, a chunk of the sequential one, a parsed voice, a loaded clip, a portion of a
+    serial  units of work finished since the process started: a segment of the render by time (or a
+            voice x block of --range), a chunk of the sequential one, a parsed voice, a loaded clip, a portion of a
             decoded clip, a stretch of the phase seed of --range. Monotonic within the process.
             The server judges a render by how long serial stands still, not by how fast it moves.
-    what    what the engine is busy with now: the clip being loaded, the generator, or the voice of
-            the OLDEST unfinished unit of the parallel renderer (each worker publishes its unit and
-            the moment it took it). Never empty; to the end of the line, so it may hold spaces.
+    what    what the engine is busy with now: the clip being loaded, the generator, or the PCM voice
+            the worker with the OLDEST unfinished unit reads (each worker publishes its unit, the
+            moment it took it and the voice), or that unit's segment. Never empty; to the end of the line, so it may hold spaces.
 
   The first line is printed synchronously by pulseStart, before the schedule is even read
   (stage=load, serial=0); the next ones by a thread of its own at start + n x 1 s, so their number is
@@ -79,6 +79,12 @@ procedure pulseAddDone(aFrames: Int64);
 procedure pulseSetVoiceNames(const aNames: array of string);
 procedure pulseSlotsReset(aCount: Integer);
 procedure pulseSlotBegin(aSlot, aVoice: Integer);
+{ The render by time (GRS-D11, plan gnaural-render-speed): a worker's unit is a segment with all voices. The
+  pulse names the PCM voice whose samples the worker read last — only a file can hold it up — or, before
+  any, the segment. pulseSlotVoice is the cell the worker writes that voice's index to: a plain store
+  on every sample, so no call. }
+procedure pulseSegmentBegin(aSlot: Integer; aFrame: Int64);
+function  pulseSlotVoice(aSlot: Integer): PLongInt;
 procedure pulseSlotEnd(aSlot: Integer);
 
 implementation
@@ -88,9 +94,20 @@ uses
 
 const
     PULSE_MAX_SLOTS = 1024;
+    SLOT_IDLE = -1;
+    SLOT_NO_VOICE = -2;         // busy, no PCM voice read yet
     STAGE_NAMES: array[TPulseStage] of string = ('load', 'generator', 'synth');
 
 type
+    { One worker's cell. A worker writes voice on every sample of a PCM voice, so the cells must not share a
+      cache line: side by side they made fifteen workers spend nearly twice the CPU time. }
+    TPulseSlot = record
+        voice               : LongInt;
+        start               : Int64;
+        frame               : Int64;
+        padding             : array[0..103] of Byte;    // up to two lines: the CPU fetches them in pairs
+    end;
+
     TPulseThread = class(TThread)
     private
         FstopEvent  : TEvent;
@@ -114,8 +131,8 @@ var
     Gwhat           : string = '';
     GvoiceNames     : array of string;
     GslotCount      : LongInt = 0;
-    GslotVoice      : array[0..PULSE_MAX_SLOTS - 1] of LongInt;
-    GslotStart      : array[0..PULSE_MAX_SLOTS - 1] of Int64;
+    Gslots          : array[0..PULSE_MAX_SLOTS - 1] of TPulseSlot;
+    GslotNowhere    : LongInt = SLOT_IDLE;          // the cell of a worker beyond PULSE_MAX_SLOTS
 
 {*******************************************************************************
 * stdoutLine
@@ -169,22 +186,24 @@ function formatPulse(const aStageName: string): string;
 var
     i, oldest, count: LongInt;
     v: LongInt;
-    t, tOldest: Int64;
+    t, tOldest, frame: Int64;
     what: string;
 begin
-    oldest := -1;
+    oldest := SLOT_IDLE;
+    frame := 0;
     tOldest := High(Int64);
     count := GslotCount;
     for i := 0 to count - 1 do
     begin
-        v := GslotVoice[i];
-        if v < 0 then
+        v := Gslots[i].voice;
+        if v = SLOT_IDLE then
             Continue;
-        t := GslotStart[i];
+        t := Gslots[i].start;
         if t < tOldest then
         begin
             tOldest := t;
             oldest := v;
+            frame := Gslots[i].frame;
         end;
     end;
     GstateLock.Enter;
@@ -196,6 +215,8 @@ begin
             else
                 what := 'voice #' + IntToStr(oldest);
         end
+        else if oldest = SLOT_NO_VOICE then
+            what := 'mix block at frame ' + IntToStr(frame)
         else
             what := Gwhat;
     finally
@@ -362,8 +383,8 @@ begin
     GslotCount := 0;
     for i := 0 to PULSE_MAX_SLOTS - 1 do
     begin
-        GslotVoice[i] := -1;
-        GslotStart[i] := 0;
+        Gslots[i].voice := SLOT_IDLE;
+        Gslots[i].start := 0;
     end;
     if aCount > PULSE_MAX_SLOTS then
         aCount := PULSE_MAX_SLOTS;
@@ -376,14 +397,31 @@ procedure pulseSlotBegin(aSlot, aVoice: Integer);
 begin
     if (aSlot < 0) or (aSlot >= PULSE_MAX_SLOTS) then
         Exit;
-    GslotStart[aSlot] := Int64(GetTickCount64);
-    GslotVoice[aSlot] := aVoice;
+    Gslots[aSlot].start := Int64(GetTickCount64);
+    Gslots[aSlot].voice := aVoice;
+end;
+
+procedure pulseSegmentBegin(aSlot: Integer; aFrame: Int64);
+begin
+    if (aSlot < 0) or (aSlot >= PULSE_MAX_SLOTS) then
+        Exit;
+    Gslots[aSlot].start := Int64(GetTickCount64);
+    Gslots[aSlot].frame := aFrame;
+    Gslots[aSlot].voice := SLOT_NO_VOICE;
+end;
+
+function pulseSlotVoice(aSlot: Integer): PLongInt;
+begin
+    if (aSlot >= 0) and (aSlot < PULSE_MAX_SLOTS) then
+        Result := @Gslots[aSlot].voice
+    else
+        Result := @GslotNowhere;
 end;
 
 procedure pulseSlotEnd(aSlot: Integer);
 begin
     if (aSlot >= 0) and (aSlot < PULSE_MAX_SLOTS) then
-        GslotVoice[aSlot] := -1;
+        Gslots[aSlot].voice := SLOT_IDLE;
     InterLockedIncrement64(Gserial);
 end;
 

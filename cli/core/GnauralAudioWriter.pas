@@ -132,55 +132,37 @@ begin
     end;
 end;
 
+type
+    TSndfileSink = class
+    private
+        Fhandle     : TSNDFILE_HANDLE;
+        FfileName   : string;
+        procedure   writeFrames(aSamples: Pointer; aFrames: Integer);
+    end;
+
+procedure TSndfileSink.writeFrames(aSamples: Pointer; aFrames: Integer);
+begin
+    if sf_writef_short(Fhandle, ctypes.pcshort(aSamples), aFrames) <> aFrames then
+        raise Exception.CreateFmt('Failed while writing audio output: %s', [FfileName]);
+end;
+
 procedure writeSynthToSndfile(aSynth: TGnauralSynth; const aFileName: string;
     aFormat: Integer);
 var
-    framesWritten: Int64;
-    framesLeft: Int64;
-    take: Integer;
     sndfileHandle: TSNDFILE_HANDLE;
     sndfileInfo: TSF_INFO;
-    pcmBuffer: array[0..AUDIO_RENDER_FRAMES * AUDIO_CHANNELS - 1] of SmallInt;
+    sink: TSndfileSink;
 begin
     sndfileHandle := nil;
     openSndfileForWrite(aFileName, aFormat, sndfileHandle, sndfileInfo);
     try
-        framesLeft := aSynth.RenderLimitFrames;
-        // SLW-D7: the same total and units as the WAV writer's sequential path (pulse).
-        pulseSetTotal(aSynth.plannedRenderFrames);
-        pulseWhat('all voices (sequential)');
-        if framesLeft > 0 then
-        begin
-            // NP-D20: то же, что в TWavWriter.renderToFile — у расписания без длительности конца
-            // нет, длину задаёт --fallback-duration, и пишется ровно она (последний кусок урезан
-            // по остатку). Экспорт во FLAC идёт этим путём.
-            while framesLeft > 0 do
-            begin
-                take := AUDIO_RENDER_FRAMES;
-                if framesLeft < take then
-                    take := Integer(framesLeft);
-                aSynth.fillBuffer(@pcmBuffer[0], Cardinal(take));
-                framesWritten := sf_writef_short(sndfileHandle,
-                    ctypes.pcshort(@pcmBuffer[0]), take);
-                if framesWritten <> take then
-                    raise Exception.CreateFmt('Failed while writing audio output: %s',
-                        [aFileName]);
-                Dec(framesLeft, take);
-                pulseAddDone(take);
-                pulseTick;
-            end;
-        end
-        else
-        while not aSynth.isCompleted do
-        begin
-            aSynth.fillBuffer(@pcmBuffer[0], AUDIO_RENDER_FRAMES);
-            framesWritten := sf_writef_short(sndfileHandle,
-                ctypes.pcshort(@pcmBuffer[0]), AUDIO_RENDER_FRAMES);
-            if framesWritten <> AUDIO_RENDER_FRAMES then
-                raise Exception.CreateFmt('Failed while writing audio output: %s',
-                    [aFileName]);
-            pulseAddDone(AUDIO_RENDER_FRAMES);
-            pulseTick;
+        sink := TSndfileSink.Create;
+        try
+            sink.Fhandle := sndfileHandle;
+            sink.FfileName := aFileName;
+            aSynth.renderToSink(@sink.writeFrames, resolveRenderThreads);
+        finally
+            sink.Free;
         end;
 
         sf_write_sync(sndfileHandle);

@@ -12,8 +12,8 @@
 //     right, and nothing but the process's own line says so.
 // So: frames of the rendered output against a reference of the OLD loader written here (direct at
 // 44 100 Hz, otherwise srcIdx := i * ratio, idx0 := Trunc, frac, linear blend, Round half-to-even as
-// FPC's Round does on x64), through both synth paths (voice-parallel; sequential — a silent pink-noise
-// voice forces it) and through --range; the per-voice line names the mode, the last line of the render
+// FPC's Round does on x64), through both synth paths (by time on several threads; sequential on one) and
+// through --range, whose window ends differently next to a pink-noise voice; the per-voice line names the mode, the last line of the render
 // reports the peak and the counts; a refused WAV is refused with the text it always had.
 //
 // With volume 1 and master 1 the output frame IS the voice's sample (clamped to ±32767 by the mixer),
@@ -200,10 +200,12 @@ interface RenderResult {
   readonly firstFrame: number
 }
 
-async function render(aSchedule: string, aOut: string, aRange?: readonly [number, number]): Promise<RenderResult> {
+async function render(aSchedule: string, aOut: string, aRange?: readonly [number, number], aThreads = 4): Promise<RenderResult> {
   const args = [gnauralExePath, aSchedule, "-o", aOut]
   if (aRange !== undefined) args.push("--range", String(aRange[0]), String(aRange[1]))
-  const child = Bun.spawn(args, { cwd: gnauralCwd, stdout: "pipe", stderr: "pipe" })
+  const child = Bun.spawn(args, {
+    cwd: gnauralCwd, stdout: "pipe", stderr: "pipe", env: { ...process.env, GNAURAL_RENDER_THREADS: String(aThreads) },
+  })
   const [stdout, stderr, exitCode] = await Promise.all([
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
@@ -246,22 +248,21 @@ const GOOD: Record<string, WavSpec> = {
 
 describe.if(canRun)("EPM1.1: a PCM voice reads its WAV through a memory map (real Gnaural.exe)", () => {
   for (const [name, spec] of Object.entries(GOOD)) {
-    test(`${name}: mapped; samples = the old loader's, voice-parallel and sequential, full and --range`, async () => {
+    test(`${name}: mapped; samples = the old loader's, by time and sequential, full and --range`, async () => {
       const dir = await workDir()
       await writeFile(join(dir, "voice.wav"), makeWav(spec))
       const ref = referenceFrames(spec)
       expect(ref[0].length).toBeLessThan(SCHEDULE_SEC * RATE) // the voice ends inside the render
       const totalFrames = SCHEDULE_SEC * RATE
 
-      const parallel = await writeSchedule(join(dir, "parallel.gnaural"), [voiceXml(0, 2, "voice.wav", 1.0)])
-      // A pink-noise voice at volume 0 takes the schedule off the voice-parallel path (fillBuffer).
-      const sequential = await writeSchedule(join(dir, "sequential.gnaural"), [
+      const alone = await writeSchedule(join(dir, "alone.gnaural"), [voiceXml(0, 2, "voice.wav", 1.0)])
+      const withNoise = await writeSchedule(join(dir, "with-noise.gnaural"), [
         voiceXml(0, 2, "voice.wav", 1.0),
         voiceXml(1, 1, "noise", 0.0),
       ])
 
-      for (const [path, label] of [[parallel, "parallel"], [sequential, "sequential"]] as const) {
-        const full = await render(path, join(dir, `${label}-full.wav`))
+      for (const [path, label, threads] of [[alone, "alone, by time", 4], [alone, "alone, sequential", 1], [withNoise, "with noise, by time", 4]] as const) {
+        const full = await render(path, join(dir, `${label}-full.wav`), undefined, threads)
         expect(full.exitCode).toBe(0)
         expect(full.stderr).not.toContain("WARNING")
         // The frames of the schedule. After its end the file runs on to whole blocks, and on the
@@ -276,6 +277,7 @@ describe.if(canRun)("EPM1.1: a PCM voice reads its WAV through a memory map (rea
         expect(Number(stats?.[1])).toBeGreaterThan(0)
         expect(stats?.slice(2)).toEqual(["1", "0", "0"])
 
+        if (threads === 1) continue // GRS-D9: --range refuses one thread
         const ranged = await render(path, join(dir, `${label}-range.wav`), [0.7, 1.9])
         expect(ranged.exitCode).toBe(0)
         // The window may be extended to the end of the render — the same tail as above is cut off.

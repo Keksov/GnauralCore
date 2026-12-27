@@ -100,7 +100,7 @@ type
   walks that carry the state without sound (the scout, the seeding of a window) call the same ones. }
 
 // A phase moves by one frame: one addition and at most one subtraction of 2*pi.
-procedure phaseStep(var aPos: Double; aFactor: Double); inline;
+function phaseStep(aPos, aFactor: Double): Double; inline;
 
 // Binaural: the phase steps of the two ears.
 procedure binauralControl(aBasefreq, aBeatfreqHalf: Double; out aFactorL, aFactorR: Double); inline;
@@ -162,11 +162,11 @@ var
     gDropMother: array of SmallInt;
     gRainMother: array of SmallInt;
 
-procedure phaseStep(var aPos: Double; aFactor: Double); inline;
+function phaseStep(aPos, aFactor: Double): Double; inline;
 begin
-    aPos := aPos + aFactor;
-    if aPos >= BB_TWO_PI then
-        aPos := aPos - BB_TWO_PI;
+    Result := aPos + aFactor;
+    if Result >= BB_TWO_PI then
+        Result := Result - BB_TWO_PI;
 end;
 
 procedure binauralControl(aBasefreq, aBeatfreqHalf: Double; out aFactorL, aFactorR: Double); inline;

@@ -14,12 +14,13 @@ type
     {***************************************************************************
      * TWavWriter
      *   Renders a TGnauralSynth to a 16-bit stereo 44100 Hz WAV file.
-     *   Calls fillBuffer in a tight loop (offline, faster than real-time).
      ***************************************************************************}
     TWavWriter = class
 private
     Fsynth                  : TGnauralSynth;
+    Fstream                 : TStream;
 
+    procedure   writeFrames(aSamples: Pointer; aFrames: Integer);
     procedure   writeHeader(aStream: TStream; aDataSize: Cardinal);
 
 public
@@ -50,7 +51,6 @@ const
     WAV_BITS_PER_SAMPLE     = 16;
     WAV_BLOCK_ALIGN         = WAV_CHANNELS * (WAV_BITS_PER_SAMPLE div 8); // 4
     WAV_BYTE_RATE           = WAV_SAMPLE_RATE * WAV_BLOCK_ALIGN;          // 176400
-    RENDER_FRAMES           = 4096;
 
 {*******************************************************************************
 * resolveRenderThreads
@@ -112,72 +112,28 @@ begin
     aStream.WriteBuffer(aDataSize, 4);
 end;
 
+procedure TWavWriter.writeFrames(aSamples: Pointer; aFrames: Integer);
+begin
+    Fstream.WriteBuffer(aSamples^, aFrames * WAV_BLOCK_ALIGN);
+end;
+
 procedure TWavWriter.renderToFile(const aFileName: string);
 var
     fs: TFileStream;
-    buf: array[0..RENDER_FRAMES * WAV_CHANNELS - 1] of SmallInt;
     dataSize: Cardinal;
-    chunkBytes: Cardinal;
-    threads: Integer;
-    framesLeft: Int64;
-    take: Integer;
 begin
     fs := TFileStream.Create(aFileName, fmCreate);
     try
         // Write placeholder header (44 bytes; patched at end)
         writeHeader(fs, 0);
 
-        // PS3.1 (synth-parallel-render): the voice-parallel offline path when the schedule qualifies
-        // (single-loop, all binaural/PCM); else the sequential loop. Bit-identical either way
-        // (verified: sha256-equal outputs). Default = auto (cores-1); GNAURAL_RENDER_THREADS
-        // overrides (1 = force the sequential path). WAV only — the FLAC export path stays
-        // sequential (PS-D9: libsndfile writes via its own handle, not a TStream, and export is
-        // not the latency pain the spectrogram render is).
-        threads := resolveRenderThreads;
-        framesLeft := Fsynth.RenderLimitFrames;
-        // SLW-D7: what this render writes, whichever path below takes it; each chunk of a
-        // sequential path is a unit of work of the pulse (the parallel one counts its own).
-        pulseSetTotal(Fsynth.plannedRenderFrames);
-        if framesLeft > 0 then
-        begin
-            pulseWhat('all voices (sequential)');
-            // NP-D20 (new-project, владелец 2026-09-16, п.17): у расписания без длительности своего
-            // конца нет — isCompleted не наступит никогда. Длину задаёт --fallback-duration, и
-            // пишется РОВНО она: цикл считает кадры, а не ждёт завершения. Последний кусок урезан
-            // по остатку, поэтому длина файла — точное число кадров, а не округление до 4096.
-            // Параллельный путь сюда не заходит: renderOfflineData на таком расписании отказывает
-            // (нет ни одного голоса с длительностью — FfirstTimedVoice = -1, NP-D40).
-            dataSize := 0;
-            while framesLeft > 0 do
-            begin
-                take := RENDER_FRAMES;
-                if framesLeft < take then
-                    take := Integer(framesLeft);
-                Fsynth.fillBuffer(@buf[0], Cardinal(take));
-                chunkBytes := Cardinal(take) * WAV_BLOCK_ALIGN;
-                fs.WriteBuffer(buf, chunkBytes);
-                Inc(dataSize, chunkBytes);
-                Dec(framesLeft, take);
-                pulseAddDone(take);
-                pulseTick;
-            end;
-        end
-        else if Fsynth.renderOfflineData(fs, threads) then
-            dataSize := Cardinal(fs.Position - 44)
-        else
-        begin
-            dataSize := 0;
-            pulseWhat('all voices (sequential)');
-            while not Fsynth.isCompleted do
-            begin
-                Fsynth.fillBuffer(@buf[0], RENDER_FRAMES);
-                chunkBytes := RENDER_FRAMES * WAV_BLOCK_ALIGN;
-                fs.WriteBuffer(buf, chunkBytes);
-                Inc(dataSize, chunkBytes);
-                pulseAddDone(RENDER_FRAMES);
-                pulseTick;
-            end;
+        Fstream := fs;
+        try
+            Fsynth.renderToSink(@writeFrames, resolveRenderThreads);
+        finally
+            Fstream := nil;
         end;
+        dataSize := Cardinal(fs.Position - 44);
 
         // Patch header with actual data size
         fs.Position := 0;

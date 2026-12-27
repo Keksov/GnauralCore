@@ -23,6 +23,15 @@ type
                         заглушённый голос файл не открывает вовсе — синтез его и так не трогает. }
     TPcmLoadPolicy = (plpAllVoices, plpSkipMuted);
 
+    // Where a render to a file puts its next aFrames stereo 16-bit frames; raises when it cannot.
+    TFrameSink = procedure(aSamples: Pointer; aFrames: Integer) of object;
+
+    { GRS-D6 (gnaural-render-speed): drops and rain draw from the RTL's Random, whose use depends on what
+      it returned, so only one walk may move them. A render by time lets the scout do it and write the
+      result of every update down (wmRecord); the synths of the segments read it (wmReplay). }
+    TWaterMode = (wmPlay, wmRecord, wmReplay);
+    TWaterTape = array of LongInt;          // FwaterMixL, FwaterMixR per update and voice
+
     {***************************************************************************
      * TGnauralSynth
      ***************************************************************************}
@@ -71,6 +80,17 @@ private
     // GRS-D6 (gnaural-render-speed): the generator all pink-noise voices of this synth draw from, in
     // voice order. Taken from the live stream (GbbRandLive) and returned to it on destruction.
     Frand                   : TBbRand;
+    FwaterMode              : TWaterMode;
+    FwaterTape              : TWaterTape;
+    FwaterTapePos           : Integer;
+    // Scout only: the voices that share a generator, ascending (scoutAdvance).
+    FsharedVoices           : array of Integer;
+    // A worker's copy of another synth (CreateSegmentVoice).
+    FisSegmentVoice         : Boolean;
+    // SLW-D7: fillBuffer writes here the PCM voice it is about to read — a cell of the pulse in a render
+    // by segments, FreadingNobody otherwise.
+    FreadingVoice           : PLongInt;
+    FreadingNobody          : LongInt;
 
 private
     procedure   externalTick(aV: Integer; aVoice: TVoice);
@@ -80,6 +100,17 @@ private
     procedure   seedVoicePhasesAt(aStartFrame: Int64);
     // IR9.2: position the pink-noise generator + each pink voice's low-pass at aStartFrame.
     procedure   seedNoiseStateAt(aStartFrame: Int64);
+    procedure   waterTick(aV: Integer; aMother: PSmallInt; aLength: Integer; aLowcut: Single);
+    // Rendering by time (GRS-D4), see scoutVoice.
+    constructor CreateSegmentVoice(aScout: TGnauralSynth);
+    procedure   copyStateFrom(aScout: TGnauralSynth);
+    procedure   rebuildNoiseFilters;
+    procedure   swapWaterTape(aOther: TGnauralSynth);
+    procedure   scoutVoice(aV: Integer; aCount: Cardinal; aTicks: Integer);
+    procedure   scoutAdvance(aFrames: Integer);
+    function    finishFrame: Int64;
+    function    segmentedFrames(aThreads: Integer): Int64;
+    procedure   renderSegments(aSink: TFrameSink; aThreads: Integer; aStart, aEnd: Int64);
     function    renderOfflineWindow(aStream: TStream; aThreads: Integer;
                     aStartFrame, aEndFrame: Int64;
                     out aFirstFrame, aFrameCount: Int64): Boolean;
@@ -129,19 +160,18 @@ public
     property    PcmCopiedCount: Integer read FpcmCopiedCount;
     property    PcmSkippedCount: Integer read FpcmSkippedCount;
 
+    // A whole render to a file, bit-identical on any number of threads (GRS-D3, GRS-D4).
+    procedure   renderToSink(aSink: TFrameSink; aThreads: Integer);
+
     // PS2.1 (synth-parallel-render): offline-only. canRenderParallel = single-loop && all voices
-    // binaural/PCM/SAM/«Шум» (their update is decoupled from per-sample state). renderOfflineData renders the
-    // whole 16-bit stereo stream: the all-normal BULK via a voice-parallel path (aThreads workers),
-    // the completion/wrap TAIL via the unchanged fillBuffer — bit-identical to the sequential render.
+    // binaural/PCM/SAM/«Шум» (their update is decoupled from per-sample state).
     function    canRenderParallel: Boolean;
     // IR9.2: which schedules can be rendered BY RANGE — a different question from canRenderParallel
     // (see the implementation). Adds pink noise, which cannot be voice-parallel but can be sought.
     function    canRenderRange: Boolean;
-    function    renderOfflineData(aStream: TStream; aThreads: Integer): Boolean;
 
     // IR2.1 (incremental-resynth): render ONLY the frames a schedule edit can have changed, instead
-    // of the whole timeline. Same machinery as renderOfflineData (one window implementation, so the
-    // full render cannot drift from the ranged one) with the state at aStartFrame seeded exactly:
+    // of the whole timeline, with the state at aStartFrame seeded exactly:
     // for the canRenderParallel voice set the only per-sample accumulator is the binaural phase, and
     // everything else (entry walk, interpolation factor, PCM position) is a closed-form function of
     // the absolute frame index. Output is byte-identical to the matching slice of a full render —
@@ -206,6 +236,7 @@ begin
     inherited Create;
     FpcmLoadPolicy := aPcmLoadPolicy;
     Frand := GbbRandLive;
+    FreadingVoice := @FreadingNobody;
     Fschedule := aSchedule;
     FvoiceCount := aSchedule.VoiceCount;
     FupdatePeriod := 1;
@@ -231,6 +262,7 @@ begin
                 FloopEndFrame := voiceEndFrame(aSchedule.getVoice(v));
         end;
     SetLength(FvoiceStates, FvoiceCount);
+    SetLength(FsharedVoices, FvoiceCount);
     initVoiceStates;
 end;
 
@@ -245,7 +277,8 @@ begin
         SetLength(FvoiceStates[v].Fdrops, 0);
     end;
     SetLength(FvoiceStates, 0);
-    GbbRandLive := Frand;
+    if not FisSegmentVoice then
+        GbbRandLive := Frand;
     inherited Destroy;
 end;
 
@@ -479,8 +512,8 @@ begin
 
             for j := 1 to BB_UPDATE_PERIOD do
             begin
-                phaseStep(st^.FsinPosL, facL);
-                phaseStep(st^.FsinPosR, facR);
+                st^.FsinPosL := phaseStep(st^.FsinPosL, facL);
+                st^.FsinPosR := phaseStep(st^.FsinPosR, facR);
             end;
         end;
         st^.FcurEntry := ce;
@@ -597,8 +630,8 @@ begin
     case aVoiceType of
         vtBinaural:
         begin
-            phaseStep(aSt.FsinPosL, aSt.FcurBeatfreqLfactor);
-            phaseStep(aSt.FsinPosR, aSt.FcurBeatfreqRfactor);
+            aSt.FsinPosL := phaseStep(aSt.FsinPosL, aSt.FcurBeatfreqLfactor);
+            aSt.FsinPosR := phaseStep(aSt.FsinPosR, aSt.FcurBeatfreqRfactor);
             aSampleL := sin(aSt.FsinPosL) * BB_SIN_SCALER;
             aSampleR := sin(aSt.FsinPosR) * BB_SIN_SCALER;
         end;
@@ -608,8 +641,8 @@ begin
         // движка ключ кэша не знает, и без этого сервер отдаст прежний звук за новый.
         vtSam:
         begin
-            phaseStep(aSt.FsinPosL, aSt.FcurBeatfreqLfactor);
-            phaseStep(aSt.FsinPosR, aSt.FcurBeatfreqRfactor);
+            aSt.FsinPosL := phaseStep(aSt.FsinPosL, aSt.FcurBeatfreqLfactor);
+            aSt.FsinPosR := phaseStep(aSt.FsinPosR, aSt.FcurBeatfreqRfactor);
             swing := aSt.FcurSamPhi * sin(aSt.FsinPosR);
             aSampleL := sin(aSt.FsinPosL + swing) * BB_SIN_SCALER;
             aSampleR := sin(aSt.FsinPosL - swing) * BB_SIN_SCALER;
@@ -641,7 +674,7 @@ begin
 
         vtIsoPulse, vtIsoPulseAlt:
         begin
-            phaseStep(aSt.FsinPosL, aSt.FcurBeatfreqLfactor);
+            aSt.FsinPosL := phaseStep(aSt.FsinPosL, aSt.FcurBeatfreqLfactor);
             aSt.FsinPosR := aSt.FsinPosL;
             isoCountStep(aSt.FphaseSampleCount, aSt.FphaseSampleCountStart, aSt.FphaseFlag, aSt.FphaseEnvelope);
 
@@ -801,6 +834,28 @@ begin
     end;
 end;
 
+{ One update of a drops or rain voice: played, or read from the scout's tape (TWaterMode). }
+procedure TGnauralSynth.waterTick(aV: Integer; aMother: PSmallInt; aLength: Integer; aLowcut: Single);
+var
+    st: PVoiceSynthState;
+begin
+    st := @FvoiceStates[aV];
+    if FwaterMode = wmReplay then
+    begin
+        st^.FwaterMixL := FwaterTape[FwaterTapePos];
+        st^.FwaterMixR := FwaterTape[FwaterTapePos + 1];
+        Inc(FwaterTapePos, 2);
+        Exit;
+    end;
+    waterStep(st^, aMother, aLength, aLowcut);
+    if FwaterMode = wmRecord then
+    begin
+        FwaterTape[FwaterTapePos] := st^.FwaterMixL;
+        FwaterTape[FwaterTapePos + 1] := st^.FwaterMixR;
+        Inc(FwaterTapePos, 2);
+    end;
+end;
+
 {*******************************************************************************
 * voiceTick — the control update of one voice, every BB_UPDATE_PERIOD frames, before the voice's sample
 * of that frame. The first voice with a duration also ends the loop here (NP-D40), so the voices must be
@@ -934,9 +989,9 @@ begin
             if st^.FdropCount = 0 then
                 waterVoiceInit(st^, entry^.beatfreqHalfStart);
             if aVoice.VoiceType = vtWaterdrops then
-                waterStep(st^, getDropMother, BB_DROPLEN, 8.0)
+                waterTick(aV, getDropMother, BB_DROPLEN, 8.0)
             else
-                waterStep(st^, getRainMother, BB_RAINLEN, 0.15);
+                waterTick(aV, getRainMother, BB_RAINLEN, 0.15);
         end;
     end;
 end;
@@ -987,6 +1042,8 @@ begin
                 begin
                     // PS1.1: per-sample synthesis extracted to synthVoiceSample (reused by the
                     // future parallel renderer); mono mix + volume + accumulation stay below.
+                    if voice.VoiceType = vtPCM then
+                        FreadingVoice^ := v;
                     synthVoiceSample(FvoiceStates[v], Frand, voice.VoiceType, sampleL, sampleR);
 
                     // Mono mixing
@@ -1033,6 +1090,597 @@ begin
                 Inc(FcurrentSampleCount, BB_UPDATE_PERIOD);
         end;
     end; // for each frame
+end;
+
+{*******************************************************************************
+* Rendering by time (GRS-D4, plan gnaural-render-speed). The timeline is cut into segments of
+* SEGMENT_FRAMES. The synth the writer holds becomes the SCOUT: it walks the schedule without sound and, at
+* every segment boundary, a worker copies its whole state and synthesizes that segment with fillBuffer —
+* the very routine of the sequential render, from the very state, hence the same bits. The calling thread
+* writes the segments in order. The rest after the last whole segment, with the completion frame, is played
+* by the scout itself (renderToSink), in the sequential render's chunks: their size decides the silence at
+* the end of the file (GRS-D8).
+*
+* The scout is the serial part, so it carries only what cannot be computed from the frame number (GRS-D7):
+* phases, pulse counters, the wave and the frame of «Шум», the generator of pink noise with its low-pass,
+* and the drops. A PCM voice costs it one entry walk per segment.
+*******************************************************************************}
+
+{*******************************************************************************
+* scoutVoice — aTicks updates of one voice with its own state (binaural, SAM, «Шум», isochronic), from
+* frame aCount of the loop on, sound left out: the same steps in the same order as voiceTick +
+* synthVoiceSample.
+*******************************************************************************}
+procedure TGnauralSynth.scoutVoice(aV: Integer; aCount: Cardinal; aTicks: Integer);
+var
+    st: PVoiceSynthState;
+    voice: TVoice;
+    entry: PScheduleEntry;
+    voiceType: TVoiceType;
+    isStaticVoice, wrap: Boolean;
+    endFrame: Cardinal;
+    tick, j, ce: Integer;
+    posL, posR, facL, facR, factor, basefreq, beatfreqHalf, phi: Double;
+begin
+    st := @FvoiceStates[aV];
+    voice := Fschedule.getVoice(aV);
+    voiceType := voice.VoiceType;
+    isStaticVoice := voice.isStatic;
+    endFrame := voiceEndFrame(voice);
+    ce := st^.FcurEntry;
+    if isStaticVoice then
+        ce := 0;
+    posL := st^.FsinPosL;
+    posR := st^.FsinPosR;
+    for tick := 1 to aTicks do
+    begin
+        // The loop ends on the update of the first voice with a duration: the voices before it still
+        // see the old counter on that update (voiceTick).
+        wrap := (FfirstTimedVoice >= 0) and (aCount > FloopEndFrame);
+        if wrap and (aV >= FfirstTimedVoice) then
+        begin
+            aCount := 0;
+            ce := 0;
+            wrap := False;
+        end;
+        if isStaticVoice or (aCount <= endFrame) then
+        begin
+            if not isStaticVoice then
+                ce := entryWalk(voice, ce, aCount);
+            entry := voice.entryAt(ce);
+            factor := entryFactor(entry, aCount);
+            if voiceType = vtNoise then
+            begin
+                noiseVoiceAdvance(st^.Fnoise, entry^.noiseFlowRateStart + entry^.noiseFlowRateSpread * factor);
+                Inc(st^.Fnoise.Fframe, BB_UPDATE_PERIOD);
+            end
+            else
+            begin
+                basefreq := entry^.basefreqStart + entry^.basefreqSpread * factor;
+                beatfreqHalf := entry^.beatfreqHalfStart + entry^.beatfreqHalfSpread * factor;
+                if voiceType in [vtIsoPulse, vtIsoPulseAlt] then
+                begin
+                    isoControl(st^, basefreq, beatfreqHalf * 2);
+                    facL := st^.FcurBeatfreqLfactor;
+                    for j := 1 to BB_UPDATE_PERIOD do
+                    begin
+                        posL := phaseStep(posL, facL);
+                        isoCountStep(st^.FphaseSampleCount, st^.FphaseSampleCountStart, st^.FphaseFlag,
+                            st^.FphaseEnvelope);
+                        isoEnvelopeStep(st^.FphaseEnvelope);
+                    end;
+                    posR := posL;
+                end
+                else
+                begin
+                    // The depth of a SAM voice is not carried from frame to frame: phi is a discarded output.
+                    if voiceType = vtSam then
+                        samControl(basefreq, beatfreqHalf * 2, 0, facL, facR, phi)
+                    else
+                        binauralControl(basefreq, beatfreqHalf, facL, facR);
+                    for j := 1 to BB_UPDATE_PERIOD do
+                    begin
+                        posL := phaseStep(posL, facL);
+                        posR := phaseStep(posR, facR);
+                    end;
+                end;
+            end;
+        end;
+        if wrap then
+            aCount := 0;
+        Inc(aCount, BB_UPDATE_PERIOD);
+    end;
+    st^.FcurEntry := ce;
+    st^.FsinPosL := posL;
+    st^.FsinPosR := posR;
+end;
+
+{*******************************************************************************
+* scoutAdvance — the whole synth aFrames (a multiple of BB_UPDATE_PERIOD) further, without sound. Voices
+* with their own state go one by one; the voices that share a generator go together, update by update,
+* in voice order, because the order decides who gets which number. The completion frame is never inside.
+*******************************************************************************}
+procedure TGnauralSynth.scoutAdvance(aFrames: Integer);
+var
+    v, i, j, tick, ticks, sharedCount, waterCount: Integer;
+    voice: TVoice;
+    st: PVoiceSynthState;
+    wrap: Boolean;
+
+    procedure startNextLoop;
+    begin
+        FcurrentSampleCount := 0;
+        Dec(FcurrentLoop);
+        resetAllVoiceEntries;
+        wrap := False;
+    end;
+
+begin
+    ticks := aFrames div BB_UPDATE_PERIOD;
+    sharedCount := 0;
+    waterCount := 0;
+    for v := 0 to FvoiceCount - 1 do
+    begin
+        voice := Fschedule.getVoice(v);
+        if FvoiceStates[v].Fmuted or voice.isSilent then
+            Continue;
+        case voice.VoiceType of
+            vtBinaural, vtSam, vtNoise, vtIsoPulse, vtIsoPulseAlt:
+                scoutVoice(v, FcurrentSampleCount, ticks);
+            vtPinkNoise, vtWaterdrops, vtRain:
+            begin
+                FsharedVoices[sharedCount] := v;
+                Inc(sharedCount);
+                if voice.VoiceType <> vtPinkNoise then
+                    Inc(waterCount);
+            end;
+        end;
+    end;
+    FwaterTapePos := 0;
+    if Length(FwaterTape) < ticks * waterCount * 2 then
+        SetLength(FwaterTape, ticks * waterCount * 2);
+
+    for tick := 1 to ticks do
+    begin
+        wrap := (FfirstTimedVoice >= 0) and (FcurrentSampleCount > FloopEndFrame);
+        for i := 0 to sharedCount - 1 do
+        begin
+            v := FsharedVoices[i];
+            if wrap and (v >= FfirstTimedVoice) then
+                startNextLoop;
+            voiceTick(v, Fschedule.getVoice(v));
+        end;
+        if wrap then
+            startNextLoop;
+        if sharedCount > waterCount then
+            for j := 1 to BB_UPDATE_PERIOD do
+                for i := 0 to sharedCount - 1 do
+                begin
+                    v := FsharedVoices[i];
+                    st := @FvoiceStates[v];
+                    if st^.Fended or (Fschedule.getVoice(v).VoiceType <> vtPinkNoise) then
+                        Continue;
+                    bbLoPass(st^.FnoiseL, SarLongInt(bbRand(Frand), 15));
+                    bbLoPass(st^.FnoiseR, SarLongInt(bbRand(Frand), 15));
+                end;
+        Inc(FcurrentSampleCount, BB_UPDATE_PERIOD);
+    end;
+
+    // PCM: only the entry of the last update, so that the next walk is short.
+    for v := 0 to FvoiceCount - 1 do
+    begin
+        voice := Fschedule.getVoice(v);
+        if (voice.VoiceType <> vtPCM) or not voice.hasDuration then
+            Continue;
+        FvoiceStates[v].FcurEntry := entryWalk(voice, FvoiceStates[v].FcurEntry,
+            FcurrentSampleCount - BB_UPDATE_PERIOD);
+    end;
+end;
+
+{*******************************************************************************
+* CreateSegmentVoice / copyStateFrom — a worker's own synth. It takes the scout's whole state, not a list
+* of fields, so a field added to the state is carried by itself. The samples of the PCM voices stay the
+* scout's: the copy only reads them, and with no handles in it there is nothing for it to close.
+*******************************************************************************}
+constructor TGnauralSynth.CreateSegmentVoice(aScout: TGnauralSynth);
+begin
+    inherited Create;
+    FisSegmentVoice := True;
+    FwaterMode := wmReplay;
+    FreadingVoice := @FreadingNobody;
+    Fschedule := aScout.Fschedule;
+    FvoiceCount := aScout.FvoiceCount;
+    FtotalSamples := aScout.FtotalSamples;
+    FmasterVolLeft := aScout.FmasterVolLeft;
+    FmasterVolRight := aScout.FmasterVolRight;
+    FstereoSwap := aScout.FstereoSwap;
+    FloopEndFrame := aScout.FloopEndFrame;
+    FfirstTimedVoice := aScout.FfirstTimedVoice;
+    FseekTarget := -1;
+    SetLength(FvoiceStates, FvoiceCount);
+end;
+
+procedure TGnauralSynth.copyStateFrom(aScout: TGnauralSynth);
+var
+    v: Integer;
+begin
+    for v := 0 to FvoiceCount - 1 do
+    begin
+        FvoiceStates[v] := aScout.FvoiceStates[v];
+        FvoiceStates[v].Fpcm.View := nil;
+        FvoiceStates[v].Fpcm.MapHandle := 0;
+        FvoiceStates[v].Fpcm.FileHandle := 0;
+        // The drops belong to the scout, which goes on moving them; this synth reads the tape.
+        FvoiceStates[v].Fdrops := nil;
+    end;
+    Frand := aScout.Frand;
+    FcurrentSampleCount := aScout.FcurrentSampleCount;
+    FcurrentLoop := aScout.FcurrentLoop;
+    Fcompleted := aScout.Fcompleted;
+    FupdatePeriod := 1;
+    FwaterTapePos := 0;
+end;
+
+{ «Шум»: the scout moves the voice's frame but not its filters — they are a function of the frame. }
+procedure TGnauralSynth.rebuildNoiseFilters;
+var
+    v: Integer;
+begin
+    for v := 0 to FvoiceCount - 1 do
+        if (Fschedule.getVoice(v).VoiceType = vtNoise) and not FvoiceStates[v].Fmuted then
+            noiseVoiceSeek(FvoiceStates[v].Fnoise, FvoiceStates[v].Fnoise.Fframe);
+end;
+
+const
+    { NV-D12: «Шум» rebuilds its filters on this very grid, so a segment that starts on it needs no warm-up
+      of its own. }
+    SEGMENT_FRAMES = 65536;
+
+type
+    TSegmentRender = class;
+
+    TSegmentWorker = class(TThread)
+    private
+        Frender     : TSegmentRender;
+        Fsynth      : TGnauralSynth;
+        Fslot       : Integer;              // its cell in the pulse
+    protected
+        procedure   Execute; override;
+    public
+        constructor Create(aRender: TSegmentRender; aSlot: Integer);
+        destructor  Destroy; override;
+    end;
+
+    TSegmentBuffer = record
+        samples     : array of SmallInt;
+        ready       : TEvent;               // synthesized: the writer may take it
+        vacant      : TEvent;               // written: a worker may take it
+    end;
+
+    {***************************************************************************
+     * TSegmentRender — frames [aStart, aEnd) of the render, cut on the grid of SEGMENT_FRAMES. Segment i
+     * goes through buffer i mod count, so the memory does not depend on the length of the render.
+     ***************************************************************************}
+    TSegmentRender = class
+    private
+        Fscout      : TGnauralSynth;
+        Fstart      : Int64;
+        Fend        : Int64;
+        Fcount      : Integer;
+        Fnext       : Integer;              // under Flock, like the scout
+        Flock       : TCriticalSection;
+        Fbuffers    : array of TSegmentBuffer;
+        Fworkers    : array of TSegmentWorker;
+        Fstopped    : LongInt;
+        FerrorLock  : TCriticalSection;
+        Ferror      : string;               // the first one wins; set before Fstopped
+        function    segmentStart(aIndex: Integer): Int64;
+        function    segmentFrames(aIndex: Integer): Integer;
+        function    takeSegment(aSynth: TGnauralSynth; out aIndex: Integer): Boolean;
+        procedure   stop;
+        procedure   fail(const aMessage: string);
+    public
+        constructor Create(aScout: TGnauralSynth; aThreads: Integer; aStart, aEnd: Int64);
+        destructor  Destroy; override;
+        procedure   writeTo(aSink: TFrameSink);
+    end;
+
+constructor TSegmentWorker.Create(aRender: TSegmentRender; aSlot: Integer);
+begin
+    Frender := aRender;
+    Fslot := aSlot;
+    Fsynth := TGnauralSynth.CreateSegmentVoice(aRender.Fscout);
+    Fsynth.FreadingVoice := pulseSlotVoice(aSlot);
+    inherited Create(False);
+end;
+
+destructor TSegmentWorker.Destroy;
+begin
+    inherited Destroy;                      // waits for Execute
+    Fsynth.Free;
+end;
+
+procedure TSegmentWorker.Execute;
+var
+    index: Integer;
+    buffer: ^TSegmentBuffer;
+begin
+    // An exception that left Execute would kill the thread silently and leave the writer waiting.
+    try
+        while Frender.takeSegment(Fsynth, index) do
+        begin
+            buffer := @Frender.Fbuffers[index mod Length(Frender.Fbuffers)];
+            // SLW-D7: the unit of the pulse; while it lasts, fillBuffer publishes the PCM voice it reads.
+            pulseSegmentBegin(Fslot, Frender.segmentStart(index));
+            try
+                Fsynth.rebuildNoiseFilters;
+                Fsynth.fillBuffer(@buffer^.samples[0], Frender.segmentFrames(index));
+            finally
+                pulseSlotEnd(Fslot);
+            end;
+            buffer^.ready.SetEvent;
+        end;
+    except
+        on E: Exception do
+            Frender.fail(E.ClassName + ': ' + E.Message);
+        else
+            Frender.fail('unknown exception');
+    end;
+end;
+
+constructor TSegmentRender.Create(aScout: TGnauralSynth; aThreads: Integer; aStart, aEnd: Int64);
+var
+    i: Integer;
+    names: array of string;
+begin
+    inherited Create;
+    Fscout := aScout;
+    Fstart := aStart;
+    Fend := aEnd;
+    Fcount := Integer((aEnd - 1) div SEGMENT_FRAMES - aStart div SEGMENT_FRAMES) + 1;
+    if aThreads > Fcount then
+        aThreads := Fcount;
+    Flock := TCriticalSection.Create;
+    FerrorLock := TCriticalSection.Create;
+
+    // Half as many again as the workers: a worker that is done early finds a free buffer while the writer
+    // still waits for a slower one.
+    SetLength(Fbuffers, aThreads + (aThreads + 1) div 2);
+    for i := 0 to High(Fbuffers) do
+    begin
+        SetLength(Fbuffers[i].samples, SEGMENT_FRAMES * 2);
+        Fbuffers[i].ready := TEvent.Create(nil, False, False, '');
+        Fbuffers[i].vacant := TEvent.Create(nil, False, True, '');
+    end;
+
+    names := nil;
+    SetLength(names, Fscout.FvoiceCount);
+    for i := 0 to High(names) do
+        names[i] := Fscout.pulseVoiceName(i);
+    pulseSetVoiceNames(names);
+    pulseSlotsReset(aThreads);
+
+    SetLength(Fworkers, aThreads);
+    for i := 0 to High(Fworkers) do
+        Fworkers[i] := TSegmentWorker.Create(Self, i);
+end;
+
+destructor TSegmentRender.Destroy;
+var
+    i: Integer;
+begin
+    stop;
+    for i := 0 to High(Fworkers) do
+        Fworkers[i].Free;
+    pulseSlotsReset(0);
+    for i := 0 to High(Fbuffers) do
+    begin
+        Fbuffers[i].ready.Free;
+        Fbuffers[i].vacant.Free;
+    end;
+    Flock.Free;
+    FerrorLock.Free;
+    inherited Destroy;
+end;
+
+function TSegmentRender.segmentStart(aIndex: Integer): Int64;
+begin
+    if aIndex = 0 then
+        Result := Fstart
+    else
+        Result := (Fstart div SEGMENT_FRAMES + aIndex) * SEGMENT_FRAMES;
+end;
+
+function TSegmentRender.segmentFrames(aIndex: Integer): Integer;
+begin
+    if aIndex = Fcount - 1 then
+        Result := Integer(Fend - segmentStart(aIndex))
+    else
+        Result := Integer(segmentStart(aIndex + 1) - segmentStart(aIndex));
+end;
+
+{ The next segment: its state goes to aSynth, the scout moves on to the segment after it. }
+function TSegmentRender.takeSegment(aSynth: TGnauralSynth; out aIndex: Integer): Boolean;
+begin
+    Result := False;
+    Flock.Enter;
+    try
+        if (Fstopped <> 0) or (Fnext >= Fcount) then
+            Exit;
+        aIndex := Fnext;
+        Inc(Fnext);
+        Fbuffers[aIndex mod Length(Fbuffers)].vacant.WaitFor(High(Cardinal));
+        if Fstopped <> 0 then
+            Exit;
+        aSynth.copyStateFrom(Fscout);
+        aSynth.swapWaterTape(Fscout);
+        try
+            Fscout.scoutAdvance(segmentFrames(aIndex));
+        finally
+            aSynth.swapWaterTape(Fscout);
+        end;
+        Result := True;
+    finally
+        Flock.Leave;
+    end;
+end;
+
+{ Wakes everybody: whoever waits for a buffer sees Fstopped and leaves. }
+procedure TSegmentRender.stop;
+var
+    i: Integer;
+begin
+    TInterlocked.Exchange(Fstopped, 1);
+    for i := 0 to High(Fbuffers) do
+    begin
+        if Fbuffers[i].ready <> nil then
+            Fbuffers[i].ready.SetEvent;
+        if Fbuffers[i].vacant <> nil then
+            Fbuffers[i].vacant.SetEvent;
+    end;
+end;
+
+procedure TSegmentRender.fail(const aMessage: string);
+begin
+    // Not under Flock: a worker that waits for a buffer holds it.
+    FerrorLock.Enter;
+    try
+        if Ferror = '' then
+            Ferror := aMessage;
+    finally
+        FerrorLock.Leave;
+    end;
+    stop;
+end;
+
+procedure TSegmentRender.writeTo(aSink: TFrameSink);
+var
+    i: Integer;
+    buffer: ^TSegmentBuffer;
+begin
+    for i := 0 to Fcount - 1 do
+    begin
+        buffer := @Fbuffers[i mod Length(Fbuffers)];
+        // While no worker holds a segment (the disk is slower than the synthesis), the pulse names this one.
+        pulseWhat('mix block at frame ' + IntToStr(segmentStart(i)));
+        buffer^.ready.WaitFor(High(Cardinal));
+        if Fstopped <> 0 then
+            raise Exception.Create('parallel render failed: ' + Ferror);
+        aSink(@buffer^.samples[0], segmentFrames(i));
+        pulseAddDone(segmentFrames(i));
+        buffer^.vacant.SetEvent;
+    end;
+end;
+
+{*******************************************************************************
+* renderSegments — frames [aStart, aEnd) from the synth's present state, on aThreads threads. Afterwards the
+* synth stands at aEnd as if fillBuffer had played them.
+*******************************************************************************}
+procedure TGnauralSynth.renderSegments(aSink: TFrameSink; aThreads: Integer; aStart, aEnd: Int64);
+var
+    render: TSegmentRender;
+begin
+    FwaterMode := wmRecord;
+    try
+        render := TSegmentRender.Create(Self, aThreads, aStart, aEnd);
+        try
+            render.writeTo(aSink);
+        finally
+            render.Free;
+        end;
+    finally
+        FwaterMode := wmPlay;
+    end;
+    rebuildNoiseFilters;
+    FupdatePeriod := 1;
+end;
+
+{*******************************************************************************
+* renderToSink — a whole render to a file: whole segments on aThreads threads, then the rest with the
+* completion frame here. One thread, a schedule of less than two segments, a voice driven from stdin —
+* everything here, the plain sequential render.
+*******************************************************************************}
+procedure TGnauralSynth.renderToSink(aSink: TFrameSink; aThreads: Integer);
+const
+    { The size of the sequential chunk decides the silence after the completion frame: the last chunk is
+      written whole. }
+    CHUNK_FRAMES = 4096;
+var
+    samples: array of SmallInt;
+    written: Int64;
+    take: Integer;
+begin
+    pulseSetTotal(plannedRenderFrames);
+    written := segmentedFrames(aThreads);
+    if written > 0 then
+    begin
+        renderSegments(aSink, aThreads, 0, written);
+        pulseWhat('tail (sequential)');
+    end
+    else
+        pulseWhat('all voices (sequential)');
+
+    samples := nil;
+    SetLength(samples, CHUNK_FRAMES * 2);
+    while True do
+    begin
+        take := CHUNK_FRAMES;
+        // NP-D20: у расписания без длительности своего конца нет, isCompleted не наступит никогда. Длину
+        // задаёт --fallback-duration, и пишется РОВНО она: последний кусок урезан по остатку.
+        if FrenderLimitFrames > 0 then
+        begin
+            if FrenderLimitFrames - written < take then
+                take := Integer(FrenderLimitFrames - written);
+            if take = 0 then
+                Break;
+        end
+        else if Fcompleted then
+            Break;
+        fillBuffer(@samples[0], Cardinal(take));
+        aSink(@samples[0], take);
+        Inc(written, take);
+        pulseAddDone(take);
+        pulseTick;
+    end;
+end;
+
+{ How many frames from the start go by segments: whole ones, all before the completion frame. }
+function TGnauralSynth.segmentedFrames(aThreads: Integer): Int64;
+var
+    v: Integer;
+begin
+    Result := 0;
+    if aThreads <= 1 then
+        Exit;
+    for v := 0 to FvoiceCount - 1 do
+        if Fschedule.getVoice(v).IsExternalStdin then
+            Exit;
+    if FfirstTimedVoice >= 0 then
+        Result := finishFrame;
+    if (FrenderLimitFrames > 0) and ((Result = 0) or (FrenderLimitFrames < Result)) then
+        Result := FrenderLimitFrames;
+    Result := Result div SEGMENT_FRAMES * SEGMENT_FRAMES;
+    if Result < 2 * SEGMENT_FRAMES then
+        Result := 0;
+end;
+
+procedure TGnauralSynth.swapWaterTape(aOther: TGnauralSynth);
+var
+    tape: TWaterTape;
+begin
+    tape := FwaterTape;
+    FwaterTape := aOther.FwaterTape;
+    aOther.FwaterTape := tape;
+end;
+
+{ The frame on which the last loop ends (fillBuffer completes after one loop when LoopCount <= 0): a loop
+  wraps on the first update past its end. Only for a schedule with a duration. }
+function TGnauralSynth.finishFrame: Int64;
+begin
+    Result := Fschedule.LoopCount;
+    if Result < 1 then
+        Result := 1;
+    Result := Result * ((Int64(FloopEndFrame) div BB_UPDATE_PERIOD + 1) * BB_UPDATE_PERIOD);
 end;
 
 {*******************************************************************************
@@ -1365,20 +2013,6 @@ begin
 end;
 
 {*******************************************************************************
-* renderOfflineData (PS2.1) — render the whole 16-bit stereo stream. The all-normal BULK (every
-* frame strictly before completion, no loop-wrap) runs on the voice-parallel worker pool; the
-* completion/wrap TAIL runs through the unchanged fillBuffer (bit-identical there by construction).
-* Returns False without writing anything if the parallel path does not apply (caller renders
-* sequentially). aThreads = total workers incl. the coordinator (<=1 -> sequential fallback).
-*******************************************************************************}
-function TGnauralSynth.renderOfflineData(aStream: TStream; aThreads: Integer): Boolean;
-var
-    firstFrame, frameCount: Int64;
-begin
-    Result := renderOfflineWindow(aStream, aThreads, 0, -1, firstFrame, frameCount);
-end;
-
-{*******************************************************************************
 * renderOfflineRange (IR2.1) — the ranged entry point; see the interface comment.
 *******************************************************************************}
 {*******************************************************************************
@@ -1501,8 +2135,7 @@ end;
 
 {*******************************************************************************
 * renderOfflineWindow (PS2.1, windowed by IR2.1) — render frames [aStartFrame, aEndFrame) of the
-* 16-bit stereo stream. aStartFrame = 0 and aEndFrame < 0 is the whole render (renderOfflineData),
-* which MUST stay byte-identical: the window bounds only decide where the block loop starts and
+* 16-bit stereo stream. aStartFrame = 0 and aEndFrame < 0 is the whole render, which MUST stay byte-identical: the window bounds only decide where the block loop starts and
 * stops, never how a frame is computed.
 *******************************************************************************}
 function TGnauralSynth.renderOfflineWindow(aStream: TStream; aThreads: Integer;
@@ -1813,28 +2446,21 @@ end;
 *     wraps on the first update tick whose counter is past the loop end, i.e. a loop is
 *     C = (FloopEndFrame div 16 + 1) * 16 frames, and the render completes on the frame L * C of the
 *     last loop (L = LoopCount; fillBuffer completes after one loop when LoopCount <= 0). That frame
-*     lies in chunk (L * C) div 4096, which is written whole: (that + 1) * 4096 frames. The parallel
-*     path writes the same — its bulk is whole blocks of 65536 and its tail starts there in the same
-*     chunks.
+*     lies in chunk (L * C) div 4096, which is written whole: (that + 1) * 4096 frames. The render by
+*     time writes the same — its segments are whole blocks of 65536 and the rest starts there in the
+*     same chunks.
 * The lock of SLW1.3 holds it to the data of the written files (-o, --range, --fallback-duration,
 * <loops> > 1).
 *******************************************************************************}
 function TGnauralSynth.plannedRenderFrames: Int64;
 const
     WRITER_CHUNK = 4096;
-var
-    loops: Int64;
-    loopFrames: Int64;
 begin
     if FrenderLimitFrames > 0 then
         Exit(FrenderLimitFrames);
     if FfirstTimedVoice < 0 then
         Exit(-1);
-    loops := Fschedule.LoopCount;
-    if loops < 1 then
-        loops := 1;
-    loopFrames := (Int64(FloopEndFrame) div BB_UPDATE_PERIOD + 1) * BB_UPDATE_PERIOD;
-    Result := ((loops * loopFrames) div WRITER_CHUNK + 1) * WRITER_CHUNK;
+    Result := (finishFrame div WRITER_CHUNK + 1) * WRITER_CHUNK;
 end;
 
 {*******************************************************************************
