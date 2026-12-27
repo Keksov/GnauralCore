@@ -9,7 +9,7 @@
 // GnauralSchedule.pas as TEXT and compares both halves against this table, so a type added,
 // renumbered or renamed in the engine without an edit here turns that test red — instead of the
 // editor quietly writing a `<type>` the parser does not recognize and falls back to binaural on
-// (parseVoiceNode: anything outside 0..7 becomes vtBinaural, silently).
+// (parseVoiceNode: anything outside 0..8 becomes vtBinaural, silently).
 //
 // Pure data, no Vue: the patcher, the tests and the «новый голос» dialog (NP5.1) all read it.
 
@@ -32,6 +32,8 @@ export const VOICE_TYPES: readonly VoiceType[] = [
   { index: 6, name: 'rain' },
   // sam-voice SAM-D1: OUR type — the original Gnaural and older builds play it as binaural.
   { index: 7, name: 'sam' },
+  // noise-voice NV-D1: ours too; `pink_noise` above is the original Gnaural noise, kept as it was (NV-D3).
+  { index: 8, name: 'noise' },
 ]
 
 /** The index a dump name stands for. Throws rather than returning a default: an unknown name here
@@ -50,9 +52,8 @@ export const PCM_TYPE_INDEX = voiceTypeIndexByName('pcm')
 /** sam-voice: the one type whose points have a depth (SAM-D2). Derived for the same reason. */
 export const SAM_TYPE_INDEX = voiceTypeIndexByName('sam')
 
-/** noise-voice NV-D8: «Шум», the type with a colour, movement and width. The number is decided before the engine learns
- *  it (NV-D15); the row of the table above comes with the engine's own (NV3.1). */
-export const NOISE_TYPE_INDEX = 8
+/** noise-voice: «Шум», the type with a colour, movement and width (NV-D1, NV-D2). Derived for the same reason. */
+export const NOISE_TYPE_INDEX = voiceTypeIndexByName('noise')
 
 /**
  * sam-voice SAM-D9: may the interface turn «Моно» ON for a voice of this type? Not for SAM: its movement is the

@@ -1122,7 +1122,7 @@ describe("умолчания нового проекта приходят от �
       { volL: -0.1 },
       { volL: 1.1 },
       { volR: 2 },
-      { voiceTypeIndex: 8 }, // типов восемь: 0..7 (NP-D8, sam-voice SAM-D1)
+      { voiceTypeIndex: 9 }, // типов девять: 0..8 (NP-D8, sam-voice SAM-D1, noise-voice NV-D1)
       { voiceTypeIndex: -1 },
       { voiceTypeIndex: 0.5 },
     ]

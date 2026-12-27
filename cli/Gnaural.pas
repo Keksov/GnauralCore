@@ -13,6 +13,7 @@ uses
     {$ENDIF}
     SysUtils,
     GnauralSchedule in 'core\GnauralSchedule.pas',
+    GnauralNoiseVoice in 'core\GnauralNoiseVoice.pas',
     GnauralVoiceSynth in 'core\GnauralVoiceSynth.pas',
     GnauralWavReader in 'core\GnauralWavReader.pas',
     GnauralSynth in 'core\GnauralSynth.pas',

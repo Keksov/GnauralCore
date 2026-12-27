@@ -6,7 +6,8 @@ interface
 
 uses
     Math,
-    GnauralPcmSource;
+    GnauralPcmSource,
+    GnauralNoiseVoice;
 
 const
     BB_AUDIOSAMPLERATE      = 44100;
@@ -47,6 +48,8 @@ type
         // КАЧАНИЕ (FsinPosR, шаг Rfactor). FcurSamPhi — размах качания в радианах: половина глубины,
         // потому что уши расходятся в противоположные стороны.
         FcurSamPhi          : Double;
+        // noise-voice: всё состояние голоса «Шум»; заполняется только у vtNoise (noiseVoiceInit).
+        Fnoise              : TNoiseVoice;
         // Real-time control overrides (written by main thread; read by audio thread)
         FoverrideVolL       : Double;
         FoverrideVolR       : Double;
@@ -370,6 +373,7 @@ begin
     aState.FcurBeatfreqLfactor := 0;
     aState.FcurBeatfreqRfactor := 0;
     aState.FcurSamPhi := 0;
+    FillChar(aState.Fnoise, SizeOf(aState.Fnoise), 0);
     aState.FoverrideVolL := -1;
     aState.FoverrideVolR := -1;
     aState.FoverrideBasefreq := -1;

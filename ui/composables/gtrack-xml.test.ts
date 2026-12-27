@@ -994,9 +994,9 @@ function pascalVoiceTypeFacts(): {
 }
 
 describe('VOICE_TYPES синхронна с GnauralSchedule.pas (NP-D8)', () => {
-  test('восемь типов: номера и имена — те же, что у движка, и в том же порядке', () => {
+  test('девять типов: номера и имена — те же, что у движка, и в том же порядке', () => {
     const facts = pascalVoiceTypeFacts()
-    expect(facts.table.length).toBe(8) // если движок завёл девятый — это не «поправить число»
+    expect(facts.table.length).toBe(9) // если движок завёл десятый — это не «поправить число»
     expect(VOICE_TYPES.map((t) => ({ index: t.index, name: t.name }))).toEqual(facts.table)
   })
 

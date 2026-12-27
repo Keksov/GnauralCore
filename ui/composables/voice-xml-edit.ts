@@ -108,7 +108,7 @@ function lineOf(text: string, index: number): number {
  * USER's block, not the merged one: the service lines the merge injects shift nothing here, since an
  * entry is found by counting `<entry` in the very text being marked.
  */
-export function issueLine(block: string, issue: { readonly code: string; readonly entryIndex: number }): number {
+export function issueLine(block: string, issue: { readonly code: string; readonly entryIndex: number; readonly attr?: string }): number {
   if (issue.entryIndex >= 0) {
     const entries = [...block.matchAll(ENTRY)]
     const entry = entries[issue.entryIndex]
@@ -118,6 +118,10 @@ export function issueLine(block: string, issue: { readonly code: string; readonl
   if (issue.code === 'entrycount-mismatch') {
     const declared = /<entrycount>/u.exec(block)
     if (declared !== null) return lineOf(block, declared.index)
+  }
+  if (issue.code === 'unknown-value') {
+    const tag = block.indexOf(`<${issue.attr}`)
+    if (tag !== -1) return lineOf(block, tag)
   }
   const entries = /<entries[\s>]/u.exec(block)
   if (issue.code === 'no-entry' && entries !== null) return lineOf(block, entries.index)

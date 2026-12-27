@@ -90,6 +90,7 @@
     "trackEditorVoiceXmlTimeOrder": "Время точек после разбора идёт назад (отрицательная длительность в записи «entry»). Редактор работает только с возрастающим временем.",
     "trackEditorVoiceXmlAudioRef": "Ссылка на аудиофайл в блоке не разрешилась: такого файла рядом с расписанием нет (или путь уводит за его каталог). У PCM-голоса тег «description» — это адрес wav, поэтому блок не применён.",
     "trackEditorVoiceXmlEntryCount": "entrycount={declared}, а записей «entry» — {actual}. Тег служебный: уберите его, он сформируется сам.",
+    "trackEditorVoiceXmlUnknownValue": "{attr}: значения «{value}» нет.",
     "trackEditorVoiceXmlNotANumber": "{attr}=\"{value}\" — не число.",
     "trackEditorVoiceXmlNoEntries": "В блоке нет тега «entries».",
     "trackEditorVoiceXmlAboveMax": "{attr}=\"{value}\" больше допустимого максимума {max}.",
@@ -1034,13 +1035,14 @@
     "newProjectVoiceTypeHint": "Тип, с которым создаётся голос нового проекта.",
     "newProjectVoiceTypes": {
       "binaural": "Бинауральный",
-      "pink_noise": "Розовый шум",
+      "pink_noise": "Шум Gnaural (прежний)",
       "pcm": "Звуковой файл (PCM)",
       "iso_pulse": "Изохронные импульсы",
       "iso_pulse_alt": "Изохронные импульсы (вариант)",
       "waterdrops": "Капли воды",
       "rain": "Дождь",
-      "sam": "Пространственная модуляция (SAM)"
+      "sam": "Пространственная модуляция (SAM)",
+      "noise": "Шум"
     },
     "newProjectReset": "Сбросить к умолчаниям",
     "newProjectServerUnknown": "Сервер ещё не подтвердил эти умолчания — расписанию без собственного конца он пока не может подставить длительность.",

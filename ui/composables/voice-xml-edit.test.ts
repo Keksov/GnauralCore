@@ -93,6 +93,11 @@ describe('issueLine (TE5.5: Gnaural says WHAT, the editor says WHERE)', () => {
     expect(issueLine(ORIGINAL, { code: 'entrycount-mismatch', entryIndex: -1 })).toBe(9)
   })
 
+  test('an unknown value of a voice property lands on its tag (noise-voice NV-D8)', () => {
+    const block = ORIGINAL.replace('<type>0</type>', '<type>8</type>\n<mindwave_noise_color>green</mindwave_noise_color>')
+    expect(issueLine(block, { code: 'unknown-value', entryIndex: -1, attr: 'mindwave_noise_color' })).toBe(5)
+  })
+
   test('an index out of range, or a voice-level code with no tag, falls back to the first line', () => {
     expect(issueLine(ORIGINAL, { code: 'attr-missing', entryIndex: 99 })).toBe(1)
     expect(issueLine(stripServiceTags(ORIGINAL), { code: 'entrycount-mismatch', entryIndex: -1 })).toBe(1)

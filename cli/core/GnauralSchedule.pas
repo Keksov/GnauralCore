@@ -5,7 +5,8 @@ unit GnauralSchedule;
 interface
 
 uses
-    SysUtils, Classes, DOM, XMLRead;
+    SysUtils, Classes, DOM, XMLRead,
+    GnauralNoiseVoice;
 
 const
     GNAURAL_SAMPLE_RATE    = 44100.0;
@@ -45,7 +46,10 @@ type
         { sam-voice SAM-D1 (владелец 2026-12-26: «да, составь план и леджер по SAM»): несущая в обоих
           ушах одна, а разность фаз между ушами качается с частотой биения. Наш тип — оригинальный
           Gnaural и прежние сборки его не знают и играют как бинауральный. }
-        vtSam         = 7
+        vtSam         = 7,
+        { noise-voice NV-D1 (владелец 2026-12-27: «Один тип «Шум»»): белый, розовый или коричневый шум с
+          движением и шириной — GnauralNoiseVoice.pas. Тоже наш тип; прежний шум — vtPinkNoise. }
+        vtNoise       = 8
     );
 
     TScheduleEntry = record
@@ -68,6 +72,16 @@ type
         samDepthStart         : Double;
         samDepthEnd           : Double;
         samDepthSpread        : Double;
+        // noise-voice NV-D2: движение и ширина, проценты; скорость движения, волн в минуту. Только у vtNoise.
+        noiseFlowStart        : Double;
+        noiseFlowEnd          : Double;
+        noiseFlowSpread       : Double;
+        noiseFlowRateStart    : Double;
+        noiseFlowRateEnd      : Double;
+        noiseFlowRateSpread   : Double;
+        noiseWidthStart       : Double;
+        noiseWidthEnd         : Double;
+        noiseWidthSpread      : Double;
     end;
 
     TStringArray = array of string;
@@ -94,6 +108,12 @@ private
     FextInitVolL            : Double;
     FextInitVolR            : Double;
     FextInitSamDepth        : Double;
+    FextInitNoiseFlow       : Double;
+    FextInitNoiseFlowRate   : Double;
+    FextInitNoiseWidth      : Double;
+    FnoiseColor             : TNoiseColor;
+    FnoiseFlowKind          : TNoiseFlowKind;
+    FnoiseFlowEars          : TNoiseFlowEars;
 
 public
     constructor Create;
@@ -140,6 +160,14 @@ public
     { sam-voice SAM-D12: глубина голоса SAM из stdin — из его <entry>, и держится всё время: протокол
       stdin её не несёт. }
     property ExtInitSamDepth: Double    read FextInitSamDepth write FextInitSamDepth;
+    { noise-voice NV-D21: то же у голоса «Шум». }
+    property ExtInitNoiseFlow: Double   read FextInitNoiseFlow write FextInitNoiseFlow;
+    property ExtInitNoiseFlowRate: Double read FextInitNoiseFlowRate write FextInitNoiseFlowRate;
+    property ExtInitNoiseWidth: Double  read FextInitNoiseWidth write FextInitNoiseWidth;
+    { noise-voice NV-D1, NV-D22, NV-D24: свойства голоса «Шум»; у прочих типов — умолчания, их не видно. }
+    property NoiseColor     : TNoiseColor read FnoiseColor    write FnoiseColor;
+    property NoiseFlowKind  : TNoiseFlowKind read FnoiseFlowKind write FnoiseFlowKind;
+    property NoiseFlowEars  : TNoiseFlowEars read FnoiseFlowEars write FnoiseFlowEars;
     end;
 
     {***************************************************************************
@@ -169,7 +197,7 @@ private
 private
     function    getChildText(aParent: TDOMNode; const aName: string): string;
     function    parseFloat(const aStr: string): Double;
-    function    parseSamDepth(aEntryNode: TDOMElement): Double;
+    function    parseEntryValue(aEntryNode: TDOMElement; const aAttr: string; aMin, aMax, aDefault: Double): Double;
     procedure   appendArgument(var aArguments: TStringArray; const aValue: string);
     procedure   parseAndAddEntryNode(aVoice: TVoice; aEntryNode: TDOMElement);
     function    resolvePreparseGeneratorPath(const aGeneratorPath: string): string;
@@ -258,6 +286,8 @@ begin
             Result := 'rain';
         vtSam:
             Result := 'sam';
+        vtNoise:
+            Result := 'noise';
     else
         Result := 'unknown';
     end;
@@ -285,6 +315,12 @@ begin
     FextInitVolL := 0;
     FextInitVolR := 0;
     FextInitSamDepth := 0;
+    FextInitNoiseFlow := 0;
+    FextInitNoiseFlowRate := 0;
+    FextInitNoiseWidth := 0;
+    FnoiseColor := NOISE_COLOR_DEFAULT;
+    FnoiseFlowKind := NOISE_FLOW_KIND_DEFAULT;
+    FnoiseFlowEars := NOISE_FLOW_EARS_DEFAULT;
 end;
 
 destructor TVoice.Destroy;
@@ -385,20 +421,35 @@ begin
 end;
 
 {*******************************************************************************
-* parseSamDepth (sam-voice SAM-D3, SAM-D6) — глубина из атрибута, всегда в границах.
+* parseEntryValue (sam-voice SAM-D3, SAM-D6; noise-voice NV-D8) — величина из атрибута точки, у которой
+* есть границы и умолчание: глубина SAM, движение, скорость и ширина «Шума».
 *
 * Не через parseFloat: тот отвечает нулём и на «нет атрибута», и на «не число», а ноль здесь —
 * законное значение (звук стоит в центре). NaN тоже «не число»: TryStrToFloat его принимает.
 *******************************************************************************}
-function TGnauralSchedule.parseSamDepth(aEntryNode: TDOMElement): Double;
+function TGnauralSchedule.parseEntryValue(aEntryNode: TDOMElement; const aAttr: string;
+    aMin, aMax, aDefault: Double): Double;
 begin
-    if (not TryStrToFloat(Trim(string(aEntryNode.GetAttribute('mindwave_sam_depth'))), Result, gDotFmt)) or
+    if (not TryStrToFloat(Trim(string(aEntryNode.GetAttribute(DOMString(aAttr)))), Result, gDotFmt)) or
         IsNan(Result) then
-        Exit(SAM_DEPTH_DEFAULT);
-    if Result < SAM_DEPTH_MIN then
-        Result := SAM_DEPTH_MIN
-    else if Result > SAM_DEPTH_MAX then
-        Result := SAM_DEPTH_MAX;
+        Exit(aDefault);
+    if Result < aMin then
+        Result := aMin
+    else if Result > aMax then
+        Result := aMax;
+end;
+
+{*******************************************************************************
+* namedValue (noise-voice NV-D8) — номер значения с таким именем; незнакомое или пустое — умолчание.
+*******************************************************************************}
+function namedValue(const aText: string; const aNames: array of string; aDefault: Integer): Integer;
+var
+    i: Integer;
+begin
+    for i := 0 to High(aNames) do
+        if aNames[i] = aText then
+            Exit(i);
+    Result := aDefault;
 end;
 
 {*******************************************************************************
@@ -427,7 +478,17 @@ begin
     entry.beatfreqHalfStart := parseFloat(string(aEntryNode.GetAttribute('beatfreq'))) / 2;
     entry.basefreqStart     := parseFloat(string(aEntryNode.GetAttribute('basefreq')));
     if aVoice.VoiceType = vtSam then
-        entry.samDepthStart := parseSamDepth(aEntryNode);
+        entry.samDepthStart := parseEntryValue(aEntryNode, 'mindwave_sam_depth',
+            SAM_DEPTH_MIN, SAM_DEPTH_MAX, SAM_DEPTH_DEFAULT)
+    else if aVoice.VoiceType = vtNoise then
+    begin
+        entry.noiseFlowStart := parseEntryValue(aEntryNode, 'mindwave_noise_flow',
+            NOISE_FLOW_MIN, NOISE_FLOW_MAX, NOISE_FLOW_DEFAULT);
+        entry.noiseFlowRateStart := parseEntryValue(aEntryNode, 'mindwave_noise_flow_rate',
+            NOISE_FLOW_RATE_MIN, NOISE_FLOW_RATE_MAX, NOISE_FLOW_RATE_DEFAULT);
+        entry.noiseWidthStart := parseEntryValue(aEntryNode, 'mindwave_noise_width',
+            NOISE_WIDTH_MIN, NOISE_WIDTH_MAX, NOISE_WIDTH_DEFAULT);
+    end;
     aVoice.addEntry(entry);
 end;
 
@@ -894,6 +955,15 @@ begin
         aVoice.Fentries[j].samDepthEnd        := aVoice.Fentries[e].samDepthStart;
         aVoice.Fentries[j].samDepthSpread     := aVoice.Fentries[j].samDepthEnd - aVoice.Fentries[j].samDepthStart;
 
+        aVoice.Fentries[j].noiseFlowEnd       := aVoice.Fentries[e].noiseFlowStart;
+        aVoice.Fentries[j].noiseFlowSpread    := aVoice.Fentries[j].noiseFlowEnd - aVoice.Fentries[j].noiseFlowStart;
+
+        aVoice.Fentries[j].noiseFlowRateEnd   := aVoice.Fentries[e].noiseFlowRateStart;
+        aVoice.Fentries[j].noiseFlowRateSpread := aVoice.Fentries[j].noiseFlowRateEnd - aVoice.Fentries[j].noiseFlowRateStart;
+
+        aVoice.Fentries[j].noiseWidthEnd      := aVoice.Fentries[e].noiseWidthStart;
+        aVoice.Fentries[j].noiseWidthSpread   := aVoice.Fentries[j].noiseWidthEnd - aVoice.Fentries[j].noiseWidthStart;
+
         if j = 0 then
             aVoice.Fentries[j].absoluteStart := 0
         else
@@ -918,7 +988,7 @@ begin
     voice.Id := StrToIntDef(getChildText(aVoiceNode, 'id'), 0);
 
     typeInt := StrToIntDef(getChildText(aVoiceNode, 'type'), 0);
-    if (typeInt >= Ord(vtBinaural)) and (typeInt <= Ord(vtSam)) then
+    if (typeInt >= Ord(vtBinaural)) and (typeInt <= Ord(vtNoise)) then
         voice.VoiceType := TVoiceType(typeInt)
     else
         voice.VoiceType := vtBinaural;
@@ -927,6 +997,15 @@ begin
     voice.Mute := getChildText(aVoiceNode, 'voice_mute') = '1';
     voice.Mono := getChildText(aVoiceNode, 'voice_mono') = '1';
     voice.Color := getChildText(aVoiceNode, 'mindwave_color');
+    if voice.VoiceType = vtNoise then
+    begin
+        voice.NoiseColor := TNoiseColor(namedValue(Trim(getChildText(aVoiceNode, 'mindwave_noise_color')),
+            NOISE_COLOR_NAMES, Ord(NOISE_COLOR_DEFAULT)));
+        voice.NoiseFlowKind := TNoiseFlowKind(namedValue(Trim(getChildText(aVoiceNode, 'mindwave_noise_flow_kind')),
+            NOISE_FLOW_KIND_NAMES, Ord(NOISE_FLOW_KIND_DEFAULT)));
+        voice.NoiseFlowEars := TNoiseFlowEars(namedValue(Trim(getChildText(aVoiceNode, 'mindwave_noise_flow_ears')),
+            NOISE_FLOW_EARS_NAMES, Ord(NOISE_FLOW_EARS_DEFAULT)));
+    end;
 
     e := aVoiceNode.FirstChild;
     while e <> nil do
@@ -951,7 +1030,17 @@ begin
                         voice.ExtInitVolL := parseFloat(string(TDOMElement(en).GetAttribute('volume_left')));
                         voice.ExtInitVolR := parseFloat(string(TDOMElement(en).GetAttribute('volume_right')));
                         if voice.VoiceType = vtSam then
-                            voice.ExtInitSamDepth := parseSamDepth(TDOMElement(en));
+                            voice.ExtInitSamDepth := parseEntryValue(TDOMElement(en), 'mindwave_sam_depth',
+                                SAM_DEPTH_MIN, SAM_DEPTH_MAX, SAM_DEPTH_DEFAULT)
+                        else if voice.VoiceType = vtNoise then
+                        begin
+                            voice.ExtInitNoiseFlow := parseEntryValue(TDOMElement(en), 'mindwave_noise_flow',
+                                NOISE_FLOW_MIN, NOISE_FLOW_MAX, NOISE_FLOW_DEFAULT);
+                            voice.ExtInitNoiseFlowRate := parseEntryValue(TDOMElement(en), 'mindwave_noise_flow_rate',
+                                NOISE_FLOW_RATE_MIN, NOISE_FLOW_RATE_MAX, NOISE_FLOW_RATE_DEFAULT);
+                            voice.ExtInitNoiseWidth := parseEntryValue(TDOMElement(en), 'mindwave_noise_width',
+                                NOISE_WIDTH_MIN, NOISE_WIDTH_MAX, NOISE_WIDTH_DEFAULT);
+                        end;
                     end
                     // Once a voice is marked external, subsequent normal entries are ignored
                     else if not voice.IsExternalStdin then
@@ -1126,6 +1215,13 @@ begin
                 jsonStream.WriteString(',"color":"' + jsonEscape(voice.Color) + '"')
             else
                 jsonStream.WriteString(',"color":null');
+            // noise-voice NV-D14: как и у полей точек ниже — только у «Шума», прочие дампы прежние.
+            if voice.VoiceType = vtNoise then
+            begin
+                jsonStream.WriteString(',"noiseColor":"' + NOISE_COLOR_NAMES[voice.NoiseColor] + '"');
+                jsonStream.WriteString(',"noiseFlowKind":"' + NOISE_FLOW_KIND_NAMES[voice.NoiseFlowKind] + '"');
+                jsonStream.WriteString(',"noiseFlowEars":"' + NOISE_FLOW_EARS_NAMES[voice.NoiseFlowEars] + '"');
+            end;
             jsonStream.WriteString(',"audioFilePath":"' + jsonEscape(voice.AudioFilePath) + '"');
             jsonStream.WriteString(',"totalDurationSec":' + jsonLogFloat3(voice.TotalDuration));
             jsonStream.WriteString(',"entryCount":' + IntToStr(voice.EntryCount));
@@ -1167,6 +1263,15 @@ begin
                 begin
                     jsonStream.WriteString(',"samDepthStart":' + jsonLogFloat3(entry.samDepthStart));
                     jsonStream.WriteString(',"samDepthEnd":' + jsonLogFloat3(entry.samDepthEnd));
+                end
+                else if voice.VoiceType = vtNoise then
+                begin
+                    jsonStream.WriteString(',"noiseFlowStart":' + jsonLogFloat3(entry.noiseFlowStart));
+                    jsonStream.WriteString(',"noiseFlowEnd":' + jsonLogFloat3(entry.noiseFlowEnd));
+                    jsonStream.WriteString(',"noiseFlowRateStart":' + jsonLogFloat3(entry.noiseFlowRateStart));
+                    jsonStream.WriteString(',"noiseFlowRateEnd":' + jsonLogFloat3(entry.noiseFlowRateEnd));
+                    jsonStream.WriteString(',"noiseWidthStart":' + jsonLogFloat3(entry.noiseWidthStart));
+                    jsonStream.WriteString(',"noiseWidthEnd":' + jsonLogFloat3(entry.noiseWidthEnd));
                 end;
                 jsonStream.WriteString('}');
             end;

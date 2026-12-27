@@ -1149,6 +1149,7 @@ begin
     typeNames[vtWaterdrops]  := 'Waterdrops';
     typeNames[vtRain]        := 'Rain';
     typeNames[vtSam]         := 'SAM';
+    typeNames[vtNoise]       := 'Noise';
 
     mins := Trunc(Fschedule.TotalTime) div 60;
     secs := Trunc(Fschedule.TotalTime) mod 60;

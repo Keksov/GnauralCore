@@ -39,7 +39,7 @@ function validateGnauralFileToJson(const aFilePath: string): string;
 implementation
 
 uses
-    Math, GnauralSchedule;
+    Math, GnauralSchedule, GnauralNoiseVoice;
 
 const
     { The value rules are the editor's own, applied to the same fields its point
@@ -176,6 +176,25 @@ begin
 end;
 
 {*******************************************************************************
+* checkVoiceTag (noise-voice NV-D8) — a voice property that takes one of a few named values. An absent tag
+* is fine, the engine has a default for it; one that says anything else is not what anybody meant.
+*******************************************************************************}
+procedure checkVoiceTag(aIssues: TIssueList; aVoiceNode: TDOMNode; aVoiceId: Integer;
+    const aTag: string; const aNames: array of string);
+var
+    text, name: string;
+begin
+    if findChildElement(aVoiceNode, aTag) = nil then
+        Exit;
+    text := getChildText(aVoiceNode, aTag);
+    for name in aNames do
+        if name = text then
+            Exit;
+    aIssues.AddIssue(issueJson(aVoiceId, -1, 'unknown-value',
+        '"attr":"' + jsonEscape(aTag) + '","value":"' + jsonEscape(text) + '"'));
+end;
+
+{*******************************************************************************
 * validateVoiceNode
 *******************************************************************************}
 procedure validateVoiceNode(aIssues: TIssueList; aVoiceNode: TDOMNode; aVoiceIndex: Integer;
@@ -188,8 +207,16 @@ var
     entryIndex: Integer;
     fmt: TFormatSettings;
     durationValue, voiceTotal: Double;
-    voiceTooLongReported, isSam: Boolean;
+    voiceTooLongReported: Boolean;
+    voiceType: Integer;
     rawDuration, actualJson: string;
+
+    procedure checkOptional(const aAttr: string; aMin, aMax: Double);
+    begin
+        if entry.hasAttribute(DOMString(aAttr)) then
+            checkEntryAttribute(aIssues, entry, voiceId, entryIndex, aAttr, aMin, aMax, True);
+    end;
+
 begin
     lastEntry := nil;
     voiceTotal := 0.0;
@@ -198,7 +225,14 @@ begin
     fmt.DecimalSeparator := '.';
     fmt.ThousandSeparator := #0;
     voiceId := StrToIntDef(getChildText(aVoiceNode, 'id'), aVoiceIndex);
-    isSam := StrToIntDef(getChildText(aVoiceNode, 'type'), 0) = Ord(vtSam);
+    voiceType := StrToIntDef(getChildText(aVoiceNode, 'type'), 0);
+
+    if voiceType = Ord(vtNoise) then
+    begin
+        checkVoiceTag(aIssues, aVoiceNode, voiceId, 'mindwave_noise_color', NOISE_COLOR_NAMES);
+        checkVoiceTag(aIssues, aVoiceNode, voiceId, 'mindwave_noise_flow_kind', NOISE_FLOW_KIND_NAMES);
+        checkVoiceTag(aIssues, aVoiceNode, voiceId, 'mindwave_noise_flow_ears', NOISE_FLOW_EARS_NAMES);
+    end;
 
     entriesNode := findChildElement(aVoiceNode, 'entries');
     if entriesNode = nil then
@@ -231,11 +265,16 @@ begin
                     VOLUME_MIN, VOLUME_MAX, True);
                 checkEntryAttribute(aIssues, entry, voiceId, entryIndex, 'volume_right',
                     VOLUME_MIN, VOLUME_MAX, True);
-                // sam-voice SAM-D6: the depth is read only at a SAM voice, and an absent one is not an
-                // issue — the engine has a default for it (GnauralSchedule, parseSamDepth).
-                if isSam and entry.hasAttribute('mindwave_sam_depth') then
-                    checkEntryAttribute(aIssues, entry, voiceId, entryIndex, 'mindwave_sam_depth',
-                        SAM_DEPTH_MIN, SAM_DEPTH_MAX, True);
+                // sam-voice SAM-D6, noise-voice NV-D8: these are read only at a voice of their type, and
+                // an absent one is not an issue — the engine has a default for it (parseEntryValue).
+                if voiceType = Ord(vtSam) then
+                    checkOptional('mindwave_sam_depth', SAM_DEPTH_MIN, SAM_DEPTH_MAX)
+                else if voiceType = Ord(vtNoise) then
+                begin
+                    checkOptional('mindwave_noise_flow', NOISE_FLOW_MIN, NOISE_FLOW_MAX);
+                    checkOptional('mindwave_noise_flow_rate', NOISE_FLOW_RATE_MIN, NOISE_FLOW_RATE_MAX);
+                    checkOptional('mindwave_noise_width', NOISE_WIDTH_MIN, NOISE_WIDTH_MAX);
+                end;
 
                 // point-time-bound PTB-D2 (F-0121): the voice's running length against the engine's
                 // limit — the same constant calibrateVoice enforces (GnauralSchedule, PTB-D1). Reported

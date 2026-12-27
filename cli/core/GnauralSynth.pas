@@ -8,6 +8,7 @@ uses
     SysUtils, Classes, Math, SyncObjs,
     GnauralSchedule,
     GnauralVoiceSynth,
+    GnauralNoiseVoice,
     GnauralPcmSource,
     GnauralPulse;
 
@@ -291,6 +292,9 @@ begin
             pulseTick;
         end;
 
+        if voice.VoiceType = vtNoise then
+            noiseVoiceInit(FvoiceStates[v].Fnoise, voice.Id, voice.NoiseColor, voice.NoiseFlowKind, voice.NoiseFlowEars);
+
         // External stdin voice: seed state from XML initial values
         if voice.IsExternalStdin then
         begin
@@ -570,7 +574,7 @@ begin
         end;
 
         // sam-voice SAM-D1: L = sin(wt + phi*sin(Wt)), R = sin(wt - phi*sin(Wt)). Меняешь формулу —
-        // подними SAM_FORMULA_VERSION в GnauralCore/server/gnaural-audible-scope.ts (SAM-D14): версии
+        // подними sam:N в VOICE_FORMULAS (GnauralCore/server/gnaural-audible-scope.ts, SAM-D14): версии
         // движка ключ кэша не знает, и без этого сервер отдаст прежний звук за новый.
         vtSam:
         begin
@@ -584,6 +588,9 @@ begin
             aSampleL := sin(aSt.FsinPosL + swing) * BB_SIN_SCALER;
             aSampleR := sin(aSt.FsinPosL - swing) * BB_SIN_SCALER;
         end;
+
+        vtNoise:
+            noiseVoiceSample(aSt.Fnoise, aSampleL, aSampleR);
 
         vtPinkNoise:
         begin
@@ -810,6 +817,10 @@ begin
                                         FvoiceStates[v].FcurBeatfreqRfactor,
                                         FvoiceStates[v].FcurSamPhi);
                                 end;
+                                vtNoise:
+                                    // NV-D21: тоже из <entry>.
+                                    noiseVoiceControl(FvoiceStates[v].Fnoise, voice.ExtInitNoiseFlow,
+                                        voice.ExtInitNoiseFlowRate, voice.ExtInitNoiseWidth);
                                 vtIsoPulse, vtIsoPulseAlt:
                                 begin
                                     FvoiceStates[v].FcurBasefreq := basefreq;
@@ -986,6 +997,12 @@ begin
                                     FvoiceStates[v].FcurBeatfreqRfactor,
                                     FvoiceStates[v].FcurSamPhi);
                             end;
+
+                            vtNoise:
+                                noiseVoiceControl(FvoiceStates[v].Fnoise,
+                                    entry.noiseFlowStart + entry.noiseFlowSpread * factor,
+                                    entry.noiseFlowRateStart + entry.noiseFlowRateSpread * factor,
+                                    entry.noiseWidthStart + entry.noiseWidthSpread * factor);
 
                             vtPCM:
                             begin

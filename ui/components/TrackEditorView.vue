@@ -471,6 +471,8 @@ function voiceXmlIssueText(issue: VoiceXmlIssue): string {
       return t('audio.trackEditorVoiceXmlEntryCount', { declared: p.declared ?? 0, actual: p.actual ?? 0 })
     case 'attr-not-a-number':
       return t('audio.trackEditorVoiceXmlNotANumber', { attr: p.attr ?? '', value: p.value ?? '' })
+    case 'unknown-value':
+      return t('audio.trackEditorVoiceXmlUnknownValue', { attr: p.attr ?? '', value: p.value ?? '' })
     case 'above-maximum':
       return t('audio.trackEditorVoiceXmlAboveMax', { attr: p.attr ?? '', value: p.value ?? '', max: p.max ?? 0 })
     case 'below-minimum':

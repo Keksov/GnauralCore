@@ -186,7 +186,8 @@ function onBlur(aKey: NumberFieldKey): void {
 }
 
 const voiceTypeOptions = computed(() =>
-  VOICE_TYPES.map((aType) => ({ value: aType.index, label: t(`settings.newProjectVoiceTypes.${aType.name}`) })),
+  // noise-voice NV-D15: «Шум» появляется в списке шагом NV3.3 — вместе с полями своих точек.
+  VOICE_TYPES.filter((aType) => aType.name !== 'noise').map((aType) => ({ value: aType.index, label: t(`settings.newProjectVoiceTypes.${aType.name}`) })),
 )
 </script>
 
