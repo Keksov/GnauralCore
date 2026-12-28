@@ -1623,10 +1623,8 @@ export class SpectrogramSession {
     if (source.fileKind !== "gnaural") return
     const params = pickParams(aMessage)
     const solo = this.normalizeSolo(aMessage.soloVoiceIds)
-    const superseded = this.revisions.get(
-      this.revisionKey(source.filePath, source.fileKind, params, solo),
-    )
-    if (superseded === undefined || !this.analyses.has(superseded.analysisId)) return
+    const superseded = this.prewarmRevision(source, params, solo)
+    if (superseded === undefined) return
 
     const currentXml = await this.audioSource.peekRenderInput(source.filePath, solo)
     if (currentXml === superseded.renderInputXml) return
@@ -1642,6 +1640,30 @@ export class SpectrogramSession {
         () => undefined,
       )
     }
+  }
+
+  /**
+   * F-0184: the live revision a prewarm compares the edited file against. An edit that also moves the
+   * analysis range makes the client send `reconfigure` and, without waiting for the reply, `open` with
+   * the new params; the prewarm runs before the queued reconfigure, so the record still sits under the
+   * OLD params. A chunk depends on the sound and the solo set only — any live analysis of both will do.
+   */
+  private prewarmRevision(
+    aSource: SpectrogramResolvedSource,
+    aParams: SpectrogramAnalysisParams,
+    aSolo: readonly number[],
+  ): SupersededRevision | undefined {
+    const own = this.revisions.get(this.revisionKey(aSource.filePath, aSource.fileKind, aParams, aSolo))
+    if (own !== undefined && this.analyses.has(own.analysisId)) return own
+    const solo = aSolo.join(",")
+    let latest: SupersededRevision | undefined
+    for (const revision of this.revisions.values()) {
+      const analysis = this.analyses.get(revision.analysisId)
+      if (analysis === undefined || analysis.filePath !== aSource.filePath || analysis.fileKind !== aSource.fileKind) continue
+      if (analysis.soloVoiceIds.join(",") !== solo) continue
+      if (latest === undefined || revision.lastUse > latest.lastUse) latest = revision
+    }
+    return latest
   }
 
   /**

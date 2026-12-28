@@ -110,4 +110,62 @@ describe.skipIf(!canRun)("chunk syntheses for different solo sets overlap (IR8.3
       await session.dispose()
     }
   }, 120_000)
+
+  // F-0184: правка точки меняет и звук, и диапазон спектра. Страница шлёт смену параметров каждого графика и сразу за
+  // ней открытия с новыми параметрами, не дожидаясь ответов: прежняя ревизия ещё записана под старыми параметрами.
+  for (const returning of [false, true]) {
+    test(`the edit also changes the analysis params${returning ? " back to ones used before" : ""}: still concurrently (F-0184)`, async () => {
+      const dir = await mkdtemp(join(tmpdir(), "ir83-prewarm-"))
+      dirs.push(dir)
+      const schedulePath = join(dir, "plan.gnaural")
+      await writeFile(schedulePath, schedule(), "utf8")
+      let inFlight = 0
+      let peakInFlight = 0
+      const session = new SpectrogramSession({
+        resolveSource: async () => ({ filePath: schedulePath, fileKind: "gnaural" }),
+        audioSource: new SpectrogramAudioSource({
+          renderGnaural: async (_aInput, aOut) => {
+            await Bun.write(aOut, Bun.file(FIXTURE_WAV))
+          },
+          renderGnauralRange: async () => {
+            inFlight += 1
+            peakInFlight = Math.max(peakInFlight, inFlight)
+            await new Promise((resolve) => setTimeout(resolve, 60))
+            inFlight -= 1
+            return null
+          },
+        }),
+        workerManager: new SpectrogramWorkerManager(),
+      })
+      const solos = [[0], [1], [0, 1]]
+      const open = async (aSolo: readonly number[], aWindow: number): Promise<string> => {
+        const message = await session.handle({
+          type: "spectrogram:open", requestId: `o${aSolo.join("")}-${aWindow}`, window: aWindow, hop: 512, soloVoiceIds: [...aSolo],
+        })
+        if (message.type !== "spectrogram:opened") throw new Error(`expected opened, got ${JSON.stringify(message)}`)
+        return message.analysis.analysisId
+      }
+      const reconfigure = async (aAnalysisId: string, aWindow: number): Promise<string> => {
+        const message = await session.handle({
+          type: "spectrogram:reconfigure", requestId: `r${aAnalysisId}`, analysisId: aAnalysisId, window: aWindow, hop: 512,
+        })
+        if (message.type !== "spectrogram:reconfigured") throw new Error(`expected reconfigured, got ${JSON.stringify(message)}`)
+        return message.analysis.analysisId
+      }
+      try {
+        let ids: string[] = []
+        for (const solo of solos) ids.push(await open(solo, 2048))
+        // Возврат к прежним параметрам: под ними лежит запись, чей анализ уже закрыт, — она не должна мешать.
+        if (returning) ids = await Promise.all(ids.map((aId) => reconfigure(aId, 1024)))
+        const next = returning ? 2048 : 1024
+
+        await writeFile(schedulePath, schedule(0.95), "utf8")
+        expect(peakInFlight).toBe(0)
+        await Promise.all([...ids.map((aId) => reconfigure(aId, next)), ...[[0], [0, 1]].map((aSolo) => open(aSolo, next))])
+        expect(peakInFlight).toBe(2)
+      } finally {
+        await session.dispose()
+      }
+    }, 120_000)
+  }
 })
