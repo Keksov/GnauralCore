@@ -496,8 +496,41 @@ begin
     aVoice.addEntry(entry);
 end;
 
+{$IFDEF UNIX}
+{*******************************************************************************
+* isAbsolutePath (linux-macos LMX-D17)
+*   Абсолютен ли путь — решает платформа сборки, а не вид строки. Путь Windows под unix ищется
+*   рядом с расписанием и не находится: генератор отвечает отказом, PCM-голос — пустым AudioFilePath.
+*   Под Windows на том же месте стоит прежний ExtractFileDrive.
+*******************************************************************************}
+function isAbsolutePath(const aPath: string): Boolean;
+begin
+    Result := (aPath <> '') and (aPath[1] = '/');
+end;
+
+{*******************************************************************************
+* withoutExeSuffix (linux-macos LMX-D18, владелец: «Движок снимает .exe»)
+*   Файлы .gnaural переносимы между ОС: generator="circle.exe" под unix — это circle рядом. Только
+*   если самого circle.exe нет; не нашлось ни того, ни другого — имя остаётся как в расписании.
+*******************************************************************************}
+function withoutExeSuffix(const aPath: string): string;
+var
+    barePath: string;
+begin
+    Result := aPath;
+    if FileExists(aPath) or not SameText(ExtractFileExt(aPath), '.exe') then
+        Exit;
+
+    barePath := ChangeFileExt(aPath, '');
+    if FileExists(barePath) then
+        Result := barePath;
+end;
+{$ENDIF}
+
 {*******************************************************************************
 * resolvePreparseGeneratorPath
+*   «Внутри папки расписания» сверяется с учётом регистра только на Linux (LMX-D14): там
+*   «../КАТАЛОГ/x» из «каталог/» — соседняя папка. То же у пути PCM-голоса в parseVoiceNode.
 *******************************************************************************}
 function TGnauralSchedule.resolvePreparseGeneratorPath(const aGeneratorPath: string): string;
 var
@@ -507,15 +540,21 @@ begin
     if normalizedPath = '' then
         raise Exception.Create('Preparse entry requires a non-empty generator path.');
 
-    if ExtractFileDrive(normalizedPath) <> '' then
+    if {$IFDEF UNIX}isAbsolutePath(normalizedPath){$ELSE}ExtractFileDrive(normalizedPath) <> ''{$ENDIF} then
     begin
         Result := ExpandFileName(normalizedPath);
+{$IFDEF UNIX}
+        Result := withoutExeSuffix(Result);
+{$ENDIF}
         Exit;
     end;
 
     Result := ExpandFileName(FbaseDir + normalizedPath);
-    if CompareText(Copy(Result, 1, Length(FbaseDir)), FbaseDir) <> 0 then
+    if {$IFDEF LINUX}CompareStr{$ELSE}CompareText{$ENDIF}(Copy(Result, 1, Length(FbaseDir)), FbaseDir) <> 0 then
         raise Exception.CreateFmt('Preparse generator path is outside schedule directory: %s', [normalizedPath]);
+{$IFDEF UNIX}
+    Result := withoutExeSuffix(Result);
+{$ENDIF}
 end;
 
 {*******************************************************************************
@@ -808,9 +847,9 @@ begin
     // Resolve WAV file path for PCM voices from description field
     if (voice.VoiceType = vtPCM) and (voice.Description <> '') then
     begin
-        if ExtractFileDrive(voice.Description) <> '' then
+        if {$IFDEF UNIX}isAbsolutePath(voice.Description){$ELSE}ExtractFileDrive(voice.Description) <> ''{$ENDIF} then
         begin
-            // Absolute path (drive-rooted) — use directly without base dir validation
+            // Absolute path — use directly without base dir validation
             if FileExists(voice.Description) then
                 voice.AudioFilePath := voice.Description
             else
@@ -820,7 +859,7 @@ begin
         begin
             resolvedAudioPath := ExpandFileName(FbaseDir + voice.Description);
             voice.AudioFilePath := resolvedAudioPath;
-            if (CompareText(Copy(resolvedAudioPath, 1, Length(FbaseDir)), FbaseDir) <> 0) or
+            if ({$IFDEF LINUX}CompareStr{$ELSE}CompareText{$ENDIF}(Copy(resolvedAudioPath, 1, Length(FbaseDir)), FbaseDir) <> 0) or
                 (not FileExists(resolvedAudioPath)) then
                 voice.AudioFilePath := '';
         end;

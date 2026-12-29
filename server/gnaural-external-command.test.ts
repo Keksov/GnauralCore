@@ -1,5 +1,5 @@
 // СТЕНД (linux-macos LMX4.1; полный GPR0.3, QA-I65): как движок запускает программу-генератор — `runExternalCommand`
-// в cli/core/GnauralExternalCommand.pas. НАСТОЯЩИЙ Gnaural.exe и настоящий генератор, который умеет всё, чего не умеет
+// в cli/core/GnauralExternalCommand.pas — и где он ищет её и файл PCM-голоса (LMX4.3, GnauralSchedule.pas). НАСТОЯЩИЙ Gnaural.exe и настоящий генератор, который умеет всё, чего не умеет
 // examples/circle: отказать, повиснуть, прочитать stdin, завалить обе трубы.
 //
 // ЗАЧЕМ. LMX4.2 заменил WinAPI на TProcess. У RTL слабее цитирование аргументов, stdin ребёнка — живая труба, буфер
@@ -12,7 +12,7 @@
 //
 // Нет exe — файл красный; громкий пропуск — только по GNAURAL_EXE_LOCKS=skip (GCY-D34).
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { constants, tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -139,6 +139,7 @@ interface Run {
   readonly code: number
   readonly stderr: string
   readonly entries: number
+  readonly audioFilePath: string
   readonly schedule: string
   readonly ms: number
 }
@@ -146,20 +147,22 @@ interface Run {
 const xml = (aValue: string): string =>
   aValue.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/\t/g, "&#9;")
 
-/** Дамп расписания, единственная точка которого — вызов генератора с атрибутами aAttributes. */
-const dump = async (
-  aName: string,
-  aAttributes: Readonly<Record<string, string>>,
-  aOptions: { readonly generator?: string; readonly env?: Readonly<Record<string, string>>; readonly launcher?: readonly string[] } = {},
-): Promise<Run> => {
-  const schedule = join(dir, `${aName} расписание.gnaural`)
-  const attributes = Object.entries(aAttributes).map(([aKey, aValue]) => `${aKey}="${xml(aValue)}"`)
+interface RunOptions {
+  readonly env?: Readonly<Record<string, string>>
+  readonly launcher?: readonly string[]
+  /** Папка расписания; по умолчанию dir. */
+  readonly dir?: string
+}
+
+/** Дамп расписания из одного голоса с единственной точкой aEntry. */
+const dumpVoice = async (aName: string, aType: number, aDescription: string, aEntry: string, aOptions: RunOptions): Promise<Run> => {
+  const schedule = join(aOptions.dir ?? dir, `${aName} расписание.gnaural`)
   writeFileSync(
     schedule,
     '<?xml version="1.0" encoding="UTF-8"?>\n<gnaural><title>lmx41</title><loops>1</loops><overallvolume_left>1</overallvolume_left>' +
-      "<overallvolume_right>1</overallvolume_right><stereoswap>0</stereoswap><voice><id>0</id><type>0</type><description>v</description>" +
-      `<voice_mute>0</voice_mute><voice_mono>0</voice_mono><entries><entry type="preparse" generator="${xml(aOptions.generator ?? generatorExe)}" ` +
-      `${attributes.join(" ")}/></entries></voice></gnaural>\n`,
+      "<overallvolume_right>1</overallvolume_right><stereoswap>0</stereoswap><voice><id>0</id>" +
+      `<type>${aType}</type><description>${xml(aDescription)}</description><voice_mute>0</voice_mute><voice_mono>0</voice_mono>` +
+      `<entries>${aEntry}</entries></voice></gnaural>\n`,
   )
   const from = performance.now()
   // stdin движка — открытая труба с данными, как у `--server`: генератору она достаться не должна.
@@ -174,9 +177,43 @@ const dump = async (
   void engine.stdin.flush()
   const [stdout, stderr, code] = await Promise.all([new Response(engine.stdout).text(), new Response(engine.stderr).text(), engine.exited])
   const ms = performance.now() - from
-  const entries = code === 0 ? (JSON.parse(stdout) as { voices: { entryCount: number }[] }).voices[0]!.entryCount : 0
-  return { code, stderr, entries, schedule, ms }
+  // Перед JSON движок печатает по строке на загруженный PCM-голос; сервер их тоже пропускает (schedule-dump.ts).
+  const voice = code === 0 ? (JSON.parse(stdout.slice(stdout.search(/^\{/m))) as { voices: { entryCount: number; audioFilePath: string }[] }).voices[0]! : null
+  return { code, stderr, entries: voice?.entryCount ?? 0, audioFilePath: voice?.audioFilePath ?? "", schedule, ms }
 }
+
+/** Дамп расписания, единственная точка которого — вызов генератора с атрибутами aAttributes. */
+const dump = (
+  aName: string,
+  aAttributes: Readonly<Record<string, string>>,
+  aOptions: RunOptions & { readonly generator?: string } = {},
+): Promise<Run> => {
+  const attributes = Object.entries(aAttributes).map(([aKey, aValue]) => `${aKey}="${xml(aValue)}"`)
+  const entry = `<entry type="preparse" generator="${xml(aOptions.generator ?? generatorExe)}" ${attributes.join(" ")}/>`
+  return dumpVoice(aName, 0, "v", entry, aOptions)
+}
+
+/** Десятая доля секунды тишины: 44100 Гц, моно, 16 бит. */
+const silentWav = (): Buffer => {
+  const wav = Buffer.alloc(44 + 8820)
+  wav.write("RIFF", 0, "latin1")
+  wav.writeUInt32LE(wav.length - 8, 4)
+  wav.write("WAVEfmt ", 8, "latin1")
+  wav.writeUInt32LE(16, 16)
+  wav.writeUInt16LE(1, 20)
+  wav.writeUInt16LE(1, 22)
+  wav.writeUInt32LE(44_100, 24)
+  wav.writeUInt32LE(88_200, 28)
+  wav.writeUInt16LE(2, 32)
+  wav.writeUInt16LE(16, 34)
+  wav.write("data", 36, "latin1")
+  wav.writeUInt32LE(8820, 40)
+  return wav
+}
+
+/** Дамп PCM-голоса: у него <description> — путь к файлу. */
+const dumpPcm = (aName: string, aPath: string, aDir = dir): Promise<Run> =>
+  dumpVoice(aName, 2, aPath, '<entry duration="1" volume_left="0.1" volume_right="0.1" beatfreq="0" basefreq="0"/>', { dir: aDir })
 
 describe.if(canRun)("LMX4.1: движок запускает программу-генератор (настоящий Gnaural.exe)", () => {
   test("успех: пробел и кириллица в путях, каждый аргумент доходит буквально", async () => {
@@ -300,5 +337,79 @@ process.exitCode = spawnSync(exe, args, { stdio: "inherit" }).status ?? 1
     expect(foreign.stderr).toContain(`Failed to start preparse generator process: ${executable} (error code `)
     expect(absent.code).not.toBe(0)
     expect(absent.stderr).toContain(`Preparse generator not found: ${missing}`)
+  }, 30_000)
+
+  // --- LMX4.3: где движок ищет файл (LMX-D17, D18, D14). Абсолютный путь генератора — во всех случаях выше. ---
+
+  /** Абсолютный путь ДРУГОЙ системы: здесь он обязан считаться относительным и не найтись. */
+  const foreignPath = (aName: string): string => (process.platform === "win32" ? `/чужое/${aName}` : `C:\\чужое\\${aName}`)
+
+  test("относительный путь генератора — от папки расписания, «\\» и «/» равнозначны; наружу и путь чужой системы — отказ", async () => {
+    mkdirSync(join(dir, "вложенная"))
+    linkSync(generatorExe, join(dir, "вложенная", `свой${EXE}`))
+    const attributes = (aName: string) => ({ role: "args", report: join(dir, `отчёт ${aName}.json`) })
+    const [beside, slash, backslash, outside, foreign] = await Promise.all([
+      dump("beside", attributes("beside"), { generator: `мой генератор${EXE}` }),
+      dump("slash", attributes("slash"), { generator: `вложенная/свой${EXE}` }),
+      dump("backslash", attributes("backslash"), { generator: `вложенная\\свой${EXE}` }),
+      dump("outside", attributes("outside"), { generator: `../generator${EXE}` }),
+      dump("foreign-os", attributes("foreign-os"), { generator: foreignPath("генератор.exe") }),
+    ])
+    for (const run of [beside, slash, backslash]) expect([run.stderr, run.code, run.entries]).toEqual(["", 0, 1])
+    expect(existsSync(join(root, `generator${EXE}`))).toBe(true)
+    expect(outside.code).not.toBe(0)
+    expect(outside.stderr).toContain(`Preparse generator path is outside schedule directory: ../generator${EXE}`)
+    expect(foreign.code).not.toBe(0)
+    expect(foreign.stderr).toContain(`Preparse generator not found: ${join(dir, "")}`)
+  }, 30_000)
+
+  test("файл PCM-голоса: абсолютный путь берётся как есть, относительный — от папки расписания и не наружу", async () => {
+    const outsideWav = join(root, "звук снаружи.wav")
+    const insideWav = join(dir, "звуки", "дождь.wav")
+    mkdirSync(join(dir, "звуки"))
+    for (const path of [outsideWav, insideWav]) writeFileSync(path, silentWav())
+    const runs = await Promise.all([
+      dumpPcm("pcm-absolute", outsideWav),
+      dumpPcm("pcm-slash", "звуки/дождь.wav"),
+      dumpPcm("pcm-backslash", "звуки\\дождь.wav"),
+      dumpPcm("pcm-outside", "../звук снаружи.wav"),
+      dumpPcm("pcm-missing", join(root, "нет такого.wav")),
+      dumpPcm("pcm-foreign-os", foreignPath("дождь.wav")),
+    ])
+    for (const run of runs) expect([run.stderr, run.code]).toEqual(["", 0])
+    expect(runs.map((aRun) => aRun.audioFilePath)).toEqual([outsideWav, insideWav, insideWav, "", "", ""])
+  }, 30_000)
+
+  test.if(process.platform !== "win32")("unix: generator=\"x.exe\" без такого файла — это x рядом; есть сам x.exe — берётся он", async () => {
+    const twin = join(dir, "двойник")
+    linkSync(generatorExe, twin)
+    writeFileSync(`${twin}.exe`, "это программа Windows\n")
+    chmodSync(`${twin}.exe`, 0o755)
+    const attributes = (aName: string) => ({ role: "args", report: join(dir, `отчёт ${aName}.json`) })
+    const [relative, absolute, both, neither] = await Promise.all([
+      dump("exe-relative", attributes("exe-relative"), { generator: "мой генератор.EXE" }),
+      dump("exe-absolute", attributes("exe-absolute"), { generator: `${generatorExe}.exe` }),
+      dump("exe-both", attributes("exe-both"), { generator: "двойник.exe" }),
+      dump("exe-neither", attributes("exe-neither"), { generator: "нет такого.exe" }),
+    ])
+    for (const run of [relative, absolute]) expect([run.stderr, run.code, run.entries]).toEqual(["", 0, 1])
+    expect(both.stderr).toContain(`Failed to start preparse generator process: ${twin}.exe (error code `)
+    expect(neither.stderr).toContain(`Preparse generator not found: ${join(dir, "нет такого.exe")}`)
+  }, 30_000)
+
+  // Имена латинские: сравнение без учёта регистра в RTL знает только ASCII.
+  test.if(process.platform === "linux")("Linux: папка, отличная только регистром, — чужая и для генератора, и для PCM-голоса", async () => {
+    const lower = join(root, "case")
+    const upper = join(root, "CASE")
+    for (const path of [lower, upper]) mkdirSync(path)
+    linkSync(generatorExe, join(upper, "generator"))
+    writeFileSync(join(upper, "rain.wav"), silentWav())
+    const [generator, pcm] = await Promise.all([
+      dump("case-generator", { role: "args", report: join(lower, "report.json") }, { generator: "../CASE/generator", dir: lower }),
+      dumpPcm("case-pcm", "../CASE/rain.wav", lower),
+    ])
+    expect(generator.code).not.toBe(0)
+    expect(generator.stderr).toContain("Preparse generator path is outside schedule directory: ../CASE/generator")
+    expect([pcm.code, pcm.audioFilePath]).toEqual([0, ""])
   }, 30_000)
 })
