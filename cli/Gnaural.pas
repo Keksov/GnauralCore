@@ -8,8 +8,11 @@ uses
     // строка не компилируется никогда — сборка одна и она не меняется. Это дверь, а не обещание:
     // движок читает stdin потоком-читателем на голом RTL (ESR-D1), и когда дойдёт дело до сборки
     // под Unix, здесь не придётся вспоминать, чего не хватает.
+    // cwstring — там же: без него RTL под Unix не переводит не-ASCII между string и UnicodeString (замерено на
+    // macOS: 8 знаков вместо 4), и кириллица из XML расписания портится.
     {$IFDEF UNIX}
     cthreads,
+    cwstring,
     {$ENDIF}
     SysUtils,
     GnauralSchedule in 'core\GnauralSchedule.pas',

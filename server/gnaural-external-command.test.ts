@@ -1,18 +1,19 @@
 // СТЕНД (linux-macos LMX4.1; полный GPR0.3, QA-I65): как движок запускает программу-генератор — `runExternalCommand`
-// в cli/core/GnauralSchedule.pas. НАСТОЯЩИЙ Gnaural.exe и настоящий генератор, который умеет всё, чего не умеет
+// в cli/core/GnauralExternalCommand.pas. НАСТОЯЩИЙ Gnaural.exe и настоящий генератор, который умеет всё, чего не умеет
 // examples/circle: отказать, повиснуть, прочитать stdin, завалить обе трубы.
 //
-// ЗАЧЕМ. LMX4.2 меняет WinAPI на TProcess. У RTL слабее цитирование аргументов, stdin ребёнка — живая труба, буфер
-// трубы меньше, а на unix код 127 и смерть от сигнала легко принять за успех. Стенд описывает поведение ДО замены;
-// после неё он обязан остаться зелёным под Windows и пройти на Linux и macOS (LMX4.6, LMX4.7).
+// ЗАЧЕМ. LMX4.2 заменил WinAPI на TProcess. У RTL слабее цитирование аргументов, stdin ребёнка — живая труба, буфер
+// трубы меньше, класс приоритета назван явно, а на unix пустой аргумент обрывает argv, отказ запуска выглядит кодом
+// 127, смерть от сигнала — кодом 0. Стенд описывает поведение ДО замены (приоритет дописан в LMX4.2 и проверен на
+// прежнем движке) и обязан проходить на Linux и macOS (LMX4.6, LMX4.7).
 //
 // Срок генератора под нехваткой процессора — gnaural-generator-deadline.test.ts; кириллица в пути через `load` и
 // `loaded.file` — gnaural-cyrillic-path.test.ts (T-107).
 //
 // Нет exe — файл красный; громкий пропуск — только по GNAURAL_EXE_LOCKS=skip (GCY-D34).
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { constants, tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { gnauralExeLocksEnabled } from "./gnaural-exe-locks"
@@ -69,6 +70,7 @@ beforeAll(async () => {
   writeFileSync(
     source,
     `import { readSync, writeFileSync, writeSync } from "node:fs"
+import { getPriority } from "node:os"
 const argv = process.argv.slice(2)
 const value = (aName) => argv[argv.indexOf("--" + aName) + 1]
 const report = (aData) => writeFileSync(value("report"), JSON.stringify(aData))
@@ -103,6 +105,14 @@ switch (value("role")) {
     put(1, entry)
     break
   }
+  case "priority":
+    report({ priority: getPriority() })
+    put(1, entry)
+    break
+  case "killed":
+    put(1, entry)
+    process.kill(process.pid, "SIGKILL")
+    break
   case "flood-err-first":
     put(2, flood("КОНЕЦ-STDERR"))
     put(1, entry.repeat(${FLOOD_ENTRIES}))
@@ -140,7 +150,7 @@ const xml = (aValue: string): string =>
 const dump = async (
   aName: string,
   aAttributes: Readonly<Record<string, string>>,
-  aOptions: { readonly generator?: string; readonly env?: Readonly<Record<string, string>> } = {},
+  aOptions: { readonly generator?: string; readonly env?: Readonly<Record<string, string>>; readonly launcher?: readonly string[] } = {},
 ): Promise<Run> => {
   const schedule = join(dir, `${aName} расписание.gnaural`)
   const attributes = Object.entries(aAttributes).map(([aKey, aValue]) => `${aKey}="${xml(aValue)}"`)
@@ -153,7 +163,7 @@ const dump = async (
   )
   const from = performance.now()
   // stdin движка — открытая труба с данными, как у `--server`: генератору она достаться не должна.
-  const engine = Bun.spawn([gnauralExePath, "--dump-schedule", schedule], {
+  const engine = Bun.spawn([...(aOptions.launcher ?? []), gnauralExePath, "--dump-schedule", schedule], {
     cwd: gnauralCwd,
     env: { ...process.env, ...aOptions.env },
     stdin: "pipe",
@@ -243,17 +253,51 @@ describe.if(canRun)("LMX4.1: движок запускает программу-
     expect(alive(pid)).toBe(false)
   }, 30_000)
 
+  test("генератор фонового рендера остаётся фоновым: приоритет движка достаётся и ему", async () => {
+    // Движок обязан РОДИТЬСЯ с низким приоритетом — иначе генератор успел бы стартовать раньше смены. Поэтому его
+    // запускает посредник, который сначала понизил себя.
+    const launcher = join(root, "launcher.js")
+    writeFileSync(
+      launcher,
+      `import { spawnSync } from "node:child_process"
+import { setPriority } from "node:os"
+setPriority(0, ${constants.priority.PRIORITY_LOW})
+const [exe, ...args] = process.argv.slice(2)
+process.exitCode = spawnSync(exe, args, { stdio: "inherit" }).status ?? 1
+`,
+    )
+    const reportPath = join(dir, "отчёт priority.json")
+    const run = await dump("priority", { role: "priority", report: reportPath }, { launcher: [process.execPath, launcher] })
+    expect(run.stderr).toBe("")
+    expect(run.code).toBe(0)
+    expect(report<{ priority: number }>(reportPath)).toEqual({ priority: constants.priority.PRIORITY_LOW })
+  }, 30_000)
+
+  // Под Windows сигналов нет: там это обычный ненулевой код.
+  test.if(process.platform !== "win32")("генератор убит сигналом — отказ, хотя вывод он уже отдал", async () => {
+    const run = await dump("killed", { role: "killed" })
+    expect(run.code).not.toBe(0)
+    expect(run.stderr).toContain(`Preparse generator was killed by signal 9: ${generatorExe}`)
+  }, 30_000)
+
   test("файл есть, но не программа — ошибка запуска называет путь; файла нет — «not found»", async () => {
     const notProgram = join(dir, `не программа${EXE}`)
     writeFileSync(notProgram, "это текст\n")
+    // Под unix это два разных отказа: нет права на исполнение и право есть, а формат чужой. Под Windows — один.
+    const executable = join(dir, `не программа с правом${EXE}`)
+    writeFileSync(executable, "это текст\n")
+    chmodSync(executable, 0o755)
     const missing = join(dir, `нет такого${EXE}`)
     expect(existsSync(missing)).toBe(false)
-    const [refused, absent] = await Promise.all([
+    const [refused, foreign, absent] = await Promise.all([
       dump("not-program", { role: "args" }, { generator: notProgram }),
+      dump("foreign", { role: "args" }, { generator: executable }),
       dump("missing", { role: "args" }, { generator: missing }),
     ])
     expect(refused.code).not.toBe(0)
     expect(refused.stderr).toContain(`Failed to start preparse generator process: ${notProgram} (error code `)
+    expect(foreign.code).not.toBe(0)
+    expect(foreign.stderr).toContain(`Failed to start preparse generator process: ${executable} (error code `)
     expect(absent.code).not.toBe(0)
     expect(absent.stderr).toContain(`Preparse generator not found: ${missing}`)
   }, 30_000)
