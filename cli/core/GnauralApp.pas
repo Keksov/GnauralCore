@@ -1084,10 +1084,10 @@ end;
 *******************************************************************************}
 procedure TGnauralApp.printUsage;
 begin
-    WriteLn('Usage: gnaural.exe <file.gnaural> [options]');
+    WriteLn('Usage: gnaural <file.gnaural> [options]');
     WriteLn;
     WriteLn('  Plays a binaural beat composition from a .gnaural XML file.');
-    WriteLn('  Requires portaudio.dll in the same directory unless using offline output.');
+    WriteLn('  Requires the PortAudio library (next to the program or installed) unless using offline output.');
     WriteLn;
     WriteLn('Options:');
     WriteLn('  -o <file.wav|file.flac>  Render to WAV or FLAC (offline, no audio device needed)');
@@ -1106,13 +1106,13 @@ begin
     WriteLn('  --server       Start persistent Bun-controlled server mode');
     WriteLn;
     WriteLn('Examples:');
-    WriteLn('  gnaural.exe alert.gnaural');
-    WriteLn('  gnaural.exe alert.gnaural -o output.wav');
-    WriteLn('  gnaural.exe alert.gnaural -o output.flac');
-    WriteLn('  gnaural.exe one-point.gnaural -o output.wav --fallback-duration 600');
-    WriteLn('  gnaural.exe --convert-audio voice.flac voice.wav');
-    WriteLn('  gnaural.exe --dump-schedule alert.gnaural');
-    WriteLn('  gnaural.exe --server');
+    WriteLn('  gnaural alert.gnaural');
+    WriteLn('  gnaural alert.gnaural -o output.wav');
+    WriteLn('  gnaural alert.gnaural -o output.flac');
+    WriteLn('  gnaural one-point.gnaural -o output.wav --fallback-duration 600');
+    WriteLn('  gnaural --convert-audio voice.flac voice.wav');
+    WriteLn('  gnaural --dump-schedule alert.gnaural');
+    WriteLn('  gnaural --server');
 end;
 
 {*******************************************************************************

@@ -30,6 +30,9 @@ public
 
 implementation
 
+uses
+    GnauralSoundLibs;
+
 // Standalone cdecl PortAudio callback — calls synth.fillBuffer
 function portAudioCallback(
     aInput      : Pointer;
@@ -48,7 +51,6 @@ end;
 constructor TAudioOutput.Create(aSynth: TGnauralSynth);
 var
     err: PaError;
-    dllPath: string;
 begin
     inherited Create;
     Fsynth := aSynth;
@@ -56,9 +58,7 @@ begin
     Finitialized := False;
 
     try
-        dllPath := ExtractFilePath(ParamStr(0)) + 'portaudio.dll';
-        if not Pa_Load(dllPath) then
-            raise Exception.Create('ERROR: Failed to load portaudio.dll from ' + dllPath);
+        requirePortAudio;
 
         err := Pa_Initialize();
         if err <> Ord(paNoError) then

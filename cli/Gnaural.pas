@@ -15,15 +15,15 @@ uses
     cwstring,
     {$ENDIF}
     SysUtils,
-    GnauralSchedule in 'core\GnauralSchedule.pas',
-    GnauralNoiseVoice in 'core\GnauralNoiseVoice.pas',
-    GnauralVoiceSynth in 'core\GnauralVoiceSynth.pas',
-    GnauralWavReader in 'core\GnauralWavReader.pas',
-    GnauralSynth in 'core\GnauralSynth.pas',
-    GnauralAudioOutput in 'core\GnauralAudioOutput.pas',
-    GnauralWavWriter in 'core\GnauralWavWriter.pas',
-    GnauralValidate in 'core\GnauralValidate.pas',
-    GnauralApp in 'core\GnauralApp.pas';
+    GnauralSchedule in 'core/GnauralSchedule.pas',
+    GnauralNoiseVoice in 'core/GnauralNoiseVoice.pas',
+    GnauralVoiceSynth in 'core/GnauralVoiceSynth.pas',
+    GnauralWavReader in 'core/GnauralWavReader.pas',
+    GnauralSynth in 'core/GnauralSynth.pas',
+    GnauralAudioOutput in 'core/GnauralAudioOutput.pas',
+    GnauralWavWriter in 'core/GnauralWavWriter.pas',
+    GnauralValidate in 'core/GnauralValidate.pas',
+    GnauralApp in 'core/GnauralApp.pas';
 
 var
     app: TGnauralApp;

@@ -15,7 +15,7 @@ type
   samples as Integer array: (Left shl 16) or (Right and $FFFF).
   Resamples to 44100 Hz if necessary.
   For WAV files uses the built-in reader; for other formats uses libsndfile
-  (sndfile.dll) which is loaded on first use. }
+  which is loaded on first use (GnauralSoundLibs). }
 function  loadAudioFile(const aFileName: string): TIntegerDynArray;
 
 { EPM1.1: the two decisions loadAudioFile makes before reading, for a reader of its own
@@ -29,6 +29,7 @@ uses
     Classes,
     ctypes,
     GnauralPulse,
+    GnauralSoundLibs,
     uos_libsndfile;
 
 const
@@ -39,22 +40,6 @@ const
       give the pulse a unit every 2^20 frames. Neither number changes a single output byte. }
     DECODE_PORTION_FRAMES   = 262144;
     PULSE_EVERY_FRAMES_MASK = $FFFFF;
-
-var
-    sndfileLoaded           : Boolean = False;
-    sndfileChecked          : Boolean = False;
-
-function ensureSndfileLoaded: Boolean;
-begin
-    if sndfileChecked then
-    begin
-        Result := sndfileLoaded;
-        Exit;
-    end;
-    sndfileChecked := True;
-    sndfileLoaded := sf_Load('');
-    Result := sndfileLoaded;
-end;
 
 function loadViaSndfile(const aFileName: string): TIntegerDynArray;
 var
@@ -76,8 +61,7 @@ var
 begin
     Result := nil;
 
-    if not ensureSndfileLoaded then
-        raise Exception.Create('sndfile.dll not available; cannot decode: ' + aFileName);
+    requireSndfile;
 
     FillChar(info, SizeOf(info), 0);
     hnd := sf_open(aFileName, SFM_READ, info);

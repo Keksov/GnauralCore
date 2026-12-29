@@ -22,7 +22,7 @@ unit GnauralPcmSource;
       render reads it; a writer in place gets a sharing violation instead of mixing two contents;
     - one mapping per voice: two voices of one file map it twice — the system shares the pages,
       so it costs no more memory than one;
-    - anything else (flac/ogg/mp3/opus through sndfile.dll) keeps the old private copy.
+    - anything else (flac/ogg/mp3/opus through libsndfile) keeps the old private copy.
 
   EPM-D5: the OS calls of the mapping live only here. The engine is built for win64 only; elsewhere
   every file is copied (PCM_MAP_AVAILABLE = False at compile time) until the engine is built for

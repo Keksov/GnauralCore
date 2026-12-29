@@ -27,6 +27,7 @@ uses
     GnauralVoiceSynth,
     GnauralWavWriter,
     GnauralPulse,
+    GnauralSoundLibs,
     uos_libsndfile;
 
 const
@@ -34,21 +35,6 @@ const
     AUDIO_SAMPLE_RATE       = BB_AUDIOSAMPLERATE;
     AUDIO_SAMPLE_SUBTYPE    = SF_FORMAT_PCM_16;
     AUDIO_RENDER_FRAMES     = 4096;
-
-var
-    GsndfileChecked         : Boolean = False;
-    GsndfileLoaded          : Boolean = False;
-
-function ensureSndfileLoaded: Boolean;
-begin
-    if not GsndfileChecked then
-    begin
-        GsndfileLoaded := sf_IsLoaded or sf_Load('');
-        GsndfileChecked := True;
-    end;
-
-    Result := GsndfileLoaded;
-end;
 
 function getAudioOutputFormat(const aFileName: string): Integer;
 var
@@ -67,8 +53,7 @@ end;
 procedure openSndfileForWrite(const aFileName: string; aFormat: Integer;
     out aHandle: TSNDFILE_HANDLE; out aInfo: TSF_INFO);
 begin
-    if not ensureSndfileLoaded then
-        raise Exception.Create('Failed to initialize libsndfile.');
+    requireSndfile;
 
     FillChar(aInfo, SizeOf(aInfo), 0);
     aInfo.samplerate := AUDIO_SAMPLE_RATE;
