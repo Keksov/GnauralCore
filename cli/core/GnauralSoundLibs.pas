@@ -16,6 +16,10 @@ unit GnauralSoundLibs;
 
 interface
 
+uses
+    ctypes,
+    uos_libsndfile;
+
 { Загрузить PortAudio; не вышло — исключение, где названы имя и все пройденные места. Счётчик ссылок
   ведёт uos: на каждый удачный вызов — свой Pa_Unload. }
 procedure requirePortAudio;
@@ -23,13 +27,17 @@ procedure requirePortAudio;
 { То же для libsndfile, но один раз на процесс: её никто не выгружает, а исход запоминается. }
 procedure requireSndfile;
 
+{ Открыть звуковой файл; библиотеку загружает сама. nil — файл не открылся. Путь — UTF-8, имя любое
+  (F-0185): sf_open под Windows читает байты в кодовой странице системы, поэтому там путь уходит
+  в UTF-16 через sf_wchar_open. }
+function openSndfile(const aFileName: string; aMode: cint; var aInfo: TSF_INFO): TSNDFILE_HANDLE;
+
 implementation
 
 uses
     SysUtils,
     dynlibs,
-    uos_portaudio,
-    uos_libsndfile;
+    uos_portaudio;
 
 type
     TLoadFunction = function(const aFileName: string): Boolean;
@@ -43,6 +51,10 @@ const
 var
     sndfileChecked          : Boolean = False;
     sndfileFailure          : string = '';
+{$IFDEF WINDOWS}
+    { В привязке uos её нет, а та — чужой код. }
+    sf_wchar_open           : function(aPath: PWideChar; aMode: cint; aInfo: PSF_INFO): TSNDFILE_HANDLE; cdecl = nil;
+{$ENDIF}
 
 function loadPortAudioFrom(const aFileName: string): Boolean;
 begin
@@ -125,10 +137,28 @@ begin
     if not sndfileChecked then
     begin
         sndfileFailure := loadFromKnownPlaces(@loadSndfileFrom, libsf);
+{$IFDEF WINDOWS}
+        if sndfileFailure = '' then
+        begin
+            Pointer(sf_wchar_open) := GetProcedureAddress(sf_Handle, 'sf_wchar_open');
+            if sf_wchar_open = nil then
+                sndfileFailure := libsf + ' has no sf_wchar_open';
+        end;
+{$ENDIF}
         sndfileChecked := True;
     end;
     if sndfileFailure <> '' then
         raise Exception.Create(sndfileFailure);
+end;
+
+function openSndfile(const aFileName: string; aMode: cint; var aInfo: TSF_INFO): TSNDFILE_HANDLE;
+begin
+    requireSndfile;
+{$IFDEF WINDOWS}
+    Result := sf_wchar_open(PWideChar(UnicodeString(aFileName)), aMode, @aInfo);
+{$ELSE}
+    Result := sf_open(aFileName, aMode, aInfo);
+{$ENDIF}
 end;
 
 end.

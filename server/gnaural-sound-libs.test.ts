@@ -2,7 +2,7 @@
 //
 // Рендер в WAV этих библиотек не грузит, поэтому их пропажу не видит ни один замок рендера (LMX-D11). Здесь: FLAC
 // пишется и читается; движок берёт библиотеку рядом с собой, а не рядом с тем, кто его запустил; нет её или файл
-// битый — отказ называет имя, места и причину. Звука нет: воспроизведение запускается только там, где PortAudio
+// битый — отказ называет имя, места и причину; имя файла FLAC не ограничено кодовой страницей (F-0185). Звука нет: воспроизведение запускается только там, где PortAudio
 // заведомо не найдётся. Открытие устройства — звуковые замки (GNAURAL_AUDIO_TESTS=1).
 //
 // Случаи «библиотеки нет» — только Windows: на Linux и macOS её вправе дать система, и движок обязан её взять.
@@ -96,6 +96,41 @@ describe.if(canRun)("LMX4.4: звуковые библиотеки движка 
     const read = await run(gnauralExePath, ["--convert-audio", flac, back])
     expect([read.stderr, read.code]).toEqual(["", 0])
     expect(readFileSync(back).equals(readFileSync(source))).toBe(true)
+  }, 30_000)
+
+  test("F-0185: имя файла — любое: FLAC с кириллицей и эмодзи пишется под своим именем, читается и звучит в PCM-голосе", async () => {
+    const dir = join(root, "записи 🎧")
+    mkdirSync(dir)
+    const named = join(dir, "голос 🎧.flac")
+    const written = await run(gnauralExePath, ["--convert-audio", source, named])
+    expect([written.stderr, written.code]).toEqual(["", 0])
+    // Искажённое имя — не отказ: код 0, а файл лежит под чужим.
+    expect(readdirSync(dir)).toEqual(["голос 🎧.flac"])
+    expect(readFileSync(named).equals(readFileSync(flac))).toBe(true)
+
+    const back = join(root, "named-back.wav")
+    const read = await run(gnauralExePath, ["--convert-audio", named, back])
+    expect([read.stderr, read.code]).toEqual(["", 0])
+    expect(readFileSync(back).equals(readFileSync(source))).toBe(true)
+
+    // Голос с нечитаемым файлом молчит при коде 0, поэтому сверяется звук: тот же клип под латинским именем.
+    const voiced = async (aName: string, aClip: string): Promise<Buffer> => {
+      const file = join(root, `${aName}.gnaural`)
+      writeFileSync(
+        file,
+        '<?xml version="1.0" encoding="UTF-8"?>\n<gnaural><title>f0185</title><loops>1</loops><overallvolume_left>1</overallvolume_left>' +
+          "<overallvolume_right>1</overallvolume_right><stereoswap>0</stereoswap><voice><id>0</id><type>2</type>" +
+          `<description>${aClip}</description><voice_mute>0</voice_mute><voice_mono>0</voice_mono><entries><entry duration="1" ` +
+          'volume_left="0.5" volume_right="0.5" beatfreq="0" basefreq="0"/></entries></voice></gnaural>\n',
+      )
+      const out = join(root, `${aName}.wav`)
+      const rendered = await run(gnauralExePath, [file, "-o", out])
+      expect([rendered.stderr, rendered.code]).toEqual(["", 0])
+      return readFileSync(out)
+    }
+    const [plain, cyrillic] = await Promise.all([voiced("voice-plain", flac), voiced("voice-named", named)])
+    expect(plain.subarray(44).some((aByte) => aByte !== 0)).toBe(true)
+    expect(cyrillic.equals(plain)).toBe(true)
   }, 30_000)
 
   test("справка и отказы не называют чужих имён: ни .exe, ни .dll", async () => {

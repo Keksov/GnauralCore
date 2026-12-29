@@ -64,7 +64,7 @@ begin
         raise Exception.CreateFmt('Unsupported audio output format: %s',
             [aFileName]);
 
-    aHandle := sf_open(aFileName, SFM_WRITE, aInfo);
+    aHandle := openSndfile(aFileName, SFM_WRITE, aInfo);
     if aHandle = nil then
         raise Exception.CreateFmt('Failed to open audio output file: %s',
             [aFileName]);

@@ -61,10 +61,8 @@ var
 begin
     Result := nil;
 
-    requireSndfile;
-
     FillChar(info, SizeOf(info), 0);
-    hnd := sf_open(aFileName, SFM_READ, info);
+    hnd := openSndfile(aFileName, SFM_READ, info);
     if hnd = nil then
         raise Exception.CreateFmt('Failed to open audio file: %s', [aFileName]);
 
