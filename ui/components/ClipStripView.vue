@@ -68,6 +68,7 @@ import { createDrawFrame, graphCssPx, prepareGraphCanvas, useHiddenTabGuard } fr
 import { useLaunchHover, useSharedTimeView, type LaunchRef } from '../composables/graph-hover'
 import { createScoreDrag, type ScoreDrag, type ScoreDragApi } from '../composables/pcm-score'
 import { fractionToTime, timeToFraction } from '../composables/spectrogram-viewport'
+import { holdsModifier } from '../../../HostKitCore/ui/app/client-modifier'
 
 const props = defineProps<{
   /** All the lane's voices in lane order — the strip picks the PCM ones itself (the colour index of a voice is
@@ -217,7 +218,7 @@ function plotWidth(): number {
   return canvas === null ? 1 : Math.max(1, Math.floor(canvas.clientWidth) - GTRACK_AXIS_MARGIN.left - GTRACK_AXIS_MARGIN.right)
 }
 function onPointerDown(aEvent: PointerEvent): void {
-  if (aEvent.button !== 0 || !(aEvent.ctrlKey || aEvent.metaKey)) return
+  if (aEvent.button !== 0 || !holdsModifier(aEvent)) return
   const hit = hitAt(aEvent)
   const point = hit === null ? undefined : props.voices.find((v) => v.id === hit.voiceId)?.points[hit.pointIndex]
   const canvas = canvasEl.value

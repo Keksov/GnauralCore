@@ -1384,6 +1384,7 @@ import { useAudioStore } from '../stores/audio'
 import { useSpectrogramStore } from '../stores/spectrogram'
 import { viewKey } from '../view-keys'
 import AppTooltip from '@tooltip/AppTooltip.vue'
+import { holdsModifier } from '../../../HostKitCore/ui/app/client-modifier'
 
 interface Props {
   /** Displayed playback position (drives the playheads). */
@@ -3048,7 +3049,7 @@ const toggleOverallSpectrumFolded = overallGraphs.toggleSpectrumFolded
 // — exactly like the gtrack lane hide. A plain click still hides just that one channel.
 function onOverallChannelHide(kind: TrackKind, channel: number, ev: Event): void {
   const me = ev as MouseEvent
-  if (me.ctrlKey || me.metaKey) {
+  if (holdsModifier(me)) {
     if (kind === 'waveform') overallGraphs.setWaveHidden(true)
     else overallGraphs.setSpectrumHidden(true)
     return
@@ -3168,7 +3169,7 @@ watch(overallChannelCount, (aCount) => {
 // and the bottom handle below the last channel each resize the channel ABOVE them.
 type ResizeMode = 'one' | 'group' | 'all'
 function resizeModeOf(ev: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }): ResizeMode {
-  return ev.shiftKey ? 'all' : ev.ctrlKey || ev.metaKey ? 'group' : 'one'
+  return ev.shiftKey ? 'all' : holdsModifier(ev) ? 'group' : 'one'
 }
 // Shift scope: set EVERY graph (all gtrack lanes + all overall wave/spectrum channels) to one height.
 function setAllGraphsHeight(target: number): void {
@@ -4832,7 +4833,7 @@ function handleTracksKeyDown(event: KeyboardEvent): void {
 // our Escape commands beat an open q-menu's own Escape handler — a regression for one bug's sake.
 function handleTracksKeyDownCapture(event: KeyboardEvent): void {
   if (event.code !== 'Space' && event.key !== ' ') return
-  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+  if (holdsModifier(event) || event.shiftKey || event.altKey) return
   dispatchTracksHotkey(event)
 }
 

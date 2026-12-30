@@ -12,10 +12,10 @@
          question the «Больше не спрашивать» checkbox switched off. -->
     <div class="point-table__toolbar">
       <q-btn dense flat round size="sm" icon="content_copy" :disable="!anyChecked" :aria-label="t('audio.pointOpCopy')" @click="onCopy">
-        <app-tooltip>{{ t('audio.pointOpCopy') }} · Ctrl+C</app-tooltip>
+        <app-tooltip>{{ t('audio.pointOpCopy') }} · {{ modifierText('Ctrl+C') }}</app-tooltip>
       </q-btn>
       <q-btn dense flat round size="sm" icon="content_paste" :disable="!canPaste" :aria-label="t('audio.pointOpPaste')" @click="onPaste">
-        <app-tooltip>{{ t('audio.pointOpPaste') }} · Ctrl+V</app-tooltip>
+        <app-tooltip>{{ t('audio.pointOpPaste') }} · {{ modifierText('Ctrl+V') }}</app-tooltip>
       </q-btn>
       <q-btn dense flat round size="sm" icon="playlist_add" :disable="activeRow === null" :aria-label="t('audio.pointOpInsert')" @click="onInsert">
         <app-tooltip>{{ t('audio.pointOpInsert') }} · Ins</app-tooltip>
@@ -233,6 +233,7 @@ import { VOICE_POINT_PARAMS, mapPointValues, pointHasFrequency, voicePointParam,
 import { useFieldBigStep } from '../composables/use-field-big-step'
 import { usePointTableClipboard, usePointTableTailPrefs } from '../composables/use-point-table-prefs'
 import { GNAURAL_MAX_POINT_TIME_SEC, pointTimeOverEngineLimit } from '../composables/voice-duration-limit'
+import { holdsModifier, modifierText } from '../../../HostKitCore/ui/app/client-modifier'
 
 const props = defineProps<{
   readonly groups: readonly PointTableGroup[]
@@ -529,7 +530,7 @@ function onPickRow(row: TableRowBuf, ev: MouseEvent): void {
     }
     return
   }
-  if (ev.ctrlKey || ev.metaKey) {
+  if (holdsModifier(ev)) {
     row.checked = !row.checked
     activeKey.value = rowKey(row)
     return
@@ -622,13 +623,13 @@ function onAppend(): void {
 // and skipped while a cell input has focus so typing a value is never eaten.
 function onTableKeyDown(event: KeyboardEvent): void {
   const inField = (event.target as HTMLElement | null)?.closest('input, textarea') !== null
-  if ((event.ctrlKey || event.metaKey) && (event.key === 'c' || event.key === 'C')) {
+  if (holdsModifier(event) && (event.key === 'c' || event.key === 'C')) {
     if (inField) return
     onCopy()
     event.preventDefault()
     return
   }
-  if ((event.ctrlKey || event.metaKey) && (event.key === 'v' || event.key === 'V')) {
+  if (holdsModifier(event) && (event.key === 'v' || event.key === 'V')) {
     if (inField) return
     onPaste()
     event.preventDefault()

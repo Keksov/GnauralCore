@@ -278,6 +278,7 @@ import type { AudioTransportState, GnauralScheduleData, GnauralScheduleEntry, Gn
 import { scheduleViewKey, type ScheduleViewSetting } from '../view-keys'
 import { useI18n } from 'vue-i18n'
 import AppTooltip from '@tooltip/AppTooltip.vue'
+import { holdsModifier } from '../../../HostKitCore/ui/app/client-modifier'
 
 type LayoutMode = 'overlay' | 'tracks'
 type ScaleMode = 'log' | 'linear'
@@ -470,7 +471,7 @@ const settingsPanelOpen = ref(false)
 const frequencyZoom = ref(1)
 const trackPanelOpen = ref(loadStoredTrackPanelOpen(uiStateScope.value))
 const timeViewport = reactive({ startSec: 0, endSec: 1 })
-const ctrlKeyPressed = ref(false)
+const modifierPressed = ref(false)
 const minimapPointerInside = ref(false)
 const minimapHoverTarget = ref<MinimapPointerTarget>('track')
 const pointerState = reactive({
@@ -487,7 +488,7 @@ const pointerState = reactive({
 const minimapSeekMode = computed(() => {
   return props.canSeek
     && minimapPointerInside.value
-    && ctrlKeyPressed.value
+    && modifierPressed.value
     && !(pointerState.active && pointerState.mode === 'minimap')
 })
 
@@ -2336,7 +2337,7 @@ function handleMinimapPointerDown(event: PointerEvent): void {
     return
   }
 
-  if (event.ctrlKey && props.canSeek) {
+  if (holdsModifier(event) && props.canSeek) {
     emit('seek', clickedTimeSec)
     return
   }
@@ -2371,7 +2372,7 @@ function handleMinimapPointerDown(event: PointerEvent): void {
 
 function handleMinimapPointerMove(event: PointerEvent): void {
   minimapPointerInside.value = true
-  ctrlKeyPressed.value = event.ctrlKey
+  modifierPressed.value = holdsModifier(event)
 
   if (pointerState.active && pointerState.mode === 'minimap') {
     return
@@ -2494,7 +2495,7 @@ function toggleSettingsPanel(): void {
 }
 
 function handleWindowKeyDown(event: KeyboardEvent): void {
-  ctrlKeyPressed.value = event.ctrlKey
+  modifierPressed.value = holdsModifier(event)
 
   if (event.key === 'Escape' && settingsPanelOpen.value) {
     closeSettingsPanel()
@@ -2502,11 +2503,11 @@ function handleWindowKeyDown(event: KeyboardEvent): void {
 }
 
 function handleWindowKeyUp(event: KeyboardEvent): void {
-  ctrlKeyPressed.value = event.ctrlKey
+  modifierPressed.value = holdsModifier(event)
 }
 
 function handleWindowBlur(): void {
-  ctrlKeyPressed.value = false
+  modifierPressed.value = false
 }
 
 function handleKeyDown(event: KeyboardEvent): void {

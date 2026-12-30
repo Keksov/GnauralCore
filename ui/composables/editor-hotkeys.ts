@@ -4,6 +4,8 @@
 // every command is a call into that component's state; only the shape and the lookup live here so
 // they can be unit-tested and reused by the Ctrl+/ help panel (AH-D12).
 
+import { holdsModifier, modifierText } from '../../../HostKitCore/ui/app/client-modifier'
+
 /**
  * One key combination. Modifiers are exact-match: an absent flag means the modifier must NOT be
  * held (so `J` does not fire on `Ctrl+J`). `ctrl` covers Meta as well, for macOS parity.
@@ -143,7 +145,7 @@ export interface HotkeyEventLike {
 }
 
 export function matchHotkey(aEvent: HotkeyEventLike, aSpec: HotkeySpec): boolean {
-  const ctrl = aEvent.ctrlKey || aEvent.metaKey
+  const ctrl = holdsModifier(aEvent)
   if (ctrl !== (aSpec.ctrl ?? false)) return false
   if (aEvent.shiftKey !== (aSpec.shift ?? false)) return false
   if (aEvent.altKey !== (aSpec.alt ?? false)) return false
@@ -300,7 +302,7 @@ export function formatHotkey(aSpec: HotkeySpec): string {
   if (aSpec.shift === true) parts.push('Shift')
   if (aSpec.alt === true) parts.push('Alt')
   parts.push(hotkeyKeyLabel(aSpec))
-  return parts.join('+')
+  return modifierText(parts.join('+'))
 }
 
 const CODE_LABELS: Readonly<Record<string, string>> = {

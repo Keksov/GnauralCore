@@ -97,6 +97,7 @@ import AppTooltip from '@tooltip/AppTooltip.vue'
 import { PERF_LOG_ENABLED, perfLog, perfNow, trackMount, trackUnmount } from '../composables/perf-log'
 
 import { pointBalance, pointBeatFreq, pointVolume, type GTrackPoint, type GTrackVoice } from '../composables/gtrack-model'
+import { holdsModifier } from '../../../HostKitCore/ui/app/client-modifier'
 import {
   axisWithRange,
   balanceEdgeToBalance,
@@ -1176,7 +1177,7 @@ function onPointerDown(aEvent: PointerEvent): void {
   // PM1.1 (PM-D1/PM-D3): Ctrl OR Shift on a vertex enters the same drag, whose press-release-without-
   // movement toggles the multi-selection (see onPointerUp) — that is the point mode's one real
   // feature, now on the plain graph. Everything else (add node, band edges) stays on Ctrl.
-  if (aEvent.ctrlKey || aEvent.metaKey || aEvent.shiftKey) {
+  if (holdsModifier(aEvent) || aEvent.shiftKey) {
     const hit = pointAtPixel(aEvent.offsetX, aEvent.offsetY)
     if (hit !== null) {
       // MSR-D1: Shift selects a range on release, Ctrl toggles a single point.
@@ -1187,7 +1188,7 @@ function onPointerDown(aEvent: PointerEvent): void {
       return
     }
   }
-  if (aEvent.ctrlKey || aEvent.metaKey) {
+  if (holdsModifier(aEvent)) {
     // GT11.4: Ctrl-drag a beat-band edge to resize the beat (base ± beat/2), like Ctrl-drag a vertex.
     const beatEdge = beatEdgeAtPixel(aEvent.offsetX, aEvent.offsetY)
     if (beatEdge !== null) {
@@ -1468,7 +1469,7 @@ function onClick(aEvent: MouseEvent): void {
   // PM1.1 (PM-D1/PM-D3): Shift joins them — a Shift-click on a vertex has already toggled the
   // multi-selection on pointerup, and the browser's trailing click must neither open the inspector on
   // top of it nor (when a Shift-drag was released over empty space) jump the playhead there.
-  if (aEvent.ctrlKey || aEvent.metaKey || aEvent.shiftKey) return
+  if (holdsModifier(aEvent) || aEvent.shiftKey) return
   // GT10.25 (owner req. 74): a single click on a vertex opens its dialog.
   // SK2.3 (seek-any-graph, SK-D4): `hasData` gates ONLY this hit-test now. It used to return from
   // the whole handler, so a click on an EMPTY lane (just added, no voices yet) was silently dead —

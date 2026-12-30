@@ -374,8 +374,8 @@ describe('NP6.2: режим, кнопка и статус-строка (NP-D14)'
 describe('NP6.2: модификаторные ветки не изменились (NP-D14)', () => {
   test('обе ветки на месте и о режиме ничего не знают', () => {
     const text = bodyFrom(VIEW, 'function onPointerDown(', '\nfunction onPointerMove(')
-    expect(countOf(text, 'if (aEvent.ctrlKey || aEvent.metaKey || aEvent.shiftKey) {')).toBe(1)
-    expect(countOf(text, 'if (aEvent.ctrlKey || aEvent.metaKey) {')).toBe(1)
+    expect(countOf(text, 'if (holdsModifier(aEvent) || aEvent.shiftKey) {')).toBe(1)
+    expect(countOf(text, 'if (holdsModifier(aEvent)) {')).toBe(1)
     expect(countOf(text, "emit('add-point', curve)")).toBe(1)
     expect(countOf(text, 'beginVertexDrag(')).toBe(1)
     expect(countOf(text, 'beginBeatEdgeDrag(')).toBe(1)
@@ -400,7 +400,7 @@ describe('NP6.2: модификаторные ветки не изменилис
   // (выделение и «Свойства точки», как вне режима) → пустое место в режиме (Free Hand) → seek.
   test('в onClick: модификаторы, затем ВЕРШИНА, затем ветка режима, затем seek (NP-D38)', () => {
     const body = bodyFrom(VIEW, 'function onClick(', '\nfunction voiceCurveAtPixel(')
-    const modifiers = body.indexOf('if (aEvent.ctrlKey || aEvent.metaKey || aEvent.shiftKey) return')
+    const modifiers = body.indexOf('if (holdsModifier(aEvent) || aEvent.shiftKey) return')
     const vertex = body.indexOf('pointAtPixel(')
     const editPoint = body.indexOf("emit('edit-point', hit)")
     const mode = body.indexOf('if (props.freeHand) {')
