@@ -1,4 +1,13 @@
 import { watch as fsWatch, type FSWatcher } from "node:fs"
+import { basename, dirname } from "node:path"
+
+/**
+ * On Linux a watch belongs to the file's inode, not to its name: our own save (a temporary file renamed over the
+ * document) and most editors put a new inode there, and after the first such save the watch is silent for good
+ * (linux-macos LMX6.8, measured on Ubuntu 24.04). So there the FOLDER is watched and its events are filtered by the
+ * name. Windows and macOS follow the name themselves and keep the watch of the file.
+ */
+const WATCHES_FOLDER = process.platform === "linux"
 
 interface WatchEntry {
   watcher: FSWatcher
@@ -27,8 +36,12 @@ export function createScheduleWatcher(onChanged: (filePath: string) => void): {
 
     let watcher: FSWatcher
     try {
-      watcher = fsWatch(filePath, { persistent: false }, (eventType) => {
+      const name = basename(filePath)
+      watcher = fsWatch(WATCHES_FOLDER ? dirname(filePath) : filePath, { persistent: false }, (eventType, changedName) => {
         if (eventType !== "change" && eventType !== "rename") {
+          return
+        }
+        if (WATCHES_FOLDER && changedName !== null && changedName !== name) {
           return
         }
 

@@ -54,6 +54,8 @@ export interface FsInfoResponse {
   readonly available: boolean
   readonly url: string | null
   readonly providers: readonly string[]
+  /** `process.platform` of the server: the paths of the documents are its paths (LMX-D17). An older server is silent. */
+  readonly platform?: string
 }
 
 // NP7.16 (NP-D47, NP-D48): why the loopback browse server refused POST /fs/mkdir («Создать папку» in

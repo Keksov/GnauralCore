@@ -22,6 +22,7 @@ import type { VersionLogCommit, VersionLogRefs, VersionLogStore } from "./versio
 import { localFolderNameProblem, WINDOWS_FORBIDDEN_NAME_CHARS } from "./local-name-rule"
 // QF3 (F-0071): the sandbox write fence (HK_WRITE_FENCE) for the copy and the rename of a document.
 import { isInsideWriteFence } from "./write-fence"
+import { HOST_PATHS, pathCaseKey, type PathPlatform } from "./path-platform"
 
 export type { ProjectInfo, ProjectSourceInfo } from "./protocol"
 export type { NewProjectDefaults } from "./noname-template"
@@ -91,18 +92,19 @@ export const isProjectStoreError = (aValue: unknown): aValue is ProjectStoreErro
 }
 
 /** Normalized absolute source path (original case preserved — it is stored for display/relink). */
-export const normalizeSourcePath = (aSourcePath: string): string => {
+export const normalizeSourcePath = (aSourcePath: string, aPaths: PathPlatform = HOST_PATHS): string => {
   const trimmed = aSourcePath.trim()
   if (trimmed === "") {
     throw new ProjectStoreError(400, "path is required")
   }
 
-  return resolve(trimmed)
+  return aPaths.path.resolve(trimmed)
 }
 
-/** Case-folded identity key — the same normalization the editor store uses for its write locks. */
-export const projectIdentityKey = (aSourcePath: string): string => {
-  return normalizeSourcePath(aSourcePath).toLowerCase()
+/** Identity key — the same normalization the editor store uses for its write locks: case-folded where the
+ *  OS's file system is case-insensitive (Windows, macOS), exact on Linux (LMX-D14). */
+export const projectIdentityKey = (aSourcePath: string, aPaths: PathPlatform = HOST_PATHS): string => {
+  return pathCaseKey(normalizeSourcePath(aSourcePath, aPaths), aPaths)
 }
 
 const projectHash8 = (aSourcePath: string): string => {
@@ -1997,7 +1999,7 @@ const copyDirRecursive = async (aFromDir: string, aToDir: string): Promise<void>
 export const copyProjectsTree = async (aFromRoot: string, aToRoot: string): Promise<ProjectsMigrationSummary> => {
   const fromDir = join(resolve(aFromRoot), PROJECTS_DIR_NAME)
   const toDir = join(resolve(aToRoot), PROJECTS_DIR_NAME)
-  if (fromDir.toLowerCase() === toDir.toLowerCase()) {
+  if (pathCaseKey(fromDir) === pathCaseKey(toDir)) {
     return { copied: 0, skipped: 0 }
   }
 

@@ -28,6 +28,7 @@ import {
 import { settledWithin } from '../../../HostKitCore/ui/app/patient-timer'
 import { CALLER_TELLS, NO_EDIT, type ResilientRequestOptions } from '../resilient-request'
 import { reportProjectOpenFailure, reportProjectOpenNoticeWithdrawn } from './project-open-failure'
+import { pathIdentityKey } from './server-platform'
 import {
   dropAcknowledgedUndoLogCommits,
   mergeUndoLogRefsPatch,
@@ -209,9 +210,8 @@ function forgetProjectCache(aProjectId: string): void {
   if (open.seq === openSeq) reopenAfterGone = { path: open.path, seq: openSeq }
 }
 
-// Same-file check across path spellings (case, slash direction). POSIX dev paths contain no
-// backslashes, so the transform is a no-op there and plain lowercase comparison remains correct.
-const pathKey = (path: string): string => path.replace(/\//g, '\\').toLowerCase()
+// Same-file check across path spellings, by the rule of the server's OS (LMX-D14).
+const pathKey = pathIdentityKey
 
 /** Куда пишется секция. `path` — документ проекта: по нему проект находится заново, если исчез, и его
  *  имя называет плашка (QF8, замечание 6 критика: служебный project.scp.json владельцу не говорит

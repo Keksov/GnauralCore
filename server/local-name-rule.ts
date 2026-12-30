@@ -16,9 +16,10 @@
 // few rules surface as an OS error at all (`a?b` → EINVAL), so the full Windows rule lives here. The
 // UI checks the same rule first (GnauralCore/ui/composables/project-name-rules.ts) so the owner reads
 // the cause before pressing anything; this one is the safety net behind it.
-import { platform } from "node:os"
-
-const isWindows = platform() === "win32"
+//
+// On Linux and macOS only what those systems themselves refuse is refused: «/», NUL and the length (Linux counts it
+// in bytes; measured on macOS: 200 Cyrillic letters pass, 256 do not).
+import { HOST_PATHS, type PathPlatform } from "./path-platform"
 
 /** Characters Windows refuses in a file or folder name (control bytes are checked by code). The
  *  project store also sanitizes its folder slugs by this very set (project-store.ts projectSlug). */
@@ -34,7 +35,7 @@ const WINDOWS_RESERVED_NAMES: ReadonlySet<string> = new Set([
   "LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ])
 
-/** NTFS/Win32 limit of ONE name: 255 UTF-16 units (also the common POSIX NAME_MAX, in bytes there). */
+/** The limit of ONE name: 255 UTF-16 units on NTFS/Win32 and macOS, 255 bytes of UTF-8 on Linux. */
 export const LOCAL_NAME_MAX_LENGTH = 255
 
 /**
@@ -45,12 +46,16 @@ export const LOCAL_NAME_MAX_LENGTH = 255
  * The name says «folder» for history (NP7.16 wrote it for «Создать папку»; the UI test comments and
  * the browser's locks know it by this name) — since QF3 it judges document names too.
  */
-export const localFolderNameProblem = (aName: string): string | null => {
+export const localFolderNameProblem = (aName: string, aPaths: PathPlatform = HOST_PATHS): string | null => {
   if (aName === "") return "the name is empty"
   if (aName === "." || aName === "..") return "the name is a relative path segment"
-  if (aName.length > LOCAL_NAME_MAX_LENGTH) return `the name is longer than ${LOCAL_NAME_MAX_LENGTH} characters`
+  if (aPaths.nameLengthInBytes) {
+    if (Buffer.byteLength(aName) > LOCAL_NAME_MAX_LENGTH) return `the name is longer than ${LOCAL_NAME_MAX_LENGTH} bytes`
+  } else if (aName.length > LOCAL_NAME_MAX_LENGTH) {
+    return `the name is longer than ${LOCAL_NAME_MAX_LENGTH} characters`
+  }
 
-  if (!isWindows) {
+  if (!aPaths.windows) {
     return aName.includes("/") || aName.includes("\0") ? "the name contains a path separator or NUL" : null
   }
 

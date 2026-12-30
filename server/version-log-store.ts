@@ -15,6 +15,7 @@ import type { Dirent } from "node:fs"
 import { appendFile, mkdir, readFile, readdir, rename, rm, stat, truncate, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 
+import { pathCaseKey } from "./path-platform"
 import { SerialQueues, renameOverBusyTarget } from "./project-store"
 import { perfLog, perfNow } from "./undo-log-perf-log"
 
@@ -659,7 +660,7 @@ class VersionLogStoreImpl implements VersionLogStore {
   // --- shared plumbing ----------------------------------------------------------------------
 
   private stateKey(aResolvedDir: string): string {
-    return aResolvedDir.toLowerCase()
+    return pathCaseKey(aResolvedDir)
   }
 
   private async withDir<T>(aLogDir: string, aAction: (aDir: string, aState: LogState) => Promise<T>): Promise<T> {

@@ -54,13 +54,13 @@
 // Без побочных эффектов при импорте. Всё, что трогает ОС (`os.setPriority`, `taskkill`), приходит
 // зависимостями с умолчаниями — тесты подставляют свои.
 
-import { spawn } from "node:child_process"
 import { stat, unlink } from "node:fs/promises"
 import { constants, setPriority as osSetPriority } from "node:os"
 import { basename } from "node:path"
 
 import { cpuWaiters, type CpuWaiters } from "../../HostKitCore/server/process-cpu-wait"
 import { DEADLINE_TICK_MS } from "../../HostKitCore/server/process-deadline"
+import { killProcessTree } from "../../HostKitCore/server/process-tree"
 import { projectIdentityKey } from "./project-store"
 import {
   RENDER_STOPPED_CODE,
@@ -307,7 +307,7 @@ export interface RenderDemandControl {
 export interface RenderPassDeps {
   /** `os.setPriority` по умолчанию; бросок (процесс уже вышел) глотается и пишется в след. */
   readonly setPriority?: (aPid: number, aLevel: RenderPriority) => void
-  /** Погасить ДЕРЕВО процесса по PID (Windows — `taskkill /T /F`). */
+  /** Погасить ДЕРЕВО процесса по PID; по умолчанию — HostKitCore/server/process-tree.ts. */
   readonly killTree?: (aPid: number) => Promise<void>
   /** Удалить временный WAV (тесты подставляют свой; ошибки не важны). */
   readonly removeFile?: (aPath: string) => Promise<void>
@@ -470,23 +470,6 @@ const defaultSetPriority = (aPid: number, aLevel: RenderPriority): void => {
   osSetPriority(aPid, aLevel === "idle" ? constants.priority.PRIORITY_LOW : constants.priority.PRIORITY_NORMAL)
 }
 
-/** Жёстко добить дерево процесса по PID: Windows — `taskkill /PID <pid> /T /F`; иначе SIGKILL самому процессу. */
-export const killRenderTree = (aPid: number): Promise<void> => {
-  if (process.platform !== "win32") {
-    try {
-      process.kill(aPid, "SIGKILL")
-    } catch {
-      // уже вышел
-    }
-    return Promise.resolve()
-  }
-  return new Promise((aResolve) => {
-    const killer = spawn("taskkill", ["/PID", String(aPid), "/T", "/F"], { stdio: "ignore", windowsHide: true })
-    killer.once("error", () => aResolve())
-    killer.once("close", () => aResolve())
-  })
-}
-
 const stateKey = (aOwner: string, aFileKey: string): string => `${aOwner}\u0000${aFileKey}`
 
 const levelWord = (aLevel: JobLevel): string => (aLevel === "background" ? "фон" : "брошен")
@@ -501,7 +484,7 @@ const seconds = (aMs: number): number => Math.round(aMs / 100) / 10
 
 export const createRenderPass = (aDeps: RenderPassDeps = {}): RenderPass => {
   const setPriority = aDeps.setPriority ?? defaultSetPriority
-  const killTree = aDeps.killTree ?? killRenderTree
+  const killTree = aDeps.killTree ?? killProcessTree
   const removeFile = aDeps.removeFile ?? ((aPath: string) => unlink(aPath))
   const diag = aDeps.diag ?? ((): void => undefined)
   const now = aDeps.now ?? Date.now

@@ -291,6 +291,7 @@ import { gtrackLanesForTab } from '../composables/use-gtrack-lanes'
 import { useBackgroundTabMode, type BackgroundTabMode } from '../composables/background-tab-mode'
 import { useHiddenLanesToolbarDropdown, useLaneNameClickOpensPanel } from '../composables/lane-view-settings'
 import { isSameProjectPath } from '../composables/project-name-rules'
+import { pathIdentityKey } from '../composables/server-platform'
 import { useAudioStore } from '../stores/audio'
 import type { ProjectInfo, ProjectSettingsResponse } from '../protocol'
 
@@ -518,7 +519,7 @@ function sourceBaseName(project: ProjectInfo): string {
 // к тому же исходному файлу. Сложение живёт здесь, а не на сервере, потому что сводку по кэшу
 // вкладка и так загружает — второй источник правды на сервере разошёлся бы с этим числом.
 const samePath = (aLeft: string, aRight: string): boolean =>
-  aLeft.replace(/[\\/]+/gu, '/').toLowerCase() === aRight.replace(/[\\/]+/gu, '/').toLowerCase()
+  pathIdentityKey(aLeft.replace(/[\\/]+/gu, '/')) === pathIdentityKey(aRight.replace(/[\\/]+/gu, '/'))
 
 function projectCacheBytes(project: ProjectInfo): number {
   const sources = cacheSummary.value?.sources ?? []

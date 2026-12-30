@@ -24,6 +24,7 @@ import type { UiTranslate } from '../i18n'
 import { onEditWaits, onRequestFailure, type RequestFailure } from '../resilient-request'
 import { onProjectOpenFailure, onProjectOpenNoticeWithdrawn, type ProjectOpenFailure } from './project-open-failure'
 import { describeProjectApiFailureReason, projectFileName } from './project-name-rules'
+import { pathIdentityKey } from './server-platform'
 
 const NOTICE_COOLDOWN_MS = 5_000
 
@@ -197,11 +198,10 @@ export function installProjectOpenFailureNotice(t: UiTranslate): () => void {
     return () => undefined
   }
   openNoticeInstalled = true
-  /** Показанные сообщения: путь (без регистра и направления разделителя) → снять. */
+  /** Показанные сообщения: ключ пути → снять. */
   const shown = new Map<string, () => void>()
-  const keyOf = (aPath: string): string => aPath.replace(/\//g, '\\').toLowerCase()
   const dismiss = (aPath: string): void => {
-    const key = keyOf(aPath)
+    const key = pathIdentityKey(aPath)
     const close = shown.get(key)
     if (close === undefined) return
     shown.delete(key)
@@ -220,7 +220,7 @@ export function installProjectOpenFailureNotice(t: UiTranslate): () => void {
       actions: [{ label: t('audio.requestFailureOk'), color: 'white' }],
       classes: 'project-open-failure-notice',
     }) as unknown
-    if (typeof close === 'function') shown.set(keyOf(aOpen.path), () => (close as () => void)())
+    if (typeof close === 'function') shown.set(pathIdentityKey(aOpen.path), () => (close as () => void)())
   })
   const offWithdrawn = onProjectOpenNoticeWithdrawn((aWithdrawal) => {
     dismiss(aWithdrawal.path)

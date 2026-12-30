@@ -191,7 +191,7 @@ describe("L2: пути D25 обслуживает модуль, чужие — n
 
     const info = await call("GET", "/api/fs/info")
     expect(info?.status).toBe(200)
-    expect(await info?.json()).toEqual({ available: true, url: gnaural.fsBrowserUrl, providers: ["local"] })
+    expect(await info?.json()).toEqual({ available: true, url: gnaural.fsBrowserUrl, providers: ["local"], platform: process.platform })
 
     // След пишется в каталог диагностики, который дал хост (GCY-D26), — не в server/var хоста.
     expect(await answer("POST", "/api/ui-diag", { lines: ["gcy36-l2 trail line"] })).toBe("POST /api/ui-diag → 200 {\"written\":1}")
@@ -275,7 +275,7 @@ describe("L2: пути D25 обслуживает модуль, чужие — n
         route: "fs/info",
         query: "",
         lan: "200 {\"available\":false,\"url\":null,\"providers\":[]}",
-        loopback: `200 {"available":true,"url":"${gnaural.fsBrowserUrl}","providers":["local"]}`,
+        loopback: `200 {"available":true,"url":"${gnaural.fsBrowserUrl}","providers":["local"],"platform":"${process.platform}"}`,
       },
     ]
     const actual: string[] = []

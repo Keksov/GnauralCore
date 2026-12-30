@@ -67,6 +67,12 @@ export interface GnauralServerHost {
   readonly runtimeDir: string
   /** Каталог диагностических логов (`ui-diag.log`, `fs-browser.log`, `undo-log-perf.log`; GCY-D26). */
   readonly diagnosticsDir: string
+  /**
+   * The port of the loopback file-browse server; none — any free one. The browser is told the address by /api/fs/info
+   * and goes there itself, so a client on another machine (ssh -L, linux-macos LMX-D25) needs a port known beforehand,
+   * the same on both ends.
+   */
+  readonly fsBrowserPort?: number
   /** Имя корня пользовательских данных (GCY-D27): MindWave — `KKSoundCore`. */
   readonly userDataRootName: string
   /** Заборчик записи песочницы (`""` — нет; хосты читают его из `HK_WRITE_FENCE`, GCY-D38). */
@@ -557,7 +563,7 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
   // only to loopback callers.
   const fsProviderRegistry = createFsProviderRegistry()
   fsProviderRegistry.register(localFsProvider)
-  const fsBrowserServer: FsBrowserServer = startFsBrowserServer(fsProviderRegistry)
+  const fsBrowserServer: FsBrowserServer = startFsBrowserServer(fsProviderRegistry, aHost.fsBrowserPort ?? 0)
 
   const disposeAudioSession = async (): Promise<void> => {
     if (audioSessionDisposePromise !== null) {
@@ -684,6 +690,7 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
           available,
           url: available ? fsBrowserServer.url : null,
           providers: available ? fsProviderRegistry.ids() : [],
+          ...(available ? { platform: process.platform } : {}),
         })
       }
 

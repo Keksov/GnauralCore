@@ -177,6 +177,7 @@ import { useQuasar } from 'quasar'
 import type { AudioFileKind, FsEntry, FsRootKind } from '../protocol'
 import { checkFolderName, createFolderFailureKey, folderNameProblemKey } from '../composables/project-name-rules'
 import { createFolderPickFollow } from '../composables/folder-pick-follow'
+import { pathIdentityKey } from '../composables/server-platform'
 import { audioFileKindForExt, sameFsPath, useFsBrowserStore, type FsFavorite } from '../stores/fs-browser'
 import FsEntryList from './FsEntryList.vue'
 import AppTooltip from '@tooltip/AppTooltip.vue'
@@ -443,7 +444,7 @@ onMounted(() => {
  */
 async function goToStartFolder(): Promise<void> {
   const start = startPath.value
-  if (store.available && start !== undefined && store.currentPath?.toLowerCase() !== start.toLowerCase()) {
+  if (store.available && start !== undefined && (store.currentPath === null || pathIdentityKey(store.currentPath) !== pathIdentityKey(start))) {
     // NP7.16 (NP-D46): папка, с которой диалог НАЧИНАЕТ, — не шаг владельца: «Back» после неё серый,
     // как у каждого свежего показа диалога, а не ведёт в папку, где обозреватель был до этого.
     await navigateToDir(start, 'start')

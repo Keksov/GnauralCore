@@ -18,6 +18,7 @@
 // длины и зарезервированного имени идёт по ГОТОВОМУ имени файла — по тому самому, которое уедет в
 // ручку, — а не по набранному тексту.
 import { ensureGnauralExtension, type ProjectApiFailure } from '../project-api'
+import { pathIdentityKey, serverPlatform } from './server-platform'
 // NP7.16: только ТИП причины отказа «Создать папку» — в рантайме этого импорта нет.
 import type { FsCreateFolderFailure } from '../fs-browser-api'
 
@@ -79,6 +80,17 @@ export const FORBIDDEN_NAME_CHARS: readonly string[] = ['<', '>', ':', '"', '/',
  *  (`LOCAL_NAME_MAX_LENGTH`, local-name-rule.ts); проверяется по имени С РАСШИРЕНИЕМ, как проверяет сервер. */
 export const PROJECT_FILE_NAME_MAX_LENGTH = 255
 
+// linux-macos LMX6.4 (LMX-D17): правила имени — той ОС, где лежат документы, то есть сервера. Linux и macOS запрещают
+// только «/» и NUL, а длину Linux считает в байтах UTF-8 (`localFolderNameProblem` сервера). Два отказа общие для всех:
+// «\» в имени документа (сервер отвергает его везде — такой путь разошёлся бы с Windows) и имя с точки.
+const onWindows = (): boolean => serverPlatform() === 'win32'
+
+const isTooLong = (aName: string): boolean =>
+  (serverPlatform() === 'linux' ? new TextEncoder().encode(aName).length : aName.length) > PROJECT_FILE_NAME_MAX_LENGTH
+
+const isForbiddenChar = (aChar: string): boolean =>
+  onWindows() ? aChar.charCodeAt(0) < 0x20 || FORBIDDEN_SET.has(aChar) : aChar === '/' || aChar === '\u0000'
+
 /**
  * Имена устройств MS-DOS, которые классический Win32 резервирует в ЛЮБОМ каталоге и с любым
  * расширением. ЗАМЕРЕНО NP7.2 на машине владельца (Windows 10.0.26200): «CON.gnaural» ложится на диск
@@ -120,7 +132,7 @@ export function checkProjectName(aTyped: string): ProjectNameCheck {
   }
 
   for (const char of typed) {
-    if (char.charCodeAt(0) < 0x20 || FORBIDDEN_SET.has(char)) {
+    if (isForbiddenChar(char)) {
       // Управляющий байт показывать нечем — называем его кодом, а не самим собой.
       const detail = char.charCodeAt(0) < 0x20 ? `0x${char.charCodeAt(0).toString(16)}` : char
       return { ok: false, problem: 'forbidden-char', detail }
@@ -131,18 +143,18 @@ export function checkProjectName(aTyped: string): ProjectNameCheck {
   if (typed.startsWith('.')) return { ok: false, problem: 'leading-dot', detail: '' }
   // Проверяется НАБРАННОЕ, а не собранное: «имя.» с дописанным расширением стало бы «имя..gnaural»,
   // и владелец увидел бы отказ про две точки вместо отказа про точку, которую он поставил сам.
-  if (typed.endsWith('.')) return { ok: false, problem: 'trailing-dot', detail: '' }
+  if (onWindows() && typed.endsWith('.')) return { ok: false, problem: 'trailing-dot', detail: '' }
 
   const fileName = ensureGnauralExtension(typed)
 
   // Зарезервировано ИМЯ ДО ПЕРВОЙ ТОЧКИ, расширение не спасает — так судит и сервер (см. выше).
   const firstDot = fileName.indexOf('.')
   const base = firstDot < 0 ? fileName : fileName.slice(0, firstDot)
-  if (RESERVED_SET.has(base.toUpperCase())) {
+  if (onWindows() && RESERVED_SET.has(base.toUpperCase())) {
     return { ok: false, problem: 'reserved', detail: base }
   }
 
-  if (fileName.length > PROJECT_FILE_NAME_MAX_LENGTH) {
+  if (isTooLong(fileName)) {
     return { ok: false, problem: 'too-long', detail: String(PROJECT_FILE_NAME_MAX_LENGTH) }
   }
 
@@ -187,12 +199,11 @@ export function planProjectNameAction(aMode: ProjectNameMode, aIsNoname: boolean
 // --- Арифметика путей ---------------------------------------------------------------------------
 
 /**
- * Сверка путей «это один и тот же документ». Та же нормализация, что у `pathKey` в
- * `composables/use-project.ts:49` (там она не экспортирована) и тот же смысл, что у серверного
- * `projectIdentityKey` (свёртка регистра): пути приходят с разными разделителями и с разным
+ * Сверка путей «это один и тот же документ» — правило платформы сервера (server-platform.ts), тот же
+ * смысл, что у серверного `projectIdentityKey`: пути приходят с разными разделителями и с разным
  * регистром буквы диска, и сравнивать их строкой нельзя.
  */
-export const projectPathKey = (aPath: string): string => aPath.replace(/\//g, '\\').toLowerCase()
+export const projectPathKey = pathIdentityKey
 
 export const isSameProjectPath = (aLeft: string | null, aRight: string | null): boolean =>
   aLeft !== null && aRight !== null && projectPathKey(aLeft) === projectPathKey(aRight)
@@ -266,7 +277,7 @@ export function projectDirectory(aPath: string): string {
 export function joinProjectPath(aDirectory: string, aFileName: string): string {
   if (aDirectory === '') return aFileName
   if (/[\\/]$/.test(aDirectory)) return `${aDirectory}${aFileName}`
-  const separator = aDirectory.includes('/') && !aDirectory.includes('\\') ? '/' : '\\'
+  const separator = !onWindows() || (aDirectory.includes('/') && !aDirectory.includes('\\')) ? '/' : '\\'
 
   return `${aDirectory}${separator}${aFileName}`
 }
@@ -285,9 +296,19 @@ export type ProjectDirectoryCheck = { readonly ok: true; readonly directory: str
  * или пробел (Windows их молча срезает, и папка на диске звалась бы иначе, чем в `source.path`),
  * зарезервированное имя устройства. Результат нормализован: разделитель «\», без повторов, без
  * хвостового разделителя — кроме корня тома.
+ *
+ * Документы сервера на Linux и macOS (LMX-D17): годна папка от «/», разделитель один — «/», правила
+ * сегмента — той ОС.
  */
 export function parseProjectDirectory(aDirectory: string): ProjectDirectoryCheck {
   const text = aDirectory.trim()
+  if (!onWindows()) {
+    if (!text.startsWith('/')) return { ok: false, problem: 'relative-path', detail: '' }
+    const segments = text.split('/').filter((aSegment) => aSegment !== '')
+    const bad = segmentsProblem(segments)
+    return bad ?? { ok: true, directory: `/${segments.join('/')}` }
+  }
+
   const drive = /^([A-Za-z]):[\\/]+/.exec(text)
   const unc = /^[\\/]{2}([^\\/]+)[\\/]+([^\\/]+)[\\/]*/.exec(text)
 
@@ -304,15 +325,21 @@ export function parseProjectDirectory(aDirectory: string): ProjectDirectoryCheck
   }
 
   const segments = rest.split(/[\\/]+/).filter((aSegment) => aSegment !== '')
-  for (const segment of segments) {
-    if (segment === '.' || segment === '..') return { ok: false, problem: 'relative-path', detail: '' }
-    const bad = folderSegmentProblem(segment)
-    if (bad !== null) return bad
-  }
+  const bad = segmentsProblem(segments)
+  if (bad !== null) return bad
 
   if (segments.length === 0) return { ok: true, directory: root }
 
   return { ok: true, directory: `${root.endsWith('\\') ? root : `${root}\\`}${segments.join('\\')}` }
+}
+
+const segmentsProblem = (aSegments: readonly string[]): ProjectNameBad | null => {
+  for (const segment of aSegments) {
+    if (segment === '.' || segment === '..') return { ok: false, problem: 'relative-path', detail: '' }
+    const bad = folderSegmentProblem(segment)
+    if (bad !== null) return bad
+  }
+  return null
 }
 
 /**
@@ -323,11 +350,14 @@ export function parseProjectDirectory(aDirectory: string): ProjectDirectoryCheck
  */
 function folderSegmentProblem(aSegment: string): ProjectNameBad | null {
   for (const char of aSegment) {
-    if (char.charCodeAt(0) < 0x20 || FORBIDDEN_SET.has(char)) {
+    if (isForbiddenChar(char)) {
       const detail = char.charCodeAt(0) < 0x20 ? `0x${char.charCodeAt(0).toString(16)}` : char
       return { ok: false, problem: 'forbidden-char', detail }
     }
   }
+  if (aSegment === '.' || aSegment === '..') return { ok: false, problem: 'folder-name', detail: aSegment }
+  if (!onWindows()) return null
+
   const firstDot = aSegment.indexOf('.')
   const base = firstDot < 0 ? aSegment : aSegment.slice(0, firstDot)
   if (aSegment.endsWith('.') || aSegment.endsWith(' ') || RESERVED_SET.has(base.toUpperCase())) {
@@ -363,7 +393,7 @@ export function checkFolderName(aTyped: string): FolderNameCheck {
   const bad = folderSegmentProblem(name)
   if (bad !== null) return bad
 
-  if (name.length > FOLDER_NAME_MAX_LENGTH) {
+  if (isTooLong(name)) {
     return { ok: false, problem: 'too-long', detail: String(FOLDER_NAME_MAX_LENGTH) }
   }
 

@@ -9,6 +9,11 @@ import { sweepStaleRenderTemps } from "../stale-render-temps"
 import { mapProjectStoreError } from "./route-errors"
 import { readStringFields, refuse, withErrors, type Route, type RouteHandler } from "./route-kit"
 
+/** Показать папку в файловом менеджере системы, где идёт сервер. */
+export const revealCommand = (aPlatform: string, aDir: string): [string, string] => [
+  aPlatform === "win32" ? "explorer.exe" : aPlatform === "darwin" ? "open" : "xdg-open", aDir,
+]
+
 export interface ProjectRoutesDeps {
   readonly projectStore: ProjectStore
   readonly rememberNewProjectDefaults: (aValue: unknown) => unknown
@@ -234,9 +239,13 @@ export const createProjectRoutes = (aDeps: ProjectRoutesDeps): readonly Route[] 
           const { id } = await readStringFields(request, ["id"], "id must be provided as a string")
           const info = await projectStore.getProject(id)
           if (info === null) return errorResponse(404, "Project not found")
-          if (process.platform !== "win32") return errorResponse(501, "Reveal is only supported on Windows")
-          // explorer.exe exits non-zero even on success — fire and forget.
-          Bun.spawn(["explorer.exe", info.dir], { stdin: "ignore", stdout: "ignore", stderr: "ignore" })
+          const command = revealCommand(process.platform, info.dir)
+          try {
+            // explorer.exe exits non-zero even on success — fire and forget.
+            Bun.spawn(command, { stdin: "ignore", stdout: "ignore", stderr: "ignore" })
+          } catch {
+            return errorResponse(501, `No file manager to show the folder with: ${command[0]} did not start`)
+          }
           return new Response(null, { status: 204 })
         }),
       },

@@ -10,6 +10,8 @@
 //
 // Чистый модуль без Vue: им пользуются и поверхность, и патчер, и он проверяется юнитами.
 
+import { pathIdentityKey } from './server-platform'
+
 /** Каталог документа С завершающим разделителем ('' — если пути нет). */
 function directoryPrefixOf(path: string | null): string {
   if (path === null || path === '') return ''
@@ -30,7 +32,7 @@ export function documentDirectory(path: string | null): string {
 export function proposeAudioFileRef(documentPath: string | null, pickedPath: string): string {
   const dir = directoryPrefixOf(documentPath)
   if (dir === '') return pickedPath
-  return pickedPath.toLowerCase().startsWith(dir.toLowerCase()) ? pickedPath.slice(dir.length) : pickedPath
+  return pathIdentityKey(pickedPath).startsWith(pathIdentityKey(dir)) ? pickedPath.slice(dir.length) : pickedPath
 }
 
 /**
@@ -42,11 +44,11 @@ export function proposeAudioFileRef(documentPath: string | null, pickedPath: str
  * ссылка разрешилась. Набранная подпись, оставшаяся рядом со старым разрешённым путём, такой пары
  * не образует — и до файла не доедет, даже если однажды появится пятый путь записи, не знающий
  * правила (PVF-D8). Разделители и регистр приводятся к одному виду: Windows одинаково принимает
- * оба слэша, а `ExpandFileName` возвращает путь в своём написании.
+ * оба слэша, а `ExpandFileName` возвращает путь в своём написании. Под Linux и macOS движок читает «\» в ссылке как «/».
  */
 export function audioRefMatchesResolved(reference: string, resolvedPath: string): boolean {
   const ref = reference.trim()
   if (ref === '' || resolvedPath === '') return false
-  const normalize = (value: string): string => value.replace(/\//g, '\\').toLowerCase()
+  const normalize = (value: string): string => pathIdentityKey(value.replace(/\\/g, '/'))
   return normalize(resolvedPath).endsWith(normalize(ref))
 }

@@ -217,7 +217,8 @@ const createFsBrowserRoutes = (aRegistry: FsProviderRegistry): FsBrowserHandler 
   }
 }
 
-export const startFsBrowserServer = (aRegistry: FsProviderRegistry): FsBrowserServer => {
+/** `aPort` 0 — any free one; a fixed one is for a browser that comes through an ssh tunnel (see GnauralServerHost). */
+export const startFsBrowserServer = (aRegistry: FsProviderRegistry, aPort = 0): FsBrowserServer => {
   let requestSeq = 0
 
   // The actual routing — returns a Response. Wrapped by fetch() below with start/slow/done logging so
@@ -226,7 +227,7 @@ export const startFsBrowserServer = (aRegistry: FsProviderRegistry): FsBrowserSe
 
   const server = Bun.serve({
     hostname: "127.0.0.1",
-    port: 0,
+    port: aPort,
     // FB-diag fix (2026-07-22): the ROOT of the "folder open sticks on the hourglass" bug is stale
     // keep-alive socket reuse. Bun's default idleTimeout is 10s, so an idle browser<->fs-server
     // keep-alive socket is closed server-side after 10s; if the user then opens the NEXT folder (a very

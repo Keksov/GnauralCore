@@ -166,6 +166,7 @@ async function loadTab(): Promise<void> {
         + '})\n',
     ),
     '../composables/project-name-rules': Bun.resolveSync('../composables/project-name-rules', SETTINGS_DIR),
+    '../composables/server-platform': Bun.resolveSync('../composables/server-platform', SETTINGS_DIR),
   }
 
   const { descriptor, errors } = parse(readFileSync(SFC_PATH, 'utf8'), { filename: SFC_PATH })

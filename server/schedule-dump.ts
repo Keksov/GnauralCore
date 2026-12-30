@@ -240,7 +240,8 @@ export const createScheduleDumper = (aDeps: ScheduleDumperDeps): ScheduleDumper 
   ): Promise<Response> => {
     const probePath = join(dirname(aFilePath), `.${basename(aFilePath)}.probe-${randomUUID()}.gnaural`)
     // Gnaural reports the path as a file:/// URL with forward slashes — both spellings get rewritten.
-    const probeUrl = `file:///${probePath.split("\\").join("/")}`
+    // A POSIX path brings the third slash itself.
+    const probeUrl = `file://${probePath.startsWith("/") ? probePath : `/${probePath.split("\\").join("/")}`}`
     try {
       await Bun.write(probePath, aContent)
 

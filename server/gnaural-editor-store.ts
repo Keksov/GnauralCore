@@ -5,6 +5,7 @@ import type { Subprocess } from 'bun'
 import { XMLValidator } from 'fast-xml-parser'
 import { resolveAllowedAudioFilePath } from './audio-file-utils'
 import { resolveGnauralExecutablePath } from './gnaural-path'
+import { pathCaseKey } from './path-platform'
 import type {
   AudioEditorDocumentResponse,
   AudioEditorSaveRequest,
@@ -496,13 +497,13 @@ class GnauralEditorStoreImpl implements GnauralEditorStore {
     // цепочки (каждая новая задача пристраивается к предыдущей и заменяет запись), поэтому одного
     // ожидания хватает на все уже поставленные записи. Своей задачи НЕ ставим: ждать надо то, что
     // уже в полёте, а не занимать замок — держатель тут же пойдёт делать rename этого файла.
-    const queueKey = resolve(aFilePath).toLowerCase()
+    const queueKey = pathCaseKey(resolve(aFilePath))
     // Хвост не отвергается никогда (withFileLock гасит и успех, и отказ), так что await безопасен.
     await (this.writeQueues.get(queueKey) ?? Promise.resolve())
   }
 
   private async withFileLock<T>(aFilePath: string, aAction: () => Promise<T>): Promise<T> {
-    const queueKey = resolve(aFilePath).toLowerCase()
+    const queueKey = pathCaseKey(resolve(aFilePath))
     const previous = this.writeQueues.get(queueKey) ?? Promise.resolve()
     const next = previous
       .catch(() => undefined)

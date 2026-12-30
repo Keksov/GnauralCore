@@ -22,6 +22,8 @@ import { randomUUID } from "node:crypto"
 import { writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 
+import { HOST_PATHS, type PathPlatform } from "./path-platform"
+
 const VOICE_BLOCK = /<voice\b[^>]*>[\s\S]*?<\/voice>/g
 const VOICE_TYPE = /<type>\s*(-?\d+)\s*<\/type>/
 const VOICE_DESCRIPTION = /<description>([^<]*)<\/description>/
@@ -31,8 +33,10 @@ const PREPARSE_ENTRY = /<entry\b[^>]*\btype="preparse"[^>]*>/gi
 const GENERATOR_ATTR = /(\bgenerator=")([^"]*)(")/i
 
 /** Уже абсолютный путь: с буквой диска (C:\…, C:/…) или UNC (\\сервер\…). Ровно то, что паскаль
- *  считает абсолютным через ExtractFileDrive. */
-function isAbsolutePath(aPath: string): boolean {
+ *  считает абсолютным через ExtractFileDrive. Под Linux и macOS абсолютен ведущий «/» (LMX-D17), а путь
+ *  Windows остаётся как написан: файла по нему нет, и ссылка видна битой, а не склеенной с чужой папкой. */
+function isAbsolutePath(aPath: string, aPaths: PathPlatform): boolean {
+  if (!aPaths.windows && aPath.startsWith("/")) return true
   return /^[a-z]:[\\/]/i.test(aPath) || aPath.startsWith("\\\\")
 }
 
@@ -41,10 +45,10 @@ const escapeXml = (aValue: string): string => aValue.replace(/[&<>"]/g, (aChar) 
 const unescapeXml = (aValue: string): string =>
   aValue.replace(/&quot;/g, '"').replace(/&gt;/g, ">").replace(/&lt;/g, "<").replace(/&amp;/g, "&")
 
-/** `aBaseDir` + относительный путь, разделители — как в Windows (Gnaural принимает и те и те). */
-function joinBase(aBaseDir: string, aRelative: string): string {
-  const base = aBaseDir.replace(/[\\/]+$/, "")
-  return `${base}\\${aRelative.replace(/^[\\/]+/, "")}`
+/** `aBaseDir` + относительный путь, между ними — разделитель ОС (внутри ссылки Gnaural принимает и те и те). */
+function joinBase(aBaseDir: string, aRelative: string, aPaths: PathPlatform): string {
+  const base = aBaseDir.replace(aPaths.windows ? /[\\/]+$/ : /\/+$/, "")
+  return `${base}${aPaths.path.sep}${aRelative.replace(/^[\\/]+/, "")}`
 }
 
 /**
@@ -56,7 +60,7 @@ function joinBase(aBaseDir: string, aRelative: string): string {
  * `<description>` — человеческая подпись, и превращать её в путь нельзя). Идемпотентна: повторный
  * вызов с тем же `aBaseDir` ничего не меняет.
  */
-export function absolutizeScheduleRefs(aXml: string, aBaseDir: string): string {
+export function absolutizeScheduleRefs(aXml: string, aBaseDir: string, aPaths: PathPlatform = HOST_PATHS): string {
   if (aBaseDir.trim() === "") return aXml
 
   const withVoices = aXml.replace(VOICE_BLOCK, (aBlock) => {
@@ -65,8 +69,8 @@ export function absolutizeScheduleRefs(aXml: string, aBaseDir: string): string {
     const descriptionMatch = VOICE_DESCRIPTION.exec(aBlock)
     if (descriptionMatch === null) return aBlock
     const raw = unescapeXml(descriptionMatch[1] ?? "").trim()
-    if (raw === "" || isAbsolutePath(raw)) return aBlock
-    const absolute = escapeXml(joinBase(aBaseDir, raw))
+    if (raw === "" || isAbsolutePath(raw, aPaths)) return aBlock
+    const absolute = escapeXml(joinBase(aBaseDir, raw, aPaths))
     return aBlock.replace(VOICE_DESCRIPTION, `<description>${absolute}</description>`)
   })
 
@@ -74,8 +78,8 @@ export function absolutizeScheduleRefs(aXml: string, aBaseDir: string): string {
     const attrMatch = GENERATOR_ATTR.exec(aTag)
     if (attrMatch === null) return aTag
     const raw = unescapeXml(attrMatch[2] ?? "").trim()
-    if (raw === "" || isAbsolutePath(raw)) return aTag
-    const absolute = escapeXml(joinBase(aBaseDir, raw))
+    if (raw === "" || isAbsolutePath(raw, aPaths)) return aTag
+    const absolute = escapeXml(joinBase(aBaseDir, raw, aPaths))
     return aTag.replace(GENERATOR_ATTR, `$1${absolute}$3`)
   })
 }
