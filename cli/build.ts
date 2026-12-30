@@ -1,7 +1,7 @@
 // Builds the engine and the generators of the examples on Windows x64, Linux x86_64 and macOS arm64.
-// Plan linux-macos, LMX4.5 (LMX-D8, LMX-D22). On Windows it gives the same bytes as build_x64.bat and examples/*/build.bat.
+// Plan linux-macos, LMX4.5 and LMX8.3 (LMX-D8, LMX-D22).
 //
-//   bun build.ts
+//   bun build.ts [clean]        clean: removes build/<platform> and builds nothing; on Windows also build_x64.bat [clean]
 //
 // The engine goes to build/<platform>/, where the hosts look for it (server/gnaural-path.ts); a generator goes beside its
 // example, because a schedule names it by a relative path. Every compiler call takes no config but the one named here (-n).
@@ -77,7 +77,7 @@ const build = (): number => {
     return 2
   }
   const binDir = join(TOOLCHAIN_DIR, "bin", target.fpc)
-  const compiler = join(binDir, process.platform === "win32" ? "fpc.exe" : "fpc")
+  const compiler = (process.platform === "win32" && process.env.FPC_EXE_x64) || join(binDir, process.platform === "win32" ? "fpc.exe" : "fpc")
   const systemUnit = join(TOOLCHAIN_DIR, "units", target.fpc, "rtl", "system.ppu")
   for (const path of [compiler, systemUnit]) {
     if (existsSync(path)) continue
@@ -116,9 +116,14 @@ const build = (): number => {
 }
 
 if (import.meta.main) {
-  if (process.argv.length > 2) {
-    say(`Unknown argument: ${process.argv[2]}. Usage: bun build.ts`)
+  const [option, ...extra] = process.argv.slice(2)
+  if (extra.length > 0 || (option !== undefined && option !== "clean")) {
+    say(`Unknown argument: ${process.argv.slice(2).join(" ")}. Usage: bun build.ts [clean]`)
     process.exitCode = 1
+  } else if (option === "clean") {
+    const dir = join(CLI_DIR, "build", gnauralBuildDirName(process.platform, process.arch))
+    rmSync(dir, { recursive: true, force: true })
+    say(`Removed ${dir}`)
   } else {
     process.exitCode = build()
   }

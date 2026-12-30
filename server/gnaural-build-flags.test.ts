@@ -29,10 +29,12 @@ describe("сборка Gnaural.exe", () => {
     expect(flags).toContain("-B")
   })
 
-  test("build_x64.bat собирает с этим конфигом и своих флагов оптимизации не добавляет", () => {
+  test("сборка идёт с этим конфигом и своих флагов оптимизации не добавляет; build_x64.bat только зовёт build.ts", () => {
+    for (const { args } of compilations("win32", "x64")) expect(args.filter((arg) => /^-O/u.test(arg))).toEqual([])
+    expect(compilations("win32", "x64")[0]!.args).toEqual(["-n", "@fpc-x64.cfg", "Gnaural.pas"])
     const bat = readFileSync(join(CLI, "build_x64.bat"), "utf8")
-    expect(bat).toContain("-n @fpc-x64.cfg Gnaural.pas")
-    expect(bat).not.toMatch(/\s-O\d/u)
+    expect(bat).toContain("build.ts")
+    expect(bat).not.toContain("fpc")
   })
 })
 
