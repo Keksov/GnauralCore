@@ -1389,6 +1389,13 @@ export async function flushPendingProjectWritesAwaited(aTimeoutMs = 5000): Promi
   await settledWithin(Promise.all(inFlight), aTimeoutMs)
 }
 
+/** LMX6.9: есть правка секции или журнала, которой ещё нет на диске, — браузер спросит, прежде чем закрыть вкладку. */
+export function hasUnwrittenProjectChanges(): boolean {
+  if (pendingWrites.size > 0 || pendingUndoLogRefs.size > 0) return true
+  if ([...sections.retries.values()].some((aRetry) => !onlyReads(aRetry))) return true
+  return [...pendingUndoLog.values()].some((aState) => aState.commits.length > 0 || aState.inFlightPromise !== null)
+}
+
 export function flushPendingProjectWrites(): void {
   for (const pending of pendingWrites.values()) {
     clearTimeout(pending.timer)

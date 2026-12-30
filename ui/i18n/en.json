@@ -25,6 +25,7 @@
     "menuOpen": "Open…",
     "menuCyclicSchedule": "Cyclic schedule",
     "menuExit": "Exit",
+    "exitUnsaved": "Some changes could not be written to disk, so the program stays open. Check the connection to the server and choose “Exit” again.",
     "menuProject": "Project",
     "menuProjectNew": "New",
     "menuProjectSaveAs": "Save as…",

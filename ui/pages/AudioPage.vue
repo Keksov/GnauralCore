@@ -330,8 +330,9 @@ import {
 import { QSpinnerHourglass, useQuasar, type QBtnDropdown } from 'quasar'
 import type { AudioFileKind, SpectrogramAnalysisParams } from '../protocol'
 import { useI18n } from 'vue-i18n'
+import { closeHostWindow, exitInBrowser, hasHostWindow } from '@hostkit/shell/browser-exit'
 import { audioApi } from '../audio-api'
-import { activeGtrackLanes, flushAllGtrackLanesBeforeExit, mountedGtrackLanes, useSharedGtrackLanes, type GtrackLanes } from '../composables/use-gtrack-lanes'
+import { activeGtrackLanes, flushAllGtrackLanesBeforeExit, liveGtrackLanes, mountedGtrackLanes, useSharedGtrackLanes, type GtrackLanes } from '../composables/use-gtrack-lanes'
 import { isSameProjectPath, projectPathKey } from '../composables/project-name-rules'
 import { openRenderStallDialog } from '../composables/render-stall-state'
 import { isRenderStoppedError } from '../composables/solo-levels-store'
@@ -348,7 +349,7 @@ import GnauralTransportControls from '../components/GnauralTransportControls.vue
 import FileOpenDialog from '../components/FileOpenDialog.vue'
 import { bindProjectPanelLayout } from '../composables/use-project-panel-layout'
 import { bindOverallGraphsToProject } from '../composables/use-overall-graphs'
-import { clearProjectUndoLogFor, discardPendingUndoLogFor, flushPendingProjectWrites, useProject } from '../composables/use-project'
+import { clearProjectUndoLogFor, discardPendingUndoLogFor, flushPendingProjectWrites, hasUnwrittenProjectChanges, useProject } from '../composables/use-project'
 import { useUndoJournalSettings } from '../composables/use-undo-journal-settings'
 import { writeVoiceStatePatches } from '../composables/use-voice-state'
 import {
@@ -1067,15 +1068,29 @@ function exitApp(): void {
     flushPendingProjectWrites()
     // AppCore binds window.__appcoreExit() to terminate its run loop — window.close() alone only
     // raises WindowCloseRequested, which the AppCore webview library ignores (so it does nothing).
-    const appcoreExit = (window as unknown as { __appcoreExit?: () => void }).__appcoreExit
-    if (typeof appcoreExit === 'function') {
-      appcoreExit()
+    if (closeHostWindow()) return
+    // LMX6.9 (LMX-D3): в браузере окно не закрыть, а остановленному серверу уже ничего не допишешь. Не записалось —
+    // программа остаётся, и правка с ней.
+    if (hasUnsavedWork()) {
+      exiting.value = false
+      $q.notify({ type: 'negative', message: t('audio.exitUnsaved') })
       return
     }
-    // Dev browser (no native host): best-effort — only works for script-opened windows.
-    window.close()
+    await exitInBrowser()
   })()
 }
+
+/** LMX6.9: правка, которой ещё нет на диске, — в файле любой вкладки, в секции проекта или в журнале. */
+function hasUnsavedWork(): boolean {
+  return liveGtrackLanes().some((aLanes) => aLanes.dirty.value) || hasUnwrittenProjectChanges()
+}
+
+// LMX6.9: крестик вкладки с недописанной правкой — штатный вопрос браузера. У окна AppCore крестик свой.
+function warnBeforeUnload(aEvent: BeforeUnloadEvent): void {
+  if (!exiting.value && !hasHostWindow() && hasUnsavedWork()) aEvent.preventDefault()
+}
+onMounted(() => { window.addEventListener('beforeunload', warnBeforeUnload) })
+onBeforeUnmount(() => { window.removeEventListener('beforeunload', warnBeforeUnload) })
 
 // new-project NP4.1 (NP-D10/NP-D12): меню строится из РЕЕСТРА команд, а не из литерального дерева.
 // Здесь остаётся только то, что принадлежит странице: панели, предикаты и обработчики. Порядок
