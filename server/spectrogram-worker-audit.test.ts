@@ -164,7 +164,7 @@ describe.skipIf(!canRun)("F-0164: paths outside the system code page", () => {
       const opened = await w.send({
         cmd: "open-analysis", analysisId: "a", input: basePath, mapInput: true, tileContentHash: "v1", tileCacheDir: join(root, cacheName),
       })
-      expect(opened.mapped).toBe(true)
+      expect(opened.mapped).toBe(process.platform === "win32") // elsewhere the worker reads a private copy (linux-macos LMX5.6)
       const overview = { cmd: "get-tile", analysisId: "a", timeStartSec: 0, timeEndSec: 3, zoom: 3, viewBinCount: 64 }
       expect((await w.send(overview)).diskTileCacheHit).toBe(false)
       expect((await w.send(overview)).diskTileCacheHit).toBe(true)
