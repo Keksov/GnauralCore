@@ -4,6 +4,9 @@ import type { Subprocess } from "bun"
 
 import type { CpuWaiters } from "../../HostKitCore/server/process-cpu-wait"
 import { startProcessDeadline } from "../../HostKitCore/server/process-deadline"
+import { workerPlatformDir } from "./platform-dir"
+
+export { workerPlatformDir }
 
 /**
  * SpectrumCore worker bridge (Spectrogram UI plan, Phase 1).
@@ -27,17 +30,6 @@ import { startProcessDeadline } from "../../HostKitCore/server/process-deadline"
 const WORKER_BASENAME = "SpectrumCoreFftwWorkerProbe"
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000
 const DEFAULT_MAX_CONSECUTIVE_RESTARTS = 5
-
-/** Per-platform bundle subdir + exe name (worker packaging plan, WP-D2). */
-export function workerPlatformDir(
-  aPlatform: string = process.platform,
-  aArch: string = process.arch,
-): string {
-  if (aPlatform === "win32") return "win64"
-  if (aPlatform === "linux") return "linux-x86_64"
-  if (aPlatform === "darwin") return aArch === "arm64" ? "macos-arm64" : "macos-x86_64"
-  return `${aPlatform}-${aArch}`
-}
 
 function workerExeName(aPlatformDir: string): string {
   return aPlatformDir.startsWith("win") ? `${WORKER_BASENAME}.exe` : WORKER_BASENAME

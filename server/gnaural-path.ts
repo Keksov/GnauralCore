@@ -1,6 +1,6 @@
 import { dirname, isAbsolute, resolve } from 'node:path'
 
-import { workerPlatformDir } from './spectrogram-bridge'
+import { workerPlatformDir } from './platform-dir'
 
 export interface GnauralExecutablePathInfo {
   readonly gnauralCwd: string
