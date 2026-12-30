@@ -64,6 +64,7 @@ const rig = () => {
   const acquires: Array<{ solo: string; signal: boolean }> = []
   let nextPid = 100
   const pass = createRenderPass({
+    lowerDelayMs: 0,
     setPriority: (aPid, aLevel) => {
       priorities.push({ pid: aPid, level: aLevel })
     },

@@ -49,6 +49,7 @@ const rig = () => {
   const lines: string[] = []
   const pass = createRenderPass({
     diag: (aLine) => lines.push(aLine),
+    lowerDelayMs: 0,
     setPriority: () => undefined,
     killTree: async () => undefined,
     removeFile: async () => undefined,

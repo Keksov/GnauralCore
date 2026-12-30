@@ -61,7 +61,7 @@ interface Rig {
   readonly start: (aName: string, aDemand: RenderDemand, aActivate?: boolean, aSignal?: AbortSignal) => Started
 }
 
-const makeRig = (): Rig => {
+const makeRig = (aLowerDelayMs = 0): Rig => {
   const priorities: Array<{ pid: number; level: string }> = []
   const killed: number[] = []
   const lines: string[] = []
@@ -69,6 +69,7 @@ const makeRig = (): Rig => {
   let clock = 1000
   let nextPid = 100
   const pass = createRenderPass({
+    lowerDelayMs: aLowerDelayMs,
     setPriority: (aPid, aLevel) => {
       priorities.push({ pid: aPid, level: aLevel })
     },
@@ -115,6 +116,50 @@ const until = async (aCondition: () => boolean): Promise<void> => {
 }
 
 const outcomeOf = (aPromise: Promise<unknown>): Promise<unknown> => aPromise.then(() => "ok", (aError: unknown) => aError)
+
+describe("linux-macos LMX7.5: вне Windows понижение с задержкой — вернуть приоритет там нельзя", () => {
+  const DELAY_MS = 40
+  const pause = (aMs: number): Promise<void> => new Promise((aResolve) => setTimeout(aResolve, aMs))
+
+  test("спрос пропал и вернулся раньше срока — процесс не тронут", async () => {
+    const rig = makeRig(DELAY_MS)
+    const a = rig.start("a", tab("fileA"))
+    await a.spawned
+    rig.pass.control.setFileState(OWNER, "fileA", "background")
+    rig.pass.control.setFileState(OWNER, "fileA", "active")
+    await pause(DELAY_MS * 3)
+    expect(rig.priorities).toEqual([])
+    expect(rig.lines.filter((aLine) => aLine.includes("idle"))).toEqual([])
+    a.finish()
+    await a.result
+  })
+
+  test("спроса нет дольше срока — понижен один раз; пропажа после возврата отсчитывается заново", async () => {
+    const rig = makeRig(DELAY_MS)
+    const a = rig.start("a", tab("fileA"))
+    await a.spawned
+    rig.pass.control.setFileState(OWNER, "fileA", "background")
+    expect(rig.priorities).toEqual([])
+    await until(() => rig.priorities.length > 0)
+    expect(rig.priorities).toEqual([{ pid: a.pid, level: "idle" }])
+    expect(rig.lines.filter((aLine) => aLine.includes("понижен до idle (фон)")).length).toBe(1)
+    rig.pass.control.setFileState(OWNER, "fileA", "active")
+    expect(rig.priorities.at(-1)).toEqual({ pid: a.pid, level: "normal" })
+    a.finish()
+    await a.result
+  })
+
+  test("рендер кончился раньше срока — вышедший процесс не трогают", async () => {
+    const rig = makeRig(DELAY_MS)
+    const a = rig.start("a", tab("fileA"))
+    await a.spawned
+    rig.pass.control.setFileState(OWNER, "fileA", "background")
+    a.finish()
+    await a.result
+    await pause(DELAY_MS * 3)
+    expect(rig.priorities).toEqual([])
+  })
+})
 
 describe("ET4.3: единый пропуск — приоритет по спросу", () => {
   test("1. живой спрос — обычный; вкладка в фон — idle, не брошенный, не обрывается, доходит до кэша", async () => {

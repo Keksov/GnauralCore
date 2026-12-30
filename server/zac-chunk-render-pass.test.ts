@@ -75,6 +75,7 @@ const makeRig = async (): Promise<Rig> => {
   let nextPid = 500
   let clock = 1000
   const pass = createRenderPass({
+    lowerDelayMs: 0,
     setPriority: (aPid, aLevel) => { priorities.push({ pid: aPid, level: aLevel }) },
     killTree: async (aPid) => {
       killed.push(aPid)

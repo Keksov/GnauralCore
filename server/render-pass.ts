@@ -307,6 +307,8 @@ export interface RenderDemandControl {
 export interface RenderPassDeps {
   /** `os.setPriority` по умолчанию; бросок (процесс уже вышел) глотается и пишется в след. */
   readonly setPriority?: (aPid: number, aLevel: RenderPriority) => void
+  /** Через сколько после потери спроса понижать приоритет; 0 — сразу. По умолчанию `LOWER_DELAY_MS`. */
+  readonly lowerDelayMs?: number
   /** Погасить ДЕРЕВО процесса по PID; по умолчанию — HostKitCore/server/process-tree.ts. */
   readonly killTree?: (aPid: number) => Promise<void>
   /** Удалить временный WAV (тесты подставляют свой; ошибки не важны). */
@@ -411,6 +413,8 @@ interface Attempt {
   held: boolean
   /** LAD-D10: по последней проверке рендер стоит в очереди к процессору — это показывается в окне. */
   waitsForCpu: boolean
+  /** Отложенное понижение приоритета (`lowerDelayMs`); null — не ждёт. */
+  lowering: ReturnType<typeof setTimeout> | null
 }
 
 interface JobMeta {
@@ -470,6 +474,11 @@ const defaultSetPriority = (aPid: number, aLevel: RenderPriority): void => {
   osSetPriority(aPid, aLevel === "idle" ? constants.priority.PRIORITY_LOW : constants.priority.PRIORITY_NORMAL)
 }
 
+// linux-macos LMX7.5: в Linux и macOS вернуть приоритет без прав администратора нельзя (EACCES). А спрос открытого файла
+// на десятки миллисекунд пропадает, пока страница меняет один запрос другим: понизь мы сразу — показанный файл считался
+// бы на приоритете фоновых до конца. Поэтому там понижает только пропажа, которая держится.
+const LOWER_DELAY_MS = process.platform === "win32" ? 0 : 1_000
+
 const stateKey = (aOwner: string, aFileKey: string): string => `${aOwner}\u0000${aFileKey}`
 
 const levelWord = (aLevel: JobLevel): string => (aLevel === "background" ? "фон" : "брошен")
@@ -484,6 +493,7 @@ const seconds = (aMs: number): number => Math.round(aMs / 100) / 10
 
 export const createRenderPass = (aDeps: RenderPassDeps = {}): RenderPass => {
   const setPriority = aDeps.setPriority ?? defaultSetPriority
+  const lowerDelayMs = aDeps.lowerDelayMs ?? LOWER_DELAY_MS
   const killTree = aDeps.killTree ?? killProcessTree
   const removeFile = aDeps.removeFile ?? ((aPath: string) => unlink(aPath))
   const diag = aDeps.diag ?? ((): void => undefined)
@@ -647,16 +657,38 @@ export const createRenderPass = (aDeps: RenderPassDeps = {}): RenderPass => {
     }
   }
 
+  const lower = (aJob: Job, aLevel: JobLevel): void => {
+    applyPriority(aJob, "idle")
+    line(aJob, `понижен до idle (${levelWord(aLevel)})`)
+  }
+
+  const lowerLater = (aJob: Job): void => {
+    const attempt = aJob.attempt
+    attempt.lowering = setTimeout(() => {
+      attempt.lowering = null
+      if (aJob.level === "normal" || aJob.attempt !== attempt || attempt.killed || aJob.settled) return
+      lower(aJob, aJob.level)
+    }, lowerDelayMs)
+    attempt.lowering.unref?.()
+  }
+
   /** Применить смену уровня к уже запущенному процессу и сказать об этом в следе (SWR-D6). */
   const announce = (aJob: Job, aPrev: JobLevel | null, aNext: JobLevel): void => {
+    if (aJob.attempt.lowering !== null) {
+      // Процесс ещё на обычном приоритете: вернулся спрос — понижать нечего, сменился фон на «брошен» — скажет таймер.
+      if (aNext !== "normal") return
+      clearTimeout(aJob.attempt.lowering)
+      aJob.attempt.lowering = null
+      return
+    }
     if (aNext === "normal") {
       applyPriority(aJob, "normal")
       line(aJob, "обычный приоритет (спрос)")
       return
     }
     if (aPrev === null || aPrev === "normal") {
-      applyPriority(aJob, "idle")
-      line(aJob, `понижен до idle (${levelWord(aNext)})`)
+      if (lowerDelayMs > 0) lowerLater(aJob)
+      else lower(aJob, aNext)
       return
     }
     // фон <-> брошен: процесс уже в idle, меняется только то, считается ли он под потолком
@@ -863,6 +895,7 @@ export const createRenderPass = (aDeps: RenderPassDeps = {}): RenderPass => {
     starvedMs: 0,
     held: false,
     waitsForCpu: false,
+    lowering: null,
   })
 
   /** SLW-D9: попытки задания — каждая новым вызовом производителя; следующая — только после выхода процесса прежней. */

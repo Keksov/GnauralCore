@@ -83,6 +83,7 @@ const rig = (aOptions: { readonly stallCheckMs?: number; readonly waiters?: () =
   const cacheDir = join(dir, "cache")
   const pass = createRenderPass({
     killTree: engine.killTree,
+    lowerDelayMs: 0,
     setPriority: () => undefined,
     diag: (aLine) => lines.push(aLine),
     now,

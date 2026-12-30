@@ -71,6 +71,7 @@ const rig = () => {
   const chunkPids: number[] = []
   let nextPid = 100
   const pass = createRenderPass({
+    lowerDelayMs: 0,
     setPriority: (aPid, aLevel) => { priorities.push({ pid: aPid, level: aLevel }) },
     killTree: async (aPid) => {
       killed.push(aPid)

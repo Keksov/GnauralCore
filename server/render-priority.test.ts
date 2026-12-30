@@ -39,6 +39,7 @@ const makeRig = () => {
   const spawned: Array<{ pid: number; input: string; out: string }> = []
   let nextPid = 500
   const renderPass = createRenderPass({
+    lowerDelayMs: 0,
     setPriority: (aPid, aLevel) => {
       priorities.push({ pid: aPid, level: aLevel })
     },
