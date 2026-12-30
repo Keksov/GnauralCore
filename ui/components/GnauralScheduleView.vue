@@ -2292,7 +2292,7 @@ function handleMainWheel(event: WheelEvent): void {
   const localX = event.clientX - rect.left
   const anchorSec = xToTime(plotRect, localX)
 
-  if (event.ctrlKey) {
+  if (event.ctrlKey) { // колесо: ctrlKey
     const factor = event.deltaY < 0 ? 0.84 : 1.18
     zoomTimeViewport(factor, anchorSec)
     scheduleRender()
