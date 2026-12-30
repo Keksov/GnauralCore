@@ -1,4 +1,5 @@
 solfeggio.exe
+/solfeggio
 *.ppu
 *.o
 *.rst
