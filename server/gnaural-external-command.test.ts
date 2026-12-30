@@ -173,8 +173,13 @@ const dumpVoice = async (aName: string, aType: number, aDescription: string, aEn
     stdout: "pipe",
     stderr: "pipe",
   })
-  engine.stdin.write("команда движку\n")
-  void engine.stdin.flush()
+  try {
+    engine.stdin.write("команда движку\n")
+    await engine.stdin.flush()
+  } catch (error) {
+    // Дамп без генератора короче записи: под Linux движок успевает выйти, и труба уже закрыта. Ему эти байты не нужны.
+    if ((error as { code?: string }).code !== "EPIPE") throw error
+  }
   const [stdout, stderr, code] = await Promise.all([new Response(engine.stdout).text(), new Response(engine.stderr).text(), engine.exited])
   const ms = performance.now() - from
   // Перед JSON движок печатает по строке на загруженный PCM-голос; сервер их тоже пропускает (schedule-dump.ts).

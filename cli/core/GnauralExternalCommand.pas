@@ -15,6 +15,8 @@ unit GnauralExternalCommand;
       его в IDLE) стал бы обычным процессом. Называем тот класс, который ребёнок получил бы по умолчанию;
     * пустой аргумент под unix — RTL кладёт вместо него nil, а nil — конец argv: пропали бы и все следующие.
       Поэтому execv зовём сами, из OnForkEvent;
+    * пустой stdin под unix — iotNull открывает /dev/null с исключительным замком (FileOpen без fmShareNoLocking), и
+      второй движок, запускающий генератор в тот же миг, получает отказ. Открываем сами, без замка;
     * отказ запуска под unix — родитель о нём не узнаёт, он видит код 127. Причину пишет в stderr сам ребёнок;
     * смерть от сигнала под unix — ExitCode отвечает нулём, то есть «успех».
 }
@@ -225,7 +227,12 @@ begin
         child.PipeBufferSize := PIPE_BUFFER_BYTES;
         { stdin генератора пуст: по нашему идут команды движка, а живая труба держала бы читающего её до срока.
           Строка обязана стоять после Options — poUsePipes назначает трубу всем трём. }
+        {$IFDEF UNIX}
+        child.InputDescriptor.CustomHandle := FpOpen('/dev/null', O_RDONLY);
+        child.InputDescriptor.IOType := iotHandle;
+        {$ELSE}
         child.InputDescriptor.IOType := iotNull;
+        {$ENDIF}
 
         {$IFDEF WINDOWS}
         child.Priority := inheritedPriority;
