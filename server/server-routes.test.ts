@@ -26,6 +26,7 @@ import { createGnauralSettingsStore } from "./gnaural-settings"
 import { checkNewProjectDefaults } from "./noname-template"
 import { createProjectStore, projectDirName, resolveProjectLogDir } from "./project-store"
 import { RenderStoppedError } from "./render-pass"
+import { revealCommand } from "./routes/projects"
 import { createGnauralApiHandler } from "./server-routes"
 import { createVersionLogStore } from "./version-log-store"
 
@@ -482,7 +483,7 @@ describe("GAF2.1: проекты", () => {
     }
     expect(callsSince(from)).toEqual(["beforeRename(\"<корень>/files/a-copy.gnaural\")"])
     expect(existsSync(file("a-new.gnaural"))).toBe(true)
-    expect(spawned).toEqual([tidy(`explorer.exe ${(await realProjects.getProject(ids.a))!.dir}`)])
+    expect(spawned).toEqual([tidy(revealCommand(process.platform, (await realProjects.getProject(ids.a))!.dir).join(" "))])
   })
 
   test("выгрузка и загрузка", async () => {

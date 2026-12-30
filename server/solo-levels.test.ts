@@ -155,7 +155,7 @@ describe("PCV-D21: служба уровней", () => {
     // Память: тот же отпечаток — без рендера.
     await service.get("C:/p/a.gnaural", [1])
     expect(calls).toEqual(["C:/p/a.gnaural|1", "C:/p/a.gnaural|2", "C:/p/b.gnaural|1"])
-    expect(service.forgetFile?.("c:/P/A.gnaural")).toBe(2)
+    expect(service.forgetFile?.(process.platform === "linux" ? "C:/p/a.gnaural" : "c:/P/A.gnaural")).toBe(2)
     await service.get("C:/p/a.gnaural", [1])
     await service.get("C:/p/a.gnaural", [2])
     await service.get("C:/p/b.gnaural", [1])

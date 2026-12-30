@@ -233,7 +233,12 @@ function expectSameBytes(aActual: Buffer, aExpected: Buffer, aWhat: string): voi
   )
 }
 
-const STATS_RE = /^Render stats: peakPrivateBytes=(\d+) pcm=mapped:(\d+),copied:(\d+),skipped:(\d+)\r?$/m
+// Only Windows maps the WAV and tells the peak; elsewhere the loader copies and the peak is -1 (LMX-D26, LMX4.4).
+const windows = process.platform === "win32"
+const PCM_LINE = windows ? "PCM mapped" : "PCM copied"
+/** mapped, copied, skipped */
+const pcmCounts = (aLoaded: number, aSkipped: number): string[] => (windows ? [aLoaded, 0, aSkipped] : [0, aLoaded, aSkipped]).map(String)
+const STATS_RE = /^Render stats: peakPrivateBytes=(-?\d+) pcm=mapped:(\d+),copied:(\d+),skipped:(\d+)\r?$/m
 
 // ---------------------------------------------------------------------------------------------------
 
@@ -270,12 +275,13 @@ describe.if(canRun)("EPM1.1: a PCM voice reads its WAV through a memory map (rea
         expect(full.pcm.length).toBeGreaterThanOrEqual(totalFrames * 4)
         expectSameBytes(full.pcm.subarray(0, totalFrames * 4), expectedOutput(ref, 0, totalFrames), `${label} full`)
         // EPM-D6: the per-voice line names the mode, the last line reports the process.
-        expect(full.stdout).toContain(`  PCM mapped: ${join(dir, "voice.wav")} (${ref[0].length} samples, `)
+        expect(full.stdout).toContain(`  ${PCM_LINE}: ${join(dir, "voice.wav")} (${ref[0].length} samples, `)
         expect(full.stdout).not.toContain("Loaded PCM")
         const stats = STATS_RE.exec(full.stdout)
         expect(stats).not.toBeNull()
-        expect(Number(stats?.[1])).toBeGreaterThan(0)
-        expect(stats?.slice(2)).toEqual(["1", "0", "0"])
+        if (windows) expect(Number(stats?.[1])).toBeGreaterThan(0)
+        else expect(stats?.[1]).toBe("-1")
+        expect(stats?.slice(2)).toEqual(pcmCounts(1, 0))
 
         if (threads === 1) continue // GRS-D9: --range refuses one thread
         const ranged = await render(path, join(dir, `${label}-range.wav`), [0.7, 1.9])
@@ -288,7 +294,7 @@ describe.if(canRun)("EPM1.1: a PCM voice reads its WAV through a memory map (rea
           expectedOutput(ref, ranged.firstFrame, inSchedule),
           `${label} --range`,
         )
-        expect(STATS_RE.exec(ranged.stdout)?.slice(2)).toEqual(["1", "0", "0"])
+        expect(STATS_RE.exec(ranged.stdout)?.slice(2)).toEqual(pcmCounts(1, 0))
       }
     }, 120_000)
   }
@@ -363,8 +369,8 @@ describe.if(canRun)("EPM1.2: a muted PCM voice is not loaded in a render to a fi
       const result = await render(schedule, join(dir, `mixed-${range === undefined ? "full" : "range"}.wav`), range)
       expect(result.exitCode).toBe(0)
       expect(result.stdout).toContain(`  PCM skipped (muted): ${join(dir, "muted.wav")}`)
-      expect(result.stdout).toContain(`  PCM mapped: ${join(dir, "sounding.wav")} (`)
-      expect(STATS_RE.exec(result.stdout)?.slice(2)).toEqual(["1", "0", "1"])
+      expect(result.stdout).toContain(`  ${PCM_LINE}: ${join(dir, "sounding.wav")} (`)
+      expect(STATS_RE.exec(result.stdout)?.slice(2)).toEqual(pcmCounts(1, 1))
       const inSchedule = Math.min(result.pcm.length / 4, totalFrames - result.firstFrame)
       expectSameBytes(
         result.pcm.subarray(0, inSchedule * 4),
@@ -374,7 +380,7 @@ describe.if(canRun)("EPM1.2: a muted PCM voice is not loaded in a render to a fi
     }
   }, 120_000)
 
-  test("render to a file: a muted voice's WAV held without sharing is not even opened (control: unmuted — refused)", async () => {
+  test.if(windows)("render to a file: a muted voice's WAV held without sharing is not even opened (control: unmuted — refused)", async () => {
     const dir = await workDir()
     const wav = join(dir, "held.wav")
     await writeFile(wav, makeWav({ channels: 2, rate: 44100, frames: 44100 }))
@@ -416,7 +422,7 @@ describe.if(canRun)("EPM1.2: a muted PCM voice is not loaded in a render to a fi
     ])
     expect(stderr).toBe("")
     expect(exitCode).toBe(0)
-    expect(stdout).toContain(`  PCM mapped: ${join(dir, "voice.wav")} (`)
+    expect(stdout).toContain(`  ${PCM_LINE}: ${join(dir, "voice.wav")} (`)
     expect(stdout).not.toContain("skipped")
     const line = /^live-unmute: voice=0 mutedPeak=(\d+) unmutedPeak=(\d+) sameSynth=(\w+)\r?$/m.exec(stdout)
     expect(line).not.toBeNull()

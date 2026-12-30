@@ -87,7 +87,7 @@ describe.if(canRun)("waitForWrites — дренаж очереди записе�
     expect((await pending).changed).toBe(true)
   })
 
-  test("ключ тот же, что у замка записи: путь в другом регистре ждёт ТУ ЖЕ очередь", async () => {
+  test.if(process.platform !== "linux")("ключ тот же, что у замка записи: путь в другом регистре ждёт ТУ ЖЕ очередь", async () => {
     const { dir, path } = seedDocument(300)
     const store = createGnauralEditorStore(dir)
     const before = await store.loadDocument(path, [dir])

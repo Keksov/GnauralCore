@@ -110,6 +110,19 @@ export const gnauralExeLocksEnabled = (aFile: string): boolean =>
   builtExecutableLocksEnabled(aFile, gnauralExecutable())
 
 /**
+ * Файл из корпуса владельца (MindWaveCore/uitest/corpus — в git его нет и быть не должно). Нет файла — красное, как и с exe;
+ * машина, на которую корпус не едет (мак, CI — LMX-D19), говорит об этом сама: `GNAURAL_CORPUS_LOCKS=skip`. null — пропуск
+ * или отказ. Звать на верхнем уровне файла теста.
+ */
+export const ownerCorpusFile = (aFile: string, aPath: string): string | null =>
+  builtExecutableLocksEnabled(aFile, {
+    what: "файл корпуса владельца",
+    path: aPath,
+    howToGet: "Корпус не в git: он есть на машине владельца и на стенде, куда его доставили",
+    skipEnv: "GNAURAL_CORPUS_LOCKS",
+  }) ? aPath : null
+
+/**
  * Фикстура, которая лежит в git. Её нет — путь устарел после переезда или файл потерян: отказ при
  * загрузке файла теста, а не пропуск. Возвращает тот же путь.
  */

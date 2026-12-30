@@ -274,7 +274,7 @@ describe("tolerant read (S7)", () => {
     store.forget(dir)
 
     expect((await store.listCommits(dir)).map((aCommit) => aCommit.cid)).toEqual(["r"])
-    const names = await readdir(dir)
+    const names = (await readdir(dir)).sort()
     expect(names.filter((aName) => aName.endsWith(".jsonl"))).toEqual(["seg-00000001.jsonl", "seg-00000002.jsonl"])
     expect(names.filter((aName) => aName.startsWith("seg-00000003.jsonl.broken-")).length).toBe(1)
     expect((await store.getRefs(dir)).main).toBe("r")

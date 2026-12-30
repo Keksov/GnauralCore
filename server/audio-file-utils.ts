@@ -1,5 +1,5 @@
 import { realpathSync } from "node:fs"
-import { extname, isAbsolute, relative, resolve } from "node:path"
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path"
 import type { AudioFileKind } from "./protocol"
 
 const AUDIO_FILE_EXTENSIONS = new Map<string, AudioFileKind>([
@@ -41,11 +41,15 @@ export const getAudioFileKind = (aPath: string): AudioFileKind | null => {
   return AUDIO_FILE_EXTENSIONS.get(extname(aPath).toLowerCase()) ?? null
 }
 
+/** The path with its links resolved. A missing file has no real path of its own, but its folder has: compared raw with a
+ *  root whose real path differs (macOS: /var is a link to /private/var) it would read as «outside», 403 instead of 404. */
 const canonicalizePathForCheck = (aPath: string): string => {
   try {
     return realpathSync(aPath)
   } catch {
-    return resolve(aPath)
+    const path = resolve(aPath)
+    const parent = dirname(path)
+    return parent === path ? path : join(canonicalizePathForCheck(parent), basename(path))
   }
 }
 

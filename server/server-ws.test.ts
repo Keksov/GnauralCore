@@ -389,7 +389,7 @@ describe("ET1.1: многопутевая подписка сокета на р�
     expect(trace).toEqual([`unwatch ${A}`, `unwatch ${B}`, `unwatch ${B}`])
   })
 
-  test("releaseScheduleWatchers: путь в другом регистре снимается у ВСЕХ сокетов, прочие пути остаются", async () => {
+  test.if(process.platform !== "linux")("releaseScheduleWatchers: путь в другом регистре снимается у ВСЕХ сокетов, прочие пути остаются", async () => {
     const { trace, handler } = spyStand()
     const a = fakeSocket()
     const b = fakeSocket()

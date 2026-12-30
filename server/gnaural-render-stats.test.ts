@@ -89,7 +89,10 @@ async function pipeline(aDir: string) {
   return { lines, renderer, source }
 }
 
-const FIELDS = String.raw` peakPrivateMB=\d+\.\d pcm=mapped:(\d+),copied:(\d+),skipped:(\d+)$`
+/** Only Windows maps the WAV and tells the peak; elsewhere the loader copies and there is no peak (LMX-D26, LMX4.4). */
+const windows = process.platform === "win32"
+const pcmCounts = (aLoaded: number, aSkipped: number): string[] => (windows ? [aLoaded, 0, aSkipped] : [0, aLoaded, aSkipped]).map(String)
+const FIELDS = String.raw`${windows ? String.raw` peakPrivateMB=\d+\.\d` : ""} pcm=mapped:(\d+),copied:(\d+),skipped:(\d+)$`
 const endLine = (aLines: readonly string[], aLabel: RegExp): RegExpExecArray | null => {
   for (const line of aLines) {
     if (!line.startsWith("render завершён ")) continue
@@ -112,20 +115,20 @@ describe.if(canRun)("EPM2.1: the render pass's trace carries the process's peak 
       const response = await renderer.createAudioFileResponse(schedule, "gnaural", "wav", true)
       expect(response.status).toBe(200)
       const full = endLine(lines, /^stats\.gnaural$/)
-      expect(full?.slice(2, 5)).toEqual(["2", "0", "0"])
+      expect(full?.slice(2, 5)).toEqual(pcmCounts(2, 0))
 
       // A graph of voice 0 alone — spectrogram-audio-source spawns the engine; voice 1 muted in the set.
       lines.length = 0
       await source.acquire(schedule, "gnaural", [0])
       const solo = endLine(lines, /^stats\.gnaural$/)
-      expect(solo?.slice(2, 5)).toEqual(["1", "0", "1"])
+      expect(solo?.slice(2, 5)).toEqual(pcmCounts(1, 1))
 
       // A chunk of the same set (--range) — through the same pass, its own label.
       lines.length = 0
       const window = await source.renderRangeToWav(schedule, [0], 0.5, 1.5, join(dir, "chunk.wav"))
       expect(window).not.toBeNull()
       const chunk = endLine(lines, /кусок .* solo=0$/)
-      expect(chunk?.slice(2, 5)).toEqual(["1", "0", "1"])
+      expect(chunk?.slice(2, 5)).toEqual(pcmCounts(1, 1))
     } finally {
       await source.dispose()
     }
@@ -184,7 +187,8 @@ async function startLiveEngine(aSchedule: string) {
     send,
     waitFor,
     stdout: () => stdout,
-    stderr: () => stderr,
+    /** Without what ALSA and JACK print themselves while PortAudio asks them for devices (Linux). */
+    stderr: () => stderr.replace(/^(?:ALSA lib |Cannot connect to server |jack server |JackShm).*\n?/gmu, ""),
     positions: (): number[] =>
       [...stdout.matchAll(/"event":"playback_progress","pos":([\d.]+)/g)].map((aMatch) => Number(aMatch[1])),
     quit: async (): Promise<number | null> => {
@@ -220,8 +224,8 @@ describe.if(canRun)("EPM2.1 (EPM-D7): the live engine holds the WAV mapped; the 
   test("load maps the WAV (write in place refused); recursive rm of the folder passes; the engine quits cleanly", async () => {
     const { folder, wavPath, schedule } = await liveProject(true)
     const engine = await startLiveEngine(schedule)
-    expect(engine.stdout()).toContain(`  PCM mapped: ${wavPath} (`)
-    expect(writeInPlaceRefused(wavPath)).toBe("EBUSY")
+    expect(engine.stdout()).toContain(`  ${windows ? "PCM mapped" : "PCM copied"}: ${wavPath} (`)
+    expect(writeInPlaceRefused(wavPath)).toBe(windows ? "EBUSY" : null)
     await rm(folder, { recursive: true, force: false })
     expect(existsSync(folder)).toBe(false)
     expect(await engine.quit()).toBe(0)
@@ -234,7 +238,7 @@ describe.if(canRun)("EPM2.1 (EPM-D7): the live engine holds the WAV mapped; the 
       const engine = await startLiveEngine(schedule)
       engine.send({ cmd: "start" })
       expect(await engine.waitFor(() => engine.positions().some((aPos) => aPos >= 0.5))).toBe(true)
-      expect(writeInPlaceRefused(wavPath)).toBe("EBUSY")
+      expect(writeInPlaceRefused(wavPath)).toBe(windows ? "EBUSY" : null)
       await rm(folder, { recursive: true, force: false })
       expect(existsSync(folder)).toBe(false)
       // The synth keeps reading the mapped pages of the unlinked file: a view of a deleted file must not

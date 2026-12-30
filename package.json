@@ -3,8 +3,8 @@
   "version": "0.1.0",
   "private": true,
   "//": "GCY3.2 (plan gnauralcity, GCY-D28): scripts only, no dependencies — those belong to ui/ and server/, each with its own package.json; do not `bun install` here.",
-  "//scripts": "`test` is the module's verify: ui AND server in one run (the night step `gnaural-tests` of MindWaveCore/uitest/src/verify-steps.ts; validate-qa.js derives that step's coverage from this very string). NO_PROXY is set BEFORE the process starts (Bun reads the proxy once; F-0012), \"$npm_execpath\" is the Bun that called `bun run` — see server/package.json. GNAURAL_AUDIO_TESTS passes through from the caller's environment (AGENTS.md п. 6b).",
+  "//scripts": "`test` is the module's verify: ui AND server in one run (the night step `gnaural-tests` of MindWaveCore/uitest/src/verify-steps.ts; validate-qa.js derives that step's coverage from this very string). NO_PROXY is set BEFORE the process starts (Bun reads the proxy once; F-0012), \"$npm_execpath\" is the Bun that called `bun run` — see server/package.json. --parallel gives every file a fresh global (without it a file sees its neighbour's singletons, and the ORDER of files differs by OS: red on Linux and macOS, linux-macos LMX7.1) and takes a third of the time. The files left out of it run alone after it: they play sound and measure milliseconds, and validate-qa.js holds that every file left out is named in the second run. GNAURAL_AUDIO_TESTS passes through from the caller's environment (AGENTS.md п. 6b).",
   "scripts": {
-    "test": "NO_PROXY=localhost,127.0.0.1,::1 \"$npm_execpath\" test ui server"
+    "test": "NO_PROXY=localhost,127.0.0.1,::1 \"$npm_execpath\" test --parallel=4 --path-ignore-patterns=server/gnaural-start-cancel.test.ts --path-ignore-patterns=server/gnaural-stdin-latency.test.ts --path-ignore-patterns=server/gnaural-render-stats.test.ts ui server && NO_PROXY=localhost,127.0.0.1,::1 \"$npm_execpath\" test server/gnaural-start-cancel.test.ts server/gnaural-stdin-latency.test.ts server/gnaural-render-stats.test.ts"
   }
 }

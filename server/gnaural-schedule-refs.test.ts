@@ -6,13 +6,13 @@
 // оставит PCM-голос молчать. Поэтому проверки идут парами «переписали / не тронули».
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { dirname, join, sep } from "node:path"
 
 import { describe, expect, test } from "bun:test"
 
 import { absolutizeScheduleRefs, writeScheduleWorkCopy } from "./gnaural-schedule-refs"
 
-const BASE = "C:\\Users\\1\\Music\\ForestMeditation"
+const BASE = process.platform === "win32" ? "C:\\Users\\1\\Music\\ForestMeditation" : "/home/1/Music/ForestMeditation"
 
 const voice = (aType: number, aDescription: string): string =>
   `<voice><id>0</id><type>${aType}</type><description>${aDescription}</description></voice>`
@@ -20,7 +20,7 @@ const voice = (aType: number, aDescription: string): string =>
 describe("absolutizeScheduleRefs", () => {
   test("PCM-голос: относительное имя wav становится абсолютным", () => {
     const out = absolutizeScheduleRefs(voice(2, "00Nature.wav"), BASE)
-    expect(out).toContain(`<description>${BASE}\\00Nature.wav</description>`)
+    expect(out).toContain(`<description>${BASE}${sep}00Nature.wav</description>`)
   })
 
   test("НЕ-PCM голос не трогается — там подпись, а не путь", () => {
@@ -48,14 +48,14 @@ describe("absolutizeScheduleRefs", () => {
   })
 
   test("подпапка сохраняется, разделители нормализуются", () => {
-    const out = absolutizeScheduleRefs(voice(2, "samples/rain.wav"), `${BASE}\\`)
-    expect(out).toContain(`<description>${BASE}\\samples/rain.wav</description>`)
+    const out = absolutizeScheduleRefs(voice(2, "samples/rain.wav"), `${BASE}${sep}`)
+    expect(out).toContain(`<description>${BASE}${sep}samples/rain.wav</description>`)
   })
 
   test("preparse: атрибут generator становится абсолютным, остальные атрибуты целы", () => {
     const xml = '<entry type="preparse" generator="gen\\make.exe" duration="10"/>'
     const out = absolutizeScheduleRefs(xml, BASE)
-    expect(out).toContain(`generator="${BASE}\\gen\\make.exe"`)
+    expect(out).toContain(`generator="${BASE}${sep}gen\\make.exe"`)
     expect(out).toContain('duration="10"')
   })
 
@@ -66,7 +66,7 @@ describe("absolutizeScheduleRefs", () => {
 
   test("спецсимволы XML в пути экранируются", () => {
     const out = absolutizeScheduleRefs(voice(2, "R&amp;B loop.wav"), BASE)
-    expect(out).toContain(`<description>${BASE}\\R&amp;B loop.wav</description>`)
+    expect(out).toContain(`<description>${BASE}${sep}R&amp;B loop.wav</description>`)
   })
 
   test("30 PCM-голосов реального расписания переписываются все", () => {
@@ -89,7 +89,7 @@ describe("writeScheduleWorkCopy — размещение рабочей копи
       const copy = await writeScheduleWorkCopy(source, sourceXml, "sl", async () => projectTmp)
 
       expect(dirname(copy)).toBe(projectTmp)
-      expect(await readFile(copy, "utf8")).toContain(`<description>${sourceDir}\\00Nature.wav</description>`)
+      expect(await readFile(copy, "utf8")).toContain(`<description>${sourceDir}${sep}00Nature.wav</description>`)
       // Ровно то, что владелец видит глазами: рядом с его файлом ничего не появилось.
       expect((await readdir(sourceDir)).filter((aName) => aName.startsWith("."))).toEqual([])
     } finally {

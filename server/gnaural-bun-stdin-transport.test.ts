@@ -180,15 +180,17 @@ describe.if(canRun)("ESR-D10: труба Bun.spawn до движка и обра
     //     `Bun.spawn(…, { stdin: "pipe" })`, что и в продуктовом `ensureProcess`. Это и есть тот
     //     случай, ради которого канарейка заведена: bun сменил транспорт, и весь путь ввода движка
     //     (поток-читатель на блокирующем ReadLn) рассчитан теперь не на то, что ему дали.
-    if (readyEvent?.stdin !== "pipe") {
+    // Род stdin движок называет только под Windows, иначе — "unknown" (Bun там отдаёт сокет, и чтению всё равно).
+    const expected = process.platform === "win32" ? "pipe" : "unknown"
+    if (readyEvent?.stdin !== expected) {
       throw new Error(
-        `движок объявил stdin=${JSON.stringify(readyEvent?.stdin)}, а не "pipe". ` +
+        `движок объявил stdin=${JSON.stringify(readyEvent?.stdin)}, а не ${JSON.stringify(expected)}. ` +
           "undefined = exe старее ESR1.1c (или это базовый exe — тогда красный ожидаем); " +
           "иное значение = bun отдал движку не трубу.\n" +
           `exe: ${gnauralExePath}\ncwd: ${gnauralCwd}\n${engine.transcript()}`,
       )
     }
-    expect(readyEvent?.stdin).toBe("pipe")
+    expect(readyEvent?.stdin).toBe(expected)
   }, 20_000)
 
   test("неизвестная команда, записанная в stdin через Bun.spawn, получает ack, и quit закрывает движок", async () => {

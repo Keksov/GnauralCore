@@ -191,7 +191,7 @@ describe.if(canRun)("SLW1.3: строка пульса движка (насто�
     // Несколько секунд синтеза: строки synth есть, и в них предмет — голос самой старой единицы или блок сведения.
     expect(synth.length).toBeGreaterThanOrEqual(1)
     for (const p of synth) expect(p.what).toMatch(/^voice #\d+ id=\d+ \S|^mix block at frame \d+$|^start of synthesis$|^tail \(sequential\)$/u)
-    expect(run.lines.filter((l) => l.text.startsWith("  PCM mapped: ")).length).toBe(2)
+    expect(run.lines.filter((l) => /^ {2}PCM (?:mapped|copied): /u.test(l.text)).length).toBe(2)
   }, RENDER_TIMEOUT_MS)
 
   test("--range: окно внутри балка и окно, задевающее хвост — итог = frameCount = кадрам файла, Range: после end", async () => {

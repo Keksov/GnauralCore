@@ -21,7 +21,7 @@
 import { readdir, rm, stat } from "node:fs/promises"
 import { dirname, join } from "node:path"
 
-import { liveProcessStartStamp } from "./process-identity"
+import { liveProcessBornAtMs } from "./process-identity"
 
 /** `.solo-`/`.solor-` (GnauralCore render inputs), `.sl-`/`.pm-` (MindWaveCore single-loop / mute). */
 const RENDER_TEMP = /^\.(?:solo|solor|sl|pm)-(\d+)-[0-9a-f-]{36}\.gnaural$/i
@@ -55,13 +55,10 @@ export async function sweepStaleRenderTemps(
   return { removed: first.removed + second.removed, freedBytes: first.freedBytes + second.freedBytes }
 }
 
-/** FILETIME (100 ns since 1601) of the Unix epoch, ms. */
-const FILETIME_EPOCH_MS = 11_644_473_600_000
-
 /** Is the server that wrote this copy still running? Born after the copy — another process got its pid. */
 const ownerIsAlive = (aPid: number, aWrittenAtMs: number): boolean => {
-  const born = liveProcessStartStamp(aPid)
-  return born !== null && Number(born) / 10_000 - FILETIME_EPOCH_MS <= aWrittenAtMs
+  const born = liveProcessBornAtMs(aPid)
+  return born !== null && born <= aWrittenAtMs
 }
 
 async function sweepDir(dir: string, aNowMs: number, aGraceMs: number): Promise<SweptTemps> {

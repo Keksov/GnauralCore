@@ -9,7 +9,8 @@ const win = process.platform === "win32"
 
 describe("isPathInsideBase", () => {
   test("a path inside a normal folder root is inside", () => {
-    expect(isPathInsideBase("C:\\Users\\1", "C:\\Users\\1\\proj\\.history")).toBe(true)
+    const root = win ? "C:\\Users\\1" : "/home/1"
+    expect(isPathInsideBase(root, join(root, "proj", ".history"))).toBe(true)
   })
 
   test("the base itself is inside", () => {

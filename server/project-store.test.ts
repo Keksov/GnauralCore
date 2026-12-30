@@ -73,10 +73,14 @@ afterEach(async () => {
   await Promise.all(fixtureRoots.splice(0).map((aRoot) => rm(aRoot, { recursive: true, force: true }).catch(() => undefined)))
 })
 
+/** Держателя файла и тома различает только Windows; регистр имени не различают Windows и macOS (LMX-D17). */
+const onWindows = process.platform === "win32"
+const foldsCase = process.platform !== "linux"
+
 const HASH8_SUFFIX = /-[0-9a-f]{8}$/
 
 describe("project identity + folder layout (PR1.1 / PR-D2, PR-D3)", () => {
-  test("the same file in a different path case lands in the same project dir", () => {
+  test.if(foldsCase)("the same file in a different path case lands in the same project dir", () => {
     const path = join(tmpdir(), "kksc-id", "MySchedule.gnaural")
     expect(projectDirName(path.toUpperCase())).toBe(projectDirName(path.toLowerCase()))
     expect(projectDirName(path)).toMatch(HASH8_SUFFIX)
@@ -256,7 +260,7 @@ describe("ProjectStore core API (PR1.3 / PR-D5, PR-D8)", () => {
     expect(first.sourceStatus).toBe("ok")
     expect(existsSync(join(root, PROJECTS_DIR_NAME, first.id, PROJECT_FILE_NAME))).toBe(true)
 
-    const second = await store.openProject(source.toUpperCase())
+    const second = await store.openProject(foldsCase ? source.toUpperCase() : source)
     expect(second.id).toBe(first.id)
     expect(second.source.path).toBe(first.source.path)
 
@@ -838,7 +842,7 @@ const projectDirsOnDisk = async (aProjectsRoot: string): Promise<string[]> => {
 }
 
 describe("«Очистить» — всё или ничего (NP7.5 / NP-D28)", () => {
-  test("ЗАМОК (а): документ занят — 409 «stop playback and retry», и НИ журнал, НИ файл не изменились", async () => {
+  test.if(onWindows)("ЗАМОК (а): документ занят — 409 «stop playback and retry», и НИ журнал, НИ файл не изменились", async () => {
     const fixture = await makeDefaultProjectFixture()
     const seeded = await seedNonameInWork(fixture)
     const documentsDir = join(fixture.root, DOCUMENTS_DIR_NAME)
@@ -1514,7 +1518,7 @@ describe("копия проекта: «Сохранить как» (NP2.2 / NP-D
     // copyFileAtomic: без первого отказ был бы тем же 409, но уже после копирования во временный.
     await expectStoreErrorMessage(fixture.store.copyProject(source.info.id, source.path), 409, "onto itself")
     // Регистр пути не лазейка: идентичность проекта сворачивает регистр (PR-D2).
-    await expectStoreErrorMessage(fixture.store.copyProject(source.info.id, source.path.toUpperCase()), 409, "onto itself")
+    if (foldsCase) await expectStoreErrorMessage(fixture.store.copyProject(source.info.id, source.path.toUpperCase()), 409, "onto itself")
     expect(await readFile(source.path, "utf8")).toBe(COPY_SOURCE_XML)
   })
 
@@ -1725,7 +1729,7 @@ describe("переименование проекта (NP2.3 / NP-D5)", () => {
     expect(await readdir(join(fixture.root, PROJECTS_DIR_NAME))).toEqual([result.project.id])
   })
 
-  test("ЗАМОК: открытый файл журнала держит папку — 409 с кодом ОС и полный откат", async () => {
+  test.if(onWindows)("ЗАМОК: открытый файл журнала держит папку — 409 с кодом ОС и полный откат", async () => {
     const fixture = await renameFixture()
     const source = await seedSourceProject(fixture, "Занятый.gnaural")
 
@@ -1858,19 +1862,16 @@ describe("переименование проекта (NP2.3 / NP-D5)", () => {
       "",
       "   ",
       "под/каталог.gnaural",
-      "под\\каталог.gnaural",
       "..",
-      "..\\выход.gnaural",
+      "../выход.gnaural",
       "две..точки.gnaural",
       ".скрытый.gnaural",
       "имя.txt",
       "имя",
       "имя.gnaural ",
       "имя.gnaural.",
-      'имя"кавычка.gnaural',
-      "имя?знак.gnaural",
-      "имя|труба.gnaural",
       `${"я".repeat(250)}.gnaural`,
+      ...(onWindows ? ["под\\каталог.gnaural", "..\\выход.gnaural", 'имя"кавычка.gnaural', "имя?знак.gnaural", "имя|труба.gnaural"] : []),
     ]) {
       await expectStoreError(fixture.store.renameProject(source.info.id, bad), 400)
     }
@@ -1878,7 +1879,7 @@ describe("переименование проекта (NP2.3 / NP-D5)", () => {
     expect(await snapshotTree(fixture.filesDir)).toEqual(filesBefore)
   })
 
-  test("смена ТОЛЬКО регистра — законное переименование: файл переименован, папка та же (PR-D2)", async () => {
+  test.if(foldsCase)("смена ТОЛЬКО регистра — законное переименование: файл переименован, папка та же (PR-D2)", async () => {
     const fixture = await renameFixture()
     const source = await seedSourceProject(fixture, "тихий вечер.gnaural")
     const newPath = join(fixture.filesDir, "Тихий Вечер.gnaural")
@@ -1928,7 +1929,7 @@ describe("переименование проекта (NP2.3 / NP-D5)", () => {
 })
 
 describe("переименование: том и отказы fs.rename (NP2.3 / NP-D5)", () => {
-  test("assertSameVolume: разные корни — отказ с EXDEV в тексте; тот же корень в другом регистре — ок", () => {
+  test.if(onWindows)("assertSameVolume: разные корни — отказ с EXDEV в тексте; тот же корень в другом регистре — ок", () => {
     let caught: unknown = null
     try {
       assertSameVolume(join("C:", "a", "x.gnaural"), join("D:", "b", "y.gnaural"))
@@ -2854,8 +2855,9 @@ describe("список проектов под задержкой диска —
   // Глубина обхода: readdir корня → project.json → readdir папки проекта → readdir подпапки → stat файла.
   const DEPTH = 5
   // Граница — из правила LRL-D3 «параллельно с ограничением PROJECT_DISK_CONCURRENCY»: ⌈обращений / ограничение⌉
-  // волн плюс глубина плюс 2 (запас LRL-D6). Прежний код — не меньше 254 × L.
-  const boundMs = (Math.ceil(CALLS / PROJECT_DISK_CONCURRENCY) + DEPTH + 2) * L
+  // волн плюс глубина плюс 2 (запас LRL-D6). Прежний код — не меньше 254 × L. Волна длится столько, сколько на деле
+  // длилось обращение: таймер на 20 мс под нагрузкой соседних файлов даёт и 23.
+  const WAVES = Math.ceil(CALLS / PROJECT_DISK_CONCURRENCY) + DEPTH + 2
 
   test("29 проектов формы корня владельца при задержке L на каждое обращение — ≤ (⌈209/8⌉ + глубина + 2) × L, один обход, не больше 8 одновременно, размеры прежние", async () => {
     const root = await makeFixtureDir()
@@ -2906,17 +2908,19 @@ describe("список проектов под задержкой диска —
     expect({ dirs, files }).toEqual({ dirs: 66, files: 84 })
 
     // Обращения к диску — настоящие, но каждое ждёт L до вызова; счёт и пик одновременных.
-    const counts = { calls: 0, readdir: 0, inFlight: 0, maxInFlight: 0 }
+    const counts = { calls: 0, readdir: 0, inFlight: 0, maxInFlight: 0, totalMs: 0 }
     const delayed = <A, R>(aKind: string, aFn: (aArg: A) => Promise<R>) => async (aArg: A): Promise<R> => {
       counts.calls += 1
       if (aKind === "readdir") counts.readdir += 1
       counts.inFlight += 1
       counts.maxInFlight = Math.max(counts.maxInFlight, counts.inFlight)
+      const calledAt = performance.now()
       try {
         await Bun.sleep(L)
         return await aFn(aArg)
       } finally {
         counts.inFlight -= 1
+        counts.totalMs += performance.now() - calledAt
       }
     }
     const diskAccess: ProjectStoreDiskAccess = {
@@ -2930,12 +2934,13 @@ describe("список проектов под задержкой диска —
     const started = performance.now()
     const listed = await store.listProjects()
     const elapsedMs = performance.now() - started
-    console.log(`[LRL2.1] список ${PROJECTS} проектов при L=${L} мс: ${Math.round(elapsedMs)} мс (граница ${boundMs} мс = ${boundMs / L} × L), обращений ${counts.calls}, одновременно ≤ ${counts.maxInFlight}`)
+    const boundMs = WAVES * Math.max(L, counts.totalMs / counts.calls)
+    console.log(`[LRL2.1] список ${PROJECTS} проектов при L=${L} мс: ${Math.round(elapsedMs)} мс (граница ${Math.round(boundMs)} мс = ${WAVES} волн), обращений ${counts.calls}, одновременно ≤ ${counts.maxInFlight}`)
 
     expect({ projects: listed.length, calls: counts.calls, readdir: counts.readdir }).toEqual({ projects: PROJECTS, calls: CALLS, readdir: 1 + PROJECTS + PROJECTS + 8 })
     expect(counts.maxInFlight).toBeLessThanOrEqual(PROJECT_DISK_CONCURRENCY)
     expect(counts.maxInFlight).toBe(PROJECT_DISK_CONCURRENCY)
-    expect(Math.round(elapsedMs)).toBeLessThanOrEqual(boundMs)
+    expect(elapsedMs).toBeLessThanOrEqual(boundMs)
     // Ответ — тот же, что дал бы прежний код: порядок по updatedAt (убывание), размеры проекта и журнала.
     expect(listed.map((aInfo) => aInfo.updatedAt)).toEqual([...listed.map((aInfo) => aInfo.updatedAt)].sort().reverse())
     for (const info of listed) {

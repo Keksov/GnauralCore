@@ -223,7 +223,7 @@ describe("ET1.2: spectrogram:release-file закрывает анализы фа
     }
   })
 
-  test("путь сравнивается правилом идентичности проекта: другой регистр и разделители — тот же файл", async () => {
+  test.if(process.platform === "win32")("путь сравнивается правилом идентичности проекта: другой регистр и разделители — тот же файл", async () => {
     const { session, worker } = newSession(false)
     try {
       await open(session, A)

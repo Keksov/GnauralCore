@@ -92,7 +92,8 @@ const worker = (): Worker => {
   }
 }
 
-describe.skipIf(!canRun)("the server's cache and cleanup over WAVs the worker maps (WMM-D6)", () => {
+// Only Windows: elsewhere the worker maps no files (LMX-D26).
+describe.skipIf(!canRun || process.platform !== "win32")("the server's cache and cleanup over WAVs the worker maps (WMM-D6)", () => {
   test("render cache: a rename over the mapped cache file fails with EPERM and the render still succeeds; the analysis reads what it read", async () => {
     const dir = await mkdtemp(join(tmpdir(), "wmm21-cache-"))
     dirs.push(dir)

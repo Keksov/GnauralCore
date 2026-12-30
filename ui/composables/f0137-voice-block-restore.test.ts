@@ -20,13 +20,13 @@
 //     неизвестен — шаг без поля и строка следа; внешняя правка файла — в шаг идёт НОВЫЙ блок, а не устаревший.
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createPinia, getActivePinia, setActivePinia } from 'pinia'
 import { effectScope, nextTick, ref, type EffectScope } from 'vue'
 
-import { BUILT_EXE_SKIP_VALUE, gnauralExeLocksEnabled } from '../../server/gnaural-exe-locks'
+import { gnauralExeLocksEnabled, ownerCorpusFile } from '../../server/gnaural-exe-locks'
 import { resolveGnauralExecutablePath } from '../../server/gnaural-path'
 import { createScheduleDumper } from '../../server/schedule-dump'
 import type { GnauralScheduleData, ProjectUndoLogCommit } from '../protocol'
@@ -140,17 +140,7 @@ const FOREST_SEED = join(
   'ForestMeditation.gnaural',
 )
 const FOREST_SHA256 = '4b9b5c72d516fbeeee78208ce633b888166d6477bd218fee4eff02af7ecd44f0'
-const HAS_SEED = existsSync(FOREST_SEED)
-const SKIP_MISSING = process.env.GNAURAL_EXE_LOCKS === BUILT_EXE_SKIP_VALUE
-if (HAS_EXE && !HAS_SEED) {
-  if (SKIP_MISSING) {
-    console.warn(`[f0137] ПРОПУСК части ForestMeditation: посева нет (${FOREST_SEED}); GNAURAL_EXE_LOCKS=skip`)
-  } else {
-    test('F-0137: посев ForestMeditation на месте', () => {
-      throw new Error(`посева нет: ${FOREST_SEED} — корпус uitest гитигнорен; на машине без него GNAURAL_EXE_LOCKS=skip`)
-    })
-  }
-}
+const HAS_SEED = HAS_EXE && ownerCorpusFile('f0137-voice-block-restore.test.ts', FOREST_SEED) !== null
 
 type Fork = 'same-model' | 'reload'
 

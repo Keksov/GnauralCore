@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 
+import { modifierText } from '../../../HostKitCore/ui/app/client-modifier'
+
 import {
   buildHotkeyHelp,
   classifyHotkeyFocusFacts,
@@ -238,7 +240,7 @@ describe('buildHotkeyHelp', () => {
 
   test('every combination of one command lands in a single row', () => {
     const rows = buildHotkeyHelp(commands, t).flatMap((s) => s.rows)
-    expect(rows.find((r) => r.id === 'redo')?.combo).toBe('Ctrl+Shift+Z / Ctrl+Y')
+    expect(rows.find((r) => r.id === 'redo')?.combo).toBe(modifierText('Ctrl+Shift+Z / Ctrl+Y'))
     expect(rows.find((r) => r.id === 'play')?.combo).toBe('Space')
   })
 
@@ -260,12 +262,12 @@ describe('buildHotkeyHelp', () => {
 
 describe('formatHotkey (AH-D12 help panel labels)', () => {
   test('letters, named keys, punctuation and arrows', () => {
-    expect(formatHotkey(letterKey('s', { ctrl: true }))).toBe('Ctrl+S')
-    expect(formatHotkey(letterKey('z', { ctrl: true, shift: true }))).toBe('Ctrl+Shift+Z')
+    expect(formatHotkey(letterKey('s', { ctrl: true }))).toBe(modifierText('Ctrl+S'))
+    expect(formatHotkey(letterKey('z', { ctrl: true, shift: true }))).toBe(modifierText('Ctrl+Shift+Z'))
     expect(formatHotkey(namedKey('Home', { alt: true }))).toBe('Alt+Home')
     expect(formatHotkey(codeKey('Comma', { shift: true }))).toBe('Shift+,')
-    expect(formatHotkey(namedKey('ArrowLeft', { ctrl: true, shift: true }))).toBe('Ctrl+Shift+←')
-    expect(formatHotkey({ code: 'Digit1', ctrl: true })).toBe('Ctrl+1')
+    expect(formatHotkey(namedKey('ArrowLeft', { ctrl: true, shift: true }))).toBe(modifierText('Ctrl+Shift+←'))
+    expect(formatHotkey({ code: 'Digit1', ctrl: true })).toBe(modifierText('Ctrl+1'))
   })
 })
 

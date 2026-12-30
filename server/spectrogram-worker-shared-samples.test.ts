@@ -236,7 +236,8 @@ describe.skipIf(!canRun)("analyses of one content share one decode; a patch copi
   // the 254 MB channel, and the worker grew by one copy per set. Mapped, `decodedBytes` (private memory)
   // does not grow at all, `mappedBytes` counts the file once for both channels, and the picture is the
   // one the decoded copy gives — before and after a patch.
-  test("mapInput: both channels on one mapping, decodedBytes 0, mappedBytes once; tiles equal the decoded copy, patched too", async () => {
+  // Only Windows: elsewhere the worker maps no files (LMX-D26).
+  test.if(process.platform === "win32")("mapInput: both channels on one mapping, decodedBytes 0, mappedBytes once; tiles equal the decoded copy, patched too", async () => {
     const dir = await mkdtemp(join(tmpdir(), "wmm11-map-"))
     dirs.push(dir)
     const left = tone(SECONDS, 440, 0.3)

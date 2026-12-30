@@ -32,7 +32,7 @@ import { join, resolve } from 'node:path'
 import { AudioCacheManifest } from '../../server/audio-cache-manifest'
 import { createAudioRenderer } from '../../server/audio-render'
 import { createClipSummaryService } from '../../server/clip-summary'
-import { gnauralExeLocksEnabled, requireTrackedFixture } from '../../server/gnaural-exe-locks'
+import { gnauralExeLocksEnabled, ownerCorpusFile } from '../../server/gnaural-exe-locks'
 import { resolveGnauralExecutablePath } from '../../server/gnaural-path'
 import { writeScheduleWorkCopy } from '../../server/gnaural-schedule-refs'
 import { applyVoiceMuteMap } from '../../server/gnaural-solo-render'
@@ -42,10 +42,11 @@ import { segmentsToPoints } from './gtrack-model'
 import { clipShapeFromSummary, pcmClipLaunches, pcmLevelAt, type PcmClipLaunch, type PcmClipShape } from './pcm-clip-events'
 
 const { gnauralExePath, gnauralCwd } = resolveGnauralExecutablePath()
-const FOREST = requireTrackedFixture(
+const FOREST = ownerCorpusFile(
+  'pcm-clip-events-engine.test.ts',
   resolve(import.meta.dir, '../../../MindWaveCore/uitest/corpus/forest/files/ForestMeditation/ForestMeditation.gnaural'),
 )
-const canRun = gnauralExeLocksEnabled('pcm-clip-events-engine.test.ts')
+const canRun = gnauralExeLocksEnabled('pcm-clip-events-engine.test.ts') && FOREST !== null
 
 const FS = 44100
 const LSB = 1 / 32768
@@ -182,8 +183,8 @@ describe.if(canRun)('PCV1.3 модель запусков клипа проти�
 
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'pcv13-engine-'))
-    xml = readFileSync(FOREST, 'utf8')
-    const out = await spawnText(['--dump-schedule', FOREST])
+    xml = readFileSync(FOREST!, 'utf8')
+    const out = await spawnText(['--dump-schedule', FOREST!])
     schedule = JSON.parse(out.slice(out.indexOf('{'))) as GnauralScheduleData
     const manifest = new AudioCacheManifest(join(dir, 'm.json'), [join(dir, 'conv'), join(dir, 'clip')])
     const renderer = createAudioRenderer({
@@ -213,7 +214,7 @@ describe.if(canRun)('PCV1.3 модель запусков клипа проти�
 
   const renderSolo = async (aVoice: GnauralScheduleVoice): Promise<Int16Array> => {
     const solo = applyVoiceMuteMap(xml, new Map(schedule.voices.map((aV) => [aV.id, aV.id !== aVoice.id])))
-    const work = await writeScheduleWorkCopy(FOREST, solo, 'pcv13', async () => dir)
+    const work = await writeScheduleWorkCopy(FOREST!, solo, 'pcv13', async () => dir)
     const wav = join(dir, `solo-${aVoice.id}.wav`)
     await spawnText([work, '-o', wav])
     const { dataOffset, dataBytes } = await readWavDataRegion(wav)

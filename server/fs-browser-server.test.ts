@@ -151,8 +151,8 @@ describe("POST /fs/mkdir (NP7.16, NP-D47)", () => {
     expect(taken.status).toBe(409)
     expect(await reasonOf(taken)).toBe("exists")
 
-    // Measured: Bun's mkdir would CREATE «CON» literally — the server must refuse it itself.
-    const device = await fetch(mkdirUrl(treeRoot, "CON"), { method: "POST" })
+    // Measured: Bun's mkdir would CREATE «CON» literally — the server must refuse it itself. Elsewhere CON is a plain name.
+    const device = await fetch(mkdirUrl(treeRoot, process.platform === "win32" ? "CON" : ".."), { method: "POST" })
     expect(device.status).toBe(400)
     expect(await reasonOf(device)).toBe("invalid-name")
 
