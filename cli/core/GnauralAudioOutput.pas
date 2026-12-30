@@ -31,7 +31,34 @@ public
 implementation
 
 uses
+    Math,
     GnauralSoundLibs;
+
+{*******************************************************************************
+* enterSoundLibrary
+* A C library counts on masked floating point exceptions, and FPC unmasks three
+* of them: on macOS opening the output device divides by zero somewhere in
+* CoreAudio, and the engine died of EZeroDivide. A thread the library starts on
+* Linux takes the mask of the one that starts it. Returns the mask to give back.
+*******************************************************************************}
+function enterSoundLibrary: TFPUExceptionMask;
+begin
+    Result := GetExceptionMask;
+    {$ifdef UNIX}
+    SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
+    {$endif}
+end;
+
+{*******************************************************************************
+* leaveSoundLibrary
+*******************************************************************************}
+procedure leaveSoundLibrary(const aMask: TFPUExceptionMask);
+begin
+    {$ifdef UNIX}
+    ClearExceptions(False);
+    SetExceptionMask(aMask);
+    {$endif}
+end;
 
 // Standalone cdecl PortAudio callback — calls synth.fillBuffer
 function portAudioCallback(
@@ -51,13 +78,15 @@ end;
 constructor TAudioOutput.Create(aSynth: TGnauralSynth);
 var
     err: PaError;
+    mask: TFPUExceptionMask;
 begin
     inherited Create;
     Fsynth := aSynth;
     Fstream := nil;
     Finitialized := False;
 
-    try
+    mask := enterSoundLibrary;
+    try try
         requirePortAudio;
 
         err := Pa_Initialize();
@@ -93,30 +122,46 @@ begin
         Pa_Unload;
         raise;
     end;
+    finally
+        leaveSoundLibrary(mask);
+    end;
 end;
 
 destructor TAudioOutput.Destroy;
+var
+    mask: TFPUExceptionMask;
 begin
     stop;
-    if Fstream <> nil then
-    begin
-        Pa_CloseStream(Fstream);
-        Fstream := nil;
+    mask := enterSoundLibrary;
+    try
+        if Fstream <> nil then
+        begin
+            Pa_CloseStream(Fstream);
+            Fstream := nil;
+        end;
+        if Finitialized then
+        begin
+            Pa_Terminate();
+            Finitialized := False;
+        end;
+        Pa_Unload;
+    finally
+        leaveSoundLibrary(mask);
     end;
-    if Finitialized then
-    begin
-        Pa_Terminate();
-        Finitialized := False;
-    end;
-    Pa_Unload;
     inherited Destroy;
 end;
 
 procedure TAudioOutput.start;
 var
     err: PaError;
+    mask: TFPUExceptionMask;
 begin
-    err := Pa_StartStream(Fstream);
+    mask := enterSoundLibrary;
+    try
+        err := Pa_StartStream(Fstream);
+    finally
+        leaveSoundLibrary(mask);
+    end;
     if err <> Ord(paNoError) then
         raise Exception.Create('ERROR: Pa_StartStream failed: ' + string(Pa_GetErrorText(err)));
 end;
@@ -124,12 +169,18 @@ end;
 procedure TAudioOutput.stop;
 var
     err: PaError;
+    mask: TFPUExceptionMask;
 begin
     if Fstream <> nil then
     begin
-        err := Pa_IsStreamActive(Fstream);
-        if err = 1 then
-            Pa_StopStream(Fstream);
+        mask := enterSoundLibrary;
+        try
+            err := Pa_IsStreamActive(Fstream);
+            if err = 1 then
+                Pa_StopStream(Fstream);
+        finally
+            leaveSoundLibrary(mask);
+        end;
     end;
 end;
 
