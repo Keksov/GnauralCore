@@ -43,7 +43,7 @@ describe("isInsideWriteFence (QF3 / F-0071)", () => {
     expect(isInsideWriteFence(fence, join(fence, "..z"))).toBe(true)
   })
 
-  test.if(process.platform === "win32")("a junction inside the fence that leads out of it is outside", async () => {
+  test("a junction (a symlink off Windows) inside the fence that leads out of it is outside", async () => {
     const fence = await makeDir("qf3-wf-fence-")
     const outside = await makeDir("qf3-wf-outside-")
     await symlink(outside, join(fence, "link"), "junction")

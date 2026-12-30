@@ -2260,7 +2260,7 @@ describe("забор песочницы HK_WRITE_FENCE у «Сохранить �
     expect(existsSync(source.path)).toBe(false)
   })
 
-  test.if(process.platform === "win32")("ссылка внутри забора, ведущая наружу (junction), — тоже вне забора", async () => {
+  test("ссылка внутри забора, ведущая наружу (junction, вне Windows — символическая), — тоже вне забора", async () => {
     const fixture = await makeFencedFixture("files")
     const link = join(fixture.filesDir, "ссылка")
     await symlink(fixture.outsideDir, link, "junction")
@@ -2675,12 +2675,12 @@ describe("QF13 (F-0087): занятый перепривязанный прое�
 
   // Отказ ДОСТУПА — не держатель: он не пройдёт сам. Отвечать на него 503 значило бы, что одна испорченная
   // чужая папка навсегда запрещает открывать новые файлы. Такой кандидат пропускается, как прежде.
-  test.if(process.platform === "win32")("кандидат с запретом чтения (ACL, EPERM) — пропускается: новый файл открывается", async () => {
+  test("кандидат с запретом чтения (ACL, вне Windows — chmod) — пропускается: новый файл открывается", async () => {
     const { store, root, docs, id, scp } = await relinked()
     const freshPath = join(docs, "Fresh.gnaural")
     await writeFile(freshPath, "<gnaural/>")
     const EVERYONE = "*S-1-1-0"
-    const deny = Bun.spawnSync(["icacls", scp, "/deny", `${EVERYONE}:(R)`])
+    const deny = onWindows ? Bun.spawnSync(["icacls", scp, "/deny", `${EVERYONE}:(R)`]) : Bun.spawnSync(["chmod", "000", scp])
     let code = "read"
     let fresh = { text: "", message: "" }
     try {
@@ -2692,9 +2692,9 @@ describe("QF13 (F-0087): занятый перепривязанный прое�
       }
       fresh = await outcomeOf(() => store.openProject(freshPath), id)
     } finally {
-      Bun.spawnSync(["icacls", scp, "/remove:d", EVERYONE])
+      Bun.spawnSync(onWindows ? ["icacls", scp, "/remove:d", EVERYONE] : ["chmod", "644", scp])
     }
-    expect(code).toBe("EPERM")
+    expect(code).toBe(onWindows ? "EPERM" : "EACCES")
     expect(fresh.text.startsWith("opened NEW ")).toBe(true)
     expect((await readdir(join(root, PROJECTS_DIR_NAME))).length).toBe(2)
   }, 20_000)
@@ -2737,7 +2737,7 @@ describe("QF13 (F-0084): переименование при project.scp.json «
   // Замечание 1 критика QF13: тот же 403 у записи секций рождает запрет записи в ПАПКУ проекта (ACL), а
   // бит записи файла его не видит. Проба критика qf13c/probe-acl-rename.ts: документ и папка переехали,
   // ответ 403, новый путь не открывается. Запрет — `(WD)` на папке проекта: создать в ней файл нельзя.
-  test.if(process.platform === "win32")("запрет записи в папку проекта (ACL) — 403 до изменений; документ и папка на месте", async () => {
+  test("запрет записи в папку проекта (ACL, вне Windows — chmod) — 403 до изменений; документ и папка на месте", async () => {
     const root = await makeFixtureDir()
     const docs = await makeFixtureDir()
     const source = join(docs, "Fenced.gnaural")
@@ -2747,7 +2747,7 @@ describe("QF13 (F-0084): переименование при project.scp.json «
     await store.putSection(info.id, "voiceState", { kept: true })
     const projectsRoot = join(root, PROJECTS_DIR_NAME)
     const EVERYONE = "*S-1-1-0"
-    const deny = Bun.spawnSync(["icacls", info.dir, "/deny", `${EVERYONE}:(WD)`])
+    const deny = onWindows ? Bun.spawnSync(["icacls", info.dir, "/deny", `${EVERYONE}:(WD)`]) : Bun.spawnSync(["chmod", "555", info.dir])
     let sectionRefusal = 0
     let refusal: { status: number; message: string } | null = null
     try {
@@ -2762,7 +2762,9 @@ describe("QF13 (F-0084): переименование при project.scp.json «
         refusal = isProjectStoreError(error) ? { status: error.status, message: error.message } : { status: -1, message: String(error) }
       }
     } finally {
-      for (const dir of await readdir(projectsRoot)) Bun.spawnSync(["icacls", join(projectsRoot, dir), "/remove:d", EVERYONE])
+      for (const dir of await readdir(projectsRoot)) {
+        Bun.spawnSync(onWindows ? ["icacls", join(projectsRoot, dir), "/remove:d", EVERYONE] : ["chmod", "755", join(projectsRoot, dir)])
+      }
     }
     expect(sectionRefusal).toBe(403)
     expect({ status: refusal?.status, noWrite: /No write permission/.test(refusal?.message ?? "") }).toEqual({ status: 403, noWrite: true })
@@ -2808,7 +2810,7 @@ describe("QF13 (F-0084): переименование при project.scp.json «
 // 503 «held by another process (EPERM)», клиент повторял открытие вечно с ложной плашкой «занят» (проба
 // критика C1: 31 открытие за 133 с). Теперь 403 «нет доступа»: клиент говорит один раз и не повторяет.
 describe("QF13: запрет чтения project.scp.json (ACL) — 403 «нет доступа», а не 503 «занят»", () => {
-  test.if(process.platform === "win32")("openProject и getProject — 403 с кодом; клиент не узнаёт в нём занятость", async () => {
+  test("openProject и getProject — 403 с кодом; клиент не узнаёт в нём занятость", async () => {
     const root = await makeFixtureDir()
     const docs = await makeFixtureDir()
     const source = join(docs, "Denied.gnaural")
@@ -2817,7 +2819,7 @@ describe("QF13: запрет чтения project.scp.json (ACL) — 403 «не�
     const info = await store.openProject(source)
     const scp = join(info.dir, PROJECT_FILE_NAME)
     const EVERYONE = "*S-1-1-0"
-    const deny = Bun.spawnSync(["icacls", scp, "/deny", `${EVERYONE}:(R)`])
+    const deny = onWindows ? Bun.spawnSync(["icacls", scp, "/deny", `${EVERYONE}:(R)`]) : Bun.spawnSync(["chmod", "000", scp])
     const statusOf = async (aRun: () => Promise<unknown>): Promise<{ status: number; message: string }> => {
       try {
         await aRun()
@@ -2833,9 +2835,9 @@ describe("QF13: запрет чтения project.scp.json (ACL) — 403 «не�
       open = await statusOf(() => store.openProject(source))
       get = await statusOf(() => store.getProject(info.id))
     } finally {
-      Bun.spawnSync(["icacls", scp, "/remove:d", EVERYONE])
+      Bun.spawnSync(onWindows ? ["icacls", scp, "/remove:d", EVERYONE] : ["chmod", "644", scp])
     }
-    expect({ open: open.status, get: get.status, code: /\(EPERM\)/.test(open.message), held: /held by another process/.test(open.message) })
+    expect({ open: open.status, get: get.status, code: /\((EPERM|EACCES)\)/.test(open.message), held: /held by another process/.test(open.message) })
       .toEqual({ open: 403, get: 403, code: true, held: false })
     expect(describeWriteFailure(new ProjectApiError(open.message, 403)).kind).toBe("failed")
     expect((await store.openProject(source)).id).toBe(info.id)

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { basename, dirname, join, resolve } from 'node:path'
-import { realpath, rename, rm, stat } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { access, chmod, lstat, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import type { Subprocess } from 'bun'
 import { XMLValidator } from 'fast-xml-parser'
 import { resolveAllowedAudioFilePath } from './audio-file-utils'
@@ -408,11 +409,22 @@ class GnauralEditorStoreImpl implements GnauralEditorStore {
   }
 
   private async commitValidatedContent(aResolvedFile: ResolvedEditorFile, aContent: string): Promise<void> {
-    const tempFilePath = join(aResolvedFile.parentDir, `.${aResolvedFile.baseName}.tmp-${randomUUID()}.gnaural`)
+    // Документ-ссылка (LMX7.2): rename поверх неё сделал бы из ссылки обычный файл, а настоящий остался бы старым.
+    const isLink = await lstat(aResolvedFile.filePath).then((aStat) => aStat.isSymbolicLink(), () => false)
+    const targetPath = isLink ? await this.canonicalizePath(aResolvedFile.filePath) : aResolvedFile.filePath
+    const targetDir = isLink ? dirname(targetPath) : aResolvedFile.parentDir
+    const mode = await this.writableModeOf(aResolvedFile.baseName, targetPath)
+    const tempFilePath = join(targetDir, `.${aResolvedFile.baseName}.tmp-${randomUUID()}.gnaural`)
 
     try {
       try {
-        await Bun.write(tempFilePath, aContent)
+        if (mode === null) {
+          await Bun.write(tempFilePath, aContent)
+        } else {
+          // Права — сразу при создании: личный документ (600) и на миг не должен стать виден другим. chmod — ради umask.
+          await writeFile(tempFilePath, aContent, { encoding: 'utf8', mode })
+          await chmod(tempFilePath, mode)
+        }
       } catch (error) {
         // QF1 (F-0070, п. 4): временный файл — НОВОЕ имя с uuid, держать его некому. EPERM/EACCES
         // здесь — нет прав писать в папку (замер QF1: запрет ACL на запись в папку → EPERM на open).
@@ -425,7 +437,7 @@ class GnauralEditorStoreImpl implements GnauralEditorStore {
       }
       await this.validateStagedFile(tempFilePath)
       try {
-        await rename(tempFilePath, aResolvedFile.filePath)
+        await rename(tempFilePath, targetPath)
       } catch (error) {
         throw (await this.readOnlyRefusal(aResolvedFile, error)) ?? error
       }
@@ -434,6 +446,20 @@ class GnauralEditorStoreImpl implements GnauralEditorStore {
         // Ignore temp cleanup failures.
       })
     }
+  }
+
+  /**
+   * Linux и macOS (LMX7.2): права документа для нового файла; `null` — Windows или документа нет. Rename там проходит и
+   * поверх файла «только для чтения», поэтому отказ — заранее, той же фразой, что у readOnlyRefusal.
+   */
+  private async writableModeOf(aBaseName: string, aTargetPath: string): Promise<number | null> {
+    if (process.platform === 'win32') return null
+    const mode = await stat(aTargetPath).then((aStat) => aStat.mode & 0o777, () => null)
+    if (mode === null) return null
+    await access(aTargetPath, constants.W_OK).catch((aError: unknown) => {
+      throw new GnauralEditorStoreError(403, `${aBaseName} is read-only — clear the read-only attribute to save (${errorCodeOf(aError)})`)
+    })
+    return mode
   }
 
   /**

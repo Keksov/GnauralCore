@@ -12,7 +12,10 @@
 //
 // Держатель — ОТДЕЛЬНЫЙ процесс Windows PowerShell (.NET FileStream, FileShare.Read) — та же подстановка,
 // что в живом замке scenario-f0070-busy-write; отпускается закрытием stdin, PID свой.
-import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+//
+// Linux и macOS (LMX7.2): держатель там записи не мешает, зато rename проходит и поверх файла «только для чтения», а новый
+// файл получает права по умолчанию. Поэтому отказ — до записи, и права документа переходят к новому файлу.
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, test } from "bun:test"
@@ -22,7 +25,8 @@ import { gnauralExeLocksEnabled } from "./gnaural-exe-locks"
 import { resolveGnauralExecutablePath } from "./gnaural-path"
 
 const { gnauralExePath } = resolveGnauralExecutablePath()
-const canRun = gnauralExeLocksEnabled("gnaural-editor-readonly.test.ts") && process.platform === "win32"
+const canRun = gnauralExeLocksEnabled("gnaural-editor-readonly.test.ts")
+const onWindows = process.platform === "win32"
 const POWERSHELL = "C:/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe"
 
 const scheduleXml = (aBaseFreq: number): string => [
@@ -104,15 +108,46 @@ describe.if(canRun)("QF1 п. 4: отказ сохранения — «занят
     const { dir, path } = seedDocument()
     const store = createGnauralEditorStore(dir)
     const before = await store.loadDocument(path, [dir])
-    await icacls([dir, "/deny", `${process.env.USERNAME}:(WD,AD)`])
-    cleanups.push(() => icacls([dir, "/remove:d", `${process.env.USERNAME}`]))
+    if (onWindows) {
+      await icacls([dir, "/deny", `${process.env.USERNAME}:(WD,AD)`])
+      cleanups.push(() => icacls([dir, "/remove:d", `${process.env.USERNAME}`]))
+    } else {
+      chmodSync(dir, 0o555)
+      cleanups.push(() => chmodSync(dir, 0o755))
+    }
     const refusal = await refusalOf(store.saveDocument({ path, content: scheduleXml(220), expectedModifiedAtMs: before.modifiedAtMs }, [dir]))
     expect(refusal.status).toBe(403)
     expect(refusal.message).toMatch(/No write permission/)
     expect(readFileSync(path, "utf8")).toBe(scheduleXml(200))
   })
 
-  test("документ держит другая программа → прежний отказ Node EPERM (клиент: «занят»), не 403", async () => {
+  test.if(!onWindows)("права документа переходят к сохранённому файлу", async () => {
+    const { dir, path } = seedDocument()
+    const store = createGnauralEditorStore(dir)
+    for (const mode of [0o600, 0o664]) {
+      chmodSync(path, mode)
+      const before = await store.loadDocument(path, [dir])
+      await store.saveDocument({ path, content: scheduleXml(200 + mode), expectedModifiedAtMs: before.modifiedAtMs }, [dir])
+      expect((statSync(path).mode & 0o777).toString(8)).toBe(mode.toString(8))
+      expect(readFileSync(path, "utf8")).toBe(scheduleXml(200 + mode))
+    }
+  })
+
+  // Под Windows ссылка на файл требует прав администратора или режима разработчика.
+  test.if(!onWindows)("документ-ссылка: пишется настоящий файл, ссылка остаётся ссылкой", async () => {
+    const { dir, path } = seedDocument()
+    mkdirSync(join(dir, "ссылки"))
+    const link = join(dir, "ссылки", "Ссылка.gnaural")
+    symlinkSync(path, link)
+    const store = createGnauralEditorStore(dir)
+    const before = await store.loadDocument(link, [dir])
+    await store.saveDocument({ path: link, content: scheduleXml(230), expectedModifiedAtMs: before.modifiedAtMs }, [dir])
+    expect(lstatSync(link).isSymbolicLink()).toBe(true)
+    expect(readFileSync(path, "utf8")).toBe(scheduleXml(230))
+    expect([readdirSync(dir).sort(), readdirSync(join(dir, "ссылки"))]).toEqual([["Документ.gnaural", "ссылки"], ["Ссылка.gnaural"]])
+  })
+
+  test.if(onWindows)("документ держит другая программа → прежний отказ Node EPERM (клиент: «занят»), не 403", async () => {
     const { dir, path } = seedDocument()
     const store = createGnauralEditorStore(dir)
     const before = await store.loadDocument(path, [dir])
