@@ -25,6 +25,7 @@ import type { HostSocket } from "../../HostKitCore/server/start"
 import { configureDiagnosticsDir } from "./diagnostics-dir"
 import { FIXTURE_A, FIXTURE_B, makeHarness, restoreInstalledEngine, waitFor } from "./gnaural-fake-engine"
 import type { GnauralSession } from "./gnaural-session"
+import type { StartAbsenceClock } from "./page-absence"
 import {
   createGnauralWsHandler,
   createTransportCommandHub,
@@ -54,10 +55,14 @@ const fakeSocket = (aClientIp = "127.0.0.1"): FakeSocket => {
 }
 
 /** Шпион сессии и окружения: все вызовы — в одну упорядоченную ленту вместе со строками лога. */
-const spyStand = (aOptions: { readonly onCommand?: (aCommand: GnauralTransportCommand) => void } = {}) => {
+const spyStand = (aOptions: {
+  readonly onCommand?: (aCommand: GnauralTransportCommand) => void
+  readonly transportState?: string
+  readonly startPageAbsenceClock?: StartAbsenceClock
+} = {}) => {
   const trace: string[] = []
   const session = {
-    getStatus: () => ({ type: "audio_status", transportState: "idle", renderState: "idle" }),
+    getStatus: () => ({ type: "audio_status", transportState: aOptions.transportState ?? "idle", renderState: "idle" }),
     beginStart: () => {
       trace.push("beginStart")
       return 7
@@ -87,6 +92,7 @@ const spyStand = (aOptions: { readonly onCommand?: (aCommand: GnauralTransportCo
     projectVoiceMuteMap: async () => new Map(),
     projectTempDir: async () => null,
     fallbackDurationSec: () => null,
+    startPageAbsenceClock: aOptions.startPageAbsenceClock,
     emitTransportCommand: (aCommand) => {
       trace.push(`emit ${aCommand}`)
       aOptions.onCommand?.(aCommand)
@@ -120,6 +126,7 @@ describe("L-W3: заявка модуля", () => {
       { type: "audio_seek", positionSec: 0 },
       { type: "audio_set_volume", left: 0, right: 1 },
       { type: "audio_subscribe_schedule", filePath: null },
+      { type: "audio_page_closing" },
       { type: "spectrogram:open", requestId: "r" },
       { type: "spectrogram:close", requestId: "" },
     ]) {
@@ -578,5 +585,109 @@ describe("ET1.3 (ET-D20): audio_status.startedBy — кто запустил д�
     await withLog([], () => handler.message(socket, JSON.stringify({ type: "audio_start", filePath: FIXTURE_A })))
     await waitPlaying(harness, FIXTURE_A)
     expect(lastStatus(harness).startedBy).toBe("client")
+  })
+})
+
+// F-0186: последнюю страницу закрыли — звук останавливается; выгруженная браузером вкладка его не трогает.
+describe("F-0186: звук без единой страницы", () => {
+  /** Стенд с ручными часами: `expire()` — срок вышел; `clocks()` — сколько часов сейчас идёт. */
+  const stand = (aTransportState = "playing", aOnCommand?: () => void) => {
+    const running = new Set<() => void>()
+    const spy = spyStand({
+      transportState: aTransportState,
+      onCommand: aOnCommand,
+      startPageAbsenceClock: (aOnExpired) => {
+        running.add(aOnExpired)
+        return () => { running.delete(aOnExpired) }
+      },
+    })
+    const say = (aSocket: HostSocket, aMessage: object) => withLog([], () => spy.handler.message(aSocket, JSON.stringify(aMessage)))
+    return {
+      ...spy,
+      clocks: () => running.size,
+      expire: () => withLog([], async () => { for (const fire of [...running]) { running.delete(fire); fire() } }),
+      goodbye: (aSocket: HostSocket) => say(aSocket, { type: "audio_page_closing" }),
+      say,
+    }
+  }
+
+  test("страница попрощалась и закрылась, срок вышел — команда stop подписчикам и стоп движка", async () => {
+    const page = fakeSocket().socket
+    const s = stand()
+    s.handler.open(page)
+    await s.goodbye(page)
+    expect(s.clocks()).toBe(0) // человек ещё может остаться: сокет открыт
+    s.handler.close(page)
+    expect(s.trace).toEqual([])
+    expect(s.clocks()).toBe(1)
+    await s.expire()
+    expect(s.trace).toEqual(["emit stop", "stop"])
+  })
+
+  test("вкладку выгрузил браузер (сокет закрылся молча) — звук играет дальше", () => {
+    const page = fakeSocket().socket
+    const s = stand()
+    s.handler.open(page)
+    s.handler.close(page)
+    expect(s.clocks()).toBe(0)
+  })
+
+  test("перезагрузка: страница вернулась до срока — часы сняты; вернулась и молча пропала — новых нет", async () => {
+    const [before, after] = [fakeSocket().socket, fakeSocket().socket]
+    const s = stand()
+    s.handler.open(before)
+    await s.goodbye(before)
+    s.handler.close(before)
+    expect(s.clocks()).toBe(1)
+    s.handler.open(after)
+    expect(s.clocks()).toBe(0)
+    s.handler.close(after)
+    expect(s.clocks()).toBe(0)
+  })
+
+  test("закрыли окно панели, главная страница открыта — ничего; её прощание не переходит на главную", async () => {
+    const [main, panel] = [fakeSocket().socket, fakeSocket().socket]
+    const s = stand()
+    s.handler.open(main)
+    s.handler.open(panel)
+    await s.goodbye(panel)
+    s.handler.close(panel)
+    expect(s.clocks()).toBe(0)
+    s.handler.close(main)
+    expect(s.clocks()).toBe(0)
+  })
+
+  test("человек остался на странице (ответил «Отмена»): следующее её сообщение снимает прощание", async () => {
+    const page = fakeSocket().socket
+    const s = stand()
+    s.handler.open(page)
+    await s.goodbye(page)
+    await s.say(page, { type: "audio_subscribe_schedule", filePath: null })
+    s.handler.close(page)
+    expect(s.clocks()).toBe(0)
+  })
+
+  test("идёт загрузка — стоп; пауза и простой — не трогаются", async () => {
+    for (const [state, expected] of [["loading", ["emit stop", "stop"]], ["paused", []], ["idle", []], ["stopping", []]] as const) {
+      const page = fakeSocket().socket
+      const s = stand(state)
+      s.handler.open(page)
+      await s.goodbye(page)
+      s.handler.close(page)
+      await s.expire()
+      expect([state, s.trace]).toEqual([state, [...expected]])
+    }
+  })
+
+  test("подписчик команды отказал — звук всё равно остановлен", async () => {
+    const page = fakeSocket().socket
+    const s = stand("playing", () => { throw new Error("подписчик упал") })
+    s.handler.open(page)
+    await s.goodbye(page)
+    s.handler.close(page)
+    const realError = console.error
+    console.error = () => undefined
+    try { await s.expire() } finally { console.error = realError }
+    expect(s.trace).toEqual(["emit stop", "stop"])
   })
 })

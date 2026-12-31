@@ -12,6 +12,7 @@ import { configureViewKeys, type HostKeyFunction } from './view-keys'
 import {
   GNAURAL_ANSWERED_MESSAGE_TYPES,
   SPECTROGRAM_MESSAGE_PREFIX,
+  announcePageClosing,
   handleAudioEvent,
   handleConnectionState,
   handleRenderStatusEvent,
@@ -125,6 +126,8 @@ export function createGnauralPlugin(options: GnauralPluginOptions): Plugin {
         onSpectrogram: (handler) => spectrogram.subscribe(handler),
       }
       app.provide(GNAURAL_WS_KEY, gnauralWs)
+      // F-0186: последняя закрытая страница уносит звук с собой. Юниты ставят плагин без окна.
+      if (typeof window !== 'undefined') announcePageClosing(window, (aMessage) => ws.send(aMessage))
       app.provide(GNAURAL_HOST_MENU_ITEMS_KEY, options.menuItems ?? [])
       // Переводчик приложения (vue-i18n ставится загрузкой `i18n` раньше этого плагина) берётся в
       // момент показа — язык мог смениться. Общий у обоих признаков ниже.

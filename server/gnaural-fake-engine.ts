@@ -87,6 +87,8 @@ export interface FakeEngine {
   readonly emitPlaybackCompleted: () => void
   /** Движок умер САМ (не по нашей команде): разрешает `exited`, что будит watchExit. */
   readonly killProcess: () => void
+  /** Строка в stderr живого движка — своя или чужой библиотеки (F-0187). */
+  readonly emitStderr: (aLine: string) => void
   /**
    * Сколько раз ПРОДУКТОВЫЙ код звал `kill()` на процессе (SRK-D5, план
    * `MindWaveCore/docs/stop-refusal-kill`). Это ДЕЙСТВИТЕЛЬНОСТЬ для замка на F-0046: проверка
@@ -108,6 +110,7 @@ export const installFakeEngine = (): FakeEngine => {
   let ackGateOpen = false
   let ackedCount = 0
   let controller: ReadableStreamDefaultController<Uint8Array> | null = null
+  let stderrController: ReadableStreamDefaultController<Uint8Array> | null = null
   /** Убить ПОСЛЕДНИЙ порождённый процесс — этим пользуется `killProcess()` из оснастки. */
   let killLatest: ((aCode: number) => void) | null = null
 
@@ -134,8 +137,10 @@ export const installFakeEngine = (): FakeEngine => {
     const die = (aCode: number): void => {
       if (child.exitCode !== null) return
       child.exitCode = aCode
+      ownStderr?.close()
       settleExited(aCode)
     }
+    let ownStderr: ReadableStreamDefaultController<Uint8Array> | null = null
     const child = {
       exitCode: null as number | null,
       exited,
@@ -165,7 +170,12 @@ export const installFakeEngine = (): FakeEngine => {
           controller = aController
         },
       }),
-      stderr: new ReadableStream<Uint8Array>({ start: () => undefined }),
+      stderr: new ReadableStream<Uint8Array>({
+        start: (aController) => {
+          ownStderr = aController
+          stderrController = aController
+        },
+      }),
     }
     killLatest = die
     return child
@@ -215,6 +225,9 @@ export const installFakeEngine = (): FakeEngine => {
     },
     killProcess: () => {
       killLatest?.(1)
+    },
+    emitStderr: (aLine: string) => {
+      stderrController?.enqueue(encoder.encode(`${aLine}\n`))
     },
     killCount: () => killCalls,
     restore: () => {

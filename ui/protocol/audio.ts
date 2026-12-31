@@ -93,6 +93,14 @@ export interface RenderRedrawRequest {
   readonly filePath: string
 }
 
+/**
+ * F-0186: страница закрывается (вкладку закрыли, перезагрузили или увели на другой адрес). Когда так ушла последняя, сервер
+ * ждёт возвращения (`server/page-absence.ts`) и останавливает звук. Ответа нет. Шлёт `announcePageClosing` (`ws-routes.ts`).
+ */
+export interface AudioPageClosingNotice {
+  readonly type: "audio_page_closing"
+}
+
 export type AudioBrowserMessage =
   | AudioStartRequest
   | AudioStopRequest
@@ -105,6 +113,7 @@ export type AudioBrowserMessage =
   | RenderStopAllRequest
   | RenderRestartAllRequest
   | RenderRedrawRequest
+  | AudioPageClosingNotice
 
 /**
  * ET-D20. Кто запустил движок: `client` — пользователь (`audio_start` клиента по вебсокету),
@@ -418,6 +427,10 @@ export const isValidAudioBrowserMessage = (value: unknown): value is AudioBrowse
 
   if (value.type === "render_redraw") {
     return typeof value.filePath === "string" && value.filePath.trim() !== ""
+  }
+
+  if (value.type === "audio_page_closing") {
+    return true
   }
 
   return false

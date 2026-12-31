@@ -6,7 +6,7 @@
 // регистрирует их `createGnauralPlugin` (`plugin.ts`) — там же сказано, почему порядок важен.
 import { applyRenderStatus, resetRenderStall } from './composables/render-stall-state'
 import { getSoloLevelsStore } from './composables/solo-levels-store'
-import type { AudioServerEvent } from './protocol'
+import type { AudioBrowserMessage, AudioServerEvent } from './protocol'
 import { useAudioStore } from './stores/audio'
 
 // ── FSC3.2a + LC3.2 — КОМАНДЫ, ОТПРАВКА КОТОРЫХ ЗАВОДИТ ЧАСЫ ЖИВОСТИ КАНАЛА ─────────────────────
@@ -62,6 +62,20 @@ export const GNAURAL_ANSWERED_MESSAGE_TYPES: readonly string[] = [
 // вид (например, правый канал) не получил бы своих ответов и крутился бы вечно. Транспорт делает это
 // для любого зарегистрированного префикса (`registerPrefixChannel`); префикс — наш.
 export const SPECTROGRAM_MESSAGE_PREFIX = 'spectrogram:'
+
+/**
+ * F-0186: сказать серверу, что страница закрывается. Событий два, потому что одного не хватает (замер 2026-12-31):
+ * Firefox при перезагрузке и переходе закрывает сокет ДО `pagehide`, а `beforeunload` не приходит, когда вкладку
+ * закрывают программно. Лишнее слово безвредно: если человек остался на странице, её следующее сообщение его снимает.
+ */
+export function announcePageClosing(
+  aPage: Pick<EventTarget, 'addEventListener'>,
+  aSend: (aMessage: AudioBrowserMessage) => unknown,
+): void {
+  const say = (): void => { aSend({ type: 'audio_page_closing' }) }
+  aPage.addEventListener('beforeunload', say)
+  aPage.addEventListener('pagehide', say)
+}
 
 function isAudioEvent(event: { readonly type: string }): boolean {
   return event.type.startsWith('audio_')

@@ -24,6 +24,16 @@ import type {
 
 type PlaybackChildProcess = PipedSubprocess
 
+/**
+ * F-0187: чем движок начинает строку stderr, когда говорит сам (`GnauralApp.pas`: `writeStderrFatalLine` и прочие
+ * `WriteLn(ErrOutput, …)`). В тот же stderr пишут чужие библиотеки: на Linux PortAudio при каждом пуске перебирает
+ * устройства, и ALSA с JACK печатают десятки строк вида «Unknown PCM …» о том, чего на машине нет, — звук при этом играет.
+ * Перечислены свои строки, а не чужие: список чужих не кончается.
+ */
+const ENGINE_REFUSAL_LINE = /^\s*(?:fatal|ERROR|WARNING): /u
+/** Сколько последних чужих строк показать, когда движок умер: причина — в конце. */
+const EXIT_REASON_LINES = 5
+
 
 const isNumber = (value: unknown): value is number => {
   return typeof value === "number" && Number.isFinite(value)
@@ -747,9 +757,10 @@ class GnauralPlaybackSession implements GnauralSession {
     this.childProcess = child
     this.activeRunId = runId
     this.commandWriteQueue = Promise.resolve()
-    void this.forwardStream(runId, child.stdout, "stdout")
-    void this.forwardStream(runId, child.stderr, "stderr")
-    void this.watchExit(runId, child)
+    const foreignStderr: string[] = []
+    void this.forwardStream(runId, child.stdout, "stdout", foreignStderr)
+    const stderrRead = this.forwardStream(runId, child.stderr, "stderr", foreignStderr)
+    void this.watchExit(runId, child, stderrRead, foreignStderr)
     this.publishStatus()
     return true
   }
@@ -825,13 +836,22 @@ class GnauralPlaybackSession implements GnauralSession {
     aRunId: string,
     aStream: ReadableStream<Uint8Array<ArrayBuffer>> | null,
     aStreamName: "stdout" | "stderr",
+    aForeignStderr: string[],
   ): Promise<void> {
     await forEachLine(aStream, async (line) => {
+      const parsedJson = parseJsonLine(line)
+      // F-0187: строка не движка — не ошибка, пока движок жив (см. ENGINE_REFUSAL_LINE). Копится и у вышедшего процесса:
+      // его последние строки читаются уже после `exited`.
+      if (parsedJson === null && aStreamName === "stderr" && (this.activeRunId !== aRunId || !ENGINE_REFUSAL_LINE.test(line))) {
+        console.warn(`[gnaural:stderr] ${line}`)
+        aForeignStderr.push(line)
+        return
+      }
+
       if (this.activeRunId !== aRunId) {
         return
       }
 
-      const parsedJson = parseJsonLine(line)
       if (parsedJson === null) {
         if (aStreamName === "stderr") {
           this.emitError(line, this.activeFilePath)
@@ -841,6 +861,8 @@ class GnauralPlaybackSession implements GnauralSession {
 
       const ack = parseAck(parsedJson)
       if (ack !== null) {
+        // Устройство открыто — значит, сказанное при его поиске ничего не объясняет.
+        if (ack.ok && ack.cmd === "start") aForeignStderr.length = 0
         this.handleAck(ack)
         return
       }
@@ -1096,7 +1118,12 @@ class GnauralPlaybackSession implements GnauralSession {
     this.emit(aEvent)
   }
 
-  private async watchExit(aRunId: string, aChild: PlaybackChildProcess): Promise<void> {
+  private async watchExit(
+    aRunId: string,
+    aChild: PlaybackChildProcess,
+    aStderrRead: Promise<void>,
+    aForeignStderr: readonly string[],
+  ): Promise<void> {
     const exitCode = await aChild.exited
     if (this.activeRunId !== aRunId) {
       return
@@ -1120,6 +1147,15 @@ class GnauralPlaybackSession implements GnauralSession {
       filePath: this.activeFilePath,
     })
     this.publishStatus()
+    if (exitCode === 0) return
+
+    // F-0187: движок умер — теперь чужие строки и есть объяснение: загрузчик не нашёл библиотеку, рантайм упал. Чтение
+    // дожидается конца stderr; поднялся уже новый движок — ошибка старого не его.
+    const filePath = this.activeFilePath
+    await aStderrRead
+    if (this.activeRunId === null && aForeignStderr.length > 0) {
+      this.emitError(aForeignStderr.slice(-EXIT_REASON_LINES).join("\n"), filePath)
+    }
   }
 }
 

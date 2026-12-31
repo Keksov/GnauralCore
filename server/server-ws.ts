@@ -24,6 +24,7 @@ import { resolveAllowedAudioFilePath } from "./audio-file-utils"
 import type { RenderStatusControl } from "./audio-render"
 import type { GnauralSession } from "./gnaural-session"
 import { isSpectrogramClientMessage, isValidAudioBrowserMessage } from "./protocol"
+import { createPageAbsenceWatch, type StartAbsenceClock } from "./page-absence"
 import { projectIdentityKey } from "./project-store"
 import type { RenderDemandControl, RenderPass } from "./render-pass"
 import { SpectrogramAudioSource, type SpectrogramWavCacheFn } from "./spectrogram-audio-source"
@@ -111,6 +112,8 @@ export interface GnauralWsContext {
   /** analysis-memory AMS1.2 (AMS-D2): пределы памяти анализов из настроек компонента — сессия спрашивает их в
    *  момент вытеснения, без перезапуска. Нет — умолчания сессии (контексты, собранные вручную в тестах хоста). */
   readonly analysisMemory?: () => AnalysisMemoryLimits
+  /** F-0186: часы ожидания страницы (`page-absence.ts`); нет — настоящие. Подменяют тесты. */
+  readonly startPageAbsenceClock?: StartAbsenceClock
   /** GCY3.7 (GCY-D25): сообщить подписчикам о команде транспорта — на месте прежнего `releaseTempFile()`. */
   readonly emitTransportCommand: (aCommand: GnauralTransportCommand) => void
 }
@@ -150,6 +153,21 @@ export const createGnauralWsHandler = (aContext: GnauralWsContext): GnauralWsHan
       socketWatchedPaths.delete(aSocket)
     }
   }
+
+  // F-0186: страницы закрыты, и ни одна не вернулась — то же, что «Стоп» с последней из них, включая сообщение подписчикам
+  // (временный файл реплея MindWave). Пауза остаётся: её не слышно, и место в ней ещё пригодится.
+  const pageAbsence = createPageAbsenceWatch<HostSocket>(() => {
+    const { transportState } = aContext.audioSession.getStatus()
+    if (transportState !== "playing" && transportState !== "loading") return
+    console.log("[audio] все страницы закрыты — воспроизведение остановлено")
+    try {
+      aContext.emitTransportCommand("stop")
+    } catch (error) {
+      // Отвечать некому, а звук остановить всё равно надо.
+      console.error("[audio] подписчик команды stop отказал:", error)
+    }
+    aContext.audioSession.stop()
+  }, aContext.startPageAbsenceClock)
 
   const socketSpectrogram = new Map<HostSocket, SpectrogramSession>()
   let spectrogramShutDown = false
@@ -231,6 +249,7 @@ export const createGnauralWsHandler = (aContext: GnauralWsContext): GnauralWsHan
     aSocket: HostSocket,
     aContext: GnauralWsContext,
   ): void => {
+    pageAbsence.closed(aSocket)
     for (const watchedPath of [...(socketWatchedPaths.get(aSocket) ?? [])]) {
       unwatchSocketPath(aSocket, watchedPath)
     }
@@ -255,6 +274,7 @@ export const createGnauralWsHandler = (aContext: GnauralWsContext): GnauralWsHan
   // подключении (SLS-D2, `GnauralCore/ui/stores/audio.ts`). Порядок у MindWave — после `bodymonitor_status`
   // и до снимков реплея (порядок модулей в каркасе, GCY3.7 O2).
   const handleUiOpen = (aSocket: HostSocket, aContext: GnauralWsContext): void => {
+    pageAbsence.opened(aSocket)
     aSocket.send(
       JSON.stringify(aContext.audioSession.getStatus())
     )
@@ -279,6 +299,8 @@ export const createGnauralWsHandler = (aContext: GnauralWsContext): GnauralWsHan
       return
     }
 
+    pageAbsence.spoke(aSocket)
+
     if (isSpectrogramClientMessage(parsed)) {
       // LGT-D6: процесс выходит — сессия, заведённая сейчас, пережила бы уборку и оставила бы свои куски.
       if (spectrogramShutDown) return
@@ -300,6 +322,11 @@ export const createGnauralWsHandler = (aContext: GnauralWsContext): GnauralWsHan
     }
 
     console.log(`[ui:ws] ${parsed.type}`)
+
+    if (parsed.type === "audio_page_closing") {
+      pageAbsence.closing(aSocket)
+      return
+    }
 
     try {
       // ПЕРЕВОРОТ GCY3.7 (GCY-D25) поверх RTC3.1 (RTC-D2), починка F-0044. Временный файл реплея хоста
