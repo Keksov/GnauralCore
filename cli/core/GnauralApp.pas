@@ -2154,6 +2154,7 @@ begin
         // Real-time playback via PortAudio
         startAudioOutput;
 
+        stdoutLine('Output latency: ' + IntToStr(FaudioOutput.OutputLatencyMs) + ' ms');
         WriteLn('Playing... Press Ctrl+C to stop.');
         WriteLn;
 

@@ -256,4 +256,20 @@ describe.if(canRun)("EPM2.1 (EPM-D7): the live engine holds the WAV mapped; the 
       )
     }, 60_000)
   })
+
+  // F-0188: with PortAudio's own choice on Linux (it reports 21 ms) a busy CPU left the device dry, and every gap was a click.
+  // The engine asks for 180; the device rounds that to whole periods of its own (171 on kkmw-ubuntu), so the bound is lower.
+  // macOS keeps what PortAudio chooses: nobody listens to it there (LMX-D12).
+  describe.if(audible && process.platform !== "darwin")(audioLockTitle("F-0188: the device holds enough sound ahead"), () => {
+    test("live playback opens the device with over 100 ms of sound ahead — silent WAV", async () => {
+      const dir = await workDir()
+      await writeFile(join(dir, "voice.wav"), wav(0.5, true))
+      const schedule = join(dir, "short.gnaural")
+      await writeFile(schedule, scheduleXml([pcmVoice(0, "voice.wav", 0.5)]))
+      const child = Bun.spawn([gnauralExePath, schedule], { cwd: gnauralCwd, stdin: "ignore", stdout: "pipe", stderr: "ignore" })
+      const [stdout, code] = await Promise.all([new Response(child.stdout).text(), child.exited])
+      expect(code).toBe(0)
+      expect(Number(/^Output latency: (\d+) ms\r?$/mu.exec(stdout)?.[1])).toBeGreaterThan(100)
+    }, 60_000)
+  })
 })
