@@ -10,9 +10,14 @@
 // GCY3.5 (gnauralcity, GCY-D26): the directory is the HOST's parameter (diagnostics-dir.ts) — MindWave
 // passes its own server/var, the place the uitest readers of this trail look. The one thing that is
 // NOT swallowed: writing with no directory configured throws (a host wiring bug, not an IO hiccup).
-import { appendFile, rm } from "node:fs/promises"
-
-import { diagnosticsLogTarget } from "./diagnostics-dir"
+//
+// GRL2.4 (gnauralcity-release): a workspace writes the whole trail, always and without a limit — the uitest readers
+// keep offsets in the file, and an investigation goes back weeks. In an installed package the trail is written on
+// request only (the Audio page's menu, `PUT /api/ui-diag`) and has the limit of every other log. The page sends its
+// lines in any case: whether they are kept is decided here, for all windows at once.
+import { appendToLog, clearLog, LOG_LIMIT_BYTES } from "../../HostKitCore/server/log-file"
+import { diagnosticsLogPath } from "./diagnostics-dir"
+import type { DetailedTrailState } from "./protocol"
 
 export const UI_DIAG_LOG_FILE_NAME = "ui-diag.log"
 
@@ -20,30 +25,33 @@ export const UI_DIAG_LOG_FILE_NAME = "ui-diag.log"
 const MAX_LINES_PER_BATCH = 500
 const MAX_LINE_CHARS = 2000
 
-let writeChain: Promise<unknown> = Promise.resolve()
+let onRequest = false
+let recording = true
 
-/** Append client lines verbatim (they carry their own timestamps, from the client's own clock). */
+/** A workspace — always recording; on request — as last chosen. Called once, when the module is created. */
+export const configureUiDiag = (aTrail: "always" | { readonly recording: boolean }): void => {
+  onRequest = aTrail !== "always"
+  recording = aTrail === "always" || aTrail.recording
+}
+
+export const uiDiagState = (): DetailedTrailState => ({ onRequest, recording, path: diagnosticsLogPath(UI_DIAG_LOG_FILE_NAME) })
+
+export const setUiDiagRecording = (aRecording: boolean): void => {
+  recording = aRecording
+}
+
+/** Append client lines verbatim (they carry their own timestamps, from the client's own clock); how many were kept. */
 export const uiDiagAppend = (aLines: readonly string[]): number => {
+  if (!recording) return 0
   const lines = aLines
     .slice(0, MAX_LINES_PER_BATCH)
     .map((line) => line.slice(0, MAX_LINE_CHARS).replace(/[\r\n]+/g, " "))
   if (lines.length === 0) return 0
-  const payload = `${lines.join("\n")}\n`
-  const target = diagnosticsLogTarget(UI_DIAG_LOG_FILE_NAME)
-  writeChain = writeChain
-    .catch(() => undefined)
-    .then(() => target.ready)
-    .then(() => appendFile(target.path, payload))
-    .catch(() => undefined)
+  void appendToLog(diagnosticsLogPath(UI_DIAG_LOG_FILE_NAME), `${lines.join("\n")}\n`, onRequest ? LOG_LIMIT_BYTES : null)
   return lines.length
 }
 
 /** Start a fresh trail — the client calls this once per session so one repro is one readable file. */
 export const uiDiagReset = (): void => {
-  const target = diagnosticsLogTarget(UI_DIAG_LOG_FILE_NAME)
-  writeChain = writeChain
-    .catch(() => undefined)
-    .then(() => target.ready)
-    .then(() => rm(target.path, { force: true }))
-    .catch(() => undefined)
+  void clearLog(diagnosticsLogPath(UI_DIAG_LOG_FILE_NAME))
 }

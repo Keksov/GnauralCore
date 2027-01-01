@@ -54,6 +54,7 @@ UI composition contract:
 |---|---|---|
 | `runtimeDir` | Каталог рантайма (GCY-D26): там `var/gnaural-settings.json`, если хост не дал `settings`. | `server/` или `HK_RUNTIME_DIR` — у обоих |
 | `diagnosticsDir` | Каталог диагностических логов (`ui-diag.log`, `fs-browser.log`, `undo-log-perf.log`) — отдельно от рантайма: песочница подменяет рантайм, а след остаётся там, где его ждут читатели (GCY-D26). | свой `server/var` — у обоих |
+| `trailOnRequest` (необязательно) | Подробный след `ui-diag.log` пишется только по просьбе пользователя — пункт меню страницы звука, `PUT /api/ui-diag` — и имеет предел размера, как прочие журналы; без поля — всегда и без предела (GRL2.4). | только установленный пакет Gnauralcity |
 | `userDataRootName` | Имя корня пользовательских данных `%LOCALAPPDATA%\<имя>` (GCY-D27); кэш следует за корнем. | `KKSoundCore` / `Gnauralcity` |
 | `writeFenceRoot` | Заборчик записи песочницы (`""` — нет). | `HK_WRITE_FENCE` — у обоих |
 | `dev` | Дев-режим: серверная половина журнального следа горит безусловно (AGENTS.md, «Журнальный след»). | `HK_DEV=1` (`bun run dev`) — у обоих |

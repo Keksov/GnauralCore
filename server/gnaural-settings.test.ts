@@ -274,6 +274,21 @@ describe("AMS1.2: поле analysisMemory — необязательное, мя
     expect(readAnalysisMemoryLimits(reopened)).toEqual({ keepClosedShown: true, budgetBytes: 10_000_000_000 })
   })
 
+  test("GRL2.4: выбор подробного следа — нет поля значит нет; запись прочих полей его не теряет; негодное — нет", () => {
+    const runtimeDir = nextRuntimeDir()
+    const store = openStore(runtimeDir)
+    expect(store.getDetailedTrail()).toBe(false)
+    expect(store.updateDetailedTrail(true)).toBe(true)
+    store.updateAnalysisMemory({ keepClosedShown: true, budgetGb: 10 })
+    store.updateUserDataRoot("K:\\Moved")
+    expect(openStore(runtimeDir).getDetailedTrail()).toBe(true)
+    expect(store.updateDetailedTrail(false)).toBe(false)
+    expect(store.getAnalysisMemory()).toEqual({ keepClosedShown: true, budgetGb: 10 })
+
+    plantFile(runtimeDir, JSON.stringify({ schemaVersion: 1, userDataRoot: "", newProjectDefaults: null, detailedTrail: "yes" }))
+    expect(openStore(runtimeDir).getDetailedTrail()).toBe(false)
+  })
+
   test("AMS-D4: негодное значение в файле — умолчание ПО ПОЛЮ, без отказа; корень и умолчания читаются как есть", () => {
     const cases: ReadonlyArray<readonly [unknown, { keepClosedShown: boolean; budgetGb: number }]> = [
       [{ keepClosedShown: true, budgetGb: 0 }, { keepClosedShown: true, budgetGb: 3 }],

@@ -4,9 +4,8 @@
 // every timing to var/undo-log-perf.log as well as stdout — a concrete repro's log file shows
 // exactly where server-side time goes. Pure instrumentation: no behavior change, never throws
 // into a request.
-import { appendFile } from "node:fs/promises"
-
-import { diagnosticsLogTarget } from "./diagnostics-dir"
+import { appendToLog } from "../../HostKitCore/server/log-file"
+import { diagnosticsLogPath } from "./diagnostics-dir"
 
 // GCY3.5 (gnauralcity, GCY-D26): the directory is the HOST's parameter (diagnostics-dir.ts) — MindWave
 // passes its own server/var, where this log lived before the move, same as fs-browser-log.ts. Writing
@@ -18,9 +17,7 @@ export const UNDO_LOG_PERF_LOG_FILE_NAME = "undo-log-perf.log"
 // GnauralCore/ui/composables/perf-log.ts; a useful session usually wants BOTH. See AGENTS.md,
 // «Perf diagnostics».
 //
-// OFF since 2026-07-23: the investigation it was written for is closed. Note that var/undo-log-perf.log
-// is append-only and never rotated — it reached ~3 MB during one day of profiling, so switching this
-// back on for a long session means keeping an eye on that file.
+// OFF since 2026-07-23: the investigation it was written for is closed.
 // ON again 2026-08-19 (JLR1.2, docs/journal-lag-repro): F-0024 repro — the event-loop lag probe is
 // the instrument that turns «сервер был занят рендером» from a guess into a measurement, and the
 // handler timings pair with the client's round-trip numbers.
@@ -28,23 +25,16 @@ export const UNDO_LOG_PERF_LOG_FILE_NAME = "undo-log-perf.log"
 // рендер-нагрузкой обработчик append отвечал за 8-16 мс, лага событийного цикла не наблюдалось.
 export const UNDO_LOG_PERF_LOG_ENABLED = false
 
-// Serialize appends so concurrent requests can't interleave a half-written line.
-let writeChain: Promise<unknown> = Promise.resolve()
-
 const stamp = (): string => new Date().toISOString()
 
 function writeLine(aLine: string): void {
-  const target = diagnosticsLogTarget(UNDO_LOG_PERF_LOG_FILE_NAME)
+  const path = diagnosticsLogPath(UNDO_LOG_PERF_LOG_FILE_NAME)
   try {
     console.log(aLine)
   } catch {
     // console can throw on a torn-down stream during shutdown; ignore.
   }
-  writeChain = writeChain
-    .catch(() => undefined)
-    .then(() => target.ready)
-    .then(() => appendFile(target.path, `${stamp()} ${aLine}\n`))
-    .catch(() => undefined)
+  void appendToLog(path, `${stamp()} ${aLine}\n`)
 }
 
 export function perfNow(): number {

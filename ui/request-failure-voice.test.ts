@@ -95,6 +95,9 @@ const AUDIO_CASES: Readonly<Record<Exclude<keyof AudioApi, 'getFileUrl'>, readon
   // AMS1.3 (F-0131): память анализов — отказ называет форма раздела «Аудио-кэш» строкой на месте.
   fetchAnalysisMemory: ['silent', (a) => a.fetchAnalysisMemory()],
   putAnalysisMemory: ['silent', (a) => a.putAnalysisMemory({ keepClosedShown: false, budgetGb: 3 })],
+  // GRL2.4: подробный след установленной программы — об отказе говорит use-detailed-trail.ts.
+  fetchDetailedTrail: ['silent', (a) => a.fetchDetailedTrail()],
+  putDetailedTrail: ['silent', (a) => a.putDetailedTrail(true)],
   deleteAudioCache: ['silent', (a) => a.deleteAudioCache({ cacheFile: 'qf9.wav' })],
   fetchEditorDocument: ['request', (a) => a.fetchEditorDocument('C:\\qf9\\a.gnaural')],
   saveEditorDocument: ['edit', (a) => a.saveEditorDocument({ path: 'C:\\qf9\\a.gnaural', content: '' } as never)],
@@ -233,6 +236,16 @@ interface CallerSite {
 }
 
 const CALLER_SITES: readonly CallerSite[] = [
+  {
+    site: 'pages/AudioPage.vue:fetchDetailedTrail',
+    voice: 'нет пункта меню: с сервером, который выключателя не знает, переключать нечего',
+    guard: ['composables/use-detailed-trail.test.ts', 'a workspace, and a server without the switch: no item'],
+  },
+  {
+    site: 'pages/AudioPage.vue:putDetailedTrail',
+    voice: 'сообщение audio.trailFailed с путём файла',
+    guard: ['composables/use-detailed-trail.test.ts', 'a refusal is told and the item stays as it was'],
+  },
   {
     site: 'stores/startup-project.ts:createDefaultProject',
     voice: 'исход failed → AudioPage.vue, startupFailureMessage → $q.notify',

@@ -67,6 +67,7 @@ interface AudioFileRequestOptions {
 }
 
 import { API_ROUTE_NOT_FOUND_MESSAGE } from './project-api'
+import type { DetailedTrailState } from './protocol'
 import type { AnalysisMemorySettings } from './settings/analysis-memory'
 import { CALLER_TELLS, idempotent, longWork, NO_EDIT, resilientFetch, type ResilientRequestOptions } from './resilient-request'
 
@@ -226,6 +227,13 @@ export const audioApi = {
       body: JSON.stringify({ analysisMemory }),
       signal,
     }, idempotent(CALLER_TELLS))
+  },
+  // GRL2.4: the detailed trail of an installed program (use-detailed-trail.ts tells about a refusal).
+  fetchDetailedTrail(): Promise<DetailedTrailState> {
+    return requestJson<DetailedTrailState>('/api/ui-diag', { method: 'GET', cache: 'no-store' }, idempotent(CALLER_TELLS))
+  },
+  putDetailedTrail(recording: boolean): Promise<DetailedTrailState> {
+    return requestJson<DetailedTrailState>('/api/ui-diag', { method: 'PUT', body: JSON.stringify({ recording }) }, idempotent(CALLER_TELLS))
   },
   // QF11 (F-0078): ответ — что удаление СДЕЛАЛО на самом деле (MindWaveCore/server/audio-cache-manifest.ts,
   // `CacheDeleteResult`): файлы, которые держит другая программа, перечислены в `failed` с кодом fs.

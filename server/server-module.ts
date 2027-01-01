@@ -57,7 +57,7 @@ import { requestPathSegments } from "./routes/route-kit"
 import { createGnauralApiHandler } from "./server-routes"
 import { createGnauralWsHandler, createTransportCommandHub, type GnauralTransportCommand, type GnauralWsHandler } from "./server-ws"
 import { checkSpectrogramWorkerHealth } from "./spectrogram-bridge"
-import { uiDiagAppend } from "./ui-diag-log"
+import { configureUiDiag, uiDiagAppend } from "./ui-diag-log"
 import { armEventLoopLagProbe } from "./undo-log-perf-log"
 import { createVersionLogStore } from "./version-log-store"
 import type { AudioScheduleLoadedEvent, AudioServerEvent } from "./protocol"
@@ -68,6 +68,8 @@ export interface GnauralServerHost {
   readonly runtimeDir: string
   /** Каталог диагностических логов (`ui-diag.log`, `fs-browser.log`, `undo-log-perf.log`; GCY-D26). */
   readonly diagnosticsDir: string
+  /** GRL2.4: the detailed trail (`ui-diag.log`) is written only when the user asks for it in the menu; none — always. */
+  readonly trailOnRequest?: boolean
   /** The folder of the programs of an installed package (packaged-binaries.ts); none — a workspace. */
   readonly binDir?: string
   /**
@@ -152,6 +154,16 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
   // GCY-D24: хранилище настроек компонента — от хоста (MindWave переносит в него свою базу ДО этого
   // вызова), иначе своё в каталоге рантайма.
   const gnauralSettings = aHost.settings ?? createGnauralSettingsStore({ runtimeDir, checkNewProjectDefaults })
+
+  // A broken settings file is reported by the routes that need it; the trail just stays off.
+  const savedTrailChoice = (): boolean => {
+    try {
+      return gnauralSettings.getDetailedTrail()
+    } catch {
+      return false
+    }
+  }
+  configureUiDiag(aHost.trailOnRequest === true ? { recording: savedTrailChoice() } : "always")
 
   // project-store PR1.4 (PR-D5/D6): per-file "Project" folders under the user-data root; the root is
   // re-resolved on every operation so a settings change needs no restart.

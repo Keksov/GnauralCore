@@ -21,16 +21,9 @@
 //
 // Сами логи по-прежнему чистая инструментовка: ошибки ввода-вывода (нет прав, диск) глотаются, как и
 // раньше, — громким сделан только отсутствующий параметр, то есть ошибка программиста, а не среды.
-import { mkdir } from "node:fs/promises"
 import { isAbsolute, join, resolve } from "node:path"
 
-interface DiagnosticsDirState {
-  readonly dir: string
-  /** Однократное создание каталога, как прежде при загрузке модуля: сбой глотается (логи — инструментовка). */
-  readonly ready: Promise<unknown>
-}
-
-let state: DiagnosticsDirState | null = null
+let configured: string | null = null
 
 /** Задать каталог диагностических логов модуля. Хост зовёт один раз при старте (у MindWave — server.ts,
  *  свой `server/var`); повторный вызов переставляет каталог (последний выигрывает). Путь — абсолютный. */
@@ -39,18 +32,17 @@ export const configureDiagnosticsDir = (aDir: string): void => {
   if (dir === "" || !isAbsolute(dir)) {
     throw new Error(`configureDiagnosticsDir: нужен абсолютный путь каталога диагностики, получено ${JSON.stringify(aDir)} (GCY-D26)`)
   }
-  const resolved = resolve(dir)
-  state = { dir: resolved, ready: mkdir(resolved, { recursive: true }).catch(() => undefined) }
+  configured = resolve(dir)
 }
 
-/** Куда писать лог `aFileName`: путь и обещание готового каталога. Не задан каталог — исключение. */
-export const diagnosticsLogTarget = (aFileName: string): { readonly path: string; readonly ready: Promise<unknown> } => {
-  if (state === null) {
+/** Путь лога `aFileName`; каталог создаёт дозапись (HostKitCore/server/log-file.ts). Не задан каталог — исключение. */
+export const diagnosticsLogPath = (aFileName: string): string => {
+  if (configured === null) {
     throw new Error(
       `GnauralCore/server: каталог диагностики не задан — лог ${aFileName} писать некуда. Хост обязан ` +
         "вызвать configureDiagnosticsDir(<абсолютный путь>) при старте, до первого запроса (GCY-D26); " +
         "умолчания нет намеренно: любое увело бы след молча.",
     )
   }
-  return { path: join(state.dir, aFileName), ready: state.ready }
+  return join(configured, aFileName)
 }

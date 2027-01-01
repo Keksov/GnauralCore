@@ -332,6 +332,7 @@ import type { AudioFileKind, SpectrogramAnalysisParams } from '../protocol'
 import { useI18n } from 'vue-i18n'
 import { closeHostWindow, exitInBrowser, hasHostWindow } from '@hostkit/shell/browser-exit'
 import { audioApi } from '../audio-api'
+import { useDetailedTrail } from '../composables/use-detailed-trail'
 import { activeGtrackLanes, flushAllGtrackLanesBeforeExit, liveGtrackLanes, mountedGtrackLanes, useSharedGtrackLanes, type GtrackLanes } from '../composables/use-gtrack-lanes'
 import { isSameProjectPath, projectPathKey } from '../composables/project-name-rules'
 import { openRenderStallDialog } from '../composables/render-stall-state'
@@ -1369,6 +1370,15 @@ const editorCommands = useEditorCommands({
 // их нет, и меню прежнее. Список хоста задан при установке плагина и не меняется.
 const hostMenuItems = inject(GNAURAL_HOST_MENU_ITEMS_KEY, [])
 
+// GRL2.4: an installed program writes the detailed trail only when asked to.
+const detailedTrail = useDetailedTrail({
+  fetchDetailedTrail: () => audioApi.fetchDetailedTrail(),
+  putDetailedTrail: (recording) => audioApi.putDetailedTrail(recording),
+}, (type, key, path) => {
+  $q.notify({ type, message: t(key, { path }), timeout: 15_000, actions: [{ icon: 'close', color: 'white', round: true, dense: true }] })
+})
+onMounted(() => { void detailedTrail.load() })
+
 const menuModel = computed<MenuNode[]>(() => buildMenuModel(
   editorCommands.value,
   {
@@ -1397,7 +1407,7 @@ const menuModel = computed<MenuNode[]>(() => buildMenuModel(
     { id: 'settings', labelKey: 'audio.openSettings', icon: 'settings', run: goToSettings },
     { id: 'exit', labelKey: 'audio.menuExit', icon: 'logout', run: exitApp, noMru: true },
   ],
-  hostMenuItems,
+  [...hostMenuItems, ...detailedTrail.menuNodes.value],
 ))
 
 const menuMru = useMenuMru()

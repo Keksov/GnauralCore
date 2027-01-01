@@ -65,7 +65,7 @@ const ROUTES: Readonly<Record<string, readonly string[]>> = {
   "projects/undo-log/clear": ["POST"],
   "projects/undo-log/delete-branch": ["POST"],
   "projects/undo-log/refs": ["POST"],
-  "ui-diag": ["POST"],
+  "ui-diag": ["GET", "POST", "PUT"],
 }
 
 // ── Каталоги и зависимости ──────────────────────────────────────────────────────────────────────
@@ -792,7 +792,7 @@ describe("GAF2.1: расписание и редактор", () => {
 describe("GAF2.1: ui-diag", () => {
   test("строки, сброс, негодное тело", async () => {
     await run([
-      ["GET", "/api/ui-diag", undefined, "405 {\"error\":\"Method not allowed\"}"],
+      ["DELETE", "/api/ui-diag", undefined, "405 {\"error\":\"Method not allowed\"}"],
       ["POST", "/api/ui-diag", 1, "400 {\"error\":\"body must be an object\"}"],
       ["POST", "/api/ui-diag", [], "200 {\"written\":0}"],
       ["POST", "/api/ui-diag", {}, "200 {\"written\":0}"],

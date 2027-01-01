@@ -12,6 +12,10 @@
 //     файлы до AMS1.2) — умолчания; негодное значение в файле — умолчание по полю, не отказ (AMS-D4: ошибка этой
 //     настройки ничего у пользователя не прячет). Пишется только когда его задали.
 //
+// И четвёртая, только установленной программы (gnauralcity-release GRL2.4):
+//   * `detailedTrail` — писать ли подробный журнал (`ui-diag.log`). Необязательное; нет поля — не писать. Хранится,
+//     чтобы пережить перезапуск: ошибку бывает видно только на нём.
+//
 // ГДЕ ФАЙЛ. `<каталог рантайма хоста>/var/gnaural-settings.json`. Каталог рантайма — параметр хоста
 // (GCY-D26: модуль не строит путей от `import.meta.dir`); у MindWave это `server/` или `HK_RUNTIME_DIR`
 // песочницы uitest — тот же каталог, в чьём `var/` лежит база журнала. `var/`, а не сам каталог
@@ -21,7 +25,7 @@
 //
 // ФОРМАТ. JSON с версией схемы:
 //   { "schemaVersion": 1, "userDataRoot": "", "newProjectDefaults": null }
-//   (+ необязательное "analysisMemory": { "keepClosedShown": false, "budgetGb": 3 })
+//   (+ необязательное "analysisMemory": { "keepClosedShown": false, "budgetGb": 3 }, "detailedTrail": true)
 // Набор полей точный. Чужое или битое содержимое — ГРОМКИЙ отказ (GnauralSettingsError с путём и
 // причиной), а не тихое «умолчание»: умолчание для этого файла значит «корень данных по умолчанию»,
 // и владелец молча «терял» бы свои проекты. Отсутствующий файл — другое дело: это первый запуск (или
@@ -70,7 +74,7 @@ export const GNAURAL_SETTINGS_FILE_NAME = 'gnaural-settings.json'
 export const GNAURAL_SETTINGS_SCHEMA_VERSION = 1
 
 const RUNTIME_VAR_DIR_NAME = 'var'
-const KNOWN_FIELDS: ReadonlySet<string> = new Set(['schemaVersion', 'userDataRoot', 'newProjectDefaults', 'analysisMemory'])
+const KNOWN_FIELDS: ReadonlySet<string> = new Set(['schemaVersion', 'userDataRoot', 'newProjectDefaults', 'analysisMemory', 'detailedTrail'])
 
 /** Паузы повтора rename поверх занятого файла — те же, что `PROJECT_FILE_RENAME_RETRY_DELAYS_MS`
  *  в project-store (QF8, F-0073): восемь попыток, 635 мс в сумме. */
@@ -84,6 +88,8 @@ export interface GnauralSettings {
   readonly newProjectDefaults: NewProjectDefaults | null
   /** AMS-D2: память анализов спектра; нет поля — умолчания (`DEFAULT_ANALYSIS_MEMORY_SETTINGS`). */
   readonly analysisMemory?: AnalysisMemorySettings
+  /** GRL2.4: подробный журнал установленной программы включён; нет поля — выключен. */
+  readonly detailedTrail?: boolean
 }
 
 /** Что действует без файла: первый запуск. */
@@ -138,6 +144,9 @@ export interface GnauralSettingsStore {
   getAnalysisMemory(): AnalysisMemorySettings
   /** AMS-D2: записать настройку памяти анализов, не трогая прочие поля. Ответ — прочитанное с диска. */
   updateAnalysisMemory(aSettings: AnalysisMemorySettings): AnalysisMemorySettings
+  /** GRL2.4: включён ли подробный журнал (нет в файле — нет). */
+  getDetailedTrail(): boolean
+  updateDetailedTrail(aEnabled: boolean): boolean
 }
 
 const isRecordValue = (aValue: unknown): aValue is Record<string, unknown> => {
@@ -203,6 +212,7 @@ const parseSettingsText = (aText: string, aFilePath: string, aCheck: NewProjectD
     userDataRoot: parsed.userDataRoot.trim(),
     newProjectDefaults,
     ...('analysisMemory' in parsed ? { analysisMemory: normalizeAnalysisMemory(parsed.analysisMemory) } : {}),
+    ...('detailedTrail' in parsed ? { detailedTrail: parsed.detailedTrail === true } : {}),
   }
 }
 
@@ -305,6 +315,7 @@ class GnauralSettingsStoreImpl implements GnauralSettingsStore {
       userDataRoot: aSettings.userDataRoot.trim(),
       newProjectDefaults,
       ...(analysisMemory === undefined ? {} : { analysisMemory }),
+      ...(aSettings.detailedTrail === undefined ? {} : { detailedTrail: aSettings.detailedTrail }),
     }
     this.writeFileAtomic(`${JSON.stringify(content, null, 2)}\n`)
     return this.read()
@@ -333,6 +344,14 @@ class GnauralSettingsStoreImpl implements GnauralSettingsStore {
 
   public updateAnalysisMemory(aSettings: AnalysisMemorySettings): AnalysisMemorySettings {
     return this.write({ ...this.read(), analysisMemory: aSettings }).analysisMemory ?? DEFAULT_ANALYSIS_MEMORY_SETTINGS
+  }
+
+  public getDetailedTrail(): boolean {
+    return this.read().detailedTrail === true
+  }
+
+  public updateDetailedTrail(aEnabled: boolean): boolean {
+    return this.write({ ...this.read(), detailedTrail: aEnabled }).detailedTrail === true
   }
 
   private writeFileAtomic(aText: string): void {
