@@ -156,7 +156,7 @@ const handle = createGnauralApiHandler({
   versionLogStore: breakable("log", versionLogStore),
   audioCacheManifest: breakable("cache", audioCacheManifest),
   writeFenceRoot: root,
-  userDataRootName: "Gaf21Test",
+  resolveDefaultUserDataRoot: () => root,
   resolveEffectiveUserDataRoot: () => settings.getProjectSettings().userDataRoot,
   rememberNewProjectDefaults: (aValue) => {
     const checked = checkNewProjectDefaults(aValue)

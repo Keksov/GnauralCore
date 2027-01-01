@@ -20,6 +20,4 @@ export { createGnauralSettingsStore, type GnauralSettings, type GnauralSettingsS
 // Правило формы умолчаний нового проекта: хост отдаёт его хранилищу настроек
 // (`createGnauralSettingsStore({ checkNewProjectDefaults })`) и проверяет им перенос из своей старой базы.
 export { checkNewProjectDefaults, type NewProjectDefaults } from './noname-template'
-// Папка данных пользователя (GCY-D27): хост установленного пакета держит в ней же настройки и логи (GRL-D8).
-export { defaultUserDataRoot } from './project-store'
 

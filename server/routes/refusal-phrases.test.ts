@@ -47,7 +47,7 @@ const settingsRoutes = (aFence = "", aCurrentRoot = workDir): readonly Route[] =
       updateUserDataRoot: (aRoot: string) => { root = aRoot },
     } as unknown as SettingsRoutesDeps["gnauralSettings"],
     writeFenceRoot: aFence,
-    userDataRootName: "Gaf22Test",
+    resolveDefaultUserDataRoot: () => workDir,
     resolveEffectiveUserDataRoot: () => root,
     rememberNewProjectDefaults: checkNewProjectDefaults,
   })

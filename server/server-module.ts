@@ -78,6 +78,8 @@ export interface GnauralServerHost {
   readonly fsBrowserPort?: number
   /** Имя корня пользовательских данных (GCY-D27): MindWave — `KKSoundCore`. */
   readonly userDataRootName: string
+  /** The user-data root while the settings name none, a full path; none — the system's folder by `userDataRootName`. */
+  readonly defaultUserDataRoot?: string
   /** Заборчик записи песочницы (`""` — нет; хосты читают его из `HK_WRITE_FENCE`, GCY-D38). */
   readonly writeFenceRoot: string
   /** Дев-режим: журнальный след сервера горит безусловно (AGENTS.md, «Журнальный след»). */
@@ -132,7 +134,7 @@ export interface GnauralServerModule extends HostServerModule {
 export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServerModule => {
   const { runtimeDir, writeFenceRoot, publish } = aHost
   const IS_DEV = aHost.dev
-  const USER_DATA_ROOT_NAME = aHost.userDataRootName
+  const resolveDefaultUserDataRoot = (): string => aHost.defaultUserDataRoot ?? defaultUserDataRoot(aHost.userDataRootName)
 
   // GCY-D26: каталог диагностических логов — параметр хоста; до любой записи в лог и до пробы лага ниже
   // (без него первая запись — отказ, GnauralCore/server/diagnostics-dir.ts).
@@ -155,7 +157,7 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
   // re-resolved on every operation so a settings change needs no restart.
   const resolveEffectiveUserDataRoot = (): string => {
     const configured = gnauralSettings.getProjectSettings().userDataRoot
-    return configured !== "" ? configured : defaultUserDataRoot(USER_DATA_ROOT_NAME)
+    return configured !== "" ? configured : resolveDefaultUserDataRoot()
   }
 
   // --- new-project NP2.5 (NP-D20): умолчания нового проекта на сервере -----------------------------
@@ -605,7 +607,7 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
     versionLogStore,
     audioCacheManifest,
     writeFenceRoot,
-    userDataRootName: USER_DATA_ROOT_NAME,
+    resolveDefaultUserDataRoot,
     resolveEffectiveUserDataRoot,
     rememberNewProjectDefaults,
     resolveUndoLogDir,
