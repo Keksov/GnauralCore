@@ -16,6 +16,12 @@ import {
 const FIELDS = (Object.keys(PANEL_FIELD_CLASSES) as (keyof typeof PANEL_FIELD_CLASSES)[])
   .filter((aField): aField is PanelWindowField => PANEL_FIELD_CLASSES[aField] === 'view')
 
+/** The name under which a panel keeps a field of its state, without the host's prefix. */
+export function profilePanelFieldName(aId: GnauralPanelId, aField: PanelWindowField): string {
+  const own: Partial<Record<PanelWindowField, string>> = aId === 'file-open' ? FILE_OPEN_OWN_KEYS : {}
+  return own[aField] ?? panelFieldName(aId, aField)
+}
+
 /** The fields of a panel the profile takes, as names; the file-open panel's own names are among VIEW_KEY_NAMES. */
 function panelNames(aId: GnauralPanelId): string[] {
   const part = PANEL_PROFILE_PARTS[aId]
