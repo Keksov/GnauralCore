@@ -8,6 +8,7 @@ import type { GnauralSettingsStore } from "../gnaural-settings"
 import type { checkNewProjectDefaults, NewProjectDefaults } from "../noname-template"
 import { copyProjectsTree, type ProjectsMigrationSummary } from "../project-store"
 import type { ProjectSettingsResponse } from "../protocol"
+import { copyUiProfiles } from "../ui-profile-store"
 import { userDataRootFenceProblem } from "../write-fence"
 import { gnauralSettingsFailure } from "./route-errors"
 import { errorText, readStringFields, refuse, withErrors, type Route } from "./route-kit"
@@ -66,6 +67,7 @@ export const createSettingsRoutes = (aDeps: SettingsRoutesDeps): readonly Route[
             const previousRoot = resolveEffectiveUserDataRoot()
             const nextRoot = userDataRoot !== "" ? userDataRoot : aDeps.resolveDefaultUserDataRoot()
             migrated = await copyProjectsTree(previousRoot, nextRoot)
+            await copyUiProfiles(previousRoot, nextRoot)
           }
 
           gnauralSettings.updateUserDataRoot(userDataRoot)

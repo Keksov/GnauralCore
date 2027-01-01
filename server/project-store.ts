@@ -558,7 +558,7 @@ export const writeProjectFile = async (aProjectDir: string, aData: ProjectFileDa
  *  Имя временного файла начинается с точки, как у атомарного сохранения редактора
  *  (`.<name>.gnaural.tmp-…`): это и его форма, и защита F-0011 — такой файл не станет проектом,
  *  даже если переживёт падение процесса между записью и переименованием. */
-const writeTextFileAtomic = async (aFilePath: string, aText: string): Promise<void> => {
+export const writeTextFileAtomic = async (aFilePath: string, aText: string): Promise<void> => {
   const dir = dirname(aFilePath)
   await mkdir(dir, { recursive: true })
   const tempFilePath = join(dir, `.${basename(aFilePath)}.tmp-${randomUUID()}`)

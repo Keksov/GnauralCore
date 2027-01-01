@@ -58,6 +58,7 @@ import { createGnauralApiHandler } from "./server-routes"
 import { createGnauralWsHandler, createTransportCommandHub, type GnauralTransportCommand, type GnauralWsHandler } from "./server-ws"
 import { checkSpectrogramWorkerHealth } from "./spectrogram-bridge"
 import { configureUiDiag, uiDiagAppend } from "./ui-diag-log"
+import { createUiProfileStore } from "./ui-profile-store"
 import { armEventLoopLagProbe } from "./undo-log-perf-log"
 import { createVersionLogStore } from "./version-log-store"
 import type { AudioScheduleLoadedEvent, AudioServerEvent } from "./protocol"
@@ -82,6 +83,8 @@ export interface GnauralServerHost {
   readonly userDataRootName: string
   /** The user-data root while the settings name none, a full path; none — the system's folder by `userDataRootName`. */
   readonly defaultUserDataRoot?: string
+  /** The view profile a new installation starts with, a full path (ui-profiles UIP-D9); none — this host has no such file. */
+  readonly defaultUiProfilePath?: string | undefined
   /** Заборчик записи песочницы (`""` — нет; хосты читают его из `HK_WRITE_FENCE`, GCY-D38). */
   readonly writeFenceRoot: string
   /** Дев-режим: журнальный след сервера горит безусловно (AGENTS.md, «Журнальный след»). */
@@ -223,6 +226,8 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
   // (значение — от хоста: aHost.writeFenceRoot)
 
   const projectStore = createProjectStore({ resolveUserDataRoot: resolveEffectiveUserDataRoot, versionLog: versionLogStore, writeFenceRoot })
+
+  const uiProfiles = createUiProfileStore({ resolveUserDataRoot: resolveEffectiveUserDataRoot, defaultProfilePath: aHost.defaultUiProfilePath })
 
   // JF4.2 (JF-D23): one project, one undo log. These routes used to take a `log` name and answer from
   // a second directory (`track-drafts/<name>/`) — the per-track editor's drafts, gone with phase D.
@@ -617,6 +622,7 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
     gnauralEditorStore,
     projectStore,
     versionLogStore,
+    uiProfiles,
     audioCacheManifest,
     writeFenceRoot,
     resolveDefaultUserDataRoot,

@@ -1,6 +1,6 @@
-// ui-profiles UIP1.4 (UIP-D2, UIP-D3, UIP-D8): a view profile as a document — collect, write, read, and lay out over
-// the view in force. Pure: the values come from the caller and go back to the caller; nothing here reads the
-// browser's storage or the page.
+// ui-profiles UIP1.4 (UIP-D2, UIP-D3, UIP-D8): what is in a view profile — collect, read, and lay out over the view in
+// force; the file around it is `profile-file.ts`. Pure: the values come from the caller and go back to the caller;
+// nothing here reads the browser's storage or the page.
 //
 // A value is the string the key holds in the storage, so what the editor reads back is byte for byte what it wrote,
 // and every reader's own validation still stands between a hand-edited file and the editor. A key that was never
@@ -15,10 +15,8 @@ import {
 } from '../composables/spectrogram-settings'
 import { GNAURAL_PANEL_IDS, PANEL_PROFILE_PARTS } from '../panel-ids'
 import type { ViewKeyName } from '../view-keys'
+import { parseUiProfileFile, type UiProfileReading } from './profile-file'
 import { PROFILE_KEY_NAMES, profilePanelFieldName } from './profile-keys'
-
-export const UI_PROFILE_KIND = 'gnaural-ui-profile'
-export const UI_PROFILE_SCHEMA_VERSION = 1
 
 const PRESETS_NAME = 'spectrogram-user-presets' satisfies ViewKeyName
 const ACTIVE_PRESET_NAME = 'spectrogram-active-preset' satisfies ViewKeyName
@@ -26,23 +24,12 @@ const ACTIVE_PRESET_NAME = 'spectrogram-active-preset' satisfies ViewKeyName
 /** Key name without the host's prefix → the stored string. Only names of PROFILE_KEY_NAMES. */
 export type UiProfileValues = Readonly<Record<string, string>>
 
-export interface UiProfile {
-  readonly name: string
-  /** ISO time of saving. */
-  readonly savedAt: string
-  readonly values: UiProfileValues
-}
-
-export type UiProfileReading =
-  | { readonly ok: true, readonly profile: UiProfile }
-  | { readonly ok: false, readonly reason: 'not-a-profile' | 'newer-version' }
-
 /** Keep what a profile may hold, in the form in which it makes sense on another computer. */
-function cleanValues(aValueOf: (aName: string) => unknown): UiProfileValues {
+function cleanValues(aValueOf: (aName: string) => string | null): UiProfileValues {
   const values: Record<string, string> = {}
   for (const name of PROFILE_KEY_NAMES) {
     const value = aValueOf(name)
-    if (typeof value === 'string') values[name] = value
+    if (value !== null) values[name] = value
   }
   // UIP-D2: a detached panel is written where it stood in the window — a profile opens no windows.
   for (const id of GNAURAL_PANEL_IDS) {
@@ -71,37 +58,16 @@ export function collectUiProfileValues(aValueOf: (aName: string) => string | nul
   return cleanValues(aValueOf)
 }
 
-export function serializeUiProfile(aProfile: UiProfile): string {
-  return `${JSON.stringify({
-    kind: UI_PROFILE_KIND,
-    schemaVersion: UI_PROFILE_SCHEMA_VERSION,
-    name: aProfile.name,
-    savedAt: aProfile.savedAt,
-    values: aProfile.values,
-  }, null, 2)}\n`
+/** Read a profile file for this page: names it may not hold are dropped. */
+export function parseUiProfile(aText: string): UiProfileReading {
+  const reading = parseUiProfileFile(aText)
+  if (!reading.ok) return reading
+  return { ok: true, profile: { ...reading.profile, values: cleanUiProfileValues(reading.profile.values) } }
 }
 
-const isRecord = (aValue: unknown): aValue is Record<string, unknown> =>
-  typeof aValue === 'object' && aValue !== null && !Array.isArray(aValue)
-
-/** Read a profile file. Names it may not hold are dropped; a file of a newer program is refused, not half-read. */
-export function parseUiProfile(aText: string): UiProfileReading {
-  let raw: unknown
-  try {
-    raw = JSON.parse(aText.replace(/^\uFEFF/, ''))
-  } catch {
-    return { ok: false, reason: 'not-a-profile' }
-  }
-  if (!isRecord(raw) || raw.kind !== UI_PROFILE_KIND) return { ok: false, reason: 'not-a-profile' }
-  const version = raw.schemaVersion
-  if (typeof version !== 'number' || !Number.isInteger(version) || version < 1) return { ok: false, reason: 'not-a-profile' }
-  if (version > UI_PROFILE_SCHEMA_VERSION) return { ok: false, reason: 'newer-version' }
-  const { name, savedAt, values } = raw
-  if (typeof name !== 'string' || typeof savedAt !== 'string' || !isRecord(values)) return { ok: false, reason: 'not-a-profile' }
-  return {
-    ok: true,
-    profile: { name, savedAt, values: cleanValues((aName) => Object.hasOwn(values, aName) ? values[aName] : undefined) },
-  }
+/** The values of a profile that came past a file — from the server. */
+export function cleanUiProfileValues(aValues: UiProfileValues): UiProfileValues {
+  return cleanValues((aName) => Object.hasOwn(aValues, aName) ? aValues[aName] ?? null : null)
 }
 
 function readPresets(aRaw: string | null | undefined): SpectrogramUserPreset[] {

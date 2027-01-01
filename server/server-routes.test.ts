@@ -28,6 +28,7 @@ import { createProjectStore, projectDirName, resolveProjectLogDir } from "./proj
 import { RenderStoppedError } from "./render-pass"
 import { revealCommand } from "./routes/projects"
 import { createGnauralApiHandler } from "./server-routes"
+import { createUiProfileStore } from "./ui-profile-store"
 import { createVersionLogStore } from "./version-log-store"
 
 /** Ручки компонента и их методы; `*` — любой хвост. */
@@ -66,6 +67,11 @@ const ROUTES: Readonly<Record<string, readonly string[]>> = {
   "projects/undo-log/delete-branch": ["POST"],
   "projects/undo-log/refs": ["POST"],
   "ui-diag": ["GET", "POST", "PUT"],
+  "ui-profiles": ["DELETE", "GET"],
+  "ui-profiles/default": ["GET"],
+  "ui-profiles/file": ["GET"],
+  "ui-profiles/rename": ["POST"],
+  "ui-profiles/save": ["POST"],
 }
 
 // ── Каталоги и зависимости ──────────────────────────────────────────────────────────────────────
@@ -154,6 +160,7 @@ const handle = createGnauralApiHandler({
   gnauralEditorStore,
   projectStore: breakable("projects", realProjects),
   versionLogStore: breakable("log", versionLogStore),
+  uiProfiles: createUiProfileStore({ resolveUserDataRoot: () => settings.getProjectSettings().userDataRoot }),
   audioCacheManifest: breakable("cache", audioCacheManifest),
   writeFenceRoot: root,
   resolveDefaultUserDataRoot: () => root,
@@ -293,6 +300,30 @@ describe("GAF2.1: настройки", () => {
       ["PATCH", "/api/project-settings", { userDataRoot: join(root, "absent") }, "400 {\"error\":\"userDataRoot must point to an existing directory\"}"],
       ["PATCH", "/api/project-settings", { userDataRoot: tmpdir() }, "403 {\"error\":\"userDataRoot is outside the sandbox write fence (HK_WRITE_FENCE): <temp>\"}"],
       ["PATCH", "/api/project-settings", { userDataRoot: ` ${other} `, migrate: true }, "200 {\"userDataRoot\":\"<корень>/files/other-root\",\"effectiveUserDataRoot\":\"<корень>/files/other-root\",\"migrated\":{\"copied\":2,\"skipped\":0}}"],
+      ["PATCH", "/api/project-settings", { userDataRoot: dataRoot }, "200 {\"userDataRoot\":\"<корень>/data\",\"effectiveUserDataRoot\":\"<корень>/data\"}"],
+    ])
+  })
+
+  test("ui-profiles; перенос корня данных берёт их с собой", async () => {
+    const other = join(filesDir, "profiles-root")
+    mkdirSync(other)
+    const profile = { name: "Дом", savedAt: "2027-01-02T10:00:00.000Z", values: { "gtrack-base-scale": "log", "follow-viewport": 5 } }
+    await run([
+      ["GET", "/api/ui-profiles", undefined, "200 {\"profiles\":[],\"default\":\"none\"}"],
+      ["GET", "/api/ui-profiles/default", undefined, "200 {\"state\":\"none\"}"],
+      ["GET", "/api/ui-profiles/save", undefined, "405 {\"error\":\"Method not allowed\"}"],
+      ["POST", "/api/ui-profiles/save", "{nope", "400 {\"error\":\"Invalid JSON body\"}"],
+      ["POST", "/api/ui-profiles/save", { profile: { name: "Дом" } }, "400 {\"error\":\"profile must have a name, savedAt and values\"}"],
+      ["POST", "/api/ui-profiles/save", { profile }, "200 {\"profile\":{\"name\":\"Дом\",\"savedAt\":\"2027-01-02T10:00:00.000Z\",\"values\":{\"gtrack-base-scale\":\"log\"}}}"],
+      ["POST", "/api/ui-profiles/save", { profile }, "409 {\"error\":\"A profile with this name already exists: Дом\"}"],
+      ["GET", "/api/ui-profiles/file", undefined, "400 {\"error\":\"name is required\"}"],
+      ["GET", "/api/ui-profiles/file?name=x", undefined, "404 {\"error\":\"No such profile: x\"}"],
+      ["POST", "/api/ui-profiles/rename", { name: "Дом" }, "400 {\"error\":\"name and newName must be provided as strings\"}"],
+      ["POST", "/api/ui-profiles/rename", { name: "Дом", newName: "Студия" }, "200 {\"profile\":{\"name\":\"Студия\",\"savedAt\":\"2027-01-02T10:00:00.000Z\",\"values\":{\"gtrack-base-scale\":\"log\"}}}"],
+      ["PATCH", "/api/project-settings", { userDataRoot: other, migrate: true }, "200 {\"userDataRoot\":\"<корень>/files/profiles-root\",\"effectiveUserDataRoot\":\"<корень>/files/profiles-root\",\"migrated\":{\"copied\":2,\"skipped\":0}}"],
+      ["GET", "/api/ui-profiles", undefined, "200 {\"profiles\":[{\"name\":\"Студия\",\"savedAt\":\"2027-01-02T10:00:00.000Z\",\"problem\":null}],\"default\":\"none\"}"],
+      ["DELETE", `/api/ui-profiles?name=${encodeURIComponent("Студия")}`, undefined, "204 []"],
+      ["GET", "/api/ui-profiles", undefined, "200 {\"profiles\":[],\"default\":\"none\"}"],
       ["PATCH", "/api/project-settings", { userDataRoot: dataRoot }, "200 {\"userDataRoot\":\"<корень>/data\",\"effectiveUserDataRoot\":\"<корень>/data\"}"],
     ])
   })

@@ -1,5 +1,5 @@
 // HTTP-РУЧКИ АУДИО-КОМПОНЕНТА (GCY-D25): `/api/audio/*`, `/api/project-settings`, `/api/new-project-defaults`,
-// `/api/analysis-memory`, `/api/projects*`, `/api/ui-diag`. Здесь — только сборка таблицы (GAF2.2); сами ручки
+// `/api/analysis-memory`, `/api/projects*`, `/api/ui-profiles*`, `/api/ui-diag`. Здесь — только сборка таблицы (GAF2.2); сами ручки
 // — по темам в `routes/`, общие проверки запроса — `routes/route-kit.ts` и `route-files.ts`, сбой хранилища в ответ —
 // `routes/route-errors.ts`. Ответы каждой ручки стережёт `server-routes.test.ts`.
 //
@@ -12,10 +12,11 @@ import { createEditorRoutes, type EditorRoutesDeps } from "./routes/editor"
 import { createProjectRoutes, type ProjectRoutesDeps } from "./routes/projects"
 import { createRouteHandler } from "./routes/route-kit"
 import { createSettingsRoutes, type SettingsRoutesDeps } from "./routes/settings"
+import { createUiProfileRoutes, type UiProfileRoutesDeps } from "./routes/ui-profiles"
 import { createUndoLogRoutes, type UndoLogRoutesDeps } from "./routes/undo-log"
 
 /** Что ручки получают от модуля: у каждой темы — своё. */
-export type GnauralApiHandlerDeps = SettingsRoutesDeps & ProjectRoutesDeps & UndoLogRoutesDeps & AudioRoutesDeps & EditorRoutesDeps & DiagnosticsRoutesDeps
+export type GnauralApiHandlerDeps = SettingsRoutesDeps & ProjectRoutesDeps & UndoLogRoutesDeps & AudioRoutesDeps & EditorRoutesDeps & DiagnosticsRoutesDeps & UiProfileRoutesDeps
 
 export const createGnauralApiHandler = (aDeps: GnauralApiHandlerDeps): ((aRequest: Request) => Promise<Response | null>) =>
   createRouteHandler([
@@ -25,4 +26,5 @@ export const createGnauralApiHandler = (aDeps: GnauralApiHandlerDeps): ((aReques
     ...createAudioRoutes(aDeps),
     ...createEditorRoutes(aDeps),
     ...createDiagnosticsRoutes(aDeps),
+    ...createUiProfileRoutes(aDeps),
   ])

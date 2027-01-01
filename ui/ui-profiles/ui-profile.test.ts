@@ -2,14 +2,13 @@
 import { describe, expect, test } from 'bun:test'
 
 import { DEFAULT_SPECTROGRAM_SETTINGS, type SpectrogramUserPreset } from '../composables/spectrogram-settings'
+import { serializeUiProfile, UI_PROFILE_KIND } from './profile-file'
 import { PROFILE_KEY_NAMES } from './profile-keys'
 import {
   collectUiProfileValues,
   layOutUiProfile,
   mergeSpectrogramPresets,
   parseUiProfile,
-  serializeUiProfile,
-  UI_PROFILE_KIND,
   type UiProfileValues,
 } from './ui-profile'
 
