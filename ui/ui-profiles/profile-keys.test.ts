@@ -46,7 +46,7 @@ describe('состав профиля', () => {
       'audio-recent-files', 'editor-tabs', 'fs-browser-favorites', 'fs-browser-last-dir', 'fs-browser-open',
       'fs-browser-type-filter', 'gtrack-lane-spectrum', 'gtrack-lane-spectrum-range', 'gtrack-lane-spectrum-window',
       'gtrack-lanes', 'gtrack-mix-excluded', 'gtrack-point-drag-mode', 'menu-mru', 'new-project-defaults',
-      'point-table-tail-ask', 'point-table-tail-mode', 'tracks-timeformat', 'undo-journal-settings',
+      'point-table-tail-ask', 'point-table-tail-mode', 'tracks-timeformat', 'ui-profile-mark', 'undo-journal-settings',
     ] satisfies ViewKeyName[])
     expect(PROFILE_KEY_NAMES.filter((aName) => others.includes(aName as ViewKeyName))).toEqual([])
   })

@@ -93,6 +93,9 @@ export const VIEW_KEY_CLASSES = {
   // composables/use-gtrack-lanes.ts — editor-wide settings
   'gtrack-point-drag-mode': 'behavior',
   'gtrack-base-scale': 'view',
+  // ui-profiles/start-ui-profile.ts — what is remembered of view profiles here: applied, to be offered, declined
+  // (ui-profiles UIP3.1, UIP-D10). Added after 4bb93a2 — see view-keys.test.ts
+  'ui-profile-mark': 'personal',
   // composables/menu-mru.ts
   'menu-mru': 'personal',
   // composables/use-follow-viewport.ts
