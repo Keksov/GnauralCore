@@ -1,8 +1,8 @@
 // ЗАМОК ET2.6 (план editor-tabs, ET-D5): РАСКЛАДКА ДОКА — СВОЙСТВО ФАЙЛА АКТИВНОЙ ВКЛАДКИ.
 //
-// Переключение вкладки применяет раскладку нового файла; файл без своей раскладки оставляет текущую;
-// одинаковое дерево НЕ присваивается (присваивание `tree.value` перестраивает док — у файлов с одинаковой
-// раскладкой ничего не должно двигаться); то же написание другого регистра/слэшей — та же вкладка, раскладка
+// Переключение вкладки применяет раскладку нового файла; файл без своей раскладки показывает общую (UIP-D13 плана
+// ui-profiles; до него оставлял ту, что на экране); показ раскладку никому не записывает; одинаковое дерево НЕ
+// присваивается (присваивание перестраивает док — у файлов с одинаковой раскладкой ничего не должно двигаться); то же написание другого регистра/слэшей — та же вкладка, раскладка
 // не перечитывается.
 //
 // Запирается правило привязки (`bindPanelLayoutToTab`) на её настоящих наблюдателях, с подставными
@@ -33,7 +33,12 @@ const A = 'C:/et26/a.gnaural'
 const B = 'C:/et26/b.gnaural'
 
 interface Rig {
+  /** Дерево на экране. */
   readonly tree: ReturnType<typeof shallowRef<Node>>
+  /** Общая раскладка: её меняет только правка. */
+  readonly common: ReturnType<typeof shallowRef<Node>>
+  /** Правка владельца — как у настоящего дока: и на экран, и в общую. */
+  readonly edit: (aTree: Node) => void
   readonly path: ReturnType<typeof shallowRef<string | null>>
   readonly stored: Map<string, unknown>
   readonly reads: string[]
@@ -42,9 +47,14 @@ interface Rig {
   readonly scope: EffectScope
 }
 
-/** Привязка над подставными хранилищем и деревом; `assigned` — каждое присваивание дерева. */
+/** Привязка над подставными хранилищем и деревом; `assigned` — каждый показ дерева привязкой. */
 function rig(aInitial: Node, aStored: Record<string, unknown>): Rig {
   const tree = shallowRef<Node>(aInitial)
+  const common = shallowRef<Node>(aInitial)
+  const edit = (aTree: Node): void => {
+    tree.value = aTree
+    common.value = aTree
+  }
   const path = shallowRef<string | null>(null)
   const stored = new Map<string, unknown>(Object.entries(aStored))
   const reads: string[] = []
@@ -52,19 +62,13 @@ function rig(aInitial: Node, aStored: Record<string, unknown>): Rig {
   const assigned: Node[] = []
   const scope = effectScope()
   scope.run(() => {
-    // Присваивания, сделанные привязкой, — отдельным наблюдателем за значением не поймать (тот же объект
-    // не отличим), поэтому считаем их через подменённый сеттер дерева.
-    const counted = {
-      get value(): Node {
-        return tree.value
-      },
-      set value(aNext: Node) {
+    bindPanelLayoutToTab<Node>({
+      shown: tree,
+      common,
+      show: (aNext) => {
         assigned.push(aNext)
         tree.value = aNext
       },
-    }
-    bindPanelLayoutToTab<Node>({
-      tree: counted as never,
       filePath: () => path.value,
       follow: (aPath, aOnRead) => {
         reads.push(aPath)
@@ -80,7 +84,7 @@ function rig(aInitial: Node, aStored: Record<string, unknown>): Rig {
       },
     })
   })
-  return { tree, path, stored, reads, writes, assigned, scope }
+  return { tree, common, edit, path, stored, reads, writes, assigned, scope }
 }
 
 /** Дать отработать наблюдателям и разрешиться чтению. */
@@ -123,17 +127,35 @@ describe('ET2.6: раскладка следует за активной вкл�
     r.scope.stop()
   })
 
-  test('(в) файл без своей раскладки — остаётся текущая; битая секция игнорируется', async () => {
-    const r = rig(WITH_PANEL, { [B]: { garbage: true } })
+  test('(в) файл без своей раскладки и файл с битой секцией показывают общую, а не раскладку соседа', async () => {
+    const C = 'C:/et26/c.gnaural'
+    const r = rig(GLOBAL, { [A]: WITH_PANEL, [C]: { garbage: true } })
+    for (const without of [B, C]) {
+      r.path.value = A
+      await settle()
+      expect(r.tree.value).toBe(WITH_PANEL) // на экране раскладка соседа
+      r.path.value = without
+      await settle()
+      expect(r.tree.value).toBe(GLOBAL)
+    }
+    // Показ — не правка: общая раскладка та же, ни одному файлу ничего не записано.
+    expect(r.common.value).toBe(GLOBAL)
+    expect(r.writes).toEqual([])
+    r.scope.stop()
+  })
+
+  test('правка в файле со своей раскладкой становится общей: её показывает файл без своей', async () => {
+    const r = rig(GLOBAL, { [A]: WITH_PANEL })
     r.path.value = A
     await settle()
-    expect(r.assigned).toEqual([])
-    expect(r.tree.value).toBe(WITH_PANEL)
+    const edited = split(cell('tracks'), cell('files', 420))
+    r.edit(edited)
+    await settle()
+    expect(r.writes).toEqual([{ path: A, tree: edited }])
     r.path.value = B
     await settle()
-    expect(r.reads).toEqual([A, B])
-    expect(r.assigned).toEqual([])
-    expect(r.tree.value).toBe(WITH_PANEL)
+    expect(r.tree.value).toBe(edited)
+    expect(r.writes).toHaveLength(1)
     r.scope.stop()
   })
 
@@ -179,13 +201,13 @@ describe('ET2.6: раскладка следует за активной вкл�
 
   test('правка дерева владельцем пишется в файл активной вкладки; без вкладки — никуда', async () => {
     const r = rig(GLOBAL, {})
-    r.tree.value = WITH_PANEL // вкладки нет
+    r.edit(WITH_PANEL) // вкладки нет
     await settle()
     expect(r.writes).toEqual([])
     r.path.value = A
     await settle()
     const edited = cell('tracks', 123)
-    r.tree.value = edited
+    r.edit(edited)
     await settle()
     expect(r.writes).toEqual([{ path: A, tree: edited }])
     r.scope.stop()
@@ -194,12 +216,10 @@ describe('ET2.6: раскладка следует за активной вкл�
   test('правка в одном такте со сменой вкладки, до окончания чтения, не пишется (restorePending)', async () => {
     const r = rig(GLOBAL, { [A]: WITH_PANEL })
     r.path.value = A
-    r.tree.value = cell('tracks', 77)
+    r.edit(cell('tracks', 77))
     await settle()
-    // Правка владельца (77) в секцию не уходит. Единственная запись — прежнее поведение: наблюдатель дерева
-    // (flush 'pre') срабатывает уже после снятия `applying` и повторяет в ТУ ЖЕ секцию ТОГО ЖЕ файла только что
-    // прочитанное (см. комментарий в use-overall-graphs.ts) — содержание то же, что лежит в файле.
-    expect(r.writes).toEqual([{ path: A, tree: WITH_PANEL }])
+    expect(r.writes).toEqual([])
+    expect(r.tree.value).toBe(WITH_PANEL)
     r.scope.stop()
   })
 })

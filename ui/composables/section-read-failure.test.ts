@@ -553,6 +553,13 @@ describe('GAF1.1: порядок блоков, окно вида, настрой
     expect(mode.value).toBe('spectrogram')
     await flush()
     expect(stored(path, 'waveform')).toEqual({ mode: 'spectrogram' })
+    // UIP-D13 (ui-profiles): показ файла умолчания редактора не меняет; правка — меняет, и возврат к показанному тоже.
+    expect(editorDefaults).toEqual([])
+    mode.value = 'waveform'
+    await flush()
+    mode.value = 'spectrogram'
+    await flush()
+    expect(editorDefaults).toEqual([{ mode: 'waveform' }, { mode: 'spectrogram' }])
 
     // Правка до чтения — значение цельное, остаётся владельца.
     const edited = pathOf('waveform-edit')
@@ -582,7 +589,9 @@ describe('GAF1.1: порядок блоков, окно вида, настрой
     const tree = shallowRef<{ root: string }>({ root: 'global' })
     const filePath = ref<string | null>(null)
     inScope(() => bindPanelLayoutToTab({
-      tree,
+      shown: tree,
+      common: shallowRef({ root: 'global' }),
+      show: (aTree: { root: string }) => { tree.value = aTree },
       filePath: () => filePath.value,
       // Как в use-project-panel-layout.ts (его сам юнит не поднимает: псевдоним @panel — хоста); `read` — его
       // форма до GAF1.1, чтобы на том коде красной стала проверка, а не вызов.

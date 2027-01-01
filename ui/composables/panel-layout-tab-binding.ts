@@ -3,9 +3,13 @@
 // tree does not know the host's `@panel` alias in `bun test`; the same split as `tab-bound-target.ts`).
 //
 // The dock shows the layout of the ACTIVE TAB's file. Switching tabs applies the layout of the new
-// file; a file without a layout of its own leaves the current (= global) one standing; and a layout
-// that equals the current one is NOT assigned — assigning `tree.value` rebuilds the whole dock, and
-// files with the same layout must not move anything (owner, plan item 7).
+// file; a file without a layout of its own shows the COMMON one (ui-profiles UIP-D13 — before it the
+// previous tab's layout was left standing); and a layout that equals the one on screen is NOT
+// assigned — that would rebuild the whole dock, and files with the same layout must not move
+// anything (owner, plan item 7).
+//
+// Showing and editing are two different things here: only an edit changes the common layout, so only
+// a change of the common layout is written into the file.
 import { getCurrentScope, onScopeDispose, watch, type Ref } from 'vue'
 
 import { projectPathKey } from './project-name-rules'
@@ -33,14 +37,18 @@ export function isSameLayoutTree(aLeft: unknown, aRight: unknown): boolean {
 }
 
 export interface PanelLayoutTabBindingDeps<TTree> {
-  /** The singleton layout tree (replaced wholesale by every dock mutation). */
-  readonly tree: Ref<TTree>
+  /** The tree on screen. */
+  readonly shown: Readonly<Ref<TTree>>
+  /** The editor's own layout: replaced wholesale by every edit and by nothing else. */
+  readonly common: Readonly<Ref<TTree>>
+  /** Put a tree on screen; not an edit, `common` stays. */
+  readonly show: (aTree: TTree) => void
   /** Path of the active tab's file; null — no tab. */
   readonly filePath: () => string | null
   /** Follow the file's stored layout: `aOnRead` hears «the layout», «the file has none» or «could not be read»
    *  (F-0167) — and after the last one once more, when the read succeeds. */
   readonly follow: (aPath: string, aOnRead: (aRead: SectionRead) => void) => Pick<SectionFollow, 'stop'>
-  /** Persist the current tree into the file's section. */
+  /** Persist an edited tree into the file's section. */
   readonly write: (aPath: string, aTree: TTree) => void
   /** Whitelist-parse a stored layout; null — broken. */
   readonly parse: (aStored: unknown) => TTree | null
@@ -48,8 +56,6 @@ export interface PanelLayoutTabBindingDeps<TTree> {
 
 /** Wire the layout tree to the active tab's file. Call once, inside a component's setup or an effect scope. */
 export function bindPanelLayoutToTab<TTree>(aDeps: PanelLayoutTabBindingDeps<TTree>): void {
-  const { tree } = aDeps
-  let applying = false
   let restorePending = false
   let follow: Pick<SectionFollow, 'stop'> | null = null
 
@@ -75,28 +81,18 @@ export function bindPanelLayoutToTab<TTree>(aDeps: PanelLayoutTabBindingDeps<TTr
           return
         }
         restorePending = false
-        if (aRead.state !== 'value') {
-          return // файл без своей раскладки (или она пока не прочиталась) — остаётся текущая (глобальная)
-        }
-        const parsed = aDeps.parse(aRead.value)
-        if (parsed === null) {
-          return
-        }
-        if (isSameLayoutTree(parsed, tree.value)) {
+        // Файл без своей раскладки (или она пока не прочиталась, или битая) показывает общую.
+        const wanted = (aRead.state === 'value' ? aDeps.parse(aRead.value) : null) ?? aDeps.common.value
+        if (isSameLayoutTree(wanted, aDeps.shown.value)) {
           return // одинаковое дерево не перестраивает док (ET-D5)
         }
-        applying = true
-        try {
-          tree.value = parsed
-        } finally {
-          applying = false
-        }
+        aDeps.show(wanted)
       })
     },
   )
 
-  watch(() => tree.value, (aTree) => {
-    if (applying || restorePending) {
+  watch(() => aDeps.common.value, (aTree) => {
+    if (restorePending) {
       return
     }
     const path = aDeps.filePath()

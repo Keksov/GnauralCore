@@ -1,9 +1,7 @@
 // panel-layout-tree PL6.1 (PL-D6, owner 2026-08-14: «Автоматически»): per-file panel layout.
 // While a file is open EVERY layout edit is written both to the project section 'panelLayout'
-// (here) and to the global localStorage default (by use-panel-layout itself) — the global is the
-// fallback for files without their own layout. Opening a file applies its stored layout when
-// present; when absent the current (= global) layout simply stays. Mirrors bindProjectViewState
-// (use-project-view-state.ts) including its applying/restorePending guards.
+// (here) and to the common localStorage layout (by use-panel-layout itself) — the common one is
+// shown for files without their own. Showing a file writes neither (UIP-D13 of plan ui-profiles).
 // editor-tabs ET2.6 (ET-D5): the file is the ACTIVE TAB's; switching tabs applies the new file's
 // layout, and an identical tree is not reassigned (the rule lives in panel-layout-tab-binding.ts).
 import { usePanelLayout } from '@panel/use-panel-layout'
@@ -17,7 +15,9 @@ const SECTION_NAME = 'panelLayout'
 export function bindProjectPanelLayout(options: { readonly filePath: () => string | null }): void {
   const layout = usePanelLayout()
   bindPanelLayoutToTab({
-    tree: layout.tree,
+    shown: layout.tree,
+    common: layout.common,
+    show: layout.showTree,
     filePath: options.filePath,
     follow: (path, onRead) => followProjectSection(path, SECTION_NAME, onRead),
     // Той же whitelist-валидацией, что читает localStorage: битая секция просто игнорируется.

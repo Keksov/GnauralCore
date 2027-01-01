@@ -69,10 +69,11 @@ const layout = usePanelLayout()
 const isColumn = computed<boolean>(() => layout.dockAxis(panel.panelId) === 'row')
 
 // Req: keep a DOCKED panel open after opening a file; only the floating window auto-closes.
-// A detached panel behaves like a docked one — it stays open.
+// A detached panel behaves like a docked one — it stays open. UIP-D13: the CHOSEN mode decides — a docked panel
+// that floats only because this file's layout has no cell for it must still be there for the next file.
 const onOpen = (path: string, fileKind: AudioFileKind): void => {
   emit('open', path, fileKind)
-  if (panel.mode === 'floating') {
+  if (panel.chosenMode === 'floating') {
     panel.open = false
   }
 }
@@ -80,7 +81,7 @@ const onOpen = (path: string, fileKind: AudioFileKind): void => {
 // NP7.3: a picked folder follows the very same window rule as an opened file.
 const onFolder = (path: string): void => {
   emit('folder', path)
-  if (panel.mode === 'floating') {
+  if (panel.chosenMode === 'floating') {
     panel.open = false
   }
 }
