@@ -165,6 +165,8 @@ async function loadTab(): Promise<void> {
         + "  get editorTabs() { return [...(S.openPath === null ? [] : [S.openPath]), ...S.extraTabs].map((a) => ({ path: a, fileKind: 'gnaural' })) },\n"
         + '})\n',
     ),
+    // UIP3.2: раздел «Профили» — свой компонент со своим замком (ui-profiles/ui-profiles-form.test.ts).
+    './UiProfilesSection.vue': stub('ui-profiles-section.mjs', 'export default { render: () => null }\n'),
     '../composables/project-name-rules': Bun.resolveSync('../composables/project-name-rules', SETTINGS_DIR),
     '../composables/server-platform': Bun.resolveSync('../composables/server-platform', SETTINGS_DIR),
   }

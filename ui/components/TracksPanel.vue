@@ -1293,6 +1293,7 @@ import { editHintWindows, type EditHintWindow } from '../composables/edit-hint-w
 import { audiblyChanged, scheduleAudibleParts } from '../composables/schedule-audible-parts'
 import { bindProjectViewState } from '../composables/use-project-view-state'
 import { bindProjectWaveformPrefs } from '../composables/waveform-prefs-binding'
+import { provideViewInForce } from '../ui-profiles/view-in-force'
 import { isSameProjectPath } from '../composables/project-name-rules'
 import { provideTabPanelActive } from '../composables/tab-panel-activity'
 import { backgroundTabMode } from '../composables/background-tab-mode'
@@ -3105,6 +3106,10 @@ bindProjectWaveformPrefs({
     }
   },
 })
+// ui-profiles UIP3.2: сохраняемый профиль берёт волну, которую видно, — активной вкладки.
+watch(panelActive, (aActive) => {
+  if (aActive) provideViewInForce('tracks-waveform', () => JSON.stringify(currentWaveformPrefsObject()))
+}, { immediate: true })
 interface WaveformTrack {
   readonly key: string
   readonly channel: number

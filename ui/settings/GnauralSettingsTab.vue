@@ -96,6 +96,7 @@
     </template>
 
     <template v-else-if="section === 'appearance'">
+      <ui-profiles-section />
       <div class="text-h6" data-settings-subsection="tabs">{{ $t('settings.appearanceTabsTitle') }}</div>
       <!-- editor-tabs ET5.4 (ET-D28, владелец п. 26): раздел «Внешний вид», подраздел «Вкладки» — сюда перенесён
            выбор режима фоновой вкладки (был в «Проектах»).
@@ -293,6 +294,7 @@ import { useHiddenLanesToolbarDropdown, useLaneNameClickOpensPanel } from '../co
 import { isSameProjectPath } from '../composables/project-name-rules'
 import { pathIdentityKey } from '../composables/server-platform'
 import { useAudioStore } from '../stores/audio'
+import UiProfilesSection from './UiProfilesSection.vue'
 import type { ProjectInfo, ProjectSettingsResponse } from '../protocol'
 
 /** Раздел диалога настроек, который показывает вкладка (владелец 2026-10-22). */

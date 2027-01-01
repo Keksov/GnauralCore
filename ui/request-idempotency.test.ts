@@ -41,6 +41,7 @@ import en from './i18n/en.json'
 import type { UiTranslate } from './i18n'
 import ru from './i18n/ru.json'
 import { describeProjectApiFailure, projectApi, type ProjectApiFailure } from './project-api'
+import { uiProfilesApi } from './ui-profiles/ui-profiles-api'
 import {
   projectImportFailureMessage,
   projectRowFailureMessage,
@@ -140,7 +141,19 @@ const AUDIO_CASES: Readonly<Record<string, Case>> = {
   fetchAudioFileBlob: c('bare', 'голый fetch мимо обёртки: повторов нет вовсе', () => audioApi.fetchAudioFileBlob('C:\\qf12\\a.wav')),
 }
 
-const ALL_CASES: Readonly<Record<string, Case>> = { ...PROJECT_CASES, ...AUDIO_CASES }
+// ui-profiles UIP3.2: сверено с GnauralCore/server/ui-profile-store.ts.
+const PROFILE = { name: 'qf12', savedAt: '', values: {} }
+const UI_PROFILE_CASES: Readonly<Record<string, Case>> = {
+  fetchUiProfiles: c('repeat', 'чтение', () => uiProfilesApi.fetchUiProfiles()),
+  fetchDefaultUiProfile: c('repeat', 'чтение', () => uiProfilesApi.fetchDefaultUiProfile()),
+  fetchUiProfile: c('repeat', 'чтение', () => uiProfilesApi.fetchUiProfile('qf12')),
+  'saveUiProfile@new': c('once', 'повтор → 409 о собственном файле: раздел спросил бы «заменить?»', () => uiProfilesApi.saveUiProfile(PROFILE, false)),
+  'saveUiProfile@over': c('repeat', 'файл пишется целиком', () => uiProfilesApi.saveUiProfile(PROFILE, true)),
+  renameUiProfile: c('once', 'повтор → 404: прежнего имени уже нет', () => uiProfilesApi.renameUiProfile('qf12', 'qf12-2')),
+  deleteUiProfile: c('repeat', 'повтор → 404, его узнают как удаление', () => uiProfilesApi.deleteUiProfile('qf12')),
+}
+
+const ALL_CASES: Readonly<Record<string, Case>> = { ...PROJECT_CASES, ...AUDIO_CASES, ...UI_PROFILE_CASES }
 
 // ---- «сервер» ------------------------------------------------------------------------------------
 
@@ -252,9 +265,11 @@ describe('QF12 (F-0080): опись идемпотентности покрыв�
     expect({
       project: described(PROJECT_CASES),
       audio: described(AUDIO_CASES),
+      uiProfiles: described(UI_PROFILE_CASES),
     }).toEqual({
       project: functions(projectApi),
       audio: functions(audioApi).filter((aName) => aName !== 'getFileUrl'),
+      uiProfiles: functions(uiProfilesApi),
     })
     // Вариант заводится только там, где исход и правда разный: иначе он — шум, прячущий ошибку описи.
     const variants = Object.keys(ALL_CASES).filter((aKey) => aKey.includes('@'))

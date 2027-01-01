@@ -181,6 +181,11 @@ export function viewKey(aName: ViewKeyName): string {
   return named(aName)
 }
 
+/** The key of a name a view profile holds (`ui-profiles/profile-keys.ts`, PROFILE_KEY_NAMES) — the panels' fields among them. */
+export function profileViewKey(aName: string): string {
+  return named(aName)
+}
+
 /** A setting of the schedule view in a scope: `<host prefix>audio-<scope>-<setting>`. */
 export function scheduleViewKey(aScope: string, aSetting: ScheduleViewSetting): string {
   return named(`audio-${aScope}-${aSetting}`)

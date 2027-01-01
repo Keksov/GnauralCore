@@ -26,6 +26,7 @@ import {
   type OverallGraphsSnapshot,
 } from './overall-graphs-state'
 import { overallGraphById, overallGraphFlags, withOverallGraphFlags } from './overall-graph-registry'
+import { provideViewInForce } from '../ui-profiles/view-in-force'
 import { viewKey } from '../view-keys'
 
 /** Общий (НЕ per-path) ключ умолчания редактора. Пути в нём нет и до NP5.4 не было — именно поэтому
@@ -170,6 +171,7 @@ export function useOverallGraphs(): OverallGraphsState {
         if (next.graphs !== current.graphs) graphs.value = next.graphs ?? {}
       }
       core = { snapshot, apply }
+      provideViewInForce('tracks-overall-folded', () => JSON.stringify(snapshot()))
 
       // Первая отрисовка до всякого файла — общее умолчание редактора. Это и есть прежнее поведение
       // композабла; секция открытого документа перекроет его восстановлением.

@@ -296,7 +296,8 @@ function parseJsonText(text: string, errorMessage: string): unknown {
 // Причина у каждого метода — одной строкой рядом, сверено с сервером (MindWaveCore/server: server.ts,
 // project-store.ts, version-log-store.ts); опись с настоящими вызовами — request-idempotency.test.ts.
 
-async function requestJson<T>(path: string, init?: RequestInit, aResilience?: ResilientRequestOptions): Promise<T> {
+/** Exported for the component's other API objects (`ui-profiles/ui-profiles-api.ts`): one reading of an answer and of a refusal. */
+export async function requestJson<T>(path: string, init?: RequestInit, aResilience?: ResilientRequestOptions): Promise<T> {
   const perfStart = perfNow()
   // F-0026 (IW2.2): через обёртку со сроком и повтором — см. resilient-request.ts. Срок у дописки
   // журнала (F-0024) остаётся своим: вызывающий передаёт его сигналом, и обёртка его уважает.

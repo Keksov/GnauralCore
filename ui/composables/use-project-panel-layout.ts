@@ -5,7 +5,8 @@
 // editor-tabs ET2.6 (ET-D5): the file is the ACTIVE TAB's; switching tabs applies the new file's
 // layout, and an identical tree is not reassigned (the rule lives in panel-layout-tab-binding.ts).
 import { usePanelLayout } from '@panel/use-panel-layout'
-import { LAYOUT_VERSION, deserializeLayout } from '@panel/layout-model'
+import { LAYOUT_VERSION, deserializeLayout, serializeLayout } from '@panel/layout-model'
+import { provideViewInForce } from '../ui-profiles/view-in-force'
 import { bindPanelLayoutToTab } from './panel-layout-tab-binding'
 import { followProjectSection, writeProjectSectionFor } from './use-project'
 
@@ -14,6 +15,7 @@ const SECTION_NAME = 'panelLayout'
 /** Wire the singleton layout tree to the active tab's project section. Call once (AudioPage). */
 export function bindProjectPanelLayout(options: { readonly filePath: () => string | null }): void {
   const layout = usePanelLayout()
+  provideViewInForce('panel-layout', () => serializeLayout(layout.tree.value))
   bindPanelLayoutToTab({
     shown: layout.tree,
     common: layout.common,

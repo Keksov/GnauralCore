@@ -33,6 +33,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { audioApi } from './audio-api'
 import { projectApi } from './project-api'
 import { onRequestFailure, type RequestFailure } from './resilient-request'
+import { uiProfilesApi } from './ui-profiles/ui-profiles-api'
 
 type Voice = 'edit' | 'request' | 'silent'
 
@@ -109,6 +110,18 @@ const AUDIO_CASES: Readonly<Record<Exclude<keyof AudioApi, 'getFileUrl'>, readon
   fetchAudioFileBlob: ['silent', (a) => a.fetchAudioFileBlob('C:\\qf9\\a.wav')],
 }
 
+// ui-profiles UIP3.2: об отказе говорит раздел «Профили» (ui-profiles/ui-profiles-form.ts).
+const PROFILE = { name: 'qf9', savedAt: '', values: {} }
+type UiProfilesApi = typeof uiProfilesApi
+const UI_PROFILE_CASES: Readonly<Record<keyof UiProfilesApi, readonly [Voice, (aApi: UiProfilesApi) => Promise<unknown>]>> = {
+  fetchUiProfiles: ['silent', (a) => a.fetchUiProfiles()],
+  fetchDefaultUiProfile: ['silent', (a) => a.fetchDefaultUiProfile()],
+  fetchUiProfile: ['silent', (a) => a.fetchUiProfile('qf9')],
+  saveUiProfile: ['silent', (a) => a.saveUiProfile(PROFILE, true)],
+  renameUiProfile: ['silent', (a) => a.renameUiProfile('qf9', 'qf9-2')],
+  deleteUiProfile: ['silent', (a) => a.deleteUiProfile('qf9')],
+}
+
 /** QF1: место вызова выключает свидетеля у записи документа — правило QF9 этого не отменяет. */
 const CALL_SITE_CASES: Readonly<Record<string, readonly [Voice, () => Promise<unknown>]>> = {
   'fetchEditorDocument@write': ['silent', () => audioApi.fetchEditorDocument('C:\\qf9\\a.gnaural', undefined, { reportFailure: false })],
@@ -178,9 +191,11 @@ describe('QF9 (F-0075): свидетель отказа говорит прав�
     expect({
       project: functions(projectApi),
       audio: functions(audioApi).filter((aName) => aName !== 'getFileUrl'),
+      uiProfiles: functions(uiProfilesApi),
     }).toEqual({
       project: Object.keys(PROJECT_CASES).sort(),
       audio: Object.keys(AUDIO_CASES).sort(),
+      uiProfiles: Object.keys(UI_PROFILE_CASES).sort(),
     })
   })
 
@@ -196,6 +211,13 @@ describe('QF9 (F-0075): свидетель отказа говорит прав�
       Object.entries(AUDIO_CASES).map(([name, [voice, call]]) => [name, [voice, () => call(audioApi)] as const]),
     )
     expect(await voices(cases)).toEqual(expected(AUDIO_CASES))
+  })
+
+  test('uiProfilesApi: правки проекта эти запросы не несут, об отказе говорит раздел', async () => {
+    const cases = Object.fromEntries(
+      Object.entries(UI_PROFILE_CASES).map(([name, [voice, call]]) => [name, [voice, () => call(uiProfilesApi)] as const]),
+    )
+    expect(await voices(cases)).toEqual(expected(UI_PROFILE_CASES))
   })
 
   test('QF1 цел: запись документа с `reportFailure: false` свидетелю не сообщает', async () => {
@@ -214,7 +236,7 @@ describe('QF9 (F-0075): свидетель отказа говорит прав�
 
 /** Методы API с выключенным свидетелем — выводятся из таблиц выше (обеих, QF11), а не перечисляются
  *  заново. `fetchAudioFileBlob` молчит по другой причине: он идёт мимо обёртки. */
-const CALLER_TELLS_METHODS: readonly string[] = [...Object.entries(PROJECT_CASES), ...Object.entries(AUDIO_CASES)]
+const CALLER_TELLS_METHODS: readonly string[] = [...Object.entries(PROJECT_CASES), ...Object.entries(AUDIO_CASES), ...Object.entries(UI_PROFILE_CASES)]
   .filter(([name, [voice]]) => voice === 'silent' && name !== 'fetchAudioFileBlob')
   .map(([name]) => name)
   .sort()
@@ -235,7 +257,20 @@ interface CallerSite {
   readonly guard: readonly [string, string]
 }
 
+/** ui-profiles UIP3.2: раздел «Профили» — каждый метод зовётся из одного места, замок у каждого свой. */
+const PROFILE_SITES: readonly CallerSite[] = ([
+  ['fetchUiProfiles', 'строка на месте списка', 'список не загрузился'],
+  ['saveUiProfile', 'сообщение «не сохранён» / «не импортирован»', 'имя занято'],
+  ['renameUiProfile', 'сообщение «не переименован»', 'переименование'],
+  ['deleteUiProfile', 'сообщение «не удалён»; «уже нет» — удалён', 'удаление'],
+  ['fetchUiProfile', 'сообщение «не экспортирован»', 'экспорт'],
+  ['fetchDefaultUiProfile', 'сообщение «не экспортирован»', 'экспорт'],
+] as const).map(([method, voice, title]) => ({
+  site: `ui-profiles/ui-profiles-form.ts:${method}`, voice, guard: ['ui-profiles/ui-profiles-form.test.ts', title],
+}))
+
 const CALLER_SITES: readonly CallerSite[] = [
+  ...PROFILE_SITES,
   {
     site: 'pages/AudioPage.vue:fetchDetailedTrail',
     voice: 'нет пункта меню: с сервером, который выключателя не знает, переключать нечего',
@@ -400,13 +435,13 @@ describe('QF9: свидетель выключен только там, где �
     // (`@click="deleteProject(project)"`), и голое имя находило бы их, а не вызов API (замечание 5
     // критика QF11). Обёртки голоса зовутся и голыми, и через объект — для них прежнее правило: `.имя(`
     // или `имя(`, но не объявление (`function имя(`, `имя(…): Promise` в объекте).
-    const apiCallRe = new RegExp(`\\b(?:projectApi|audioApi)\\s*\\.\\s*(${CALLER_TELLS_METHODS.join('|')})\\s*\\(`, 'gu')
+    const apiCallRe = new RegExp(`\\b(?:projectApi|audioApi|uiProfilesApi)\\s*\\.\\s*(${CALLER_TELLS_METHODS.join('|')})\\s*\\(`, 'gu')
     const wrapperCallRe = new RegExp(`(?<![A-Za-z0-9_$])(?<!function\\s)(${Object.keys(VOICE_WRAPPERS).join('|')})\\s*\\(`, 'gu')
     const found = new Set<string>()
     for (const file of sourceFiles(UI_ROOT)) {
       const rel = file.slice(UI_ROOT.length + 1).replace(/\\/gu, '/')
       // Объект API объявляет методы, а не зовёт их.
-      if (rel === 'project-api.ts' || rel === 'audio-api.ts') continue
+      if (rel === 'project-api.ts' || rel === 'audio-api.ts' || rel === 'ui-profiles/ui-profiles-api.ts') continue
       const text = withoutComments(readFileSync(file, 'utf8'))
       for (const match of text.matchAll(apiCallRe)) found.add(`${rel}:${match[1]}`)
       for (const match of text.matchAll(wrapperCallRe)) {
@@ -454,7 +489,7 @@ describe('QF9: свидетель выключен только там, где �
     for (const file of sourceFiles(UI_ROOT)) {
       const rel = file.slice(UI_ROOT.length + 1).replace(/\\/gu, '/')
       // Объекты API объявляют методы (QF11: аудио-кэш объявлен в audio-api.ts) — это не места вызова.
-      if (rel === 'resilient-request.ts' || rel === 'project-api.ts' || rel === 'audio-api.ts') continue
+      if (rel === 'resilient-request.ts' || rel === 'project-api.ts' || rel === 'audio-api.ts' || rel === 'ui-profiles/ui-profiles-api.ts') continue
       const text = withoutComments(readFileSync(file, 'utf8')).split('\n').filter((aLine) => !/^\s*import\b/u.test(aLine)).join('\n')
       const count = text.match(/\bCALLER_TELLS\b/gu)?.length ?? 0
       if (count > 0) found[rel] = count
