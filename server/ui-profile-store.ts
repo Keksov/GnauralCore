@@ -7,6 +7,7 @@
 //
 // The folder is under the user-data root, and that root is fenced in a sandbox where it is chosen (write-fence.ts) —
 // the same as the project store.
+import { existsSync } from "node:fs"
 import { copyFile, mkdir, readdir, readFile, rename, rm } from "node:fs/promises"
 import { join, resolve } from "node:path"
 
@@ -19,6 +20,9 @@ import { writeTextFileAtomic } from "./project-store"
 import type { UiProfile, UiProfileDefaultResponse, UiProfileListEntry, UiProfileListResponse } from "./protocol"
 
 export const UI_PROFILES_DIR_NAME = "ui-profiles"
+/** The copies of the previous view (ui-view-switch.ts) lie next to the profiles; their extension keeps them out of the list. */
+export const UNFINISHED_COPY_NAME = "previous-view.unfinished"
+export const FINISHED_COPY_NAME = "previous-view.finished"
 const FILE_EXTENSION = ".json"
 /** Room for the extension and the temp file's suffix within the system's limit, in any alphabet. */
 const NAME_MAX_LENGTH = 100
@@ -178,8 +182,10 @@ export const copyUiProfiles = async (aFromRoot: string, aToRoot: string): Promis
   const toDir = join(resolve(aToRoot), UI_PROFILES_DIR_NAME)
   if (pathCaseKey(fromDir) === pathCaseKey(toDir)) return
   const names = await profileNames(fromDir)
-  if (names.length === 0) return
+  const copies = [UNFINISHED_COPY_NAME, FINISHED_COPY_NAME].filter((aName) => existsSync(join(fromDir, aName)) && !existsSync(join(toDir, aName)))
+  if (names.length === 0 && copies.length === 0) return
   await mkdir(toDir, { recursive: true })
+  for (const name of copies) await copyFile(join(fromDir, name), join(toDir, name))
   const taken = new Set((await profileNames(toDir)).map(nameKey))
   for (const name of names) {
     if (!taken.has(nameKey(name))) await copyFile(join(fromDir, `${name}${FILE_EXTENSION}`), join(toDir, `${name}${FILE_EXTENSION}`))

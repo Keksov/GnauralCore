@@ -29,6 +29,7 @@ import { RenderStoppedError } from "./render-pass"
 import { revealCommand } from "./routes/projects"
 import { createGnauralApiHandler } from "./server-routes"
 import { createUiProfileStore } from "./ui-profile-store"
+import { createUiViewSwitch } from "./ui-view-switch"
 import { createVersionLogStore } from "./version-log-store"
 
 /** Ручки компонента и их методы; `*` — любой хвост. */
@@ -72,6 +73,10 @@ const ROUTES: Readonly<Record<string, readonly string[]>> = {
   "ui-profiles/file": ["GET"],
   "ui-profiles/rename": ["POST"],
   "ui-profiles/save": ["POST"],
+  "ui-profiles/switch": ["GET", "POST"],
+  "ui-profiles/switch/give-back": ["POST"],
+  "ui-profiles/switch/resume": ["POST"],
+  "ui-profiles/switch/settle": ["POST"],
 }
 
 // ── Каталоги и зависимости ──────────────────────────────────────────────────────────────────────
@@ -161,6 +166,7 @@ const handle = createGnauralApiHandler({
   projectStore: breakable("projects", realProjects),
   versionLogStore: breakable("log", versionLogStore),
   uiProfiles: createUiProfileStore({ resolveUserDataRoot: () => settings.getProjectSettings().userDataRoot }),
+  uiViewSwitch: createUiViewSwitch({ resolveUserDataRoot: () => settings.getProjectSettings().userDataRoot, projectStore: realProjects }),
   audioCacheManifest: breakable("cache", audioCacheManifest),
   writeFenceRoot: root,
   resolveDefaultUserDataRoot: () => root,
@@ -326,6 +332,32 @@ describe("GAF2.1: настройки", () => {
       ["GET", "/api/ui-profiles", undefined, "200 {\"profiles\":[],\"default\":\"none\"}"],
       ["PATCH", "/api/project-settings", { userDataRoot: dataRoot }, "200 {\"userDataRoot\":\"<корень>/data\",\"effectiveUserDataRoot\":\"<корень>/data\"}"],
     ])
+  })
+
+  test("ui-profiles/switch: применение вида и возврат (сама операция — ui-view-switch.test.ts)", async () => {
+    const body = { scope: "none", target: { name: "Дом", values: { "follow-viewport": "off" } }, previous: {} }
+    const nothing = "404 {\"error\":\"There is no previous view to go back to\"}"
+    await run([
+      ["GET", "/api/ui-profiles/switch", undefined, "200 {\"state\":\"none\"}"],
+      ["POST", "/api/ui-profiles/switch/resume", undefined, nothing],
+      ["POST", "/api/ui-profiles/switch/give-back", undefined, nothing],
+      ["POST", "/api/ui-profiles/switch", "{nope", "400 {\"error\":\"Invalid JSON body\"}"],
+      ["POST", "/api/ui-profiles/switch", { ...body, scope: "project" }, "400 {\"error\":\"scope, target and previous are required\"}"],
+      ["POST", "/api/ui-profiles/switch/settle", { outcome: "done", takenAt: "x" }, "400 {\"error\":\"outcome must be applied or returned\"}"],
+    ])
+    const post = async (aPath: string, aBody?: unknown): Promise<{ status: number; body: string }> => {
+      const url = `http://127.0.0.1:3391/api/ui-profiles/${aPath}`
+      const response = await handle(new Request(url, { method: "POST", body: JSON.stringify(aBody) }))
+      return { status: response!.status, body: await response!.text() }
+    }
+    const begun = await post("switch", body)
+    const { takenAt, skipped } = JSON.parse(begun.body) as { takenAt: string; skipped: number }
+    expect({ status: begun.status, skipped }).toEqual({ status: 200, skipped: 0 })
+    expect((await post("switch", body)).status).toBe(409)
+    expect(await post("switch/resume")).toEqual({ status: 200, body: begun.body })
+    expect(await post("switch/give-back")).toEqual({ status: 200, body: begun.body })
+    expect(await post("switch/settle", { outcome: "returned", takenAt })).toEqual({ status: 204, body: "" })
+    await run([["GET", "/api/ui-profiles/switch", undefined, "200 {\"state\":\"none\"}"]])
   })
 
   test("new-project-defaults", async () => {

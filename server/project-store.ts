@@ -883,6 +883,16 @@ export interface ProjectStore {
   listProjects(): Promise<readonly ProjectInfo[]>
   getSection(aProjectId: string, aSectionName: string): Promise<unknown>
   putSection(aProjectId: string, aSectionName: string, aValue: unknown): Promise<ProjectInfo>
+  /**
+   * ui-profiles UIP2.2: каждый проект (или один `aProjectId`) и те из секций `aNames`, что у него есть. `unread` —
+   * сколько проектов прочесть не удалось: файл занят, закрыт, испорчен или (у названного) его нет.
+   */
+  readOwnSections(aNames: readonly string[], aProjectId?: string): Promise<ProjectSectionsReading>
+  /**
+   * ui-profiles UIP2.2 (C18): заменить названные секции разом (null — убрать), не трогая `updatedAt`: это не работа над
+   * проектом, и порядок недавних от неё не меняется. Испорченный файл не отодвигается — отказ 404.
+   */
+  swapSections(aProjectId: string, aNext: Readonly<Record<string, unknown>>): Promise<void>
   deleteProject(aProjectId: string): Promise<void>
   relinkProject(aProjectId: string, aNewSourcePath: string): Promise<ProjectInfo>
   exportProject(aProjectId: string): Promise<ProjectExportBundle>
@@ -905,6 +915,11 @@ export interface ProjectStore {
    *  старый путь на стороне сервера (сессия движка, вотчер расписания, очередь записей
    *  редактора), отпускает его в `aHooks.beforeRename` — до первого `fs.rename`. */
   renameProject(aProjectId: string, aNewName: string, aHooks?: ProjectRenameHooks): Promise<ProjectRenameResult>
+}
+
+export interface ProjectSectionsReading {
+  readonly projects: readonly { readonly id: string; readonly sourcePath: string; readonly sections: Readonly<Record<string, unknown>> }[]
+  readonly unread: number
 }
 
 export interface DefaultProjectResult {
@@ -1684,6 +1699,45 @@ class ProjectStoreImpl implements ProjectStore {
       const updated: ProjectFileData = { ...data, sections, updatedAt: new Date().toISOString() }
       await writeProjectFile(dir, updated)
       return this.buildInfo(aProjectId, dir, updated)
+    })
+  }
+
+  public async readOwnSections(aNames: readonly string[], aProjectId?: string): Promise<ProjectSectionsReading> {
+    if (aProjectId !== undefined) assertSafeProjectId(aProjectId)
+    const projectsRoot = await this.projectsRoot()
+    const disk = this.limitedDisk()
+    const ids = aProjectId !== undefined
+      ? [aProjectId]
+      : (await disk.readdir(projectsRoot).catch((aError: unknown) => {
+        if (FILE_ABSENT_CODES.has(errorCodeOf(aError))) return [] as Dirent[]
+        throw aError
+      })).filter((aEntry) => aEntry.isDirectory() && isSafeProjectId(aEntry.name)).map((aEntry) => aEntry.name)
+    const read = await Promise.all(ids.map(async (aId) => {
+      const dir = join(projectsRoot, aId)
+      const data = await readProjectFileOrSkip(dir, disk.readFile)
+      // Папка без файла проекта — не проект; но о проекте, который назвали, промолчать нельзя.
+      if (data === null) return aProjectId !== undefined || (await pathExists(join(dir, PROJECT_FILE_NAME))) ? "unread" as const : null
+      const sections = Object.fromEntries(aNames.filter((aName) => data.sections[aName] != null).map((aName) => [aName, data.sections[aName]]))
+      return { id: aId, sourcePath: data.source.path, sections }
+    }))
+
+    return {
+      projects: read.filter((aItem) => aItem !== null && aItem !== "unread"),
+      unread: read.filter((aItem) => aItem === "unread").length,
+    }
+  }
+
+  public async swapSections(aProjectId: string, aNext: Readonly<Record<string, unknown>>): Promise<void> {
+    assertSafeProjectId(aProjectId)
+    for (const name of Object.keys(aNext)) assertValidSectionName(name)
+    const dir = join(await this.projectsRoot(), aProjectId)
+
+    await this.queues.run(aProjectId, async () => {
+      const data = await readProjectFile(dir, false)
+      if (data === null) throw new ProjectStoreError(404, "Project not found")
+      const merged = { ...data.sections, ...aNext }
+      const sections = Object.fromEntries(Object.entries(merged).filter(([, aValue]) => aValue !== null && aValue !== undefined))
+      if (!Bun.deepEquals(sections, data.sections)) await writeProjectFile(dir, { ...data, sections })
     })
   }
 

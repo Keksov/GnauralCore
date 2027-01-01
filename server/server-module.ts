@@ -59,6 +59,7 @@ import { createGnauralWsHandler, createTransportCommandHub, type GnauralTranspor
 import { checkSpectrogramWorkerHealth } from "./spectrogram-bridge"
 import { configureUiDiag, uiDiagAppend } from "./ui-diag-log"
 import { createUiProfileStore } from "./ui-profile-store"
+import { createUiViewSwitch } from "./ui-view-switch"
 import { armEventLoopLagProbe } from "./undo-log-perf-log"
 import { createVersionLogStore } from "./version-log-store"
 import type { AudioScheduleLoadedEvent, AudioServerEvent } from "./protocol"
@@ -228,6 +229,7 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
   const projectStore = createProjectStore({ resolveUserDataRoot: resolveEffectiveUserDataRoot, versionLog: versionLogStore, writeFenceRoot })
 
   const uiProfiles = createUiProfileStore({ resolveUserDataRoot: resolveEffectiveUserDataRoot, defaultProfilePath: aHost.defaultUiProfilePath })
+  const uiViewSwitch = createUiViewSwitch({ resolveUserDataRoot: resolveEffectiveUserDataRoot, projectStore })
 
   // JF4.2 (JF-D23): one project, one undo log. These routes used to take a `log` name and answer from
   // a second directory (`track-drafts/<name>/`) — the per-track editor's drafts, gone with phase D.
@@ -623,6 +625,7 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
     projectStore,
     versionLogStore,
     uiProfiles,
+    uiViewSwitch,
     audioCacheManifest,
     writeFenceRoot,
     resolveDefaultUserDataRoot,

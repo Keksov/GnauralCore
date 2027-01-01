@@ -49,3 +49,49 @@ export interface UiProfileRenameRequest {
   readonly name: string
   readonly newName: string
 }
+
+// --- UIP2.2 (UIP-D5, UIP-D6, UIP-D7): applying a profile and going back ---------------------------------
+
+/** Key name without the host's prefix → the stored string: a whole common view, more than a profile may hold. */
+export type UiViewValues = Readonly<Record<string, string>>
+
+/** What is being applied; `name` null — the view the program itself starts with. */
+export interface UiViewSwitchTarget {
+  readonly name: string | null
+  readonly values: UiViewValues
+}
+
+/** POST /api/ui-profiles/switch — 409 while an earlier application is not finished. */
+export type UiViewSwitchRequest = {
+  readonly target: UiViewSwitchTarget
+  /** The common view in force now, to come back to. */
+  readonly previous: UiViewValues
+} & (
+  | { readonly scope: 'project'; readonly projectId: string }
+  | { readonly scope: 'all' | 'none' }
+)
+
+/** Also the answer of `switch/resume` and `switch/give-back`. */
+export interface UiViewSwitchResult {
+  /** Names the copy for `switch/settle`. */
+  readonly takenAt: string
+  /** Projects left as they were: held, unreadable, read-only, deleted, renamed. */
+  readonly skipped: number
+}
+
+/** GET /api/ui-profiles/switch */
+export type UiViewSwitchState =
+  | { readonly state: 'none' }
+  | {
+    /** An interrupted application, or one that can be undone. */
+    readonly state: 'unfinished' | 'finished'
+    readonly takenAt: string
+    readonly target: UiViewSwitchTarget
+    readonly previous: UiViewValues
+  }
+
+/** POST /api/ui-profiles/switch/settle — the page has come up with the new view or with the previous one. */
+export interface UiViewSwitchSettleRequest {
+  readonly outcome: 'applied' | 'returned'
+  readonly takenAt: string
+}

@@ -3,12 +3,14 @@ import { isRecord } from "../../../SharedPasCore/ts/json-line"
 import { errorResponse, isInvalidJsonBodyError, jsonResponse, parseJsonBody } from "../../../HostKitCore/server/http"
 import { checkUiProfileBody } from "../../ui/ui-profiles/profile-file"
 import type { UiProfileResponse } from "../protocol"
+import { checkUiViewSwitchRequest, type UiViewSwitch } from "../ui-view-switch"
 import { UiProfileStoreError, type UiProfileStore } from "../ui-profile-store"
 import { gnauralSettingsFailure } from "./route-errors"
 import { errorText, readStringFields, refuse, withErrors, type Route, type RouteHandler } from "./route-kit"
 
 export interface UiProfileRoutesDeps {
   readonly uiProfiles: UiProfileStore
+  readonly uiViewSwitch: UiViewSwitch
 }
 
 const mapError = (aError: unknown): Response => {
@@ -20,7 +22,7 @@ const mapError = (aError: unknown): Response => {
 const nameOf = (aUrl: URL): string => aUrl.searchParams.get("name") ?? refuse(400, "name is required")
 const answer = (aProfile: UiProfileResponse["profile"]): Response => jsonResponse({ profile: aProfile } satisfies UiProfileResponse)
 
-export const createUiProfileRoutes = ({ uiProfiles }: UiProfileRoutesDeps): readonly Route[] => {
+export const createUiProfileRoutes = ({ uiProfiles, uiViewSwitch }: UiProfileRoutesDeps): readonly Route[] => {
   const handler = (aHandler: RouteHandler): RouteHandler => withErrors(mapError, aHandler)
   return [
     {
@@ -52,6 +54,31 @@ export const createUiProfileRoutes = ({ uiProfiles }: UiProfileRoutesDeps): read
         POST: handler(async ({ request }) => {
           const body = await readStringFields(request, ["name", "newName"], "name and newName must be provided as strings")
           return answer(await uiProfiles.rename(body.name, body.newName))
+        }),
+      },
+    },
+    // UIP2.2: applying a profile and going back — ui-view-switch.ts.
+    {
+      path: "ui-profiles/switch",
+      methods: {
+        GET: handler(async () => jsonResponse(await uiViewSwitch.state())),
+        POST: handler(async ({ request }) => {
+          const body = checkUiViewSwitchRequest(await parseJsonBody(request))
+          if (body === null) return errorResponse(400, "scope, target and previous are required")
+          return jsonResponse(await uiViewSwitch.begin(body))
+        }),
+      },
+    },
+    { path: "ui-profiles/switch/resume", methods: { POST: handler(async () => jsonResponse(await uiViewSwitch.resume())) } },
+    { path: "ui-profiles/switch/give-back", methods: { POST: handler(async () => jsonResponse(await uiViewSwitch.giveBack())) } },
+    {
+      path: "ui-profiles/switch/settle",
+      methods: {
+        POST: handler(async ({ request }) => {
+          const { outcome, takenAt } = await readStringFields(request, ["outcome", "takenAt"], "outcome and takenAt must be provided as strings")
+          if (outcome !== "applied" && outcome !== "returned") return errorResponse(400, "outcome must be applied or returned")
+          await uiViewSwitch.settle(outcome, takenAt)
+          return new Response(null, { status: 204 })
         }),
       },
     },
