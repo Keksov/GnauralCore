@@ -297,12 +297,6 @@ export interface StoredLane {
   spectrumAutoRange?: boolean
 }
 
-// НЕ карта по путям (те — в gtrack-storage-keys.ts и lane-settings-store.ts): под этим ключом лежит ОДНО
-// число на редактор, общее для всех документов. Его только читают: ручки, что меняла высоту всех дорожек
-// разом, нет (GAF3.5), а записанное ею раньше остаётся высотой по умолчанию.
-// Переименовывать в нём нечего, поэтому он остаётся здесь и в список переноса не входит.
-// GCY4.3 (GCY-D22): полное имя — хоста, и строится оно в момент обращения, внутри того же try.
-const STORAGE_HEIGHT_KEY = (): string => viewKey('gtrack-lane-height')
 
 /** QF2 (QF-D7): какие следы шага жизненного цикла переигрывать (`applyLifecycleStep`). Жест и журнал
  *  в сеансе — все три; открытие — только секцию, чья пометка отстала, и никогда `voiceState`. */
@@ -313,6 +307,7 @@ const LIFECYCLE_TRACE_MIX: ReadonlySet<LifecycleTrace> = new Set<LifecycleTrace>
 /** Живой жест: дорожки он раскладывает сам (снимок ДО транзакции, вставка запланированной дорожки). */
 const LIFECYCLE_TRACE_PROJECT: ReadonlySet<LifecycleTrace> = new Set<LifecycleTrace>(['voiceState', 'mix'])
 
+/** Высота графика дорожки, у которой своей нет. */
 const LANE_HEIGHT_DEFAULT = 120
 const LANE_HEIGHT_MIN = 60
 const LANE_HEIGHT_MAX = 600
@@ -592,16 +587,6 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   const lanes = ref<GTrackLane[]>([])
   let nextLaneId = 1
 
-  const laneHeight = ref<number>(loadHeight())
-  function loadHeight(): number {
-    try {
-      const raw = localStorage.getItem(STORAGE_HEIGHT_KEY())
-      const n = raw === null ? NaN : Number(raw)
-      return Number.isFinite(n) ? clampHeight(n) : LANE_HEIGHT_DEFAULT
-    } catch {
-      return LANE_HEIGHT_DEFAULT
-    }
-  }
   function clampHeight(n: number): number {
     return Math.max(LANE_HEIGHT_MIN, Math.min(LANE_HEIGHT_MAX, Math.round(n)))
   }
@@ -751,14 +736,13 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
   const laneCache = new Map<number, {
     readonly lane: GTrackLane
     readonly voiceRefs: readonly (GTrackVoice | undefined)[]
-    readonly laneHeight: number
     readonly resolved: ResolvedGTrackLane
   }>()
   function resolveLane(lane: GTrackLane): ResolvedGTrackLane {
     const voiceRefs = lane.voiceIds.map(voiceById)
     const cached = laneCache.get(lane.id)
     if (
-      cached !== undefined && cached.lane === lane && cached.laneHeight === laneHeight.value
+      cached !== undefined && cached.lane === lane
       && cached.voiceRefs.length === voiceRefs.length && cached.voiceRefs.every((v, i) => v === voiceRefs[i])
     ) {
       return cached.resolved
@@ -767,7 +751,7 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
     // the order the checkboxes were ticked in.
     const modes = GTRACK_MODES.filter((m) => lane.modes.includes(m))
     const modeHeights: Partial<Record<GTrackMode, number>> = {}
-    for (const m of modes) modeHeights[m] = clampHeight(lane.modeHeights?.[m] ?? lane.curveHeight ?? laneHeight.value)
+    for (const m of modes) modeHeights[m] = clampHeight(lane.modeHeights?.[m] ?? lane.curveHeight ?? LANE_HEIGHT_DEFAULT)
     const resolvedVoices = voiceRefs.filter((v): v is GTrackVoice => v !== undefined)
     const clipBand = resolveLaneClipBand(lane.clipBand, resolvedVoices)
     const resolved: ResolvedGTrackLane = {
@@ -794,11 +778,11 @@ export function useGtrackLanes(schedule: Ref<GnauralScheduleData | null>, filePa
       soloWaveHidden: lane.soloWaveHidden ?? false,
       soloSpectrumHidden: lane.soloSpectrumHidden ?? false,
       curvesHidden: lane.curvesHidden ?? false,
-      curveHeight: clampHeight(lane.curveHeight ?? laneHeight.value),
-      soloWaveHeight: clampHeight(lane.soloWaveHeight ?? Math.round(laneHeight.value * 0.7)),
-      soloSpectrumHeight: clampHeight(lane.soloSpectrumHeight ?? Math.round(laneHeight.value * 0.9)),
+      curveHeight: clampHeight(lane.curveHeight ?? LANE_HEIGHT_DEFAULT),
+      soloWaveHeight: clampHeight(lane.soloWaveHeight ?? Math.round(LANE_HEIGHT_DEFAULT * 0.7)),
+      soloSpectrumHeight: clampHeight(lane.soloSpectrumHeight ?? Math.round(LANE_HEIGHT_DEFAULT * 0.9)),
     }
-    laneCache.set(lane.id, { lane, voiceRefs, laneHeight: laneHeight.value, resolved })
+    laneCache.set(lane.id, { lane, voiceRefs, resolved })
     return resolved
   }
   /**

@@ -73,8 +73,7 @@ describe('renameStoredFileKeys — состав списка (NP-D5)', () => {
     ])
     expect([...GTRACK_PER_PATH_KEY_NAMES]).toHaveLength(5)
     expect(STORAGE_TRACKS_TIME_FORMAT_KEY_NAME).toBe('tracks-timeformat')
-    // Высота дорожки — ОДНО число на редактор, а не карта по путям: в списке ей не место.
-    expect(PER_PATH_STORAGE_KEYS).not.toContain('mindwave-gtrack-lane-height')
+    // Настройки редактора — не карты по путям: в списке им не место.
     expect(PER_PATH_STORAGE_KEYS).not.toContain('mindwave-gtrack-point-drag-mode')
     expect(PER_PATH_STORAGE_KEYS).not.toContain('mindwave-gtrack-base-scale')
   })

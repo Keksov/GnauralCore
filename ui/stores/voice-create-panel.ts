@@ -12,12 +12,13 @@
 // должен. Диалог, всплывший на старте с позавчерашним черновиком, — обещание разговора, которого
 // никто не начинал. Кто принимает это решение — вопрос NP5.2: там приедут команда и её вызов, и
 // запрос будет заводить он. Здесь `open` просто следует за жизнью компонента.
-import { usePanelWindowState, type PanelWindowState } from '@panel/use-panel-window'
+import type { PanelWindowState } from '@panel/use-panel-window'
+import { gnauralPanelState } from './panel-state'
 
 export const VOICE_CREATE_PANEL_ID = 'voice-create'
 
 export function useVoiceCreatePanelState(): PanelWindowState {
-  return usePanelWindowState(VOICE_CREATE_PANEL_ID, {
+  return gnauralPanelState(VOICE_CREATE_PANEL_ID, {
     // Плавающей по умолчанию: диалог живёт секунды — отнимать у редактора колонку дока незачем.
     defaultMode: 'floating',
     // Выше и шире формы имени: под свойствами голоса стоит ЦЕЛАЯ форма точки, а её родная раскладка

@@ -5,12 +5,13 @@
 // Not a Pinia store despite living here: usePanelWindowState keeps a module-level singleton per
 // panelId, which is exactly why the toggle button (TracksPanel's toolbar) and the host (AudioPage)
 // reach the same object without any prop plumbing.
-import { usePanelWindowState, type PanelWindowState } from '@panel/use-panel-window'
+import type { PanelWindowState } from '@panel/use-panel-window'
+import { gnauralPanelState } from './panel-state'
 
 export const UNDO_JOURNAL_PANEL_ID = 'undo-journal'
 
 export function useUndoJournalPanelState(): PanelWindowState {
-  return usePanelWindowState(UNDO_JOURNAL_PANEL_ID, {
+  return gnauralPanelState(UNDO_JOURNAL_PANEL_ID, {
     defaultMode: 'floating',
     defaultDockSize: 320,
   })

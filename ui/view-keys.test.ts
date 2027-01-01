@@ -42,7 +42,8 @@ import {
  * греп: комментарии не в счёт): каждый строковый литерал 'mindwave-…', не оканчивающийся на '-' (те —
  * префиксы), плюс шаблоны `${STORAGE_PREFIX}…` (stores/fs-browser.ts) и `${LEGACY_PREFIX}…`
  * (stores/file-open-panel.ts), разрешённые по их префиксу 'mindwave-fs-browser-', плюс единственный
- * ключ без префикса — 'gnaural-track-editor-target'. Снято 46; здесь 45: литерал
+ * ключ без префикса — 'gnaural-track-editor-target'. Снято 46; здесь 44: 'mindwave-gtrack-lane-height'
+ * ушёл с ui-profiles UIP1.3 (его читали, но с GAF3.5 никто не писал), а литерал
  * 'mindwave-point-table-clipboard-source' (composables/use-point-table-prefs.ts) был константой за
  * `void`, объявленной в TE3.4 и ни разу не прочитанной и не записанной (буфер точек нарочно не
  * сохраняется), — ключом хранения он не был и ушёл с GCY4.3.
@@ -66,7 +67,6 @@ const KEYS_AT_4BB93A2 = [
   'mindwave-fs-browser-view',
   'mindwave-fs-browser-win-mode',
   'mindwave-gtrack-base-scale',
-  'mindwave-gtrack-lane-height',
   'mindwave-gtrack-lane-spectrum',
   'mindwave-gtrack-lane-spectrum-range',
   'mindwave-gtrack-lane-spectrum-window',
@@ -128,7 +128,7 @@ const undoInlineKeyAt4bb93a2 = (id: string): string =>
  *  мониторинга BodyMonitorCore, архив сеансов MindWave (`archive-replay-<id сеанса>`). */
 const SCHEDULE_SCOPES = ['default', 'monitoring-page', 'archive-replay-20261016-101500']
 /** Источники журнала: главный и история трека (`use-track-history-source.ts`). */
-const JOURNAL_SOURCES = ['main', 'track-history']
+const JOURNAL_SOURCES = ['main', 'track-history'] as const
 
 // ---- движение продакшена -----------------------------------------------------------------------------
 
@@ -250,6 +250,8 @@ function codeBlocks(aPath: string): { readonly code: string, readonly setup: boo
   }))
 }
 
+/** Единственное место, где спрашивают состояние панели каркаса: там id закрыт списком panel-ids.ts. */
+const PANEL_STATE_FILE = 'stores/panel-state.ts'
 const IMPORTS_VIEW_KEYS = /\bfrom\s+['"](?:\.\.?\/)+(?:[\w-]+\/)*view-keys['"]/
 const LITERAL_MINDWAVE = /["'`]mindwave[-.]/i
 const LITERAL_STORAGE_KEY = /(?:localStorage|sessionStorage)\s*\.\s*(?:getItem|setItem|removeItem)\(\s*["'`]/
@@ -270,6 +272,7 @@ describe('ключ не строится мимо view-keys.ts', () => {
       if (LITERAL_MINDWAVE.test(code)) offenders.push(`${rel(file)}: литерал 'mindwave-…' в коде`)
       if (LITERAL_STORAGE_KEY.test(code)) offenders.push(`${rel(file)}: литеральный ключ у вызова localStorage/sessionStorage`)
       if (TOUCHES_STORAGE.test(code) && !IMPORTS_VIEW_KEYS.test(raw)) offenders.push(`${rel(file)}: трогает хранилище, но имён из view-keys.ts не берёт`)
+      if (/\busePanelWindowState\(/.test(code) && rel(file) !== PANEL_STATE_FILE) offenders.push(`${rel(file)}: состояние панели мимо ${PANEL_STATE_FILE}`)
       // Обычный <script> у .vue — уровень модуля, он вычисляется при импорте, до префикса хоста.
       if (blocks.some((b) => !b.setup && file.endsWith('.vue') && NAMES_A_KEY.test(b.code))) {
         offenders.push(`${rel(file)}: имя ключа строится в <script> без setup — при импорте`)

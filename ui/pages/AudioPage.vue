@@ -378,7 +378,9 @@ import { startupFailureMessage } from '../composables/startup-failure-notice'
 import PanelDock from '@panel/PanelDock.vue'
 import PanelWindow from '@panel/PanelWindow.vue'
 import { usePanelLayout } from '@panel/use-panel-layout'
-import { usePanelWindowState } from '@panel/use-panel-window'
+import type { LegacyPanelKeys } from '@panel/use-panel-layout'
+import type { GnauralPanelId } from '../panel-ids'
+import { gnauralPanelState } from '../stores/panel-state'
 import { TRACKS_PANEL_ID } from '@panel/layout-model'
 import { useFileOpenPanelState } from '../stores/file-open-panel'
 import { useTracksListPanelState } from '../stores/track-list-panel'
@@ -960,7 +962,7 @@ layout.init([
   // NP5.2: место в дереве нужно форме создания голоса по той же причине — притащенная в док панель
   // без ячейки сбрасывалась бы в floating каждый раз.
   { panelId: 'voice-create' },
-])
+] satisfies readonly (LegacyPanelKeys & { readonly panelId: GnauralPanelId })[])
 // lane-panel LNP5.1 (LNP-D9): окна «Параметры» общего спектра больше нет (форма — в панели «Параметры полос»). Его
 // ячейку из сохранённой раскладки убрать: иначе док держал бы пустое место под панель, которую никто не рисует.
 if (layout.isDocked('spectrum-settings')) layout.undockPanel('spectrum-settings')
@@ -984,7 +986,7 @@ const hiddenPanelIds = computed<string[]>(() =>
 // и компилятор Vue разрезолвит ТЕГ в этот объект состояния вместо async-компонента TracksPanel —
 // объект молча монтируется пустым (comment node), а настоящий чанк TracksPanel выпадает из сборки
 // как неиспользуемый. Ловится только пробой (probe-panel-dock: «контент дорожек смонтирован»).
-const tracksAreaPanel = usePanelWindowState(TRACKS_PANEL_ID, { defaultMode: 'docked', defaultOpen: true })
+const tracksAreaPanel = gnauralPanelState(TRACKS_PANEL_ID, { defaultMode: 'docked', defaultOpen: true })
 tracksAreaPanel.open = true
 if (tracksAreaPanel.mode !== 'docked') {
   tracksAreaPanel.setMode('docked')

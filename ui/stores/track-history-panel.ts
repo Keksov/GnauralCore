@@ -5,14 +5,15 @@
 // Not a Pinia store for the same reason as the other panel stores: usePanelWindowState keeps one
 // module-level state per panelId, which is how the editor panel and AudioPage's dock-wrap reach the
 // same object without plumbing.
-import { usePanelWindowState, type PanelWindowState } from '@panel/use-panel-window'
+import type { PanelWindowState } from '@panel/use-panel-window'
+import { gnauralPanelState } from './panel-state'
 
 export const TRACK_HISTORY_PANEL_ID = 'track-history'
 
 export function useTrackHistoryPanelState(): PanelWindowState {
   // PL2.2: 'right' collapsed into 'docked' — the PLACE lives in the layout tree; the fresh-install
   // right-dock default is supplied to usePanelLayout().init in AudioPage (defaultMode: 'right').
-  return usePanelWindowState(TRACK_HISTORY_PANEL_ID, {
+  return gnauralPanelState(TRACK_HISTORY_PANEL_ID, {
     defaultMode: 'docked',
     defaultDockSize: 360,
   })

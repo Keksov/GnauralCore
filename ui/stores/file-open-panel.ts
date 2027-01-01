@@ -3,18 +3,20 @@
 // working without migration; prevMode is new and gets the default '<prefix>panel-*' key.
 // GCY4.3 (GCY-D22): the legacy names are the host's too — `<prefix>fs-browser-*` (MindWave
 // 'mindwave-fs-browser-*', exactly as before), built here when the panel's state is asked for.
-import { usePanelWindowState, type PanelWindowState } from '@panel/use-panel-window'
+import type { PanelWindowState } from '@panel/use-panel-window'
+import { gnauralPanelState } from './panel-state'
+import { FILE_OPEN_OWN_KEYS } from '../panel-ids'
 import { viewKey } from '../view-keys'
 
 export const FILE_OPEN_PANEL_ID = 'file-open'
 
 export function useFileOpenPanelState(): PanelWindowState {
-  return usePanelWindowState(FILE_OPEN_PANEL_ID, {
+  return gnauralPanelState(FILE_OPEN_PANEL_ID, {
     storageKeys: {
-      mode: viewKey('fs-browser-win-mode'),
-      dockSize: viewKey('fs-browser-dock-size'),
-      floatRect: viewKey('fs-browser-float'),
-      open: viewKey('fs-browser-open'),
+      mode: viewKey(FILE_OPEN_OWN_KEYS.mode),
+      'dock-size': viewKey(FILE_OPEN_OWN_KEYS['dock-size']),
+      float: viewKey(FILE_OPEN_OWN_KEYS.float),
+      open: viewKey(FILE_OPEN_OWN_KEYS.open),
     },
   })
 }

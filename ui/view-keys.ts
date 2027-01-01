@@ -13,7 +13,7 @@
 // module's own `bun test`, which resolves no host alias.
 //
 // ONE FUNCTION. Every prefixed name is made by `named` below, reached through three typed fronts:
-// `viewKey(name)` for a fixed name (only a name listed in VIEW_KEY_NAMES compiles), `scheduleViewKey`
+// `viewKey(name)` for a fixed name (only a name listed in VIEW_KEY_CLASSES compiles), `scheduleViewKey`
 // and `undoJournalViewKey` for the two families whose names carry a runtime part. So this file is also
 // the complete list of what the component writes — the lock `view-keys.test.ts` compares it, under
 // 'mindwave-', with the literals taken from GnauralCore 4bb93a2 before this step, and scans the module's
@@ -26,93 +26,102 @@
 // would otherwise put one product's view under another's name. The lock also proves no loadable module
 // asks on import.
 //
+// CLASSES (ui-profiles UIP-D1). A name is listed together with what it is for: a view profile takes the names of the
+// class 'view' (`ui-profiles/profile-keys.ts`) and no others. A name without a class does not compile.
+//
 // NOT HERE: tags inside `.gnaural` files (`mindwave_color`, `mindwave_cyclic`, `mindwave_hidden`) are the
 // file format, not view keys (GCY-D22); the panel framework's `<prefix>panel-<id>-*` keys are built by
 // HostKitCore (`@panel/panel-kit.ts`) from the same host setting.
+
+import type { ViewKeyClass } from '@hostkit/app/view-key-class'
 
 /** The shell's naming function: `rest` → `<host prefix><rest>` (HostKitCore's `hostKey`). */
 export type HostKeyFunction = (rest: string) => string
 
 /**
  * Every fixed name the component keeps in localStorage, without the host's prefix. Grouped by owner;
- * the order means nothing. A new view key is added HERE first — `viewKey` accepts nothing else.
+ * the order means nothing. A new view key is added HERE first, with its class — `viewKey` accepts nothing else.
  */
-export const VIEW_KEY_NAMES = [
+export const VIEW_KEY_CLASSES = {
   // stores/audio.ts — recent files
-  'audio-recent-files',
+  'audio-recent-files': 'personal',
   // composables/editor-tabs-persist.ts (written by stores/editor-tabs-restore.ts) — the editor's open tabs:
   // paths, order and the active one (editor-tabs ET3.1, ET-D6). Added after 4bb93a2 — see view-keys.test.ts
-  'editor-tabs',
+  'editor-tabs': 'personal',
   // composables/background-tab-mode.ts — what a background editor tab keeps: unload / model-and-frame /
   // keep-all (editor-tabs ET4.2, ET-D4). Added after 4bb93a2 — see view-keys.test.ts
-  'editor-background-mode',
+  'editor-background-mode': 'view',
   // composables/lane-view-settings.ts — «Внешний вид → Дорожки»: the toolbar's hidden-lanes dropdown and what a
   // click on a lane name does (lane-panel LNP1.1, LNP-D6/LNP-D7). Added after 4bb93a2 — see view-keys.test.ts
-  'lane-hidden-toolbar-dropdown',
-  'lane-name-click-opens-panel',
+  'lane-hidden-toolbar-dropdown': 'view',
+  'lane-name-click-opens-panel': 'view',
   // stores/spectrogram.ts — spectrum settings and the user's presets
-  'spectrogram-settings',
-  'spectrogram-user-presets',
-  'spectrogram-active-preset',
+  'spectrogram-settings': 'view',
+  'spectrogram-user-presets': 'view',
+  'spectrogram-active-preset': 'view',
   // stores/overall-spectrum-overrides.ts
-  'spectrogram-channel-overrides',
-  'spectrogram-overrides-link',
-  'overall-spectrum-auto-range',
+  'spectrogram-channel-overrides': 'view',
+  'spectrogram-overrides-link': 'view',
+  'overall-spectrum-auto-range': 'view',
   // stores/new-project-defaults.ts
-  'new-project-defaults',
+  'new-project-defaults': 'behavior',
   // stores/fs-browser.ts — the file browser's own preferences
-  'fs-browser-view',
-  'fs-browser-icon-size',
-  'fs-browser-sort-key',
-  'fs-browser-sort-dir',
-  'fs-browser-show-hidden',
-  'fs-browser-type-filter',
-  'fs-browser-favorites',
-  'fs-browser-cols',
-  'fs-browser-last-dir',
-  // stores/file-open-panel.ts + AudioPage's dock migration — the file-open panel's FB4.x-era window keys
+  'fs-browser-view': 'view',
+  'fs-browser-icon-size': 'view',
+  'fs-browser-sort-key': 'view',
+  'fs-browser-sort-dir': 'view',
+  'fs-browser-show-hidden': 'view',
+  'fs-browser-type-filter': 'personal',
+  'fs-browser-favorites': 'personal',
+  'fs-browser-cols': 'view',
+  'fs-browser-last-dir': 'personal',
+  // stores/file-open-panel.ts (through panel-ids.ts) + AudioPage's dock migration — the file-open panel's FB4.x-era window keys
   // (kept so the saved values work without migration, PW1.2)
-  'fs-browser-win-mode',
-  'fs-browser-dock-size',
-  'fs-browser-float',
-  'fs-browser-open',
+  'fs-browser-win-mode': 'view',
+  'fs-browser-dock-size': 'view',
+  'fs-browser-float': 'view',
+  // a profile does not open the form (UIP-D2), so its «open» is not a part of the look
+  'fs-browser-open': 'personal',
   // components/SpectrogramSettingsView.vue — which groups of the form are open
-  'panel-spectrum-settings-groups',
+  'panel-spectrum-settings-groups': 'view',
   // composables/gtrack-storage-keys.ts — per-path maps of the track editor (moved on rename, NP-D5)
-  'gtrack-lanes',
-  'gtrack-lane-spectrum',
-  'gtrack-lane-spectrum-range',
-  'gtrack-lane-spectrum-window',
-  'gtrack-mix-excluded',
+  'gtrack-lanes': 'file',
+  'gtrack-lane-spectrum': 'file',
+  'gtrack-lane-spectrum-range': 'file',
+  'gtrack-lane-spectrum-window': 'file',
+  'gtrack-mix-excluded': 'file',
   // composables/use-gtrack-lanes.ts — editor-wide settings
-  'gtrack-lane-height',
-  'gtrack-point-drag-mode',
-  'gtrack-base-scale',
+  'gtrack-point-drag-mode': 'behavior',
+  'gtrack-base-scale': 'view',
   // composables/menu-mru.ts
-  'menu-mru',
+  'menu-mru': 'personal',
   // composables/use-follow-viewport.ts
-  'follow-viewport',
+  'follow-viewport': 'view',
   // composables/use-undo-journal-settings.ts
-  'undo-journal-settings',
+  'undo-journal-settings': 'behavior',
   // composables/use-point-table-prefs.ts
-  'point-table-tail-mode',
-  'point-table-tail-ask',
+  'point-table-tail-mode': 'behavior',
+  'point-table-tail-ask': 'behavior',
   // components/TracksPanel.vue (+ per-path-storage.ts for the time format, a per-path map)
-  'tracks-timeformat',
-  'tracks-spectrogram-track-heights',
-  'tracks-waveform',
-  'tracks-track-layout',
-  'tracks-waveform-track-heights',
-  'tracks-minimap-hidden',
+  'tracks-timeformat': 'file',
+  'tracks-spectrogram-track-heights': 'view',
+  'tracks-waveform': 'view',
+  'tracks-track-layout': 'view',
+  'tracks-waveform-track-heights': 'view',
+  'tracks-minimap-hidden': 'view',
   // composables/use-overall-graphs.ts
-  'tracks-overall-folded',
-] as const
+  'tracks-overall-folded': 'view',
+} as const satisfies Record<string, ViewKeyClass>
 
-export type ViewKeyName = (typeof VIEW_KEY_NAMES)[number]
+export type ViewKeyName = keyof typeof VIEW_KEY_CLASSES
+
+export const VIEW_KEY_NAMES = Object.keys(VIEW_KEY_CLASSES) as readonly ViewKeyName[]
 
 /** components/GnauralScheduleView.vue — per-scope settings of the schedule view (`<prefix>audio-<scope>-<setting>`). */
 export const SCHEDULE_VIEW_SETTINGS = ['schedule-layout-mode', 'schedule-scale-mode', 'schedule-track-panel-open'] as const
 export type ScheduleViewSetting = (typeof SCHEDULE_VIEW_SETTINGS)[number]
+/** The schedule view is shown by the EEG and archive pages only, never by the editor. */
+export const SCHEDULE_VIEW_CLASS = 'foreign' satisfies ViewKeyClass
 
 /**
  * components/UndoJournalPanel.vue — per-source preferences of a journal view (TE4.3). The MAIN journal
@@ -120,8 +129,12 @@ export type ScheduleViewSetting = (typeof SCHEDULE_VIEW_SETTINGS)[number]
  */
 export const UNDO_JOURNAL_VIEW_SETTINGS = ['undo-journal-sort', 'undo-journal-branches-inline'] as const
 export type UndoJournalViewSetting = (typeof UNDO_JOURNAL_VIEW_SETTINGS)[number]
+export const UNDO_JOURNAL_VIEW_CLASS = 'view' satisfies ViewKeyClass
+/** The journals there are: the editor's own and «История трека». */
+export const UNDO_JOURNAL_SOURCE_IDS = ['main', 'track-history'] as const
+export type UndoJournalSourceId = (typeof UNDO_JOURNAL_SOURCE_IDS)[number]
 /** The source id whose keys carry no suffix (`useMainUndoJournalSource`). */
-export const MAIN_UNDO_JOURNAL_SOURCE_ID = 'main'
+export const MAIN_UNDO_JOURNAL_SOURCE_ID = 'main' satisfies UndoJournalSourceId
 
 /**
  * composables/track-editor-target-memo.ts — the ONE key without the host's prefix, and on purpose: its
@@ -130,7 +143,8 @@ export const MAIN_UNDO_JOURNAL_SOURCE_ID = 'main'
  */
 export const TRACK_EDITOR_TARGET_KEY = 'gnaural-track-editor-target'
 /** Keys the component writes under the same name in every host. */
-export const HOST_INDEPENDENT_VIEW_KEYS: readonly string[] = [TRACK_EDITOR_TARGET_KEY]
+export const HOST_INDEPENDENT_VIEW_KEY_CLASSES = { [TRACK_EDITOR_TARGET_KEY]: 'personal' } as const satisfies Record<string, ViewKeyClass>
+export const HOST_INDEPENDENT_VIEW_KEYS: readonly string[] = Object.keys(HOST_INDEPENDENT_VIEW_KEY_CLASSES)
 
 let hostKeyFunction: HostKeyFunction | null = null
 
@@ -170,6 +184,6 @@ export function scheduleViewKey(aScope: string, aSetting: ScheduleViewSetting): 
 }
 
 /** A preference of a journal view: the main source's bare name, `<name>-<source id>` for any other. */
-export function undoJournalViewKey(aSetting: UndoJournalViewSetting, aSourceId: string): string {
+export function undoJournalViewKey(aSetting: UndoJournalViewSetting, aSourceId: UndoJournalSourceId): string {
   return named(aSourceId === MAIN_UNDO_JOURNAL_SOURCE_ID ? aSetting : `${aSetting}-${aSourceId}`)
 }

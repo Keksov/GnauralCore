@@ -11,12 +11,13 @@
 // есть — форма есть), а `open` этого состояния лишь следует за ним. Так сделано потому, что
 // `open` ПЕРСИСТИТСЯ, а запрос «как назвать проект» пережить перезапуск программы не должен:
 // форма, всплывшая на старте с прошлым именем, — обещание разговора, которого никто не начинал.
-import { usePanelWindowState, type PanelWindowState } from '@panel/use-panel-window'
+import type { PanelWindowState } from '@panel/use-panel-window'
+import { gnauralPanelState } from './panel-state'
 
 export const PROJECT_NAME_PANEL_ID = 'project-name'
 
 export function useProjectNamePanelState(): PanelWindowState {
-  return usePanelWindowState(PROJECT_NAME_PANEL_ID, {
+  return gnauralPanelState(PROJECT_NAME_PANEL_ID, {
     // Плавающей по умолчанию: форма короткая и живёт секунды — отнимать у редактора колонку дока
     // ради двух полей незачем. Доком владелец при желании воспользуется сам (минимапа на месте).
     defaultMode: 'floating',

@@ -1,0 +1,35 @@
+// ui-profiles UIP1.3 (UIP-D1): the names a view profile may contain — everything of the class 'view', without the
+// host's prefix. Collected from the classed lists, never written out: a new name of the look is in the profile as
+// soon as it is classed. `profile-keys.test.ts` holds the whole list, so such a change is seen in review.
+// The kit is imported by a relative path: `bun test` of this repo knows no host alias.
+import { PANEL_FIELD_CLASSES, PANEL_LAYOUT_NAME, panelFieldName, type PanelWindowField } from '../../../HostKitCore/ui/panel/panel-fields'
+
+import { FILE_OPEN_OWN_KEYS, GNAURAL_PANEL_IDS, PANEL_PROFILE_PARTS, type GnauralPanelId } from '../panel-ids'
+import {
+  MAIN_UNDO_JOURNAL_SOURCE_ID,
+  UNDO_JOURNAL_SOURCE_IDS,
+  UNDO_JOURNAL_VIEW_SETTINGS,
+  VIEW_KEY_CLASSES,
+  VIEW_KEY_NAMES,
+} from '../view-keys'
+
+const FIELDS = (Object.keys(PANEL_FIELD_CLASSES) as (keyof typeof PANEL_FIELD_CLASSES)[])
+  .filter((aField): aField is PanelWindowField => PANEL_FIELD_CLASSES[aField] === 'view')
+
+/** The fields of a panel the profile takes, as names; the file-open panel's own names are among VIEW_KEY_NAMES. */
+function panelNames(aId: GnauralPanelId): string[] {
+  const part = PANEL_PROFILE_PARTS[aId]
+  if (part === 'layout') return []
+  return FIELDS
+    .filter((aField) => part === 'all' || aField !== 'open')
+    .filter((aField) => aId !== 'file-open' || !(aField in FILE_OPEN_OWN_KEYS))
+    .map((aField) => panelFieldName(aId, aField))
+}
+
+export const PROFILE_KEY_NAMES: readonly string[] = [
+  ...VIEW_KEY_NAMES.filter((aName) => VIEW_KEY_CLASSES[aName] === 'view'),
+  ...UNDO_JOURNAL_SOURCE_IDS.flatMap((aId) =>
+    UNDO_JOURNAL_VIEW_SETTINGS.map((aSetting) => aId === MAIN_UNDO_JOURNAL_SOURCE_ID ? aSetting : `${aSetting}-${aId}`)),
+  PANEL_LAYOUT_NAME,
+  ...GNAURAL_PANEL_IDS.flatMap(panelNames),
+]

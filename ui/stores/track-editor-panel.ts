@@ -8,7 +8,8 @@
 // same object without prop plumbing. The target lane id rides along as a module-level ref for the
 // same reason.
 import type { Ref } from 'vue'
-import { usePanelWindowState, type PanelWindowState } from '@panel/use-panel-window'
+import type { PanelWindowState } from '@panel/use-panel-window'
+import { gnauralPanelState } from './panel-state'
 import { useSharedGtrackLanes } from '../composables/use-gtrack-lanes'
 import { createTabBoundTarget } from './tab-bound-target'
 
@@ -17,7 +18,7 @@ export const TRACK_EDITOR_PANEL_ID = 'track-editor'
 export function useTrackEditorPanelState(): PanelWindowState {
   // PL2.2: 'right' collapsed into 'docked' — the PLACE lives in the layout tree; the fresh-install
   // right-dock default is supplied to usePanelLayout().init in AudioPage (defaultMode: 'right').
-  return usePanelWindowState(TRACK_EDITOR_PANEL_ID, {
+  return gnauralPanelState(TRACK_EDITOR_PANEL_ID, {
     defaultMode: 'docked',
     defaultDockSize: 460,
   })

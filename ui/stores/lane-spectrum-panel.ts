@@ -8,14 +8,15 @@
 // object without prop plumbing. The target lane id rides along as a module-level ref for the same
 // reason — the dialog component and TracksPanel are far apart in the tree.
 import type { Ref } from 'vue'
-import { usePanelWindowState, type PanelWindowState } from '@panel/use-panel-window'
+import type { PanelWindowState } from '@panel/use-panel-window'
+import { gnauralPanelState } from './panel-state'
 import { useSharedGtrackLanes } from '../composables/use-gtrack-lanes'
 import { createTabBoundTarget } from './tab-bound-target'
 
 export const LANE_SPECTRUM_PANEL_ID = 'lane-spectrum-settings'
 
 export function useLaneSpectrumPanelState(): PanelWindowState {
-  return usePanelWindowState(LANE_SPECTRUM_PANEL_ID, {
+  return gnauralPanelState(LANE_SPECTRUM_PANEL_ID, {
     defaultMode: 'floating',
     defaultDockSize: 320,
   })

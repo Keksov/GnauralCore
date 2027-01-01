@@ -14,6 +14,7 @@ import type { ProjectUndoLogBranch } from '../protocol'
 import type { GTrackUndoStep } from './gtrack-model'
 import { useSharedGtrackLanes, type GTrackDeepUndoRow } from './use-gtrack-lanes'
 import type { MergeChoice, PlannedBranchMerge } from './undo-branch-merge'
+import type { UndoJournalSourceId } from '../view-keys'
 
 export interface UndoJournalCapabilities {
   /** Abandoned branches: listing, merging, deleting. */
@@ -31,7 +32,7 @@ export interface UndoJournalSource {
    * Distinguishes one journal's UI preferences from another's (sort order, inline branches), and names
    * the source in the development order-invariant warning.
    */
-  readonly id: string
+  readonly id: UndoJournalSourceId
   readonly capabilities: UndoJournalCapabilities
 
   // ---- the in-memory window -------------------------------------------------------------------
