@@ -1,3 +1,8 @@
+{ The random generator, the pink noise filter and the water and rain voices are
+  converted to Pascal from BinauralBeat.c and BinauralBeat.h of Gnaural 1.0.20110606,
+  Copyright (C) 2008 Bret Logan, LGPL-2.1-or-later and GPL-2.0-or-later,
+  https://sourceforge.net/projects/gnaural/ ; changed since 2026. This unit: GPL-3.0-or-later, see
+  LICENSE and THIRD_PARTY.md. }
 unit GnauralVoiceSynth;
 
 {$mode objfpc}{$H+}

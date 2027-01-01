@@ -146,6 +146,7 @@ function hsvToRgb(aHue: number, aSat: number, aVal: number): Rgb {
 // SF16.2: the Roseus colormap (Audacity "Color (default)"), ported verbatim from
 // Audacity 3.7.8 lib-theme/AColorResources.h `specColormap[256][3]` as a base64
 // little-endian RGB byte blob (256 rows × 3 bytes). Decoded once at module load.
+// Roseus: Copyright (c) 2021-23 Myungchul Keum, MIT, https://github.com/dofuuz/roseus (licenses/roseus.txt).
 const ROSEUS_LUT_B64 =
   'AQEBAQICAgICAgMDAgMEAgQFAgUGAwYHAwcIAwgKAwkMAwoOAwwQAw0RAw4TAg8VAhAXAhEZAhIbAhMeARQg' +
   'ARUiARYkARcmARgoABkrABotABsvABsyABw0AB02AB45AB47AR8+ASBAASBDAiFFAyFIBCJKBSNNBiNPCCNS' +
