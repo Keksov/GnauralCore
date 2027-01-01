@@ -1,5 +1,6 @@
 import { dirname, isAbsolute, resolve } from 'node:path'
 
+import { packagedProgramPath } from './packaged-binaries'
 import { workerPlatformDir } from './platform-dir'
 
 export interface GnauralExecutablePathInfo {
@@ -29,7 +30,9 @@ const normalizeOverridePath = (aValue: string | undefined): string | null => {
 }
 
 export const resolveGnauralExecutablePath = (): GnauralExecutablePathInfo => {
-  const gnauralExePath = normalizeOverridePath(process.env.GNAURAL_EXE) ?? DEFAULT_GNAURAL_EXE_PATH
+  const gnauralExePath = packagedProgramPath('gnaural', gnauralExecutableName())
+    ?? normalizeOverridePath(process.env.GNAURAL_EXE)
+    ?? DEFAULT_GNAURAL_EXE_PATH
 
   return {
     gnauralCwd: dirname(gnauralExePath),

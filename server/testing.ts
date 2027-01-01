@@ -16,6 +16,9 @@ export { makeHarness, restoreInstalledEngine, type Harness } from './gnaural-fak
 // Собранный Gnaural.exe: путь и выключатель его замков (`new-project-defaults`).
 export { resolveGnauralExecutablePath } from './gnaural-path'
 export { gnauralExeLocksEnabled } from './gnaural-exe-locks'
+// То же у воркера спектра (`installed-package` Gnauralcity).
+export { resolveSpectrogramWorkerExe } from './spectrogram-bridge'
+export { spectrogramWorkerLocksEnabled } from './spectrogram-worker-locks'
 export { fallbackDurationArgs, fallbackDurationDiscriminator } from './gnaural-fallback-duration'
 // Файл настроек компонента и его отказ — замки переноса настроек хоста (`gnaural-settings-migration`,
 // `new-project-defaults`): имя файла, который перенос создаёт, и гард ошибки битого файла. Продакшен-коду

@@ -47,6 +47,7 @@ import { createGnauralSession, type GnauralSession } from "./gnaural-session"
 import { createGnauralSettingsStore, readAnalysisMemoryLimits, type GnauralSettingsStore } from "./gnaural-settings"
 import type { AnalysisMemoryLimits } from "./spectrogram-session"
 import { checkNewProjectDefaults } from "./noname-template"
+import { configurePackagedBinDir } from "./packaged-binaries"
 import { currentProcessTag, reapDeadProcessDirs } from "./process-identity"
 import { createProjectStore, defaultUserDataRoot, projectIdentityKey, resolveProjectLogDir } from "./project-store"
 import { parseVoiceStates, publishLoadedScheduleOnce, voiceMuteItemsByIndex, voiceMuteMapFrom, type ProjectVoiceState } from "./project-voice-state"
@@ -67,6 +68,8 @@ export interface GnauralServerHost {
   readonly runtimeDir: string
   /** Каталог диагностических логов (`ui-diag.log`, `fs-browser.log`, `undo-log-perf.log`; GCY-D26). */
   readonly diagnosticsDir: string
+  /** The folder of the programs of an installed package (packaged-binaries.ts); none — a workspace. */
+  readonly binDir?: string
   /**
    * The port of the loopback file-browse server; none — any free one. The browser is told the address by /api/fs/info
    * and goes there itself, so a client on another machine (ssh -L, linux-macos LMX-D25) needs a port known beforehand,
@@ -134,6 +137,9 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
   // GCY-D26: каталог диагностических логов — параметр хоста; до любой записи в лог и до пробы лага ниже
   // (без него первая запись — отказ, GnauralCore/server/diagnostics-dir.ts).
   configureDiagnosticsDir(aHost.diagnosticsDir)
+
+  // Before anything asks where the engine or the worker is.
+  configurePackagedBinDir(aHost.binDir ?? null)
 
   // undo-log perf investigation (2026-07-22): catch the process's event loop being blocked by
   // something other than the undo-log code itself (see undo-log-perf-log.ts).

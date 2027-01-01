@@ -4,6 +4,7 @@ import type { Subprocess } from "bun"
 
 import type { CpuWaiters } from "../../HostKitCore/server/process-cpu-wait"
 import { startProcessDeadline } from "../../HostKitCore/server/process-deadline"
+import { packagedProgramPath } from "./packaged-binaries"
 import { workerPlatformDir } from "./platform-dir"
 
 export { workerPlatformDir }
@@ -44,13 +45,20 @@ export interface WorkerExeResolveOptions {
 }
 
 /**
- * Locate the worker exe (worker packaging plan, WP1.1). Precedence:
+ * Locate the worker exe (worker packaging plan, WP1.1). In an installed package — only the package's own
+ * (packaged-binaries.ts, GRL-D7). In a workspace, precedence:
  *   1. `SPECTRUMCORE_WORKER_EXE` (explicit override),
  *   2. the bundled copy `<cwd>/vendor/spectrumcore/<platform>/<exe>` (prod / folder-copy),
  *   3. the SpectrumCore dev build `<module>/../../SpectrumCore/build/<platform>/<exe>`.
  * Options are injectable for tests.
  */
 export const resolveSpectrogramWorkerExe = (aOptions: WorkerExeResolveOptions = {}): string => {
+  const platformDir = aOptions.platformDir ?? workerPlatformDir()
+  const exeName = workerExeName(platformDir)
+  const packaged = packagedProgramPath("spectrumcore", exeName)
+  if (packaged !== null) {
+    return packaged
+  }
   const env = aOptions.env ?? process.env.SPECTRUMCORE_WORKER_EXE
   if (env !== undefined && env.trim() !== "") {
     return env
@@ -58,8 +66,6 @@ export const resolveSpectrogramWorkerExe = (aOptions: WorkerExeResolveOptions = 
   const exists = aOptions.fileExists ?? existsSync
   const cwd = aOptions.cwd ?? process.cwd()
   const moduleDir = aOptions.moduleDir ?? import.meta.dir
-  const platformDir = aOptions.platformDir ?? workerPlatformDir()
-  const exeName = workerExeName(platformDir)
 
   const bundled = resolve(cwd, "vendor", "spectrumcore", platformDir, exeName)
   if (exists(bundled)) {
