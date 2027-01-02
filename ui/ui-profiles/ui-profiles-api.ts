@@ -23,6 +23,14 @@ export const uiProfilesApi = {
     (await requestJson<UiProfileResponse>('/api/ui-profiles/save', post({ profile: aProfile, overwrite: aOverwrite }),
       aOverwrite ? idempotent(CALLER_TELLS) : notIdempotent(CALLER_TELLS))).profile,
 
+  /** UIP-D17: this becomes the default view. */
+  saveDefaultUiProfile: async (aProfile: UiProfile): Promise<UiProfile> =>
+    (await requestJson<UiProfileResponse>('/api/ui-profiles/default', post({ profile: aProfile }), idempotent(CALLER_TELLS))).profile,
+
+  /** UIP-D17: the program's default view instead of the person's own. Sent twice, the second answers 404 — to the caller that is done. */
+  removeOwnDefaultUiProfile: (): Promise<void> =>
+    requestJson<void>('/api/ui-profiles/default', { method: 'DELETE' }, idempotent(CALLER_TELLS)),
+
   /** Sent twice, the second finds no profile of the old name. */
   renameUiProfile: async (aName: string, aNewName: string): Promise<UiProfile> =>
     (await requestJson<UiProfileResponse>('/api/ui-profiles/rename', post({ name: aName, newName: aNewName }), notIdempotent(CALLER_TELLS))).profile,

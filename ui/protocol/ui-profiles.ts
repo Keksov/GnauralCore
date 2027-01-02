@@ -26,6 +26,8 @@ export type UiProfileDefaultState = 'none' | 'ready' | 'unreadable'
 export interface UiProfileListResponse {
   readonly profiles: readonly UiProfileListEntry[]
   readonly default: UiProfileDefaultState
+  /** UIP-D17: the default one is the person's own, saved over the program's. */
+  readonly defaultIsOwn: boolean
 }
 
 /** GET /api/ui-profiles/file?name= */
@@ -33,7 +35,7 @@ export interface UiProfileResponse {
   readonly profile: UiProfile
 }
 
-/** GET /api/ui-profiles/default */
+/** GET /api/ui-profiles/default; POST puts a profile in its place (`{ profile }`), DELETE brings the program's own back (UIP-D17). */
 export type UiProfileDefaultResponse =
   | { readonly state: 'ready'; readonly profile: UiProfile }
   | { readonly state: 'none' | 'unreadable' }

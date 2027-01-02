@@ -149,6 +149,8 @@ const UI_PROFILE_CASES: Readonly<Record<string, Case>> = {
   fetchUiProfile: c('repeat', 'чтение', () => uiProfilesApi.fetchUiProfile('qf12')),
   'saveUiProfile@new': c('once', 'повтор → 409 о собственном файле: раздел спросил бы «заменить?»', () => uiProfilesApi.saveUiProfile(PROFILE, false)),
   'saveUiProfile@over': c('repeat', 'файл пишется целиком', () => uiProfilesApi.saveUiProfile(PROFILE, true)),
+  saveDefaultUiProfile: c('repeat', 'файл пишется целиком', () => uiProfilesApi.saveDefaultUiProfile(PROFILE)),
+  removeOwnDefaultUiProfile: c('repeat', 'повтор → 404, его узнают как удаление', () => uiProfilesApi.removeOwnDefaultUiProfile()),
   renameUiProfile: c('once', 'повтор → 404: прежнего имени уже нет', () => uiProfilesApi.renameUiProfile('qf12', 'qf12-2')),
   deleteUiProfile: c('repeat', 'повтор → 404, его узнают как удаление', () => uiProfilesApi.deleteUiProfile('qf12')),
   // UIP3.3: сверено с GnauralCore/server/ui-view-switch.ts.

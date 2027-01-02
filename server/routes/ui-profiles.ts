@@ -20,6 +20,9 @@ const mapError = (aError: unknown): Response => {
 }
 
 const nameOf = (aUrl: URL): string => aUrl.searchParams.get("name") ?? refuse(400, "name is required")
+/** `{ profile }` of a request; null — another shape. */
+const profileOf = (aBody: unknown): UiProfileResponse["profile"] | null => (isRecord(aBody) ? checkUiProfileBody(aBody.profile) : null)
+const badProfile = (): Response => errorResponse(400, "profile must have a name, savedAt and values")
 const answer = (aProfile: UiProfileResponse["profile"]): Response => jsonResponse({ profile: aProfile } satisfies UiProfileResponse)
 
 export const createUiProfileRoutes = ({ uiProfiles, uiViewSwitch }: UiProfileRoutesDeps): readonly Route[] => {
@@ -36,14 +39,28 @@ export const createUiProfileRoutes = ({ uiProfiles, uiViewSwitch }: UiProfileRou
       },
     },
     { path: "ui-profiles/file", methods: { GET: handler(async ({ url }) => answer(await uiProfiles.read(nameOf(url)))) } },
-    { path: "ui-profiles/default", methods: { GET: handler(async () => jsonResponse(await uiProfiles.readDefault())) } },
+    {
+      path: "ui-profiles/default",
+      methods: {
+        GET: handler(async () => jsonResponse(await uiProfiles.readDefault())),
+        // UIP-D17
+        POST: handler(async ({ request }) => {
+          const profile = profileOf(await parseJsonBody(request))
+          return profile === null ? badProfile() : answer(await uiProfiles.saveDefault(profile))
+        }),
+        DELETE: handler(async () => {
+          await uiProfiles.removeOwnDefault()
+          return new Response(null, { status: 204 })
+        }),
+      },
+    },
     {
       path: "ui-profiles/save",
       methods: {
         POST: handler(async ({ request }) => {
           const body = await parseJsonBody(request)
-          const profile = isRecord(body) ? checkUiProfileBody(body.profile) : null
-          if (profile === null) return errorResponse(400, "profile must have a name, savedAt and values")
+          const profile = profileOf(body)
+          if (profile === null) return badProfile()
           return answer(await uiProfiles.save(profile, (body as Record<string, unknown>).overwrite === true))
         }),
       },

@@ -86,6 +86,8 @@ export interface GnauralServerHost {
   readonly defaultUserDataRoot?: string
   /** The view profile a new installation starts with, a full path (ui-profiles UIP-D9); none — this host has no such file. */
   readonly defaultUiProfilePath?: string | undefined
+  /** UIP-D17: saving the default view rewrites that file; otherwise it goes to the user's data and stands over the file. */
+  readonly isDefaultUiProfileSavedInPlace?: boolean
   /** Заборчик записи песочницы (`""` — нет; хосты читают его из `HK_WRITE_FENCE`, GCY-D38). */
   readonly writeFenceRoot: string
   /** Дев-режим: журнальный след сервера горит безусловно (AGENTS.md, «Журнальный след»). */
@@ -228,7 +230,12 @@ export const createGnauralServerModule = (aHost: GnauralServerHost): GnauralServ
 
   const projectStore = createProjectStore({ resolveUserDataRoot: resolveEffectiveUserDataRoot, versionLog: versionLogStore, writeFenceRoot })
 
-  const uiProfiles = createUiProfileStore({ resolveUserDataRoot: resolveEffectiveUserDataRoot, defaultProfilePath: aHost.defaultUiProfilePath })
+  const uiProfiles = createUiProfileStore({
+    resolveUserDataRoot: resolveEffectiveUserDataRoot,
+    defaultProfilePath: aHost.defaultUiProfilePath,
+    isDefaultSavedInPlace: aHost.isDefaultUiProfileSavedInPlace,
+    writeFenceRoot,
+  })
   const uiViewSwitch = createUiViewSwitch({ resolveUserDataRoot: resolveEffectiveUserDataRoot, projectStore })
 
   // JF4.2 (JF-D23): one project, one undo log. These routes used to take a `log` name and answer from

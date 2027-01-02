@@ -7,7 +7,7 @@ import { join } from "node:path"
 import { serializeUiProfile } from "../ui/ui-profiles/profile-file"
 import { configureDiagnosticsDir } from "./diagnostics-dir"
 import type { UiProfile } from "./protocol"
-import { copyUiProfiles, createUiProfileStore, UiProfileStoreError, type UiProfileStore } from "./ui-profile-store"
+import { copyUiProfiles, createUiProfileStore, OWN_DEFAULT_NAME, UiProfileStoreError, type UiProfileStore } from "./ui-profile-store"
 
 const AT = "2027-01-02T10:00:00.000Z"
 const profile = (aName: string, aValue = "1"): UiProfile => ({ name: aName, savedAt: AT, values: { "gtrack-base-scale": aValue } })
@@ -41,7 +41,7 @@ afterEach(() => {
 
 describe("профили в папке данных", () => {
   test("сохранить, прочитать, переименовать, удалить; папки нет — список пуст", async () => {
-    expect(await store.list()).toEqual({ profiles: [], default: "none" })
+    expect(await store.list()).toEqual({ profiles: [], default: "none", defaultIsOwn: false })
     await store.save(profile("  Студия "), false)
     expect(files()).toEqual(["Студия.json"])
     expect(await store.read("Студия")).toEqual(profile("Студия"))
@@ -112,18 +112,60 @@ describe("профили в папке данных", () => {
 })
 
 describe("профиль по умолчанию", () => {
-  test("только читается: ни запись, ни переименование, ни удаление его файла не достают", async () => {
+  test("действия над списком его файла не достают: ни запись, ни переименование, ни удаление его файла не достают", async () => {
     const path = join(root, "default-ui-profile.json")
     const text = serializeUiProfile(profile("По умолчанию", "log"))
     writeFileSync(path, text)
     store = createUiProfileStore({ resolveUserDataRoot: () => root, defaultProfilePath: path })
     expect(await store.readDefault()).toEqual({ state: "ready", profile: profile("По умолчанию", "log") })
-    expect(await store.list()).toEqual({ profiles: [], default: "ready" })
+    expect(await store.list()).toEqual({ profiles: [], default: "ready", defaultIsOwn: false })
     expect(await refusal(store.remove("По умолчанию"))).toBe(404)
     expect(await refusal(store.rename("default-ui-profile", "x"))).toBe(404)
     await store.save(profile("По умолчанию", "linear"), true)
     await store.save(profile("default-ui-profile", "linear"), true)
     expect(readFileSync(path, "utf8")).toBe(text)
+  })
+
+  // UIP-D17
+  test("свой поверх заводского: файл хоста прежний, в списке профилей своего нет; удалён — снова заводской", async () => {
+    const path = join(root, "default-ui-profile.json")
+    const text = serializeUiProfile(profile("Заводской", "log"))
+    writeFileSync(path, text)
+    const options = { resolveUserDataRoot: () => root, defaultProfilePath: path }
+    store = createUiProfileStore(options)
+    expect(await refusal(store.removeOwnDefault())).toBe(404)
+    expect(await store.saveDefault(profile("По умолчанию", "linear"))).toEqual(profile("Заводской", "linear"))
+    expect(await store.readDefault()).toEqual({ state: "ready", profile: profile("Заводской", "linear") })
+    expect(await store.list()).toEqual({ profiles: [], default: "ready", defaultIsOwn: true })
+    expect([files(), readFileSync(path, "utf8")]).toEqual([[OWN_DEFAULT_NAME], text])
+    // Рабочее место делит папку данных с установленной программой и показывает свой файл.
+    expect(await createUiProfileStore({ ...options, isDefaultSavedInPlace: true }).readDefault()).toEqual({ state: "ready", profile: profile("Заводской", "log") })
+    // Испорченный свой не отнимает заводского, и его можно записать заново.
+    put(OWN_DEFAULT_NAME, "{")
+    expect(await store.list()).toEqual({ profiles: [], default: "ready", defaultIsOwn: false })
+    await store.saveDefault(profile("x", "db"))
+    // Свой переезжает вместе с папкой данных.
+    const next = join(root, "next")
+    await copyUiProfiles(root, next)
+    expect(files(join(next, "ui-profiles"))).toEqual([OWN_DEFAULT_NAME])
+    await store.removeOwnDefault()
+    expect(await store.readDefault()).toEqual({ state: "ready", profile: profile("Заводской", "log") })
+  })
+
+  test("рабочее место: переписан сам файл хоста, в папке данных ничего; за забором записи — отказ; файла у хоста нет — отказ", async () => {
+    const path = join(root, "default-ui-profile.json")
+    const text = serializeUiProfile(profile("Заводской", "log"))
+    writeFileSync(path, text)
+    const options = { resolveUserDataRoot: () => root, defaultProfilePath: path, isDefaultSavedInPlace: true }
+    const fence = join(root, "fence")
+    mkdirSync(fence)
+    expect(await refusal(createUiProfileStore({ ...options, writeFenceRoot: fence }).saveDefault(profile("x", "linear")))).toBe(403)
+    expect(readFileSync(path, "utf8")).toBe(text)
+    store = createUiProfileStore(options)
+    await store.saveDefault(profile("x", "linear"))
+    expect(readFileSync(path, "utf8")).toBe(serializeUiProfile(profile("Заводской", "linear")))
+    expect([files(), (await store.list()).defaultIsOwn]).toEqual([[], false])
+    expect(await refusal(createUiProfileStore({ resolveUserDataRoot: () => root }).saveDefault(profile("x")))).toBe(404)
   })
 
   test("объявлен, но не читается: так и сказано, причина — одной строкой в журнале", async () => {

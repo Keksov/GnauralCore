@@ -33,6 +33,18 @@
               :label="t('settings.profilesApply')" data-ui-profile-action="apply" @click="applyProfile(null)"
             />
             <q-btn
+              v-if="hasDefault" flat dense round size="sm" icon="save"
+              :aria-label="t('settings.profilesSaveInto')" data-ui-profile-action="save" @click="form.saveInto(null)"
+            >
+              <app-tooltip>{{ t('settings.profilesSaveInto') }}</app-tooltip>
+            </q-btn>
+            <q-btn
+              v-if="form.isDefaultOwn.value" flat dense round size="sm" icon="restore"
+              :aria-label="t('settings.profilesFactory')" data-ui-profile-action="factory" @click="form.returnFactoryDefault"
+            >
+              <app-tooltip>{{ t('settings.profilesFactory') }}</app-tooltip>
+            </q-btn>
+            <q-btn
               v-if="form.defaultState.value === 'ready'" flat dense round size="sm" icon="download"
               :aria-label="t('settings.profilesExport')" data-ui-profile-action="export" @click="form.exportProfile(null)"
             >
@@ -144,14 +156,16 @@ async function applyProfile(aName: string | null): Promise<void> {
     return
   }
   const profile = await form.fetchToApply(aName)
-  if (profile !== null) await profileSwitch?.apply(profile)
+  // The default one is called in the question as it is in the list: its file may bear the name of another profile.
+  if (profile !== null) await profileSwitch?.apply(aName === null ? { ...profile, name: t('settings.profilesDefault') } : profile)
 }
 
 // A host without a default profile has the program's own view in its place (UIP-D9).
 const hasDefault = computed(() => form.defaultState.value !== 'none')
 const defaultCaption = computed(() => {
   if (form.defaultState.value === 'none') return t('settings.profilesOriginalHint')
-  return form.defaultState.value === 'ready' ? t('settings.profilesDefaultHint') : t('settings.profilesProblemUnreadable')
+  if (form.defaultState.value === 'unreadable') return t('settings.profilesProblemUnreadable')
+  return form.isDefaultOwn.value ? t('settings.profilesDefaultOwnHint') : t('settings.profilesDefaultHint')
 })
 
 const timeFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'short' })

@@ -118,6 +118,8 @@ const UI_PROFILE_CASES: Readonly<Record<keyof UiProfilesApi, readonly [Voice, (a
   fetchDefaultUiProfile: ['silent', (a) => a.fetchDefaultUiProfile()],
   fetchUiProfile: ['silent', (a) => a.fetchUiProfile('qf9')],
   saveUiProfile: ['silent', (a) => a.saveUiProfile(PROFILE, true)],
+  saveDefaultUiProfile: ['silent', (a) => a.saveDefaultUiProfile(PROFILE)],
+  removeOwnDefaultUiProfile: ['silent', (a) => a.removeOwnDefaultUiProfile()],
   renameUiProfile: ['silent', (a) => a.renameUiProfile('qf9', 'qf9-2')],
   deleteUiProfile: ['silent', (a) => a.deleteUiProfile('qf9')],
   // UIP3.3: о замене вида говорит ui-profiles/use-ui-profile-switch.ts.
@@ -267,6 +269,8 @@ interface CallerSite {
 const PROFILE_SITES: readonly CallerSite[] = ([
   ['fetchUiProfiles', 'строка на месте списка', 'список не загрузился'],
   ['saveUiProfile', 'сообщение «не сохранён» / «не импортирован»', 'имя занято'],
+  ['saveDefaultUiProfile', 'сообщение «не сохранён»', 'профиль по умолчанию'],
+  ['removeOwnDefaultUiProfile', 'сообщение «не возвращён»; «уже нет» — возвращён', 'профиль по умолчанию'],
   ['renameUiProfile', 'сообщение «не переименован»', 'переименование'],
   ['deleteUiProfile', 'сообщение «не удалён»; «уже нет» — удалён', 'удаление'],
   ['fetchUiProfile', 'сообщение «не экспортирован»', 'экспорт'],

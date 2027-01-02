@@ -69,7 +69,7 @@ const ROUTES: Readonly<Record<string, readonly string[]>> = {
   "projects/undo-log/refs": ["POST"],
   "ui-diag": ["GET", "POST", "PUT"],
   "ui-profiles": ["DELETE", "GET"],
-  "ui-profiles/default": ["GET"],
+  "ui-profiles/default": ["DELETE", "GET", "POST"],
   "ui-profiles/file": ["GET"],
   "ui-profiles/rename": ["POST"],
   "ui-profiles/save": ["POST"],
@@ -315,8 +315,11 @@ describe("GAF2.1: настройки", () => {
     mkdirSync(other)
     const profile = { name: "Дом", savedAt: "2027-01-02T10:00:00.000Z", values: { "gtrack-base-scale": "log", "follow-viewport": 5 } }
     await run([
-      ["GET", "/api/ui-profiles", undefined, "200 {\"profiles\":[],\"default\":\"none\"}"],
+      ["GET", "/api/ui-profiles", undefined, "200 {\"profiles\":[],\"default\":\"none\",\"defaultIsOwn\":false}"],
       ["GET", "/api/ui-profiles/default", undefined, "200 {\"state\":\"none\"}"],
+      ["POST", "/api/ui-profiles/default", {}, "400 {\"error\":\"profile must have a name, savedAt and values\"}"],
+      ["POST", "/api/ui-profiles/default", { profile }, "404 {\"error\":\"This host has no default profile\"}"],
+      ["DELETE", "/api/ui-profiles/default", undefined, "404 {\"error\":\"There is no default profile of one's own\"}"],
       ["GET", "/api/ui-profiles/save", undefined, "405 {\"error\":\"Method not allowed\"}"],
       ["POST", "/api/ui-profiles/save", "{nope", "400 {\"error\":\"Invalid JSON body\"}"],
       ["POST", "/api/ui-profiles/save", { profile: { name: "Дом" } }, "400 {\"error\":\"profile must have a name, savedAt and values\"}"],
@@ -327,9 +330,9 @@ describe("GAF2.1: настройки", () => {
       ["POST", "/api/ui-profiles/rename", { name: "Дом" }, "400 {\"error\":\"name and newName must be provided as strings\"}"],
       ["POST", "/api/ui-profiles/rename", { name: "Дом", newName: "Студия" }, "200 {\"profile\":{\"name\":\"Студия\",\"savedAt\":\"2027-01-02T10:00:00.000Z\",\"values\":{\"gtrack-base-scale\":\"log\"}}}"],
       ["PATCH", "/api/project-settings", { userDataRoot: other, migrate: true }, "200 {\"userDataRoot\":\"<корень>/files/profiles-root\",\"effectiveUserDataRoot\":\"<корень>/files/profiles-root\",\"migrated\":{\"copied\":2,\"skipped\":0}}"],
-      ["GET", "/api/ui-profiles", undefined, "200 {\"profiles\":[{\"name\":\"Студия\",\"savedAt\":\"2027-01-02T10:00:00.000Z\",\"problem\":null}],\"default\":\"none\"}"],
+      ["GET", "/api/ui-profiles", undefined, "200 {\"profiles\":[{\"name\":\"Студия\",\"savedAt\":\"2027-01-02T10:00:00.000Z\",\"problem\":null}],\"default\":\"none\",\"defaultIsOwn\":false}"],
       ["DELETE", `/api/ui-profiles?name=${encodeURIComponent("Студия")}`, undefined, "204 []"],
-      ["GET", "/api/ui-profiles", undefined, "200 {\"profiles\":[],\"default\":\"none\"}"],
+      ["GET", "/api/ui-profiles", undefined, "200 {\"profiles\":[],\"default\":\"none\",\"defaultIsOwn\":false}"],
       ["PATCH", "/api/project-settings", { userDataRoot: dataRoot }, "200 {\"userDataRoot\":\"<корень>/data\",\"effectiveUserDataRoot\":\"<корень>/data\"}"],
     ])
   })

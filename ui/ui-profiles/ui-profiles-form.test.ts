@@ -21,6 +21,7 @@ const realFetch = globalThis.fetch
 let files: Map<string, UiProfile>
 let broken: UiProfileListEntry[]
 let defaultAnswer: object
+let ownDefault: UiProfile | null
 let refuse: ((aMethod: string, aPath: string) => Response | 'silent' | null) | null
 const key = (aName: string): string => aName.toLowerCase()
 const refusal = (aStatus: number, aError: string): Response => Response.json({ error: aError }, { status: aStatus })
@@ -37,7 +38,16 @@ const server = async (aUrl: unknown, aInit?: RequestInit): Promise<Response> => 
   const body = aInit?.body === undefined ? {} : JSON.parse(String(aInit.body)) as Record<string, any>
   const missing = (aName: string): Response => refusal(404, `No such profile: ${aName}`)
   if (method === 'GET' && path === '') {
-    return Response.json({ profiles: [...[...files.values()].map((p) => ({ name: p.name, savedAt: p.savedAt, problem: null })), ...broken], default: (defaultAnswer as { state: string }).state })
+    return Response.json({ profiles: [...[...files.values()].map((p) => ({ name: p.name, savedAt: p.savedAt, problem: null })), ...broken], default: (defaultAnswer as { state: string }).state, defaultIsOwn: ownDefault !== null })
+  }
+  if (path === '/default' && method === 'POST') {
+    ownDefault = body.profile as UiProfile
+    return Response.json({ profile: ownDefault })
+  }
+  if (path === '/default' && method === 'DELETE') {
+    if (ownDefault === null) return refusal(404, 'There is no default profile of one\'s own')
+    ownDefault = null
+    return new Response(null, { status: 204 })
   }
   if (path === '/default') return Response.json(defaultAnswer)
   if (path === '/file') return files.has(key(name)) ? Response.json({ profile: files.get(key(name)) }) : missing(name)
@@ -85,6 +95,7 @@ beforeEach(() => {
   files = new Map()
   broken = []
   defaultAnswer = { state: 'none' }
+  ownDefault = null
   refuse = null
   names = []
   answers = []
@@ -174,6 +185,36 @@ describe('строка профиля', () => {
     await f.saveInto('Студия')
     expect(files.get('студия')).toEqual(profile('Студия'))
     expect(told).toEqual(['negative: Профиль «Студия» не сохранён: на диске не хватает места'])
+  })
+
+  // UIP-D17
+  test('профиль по умолчанию: дискета — без вопросов; заводской возвращается после «да»; отказы названы', async () => {
+    defaultAnswer = { state: 'ready', profile: profile('Заводской') }
+    files.set('дом', profile('Дом'))
+    const f = form()
+    await f.load()
+    expect(f.isDefaultOwn.value).toBe(false)
+    await f.saveInto(null)
+    expect(ownDefault!.values).toEqual({ 'follow-viewport': 'true' })
+    expect([f.isDefaultOwn.value, files.get('дом'), asked, told]).toEqual([true, profile('Дом'), [], ['positive: Профиль «По умолчанию» сохранён']])
+
+    told = []
+    refuse = (aMethod, aPath) => aPath === '/default' && aMethod !== 'GET' ? refusal(500, 'ENOSPC: no space left') : null
+    answers = [true, false, true, true]
+    await f.saveInto(null)
+    await f.returnFactoryDefault()
+    expect(told).toEqual([
+      'negative: Профиль «По умолчанию» не сохранён: на диске не хватает места',
+      'negative: Заводской вид по умолчанию не возвращён: на диске не хватает места',
+    ])
+    told = []
+    refuse = null
+    await f.returnFactoryDefault()
+    expect([ownDefault !== null, f.isDefaultOwn.value]).toEqual([true, true])
+    await f.returnFactoryDefault()
+    expect([ownDefault, f.isDefaultOwn.value]).toEqual([null, false])
+    await f.returnFactoryDefault() // уже возвращён из другого окна — не отказ
+    expect(told).toEqual([])
   })
 
   test('переименование: новое имя в списке; прежнее или занятое — без потерь', async () => {

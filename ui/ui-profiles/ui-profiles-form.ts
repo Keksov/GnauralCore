@@ -32,13 +32,17 @@ export interface UiProfilesFormPorts {
 export interface UiProfilesForm {
   readonly profiles: Ref<readonly UiProfileListEntry[]>
   readonly defaultState: Ref<UiProfileDefaultState>
+  /** The default profile is the person's own, saved over the program's (UIP-D17). */
+  readonly isDefaultOwn: Ref<boolean>
   /** Why there is no list; null — it is there. */
   readonly listError: Ref<string | null>
   readonly loading: Ref<boolean>
   readonly load: () => Promise<void>
   readonly saveCurrent: () => Promise<void>
-  /** The view on screen into a profile of the list, without a question: the button stands at that very profile (UIP-D16). */
-  readonly saveInto: (aName: string) => Promise<void>
+  /** The view on screen into this profile, null — the default one, without a question: the button stands at it (UIP-D16, D17). */
+  readonly saveInto: (aName: string | null) => Promise<void>
+  /** The program's default view instead of the person's own (UIP-D17). */
+  readonly returnFactoryDefault: () => Promise<void>
   readonly rename: (aName: string) => Promise<void>
   readonly remove: (aName: string) => Promise<void>
   /** A profile to apply, null — the default one; the answer is null when it could not be read, and that has been said. */
@@ -71,6 +75,7 @@ export function useUiProfilesForm(aPorts: UiProfilesFormPorts): UiProfilesForm {
   const { t } = aPorts
   const profiles = ref<readonly UiProfileListEntry[]>([])
   const defaultState = ref<UiProfileDefaultState>('none')
+  const isDefaultOwn = ref(false)
   const listError = ref<string | null>(null)
   const loading = ref(false)
 
@@ -85,6 +90,7 @@ export function useUiProfilesForm(aPorts: UiProfilesFormPorts): UiProfilesForm {
       const list = await uiProfilesApi.fetchUiProfiles()
       profiles.value = list.profiles
       defaultState.value = list.default
+      isDefaultOwn.value = list.defaultIsOwn
       listError.value = null
     } catch (error) {
       note('list', error)
@@ -140,14 +146,33 @@ export function useUiProfilesForm(aPorts: UiProfilesFormPorts): UiProfilesForm {
     }
   }
 
-  async function saveInto(aName: string): Promise<void> {
+  async function saveInto(aName: string | null): Promise<void> {
+    const name = aName ?? t('settings.profilesDefault')
+    const profile = { name, savedAt: new Date().toISOString(), values: aPorts.collect() }
     try {
-      await uiProfilesApi.saveUiProfile({ name: aName, savedAt: new Date().toISOString(), values: aPorts.collect() }, true)
+      await (aName === null ? uiProfilesApi.saveDefaultUiProfile(profile) : uiProfilesApi.saveUiProfile(profile, true))
     } catch (error) {
-      await refused('save into', error, 'settings.profilesSaveFailed', aName)
+      await refused('save into', error, 'settings.profilesSaveFailed', name)
       return
     }
-    aPorts.tell('positive', t('settings.profilesSaved', { name: aName }))
+    aPorts.tell('positive', t('settings.profilesSaved', { name }))
+    await load()
+  }
+
+  async function returnFactoryDefault(): Promise<void> {
+    const sure = await aPorts.confirm({
+      title: t('settings.profilesFactory'), message: t('settings.profilesFactoryConfirm'), ok: t('settings.profilesReturnOk'),
+    }, true)
+    if (!sure) return
+    try {
+      await uiProfilesApi.removeOwnDefaultUiProfile()
+    } catch (error) {
+      // Gone already is what was asked for, as with a profile of the list.
+      if (describeProjectApiFailure(error).kind !== 'gone') {
+        await refused('factory default', error, 'settings.profilesFactoryFailed', t('settings.profilesDefault'))
+        return
+      }
+    }
     await load()
   }
 
@@ -215,5 +240,7 @@ export function useUiProfilesForm(aPorts: UiProfilesFormPorts): UiProfilesForm {
     }
   }
 
-  return { profiles, defaultState, listError, loading, load, saveCurrent, saveInto, rename, remove, fetchToApply, exportProfile, importFile }
+  return {
+    profiles, defaultState, isDefaultOwn, listError, loading, load, saveCurrent, saveInto, returnFactoryDefault, rename, remove, fetchToApply, exportProfile, importFile,
+  }
 }
