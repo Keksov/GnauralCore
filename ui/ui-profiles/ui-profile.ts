@@ -16,7 +16,7 @@ import {
 import { GNAURAL_PANEL_IDS, PANEL_PROFILE_PARTS } from '../panel-ids'
 import type { ViewKeyName } from '../view-keys'
 import { parseUiProfileFile, type UiProfileReading } from './profile-file'
-import { PROFILE_KEY_NAMES, profilePanelFieldName } from './profile-keys'
+import { OWN_VIEW_NAMES, PROFILE_KEY_NAMES, profilePanelFieldName } from './profile-keys'
 
 const PRESETS_NAME = 'spectrogram-user-presets' satisfies ViewKeyName
 const ACTIVE_PRESET_NAME = 'spectrogram-active-preset' satisfies ViewKeyName
@@ -68,6 +68,11 @@ export function parseUiProfile(aText: string): UiProfileReading {
 /** The values of a profile that came past a file — from the server. */
 export function cleanUiProfileValues(aValues: UiProfileValues): UiProfileValues {
   return cleanValues((aName) => Object.hasOwn(aValues, aName) ? aValues[aName] ?? null : null)
+}
+
+/** UIP-D15: what a profile applied to one project gives it as its own view. */
+export function ownViewValues(aValues: UiProfileValues): UiProfileValues {
+  return Object.fromEntries(Object.entries(aValues).filter(([aName]) => OWN_VIEW_NAMES.has(aName)))
 }
 
 function readPresets(aRaw: string | null | undefined): SpectrogramUserPreset[] {

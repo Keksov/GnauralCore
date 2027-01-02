@@ -100,8 +100,9 @@ export function useUiProfileSwitch(aPorts: UiProfileSwitchUiPorts): UiProfileSwi
     const scope = await aPorts.choose<'this' | 'all'>({
       title: t('settings.profilesApplyTitle', { name: nameOf(aTarget) }),
       message: [
-        t('settings.profilesApplyOwnView'),
-        t('settings.profilesApplyEverywhere'),
+        ...(project === null
+          ? [t('settings.profilesApplyCommon')]
+          : [t('settings.profilesApplyOwnView'), t('settings.profilesApplyEverywhere')]),
         t('settings.profilesApplyReturn'),
       ],
       ok: t('settings.profilesApply'),
@@ -131,7 +132,7 @@ export function useUiProfileSwitch(aPorts: UiProfileSwitchUiPorts): UiProfileSwi
     if (value.state === 'finished') {
       const sure = await aPorts.confirm({
         title: t('settings.profilesReturn'),
-        message: [t('settings.profilesReturnConfirm', { name: nameOf(value.target) })],
+        message: [t(value.commonKept ? 'settings.profilesReturnOneConfirm' : 'settings.profilesReturnConfirm', { name: nameOf(value.target) })],
         ok: t('settings.profilesReturnOk'),
       })
       if (sure !== true) return

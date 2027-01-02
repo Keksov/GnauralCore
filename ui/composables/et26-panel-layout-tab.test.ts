@@ -35,7 +35,7 @@ const B = 'C:/et26/b.gnaural'
 interface Rig {
   /** Дерево на экране. */
   readonly tree: ReturnType<typeof shallowRef<Node>>
-  /** Общая раскладка: её меняет только правка. */
+  /** Общая раскладка: её меняет правка — и переключение на вид другого файла (UIP-D15). */
   readonly common: ReturnType<typeof shallowRef<Node>>
   /** Правка владельца — как у настоящего дока: и на экран, и в общую. */
   readonly edit: (aTree: Node) => void
@@ -51,9 +51,11 @@ interface Rig {
 function rig(aInitial: Node, aStored: Record<string, unknown>): Rig {
   const tree = shallowRef<Node>(aInitial)
   const common = shallowRef<Node>(aInitial)
+  const editors = new Set<(aTree: Node) => void>()
   const edit = (aTree: Node): void => {
     tree.value = aTree
     common.value = aTree
+    for (const listener of editors) listener(aTree)
   }
   const path = shallowRef<string | null>(null)
   const stored = new Map<string, unknown>(Object.entries(aStored))
@@ -65,6 +67,10 @@ function rig(aInitial: Node, aStored: Record<string, unknown>): Rig {
     bindPanelLayoutToTab<Node>({
       shown: tree,
       common,
+      onEdit: (aListener) => {
+        editors.add(aListener)
+        return () => { editors.delete(aListener) }
+      },
       show: (aNext) => {
         assigned.push(aNext)
         tree.value = aNext
@@ -156,6 +162,31 @@ describe('ET2.6: раскладка следует за активной вкл�
     await settle()
     expect(r.tree.value).toBe(edited)
     expect(r.writes).toHaveLength(1)
+    r.scope.stop()
+  })
+
+  // UIP-D15 (находка 1 критика): у файла со своим видом общая раскладка другая, и переход на неё — не правка.
+  test('общая сменилась вместе с вкладкой: показана раскладка файла, ни в один файл ничего не записано', async () => {
+    const r = rig(GLOBAL, { [A]: WITH_PANEL })
+    for (const [path, common] of [[A, GLOBAL], [B, cell('spectrum', 200)], [A, GLOBAL]] as const) {
+      r.path.value = path
+      r.common.value = common
+      await settle()
+      expect(r.tree.value).toBe(path === A ? WITH_PANEL : common)
+      r.common.value = cell('spectrum', 1) // и позже, когда раскладка файла уже прочитана
+      await settle()
+    }
+    expect(r.writes).toEqual([])
+    r.scope.stop()
+  })
+
+  test('вкладку закрыли: на экране общая — правка без файла не делает общей раскладку закрытого', async () => {
+    const r = rig(GLOBAL, { [A]: WITH_PANEL })
+    r.path.value = A
+    await settle()
+    r.path.value = null
+    await settle()
+    expect(r.tree.value).toBe(GLOBAL)
     r.scope.stop()
   })
 

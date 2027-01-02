@@ -15,12 +15,13 @@ import { readFile, rename, rm } from "node:fs/promises"
 import { join, resolve } from "node:path"
 
 import { isRecord } from "../../SharedPasCore/ts/json-line"
-import { projectIdentityKey, renameOverBusyTarget, writeTextFileAtomic, type ProjectStore } from "./project-store"
+import { isProjectStoreError, projectIdentityKey, renameOverBusyTarget, writeTextFileAtomic, type ProjectStore } from "./project-store"
 import type { UiViewSwitchRequest, UiViewSwitchResult, UiViewSwitchState, UiViewSwitchTarget, UiViewValues } from "./protocol"
 import { FINISHED_COPY_NAME, UI_PROFILES_DIR_NAME, UiProfileStoreError, UNFINISHED_COPY_NAME } from "./ui-profile-store"
 
 /** The sections of a project that are its own view; everything else in the project is not touched. */
-export const OWN_VIEW_SECTIONS = ["panelLayout", "waveform", "overallGraphs"] as const
+// `ownView` (UIP-D15) — the values of the common view's keys the project has for itself; the rest work over it.
+export const OWN_VIEW_SECTIONS = ["ownView", "panelLayout", "waveform", "overallGraphs"] as const
 
 const COPY_KIND = "gnaural-previous-ui-view"
 const COPY_SCHEMA_VERSION = 1
@@ -45,6 +46,11 @@ interface PreviousView {
   readonly projects: readonly SavedProjectView[]
   /** Projects that could not be read when the copy was taken: their view stays theirs. */
   readonly unread: number
+  /**
+   * UIP-D15: applied to one project — the view it is given as its own, and the common view is not touched. Absent: the
+   * common view is replaced (also in the copies written before UIP-D15, whatever their scope was).
+   */
+  readonly ownView?: UiViewValues
 }
 
 export interface UiViewSwitch {
@@ -77,17 +83,20 @@ const isTarget = (aValue: unknown): aValue is UiViewSwitchTarget =>
 export const checkUiViewSwitchRequest = (aRaw: unknown): UiViewSwitchRequest | null => {
   if (!isRecord(aRaw) || !isTarget(aRaw.target) || !isValues(aRaw.previous)) return null
   const { scope, projectId } = aRaw
-  if (scope === "project" ? typeof projectId !== "string" : scope !== "all" && scope !== "none") return null
+  if (scope === "project" ? typeof projectId !== "string" || !isValues(aRaw.ownView) : scope !== "all" && scope !== "none") return null
   return {
     target: { name: aRaw.target.name, values: aRaw.target.values },
     previous: aRaw.previous,
-    ...(scope === "project" ? { scope, projectId: projectId as string } : { scope: scope as "all" | "none" }),
+    ...(scope === "project"
+      ? { scope, projectId: projectId as string, ownView: aRaw.ownView as UiViewValues }
+      : { scope: scope as "all" | "none" }),
   }
 }
 
 const isPreviousView = (aValue: unknown): aValue is PreviousView =>
   isRecord(aValue) && aValue.kind === COPY_KIND && aValue.schemaVersion === COPY_SCHEMA_VERSION &&
   typeof aValue.takenAt === "string" && isTarget(aValue.target) && isValues(aValue.previous) && typeof aValue.unread === "number" &&
+  (aValue.ownView === undefined || isValues(aValue.ownView)) &&
   Array.isArray(aValue.projects) &&
   aValue.projects.every((aItem) => isRecord(aItem) && typeof aItem.id === "string" && typeof aItem.sourcePath === "string" && isRecord(aItem.sections))
 
@@ -141,10 +150,31 @@ export const createUiViewSwitch = (aOptions: UiViewSwitchOptions): UiViewSwitch 
     return refused
   }
 
-  const takeAway = async (aCopy: PreviousView): Promise<UiViewSwitchResult> => ({
-    takenAt: aCopy.takenAt,
-    skipped: aCopy.unread + await countRefusals(aCopy.projects, (aProject) => projectStore.swapSections(aProject.id, none())),
-  })
+  /**
+   * UIP-D15: the one project it is all about could not be changed. Counted among the skipped, it would look applied; not
+   * 409 — the page reads that as «an earlier application is not finished».
+   */
+  const refuseOne = (aError: unknown): never => {
+    throw new UiProfileStoreError(503, `The project could not be changed: ${aError instanceof Error ? aError.message : String(aError)}`)
+  }
+
+  const takeAway = async (aCopy: PreviousView): Promise<UiViewSwitchResult> => {
+    const { takenAt, unread, ownView, projects } = aCopy
+    if (ownView === undefined) {
+      return { takenAt, skipped: unread + await countRefusals(projects, (aProject) => projectStore.swapSections(aProject.id, none())) }
+    }
+    let gone = 0
+    for (const project of projects) {
+      try {
+        await projectStore.swapSections(project.id, { ...none(), ownView })
+      } catch (error) {
+        // Deleted since: nothing to wait for, and the copy must not lock the profiles.
+        if (!isProjectStoreError(error) || error.status !== 404) refuseOne(error)
+        gone += 1
+      }
+    }
+    return { takenAt, skipped: gone }
+  }
 
   // One operation at a time: a second page's request waits and then meets the copy of the first.
   let running: Promise<unknown> = Promise.resolve()
@@ -158,7 +188,9 @@ export const createUiViewSwitch = (aOptions: UiViewSwitchOptions): UiViewSwitch 
     state: () => alone(async () => {
       for (const [name, state] of [[UNFINISHED_COPY_NAME, "unfinished"], [FINISHED_COPY_NAME, "finished"]] as const) {
         const copy = await readCopy(name)
-        if (copy !== null) return { state, takenAt: copy.takenAt, target: copy.target, previous: copy.previous }
+        if (copy !== null) {
+          return { state, takenAt: copy.takenAt, target: copy.target, previous: copy.previous, commonKept: copy.ownView !== undefined }
+        }
       }
       return { state: "none" }
     }),
@@ -170,6 +202,8 @@ export const createUiViewSwitch = (aOptions: UiViewSwitchOptions): UiViewSwitch 
       const { projects, unread } = aRequest.scope === "none"
         ? { projects: [], unread: 0 }
         : await projectStore.readOwnSections(OWN_VIEW_SECTIONS, aRequest.scope === "project" ? aRequest.projectId : undefined)
+      const ownView = aRequest.scope === "project" ? aRequest.ownView : undefined
+      if (ownView !== undefined && projects.length === 0) refuseOne("it cannot be read")
       const copy: PreviousView = {
         kind: COPY_KIND,
         schemaVersion: COPY_SCHEMA_VERSION,
@@ -178,9 +212,16 @@ export const createUiViewSwitch = (aOptions: UiViewSwitchOptions): UiViewSwitch 
         previous: aRequest.previous,
         projects,
         unread,
+        ...(ownView === undefined ? {} : { ownView }),
       }
       await writeTextFileAtomic(pathOf(UNFINISHED_COPY_NAME), `${JSON.stringify(copy, null, 2)}\n`)
-      return takeAway(copy)
+      try {
+        return await takeAway(copy)
+      } catch (error) {
+        // Refused, hence unchanged: nothing to carry on and nothing to go back to.
+        await rm(pathOf(UNFINISHED_COPY_NAME), { force: true })
+        throw error
+      }
     }),
 
     resume: () => alone(async () => takeAway(await requireCopy(UNFINISHED_COPY_NAME))),
@@ -191,12 +232,16 @@ export const createUiViewSwitch = (aOptions: UiViewSwitchOptions): UiViewSwitch 
       const present = await projectStore.readOwnSections([])
       const idByPath = new Map(present.projects.map((aProject) => [projectIdentityKey(aProject.sourcePath), aProject.id]))
       const ids = new Set(present.projects.map((aProject) => aProject.id))
+      let oneRefusal: unknown
       const refused = await countRefusals(copy.projects, async (aProject) => {
         const id = ids.has(aProject.id) ? aProject.id : idByPath.get(projectIdentityKey(aProject.sourcePath))
         // Gone, and it had no view of its own: nothing is lost, nothing to count.
         if (id === undefined && Object.keys(aProject.sections).length === 0) return
-        await projectStore.swapSections(id ?? aProject.id, { ...none(), ...aProject.sections })
+        const swap = projectStore.swapSections(id ?? aProject.id, { ...none(), ...aProject.sections })
+        // The only one there is to give back to (UIP-D15): a busy file is a refusal, the copy stays for another try.
+        await (copy.ownView === undefined || id === undefined ? swap : swap.catch((aError: unknown) => { oneRefusal = aError }))
       })
+      if (oneRefusal !== undefined) refuseOne(oneRefusal)
       return { takenAt: copy.takenAt, skipped: refused }
     }),
 

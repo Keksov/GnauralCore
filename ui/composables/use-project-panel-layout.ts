@@ -7,6 +7,7 @@
 import { usePanelLayout } from '@panel/use-panel-layout'
 import { LAYOUT_VERSION, deserializeLayout, serializeLayout } from '@panel/layout-model'
 import { provideViewInForce } from '../ui-profiles/view-in-force'
+import { fileViewVersion } from './file-view'
 import { bindPanelLayoutToTab } from './panel-layout-tab-binding'
 import { followProjectSection, writeProjectSectionFor } from './use-project'
 
@@ -19,6 +20,8 @@ export function bindProjectPanelLayout(options: { readonly filePath: () => strin
   bindPanelLayoutToTab({
     shown: layout.tree,
     common: layout.common,
+    onEdit: layout.onEdit,
+    version: fileViewVersion,
     show: layout.showTree,
     filePath: options.filePath,
     follow: (path, onRead) => followProjectSection(path, SECTION_NAME, onRead),

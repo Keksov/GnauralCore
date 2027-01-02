@@ -16,6 +16,7 @@
 // секцию, ни про файл — иначе правило «что показать» размазалось бы по четырём местам.
 import { effectScope, ref, shallowRef, watch, type EffectScope, type Ref } from 'vue'
 import { isSameProjectPath } from './project-name-rules'
+import { fileViewVersion, readFileView, writeFileView } from './file-view'
 import { followProjectSection, writeProjectSectionFor, type SectionFollow, type SectionRead } from './use-project'
 import {
   OVERALL_GRAPHS_DEFAULT,
@@ -34,7 +35,8 @@ import { viewKey } from '../view-keys'
  *  свёрнутость и была одна на все файлы. Экспортирован ради юнита: замок обязан читать ту же
  *  строку, что и код, а не свою копию. GCY4.3 (GCY-D22): имя — хоста, `<префикс>tracks-overall-folded`
  *  (у MindWave побайтно прежнее `mindwave-tracks-overall-folded`), строится в момент обращения. */
-export const OVERALL_GRAPHS_STORAGE_KEY = (): string => viewKey('tracks-overall-folded')
+export const OVERALL_GRAPHS_STORAGE_KEY = (): string => viewKey(STORED_NAME)
+const STORED_NAME = 'tracks-overall-folded'
 /** NP-D9: имя секции проекта. */
 export const OVERALL_GRAPHS_SECTION = 'overallGraphs'
 
@@ -105,22 +107,13 @@ let ownerEditsDuringRestore: Partial<OverallGraphsSnapshot> = {}
  */
 let pendingTemplatePath: string | null = null
 
-function readStored(): OverallGraphsSnapshot | null {
-  try {
-    return parseOverallGraphsJson(localStorage.getItem(OVERALL_GRAPHS_STORAGE_KEY()))
-  } catch {
-    // Хранилища может не быть вовсе (юниты, приватный режим): обращение к необъявленному
-    // глобальному имени — ReferenceError, а не `null`.
-    return null
-  }
+/** ui-profiles UIP-D15: у проекта со своим видом умолчание — его собственное, а не общее (file-view.ts). */
+function readStored(aPath: string | null = filePathGetter?.() ?? null): OverallGraphsSnapshot | null {
+  return parseOverallGraphsJson(readFileView(aPath, STORED_NAME))
 }
 
 function writeStored(aSnapshot: OverallGraphsSnapshot): void {
-  try {
-    localStorage.setItem(OVERALL_GRAPHS_STORAGE_KEY(), JSON.stringify(aSnapshot))
-  } catch {
-    /* ignore */
-  }
+  writeFileView(filePathGetter?.() ?? null, STORED_NAME, JSON.stringify(aSnapshot))
 }
 
 /**
@@ -128,7 +121,7 @@ function writeStored(aSnapshot: OverallGraphsSnapshot): void {
  * после применения профиля — общим видом: человек выбрал его для всего, что ещё не имеет своего.
  */
 function templateState(): OverallGraphsSnapshot {
-  return isUiProfileApplied() ? readStored() ?? OVERALL_GRAPHS_DEFAULT : OVERALL_GRAPHS_TEMPLATE
+  return isUiProfileApplied() ? readStored(null) ?? OVERALL_GRAPHS_DEFAULT : OVERALL_GRAPHS_TEMPLATE
 }
 
 export function useOverallGraphs(): OverallGraphsState {
@@ -330,7 +323,7 @@ export function bindOverallGraphsToProject(aOptions: { readonly filePath: () => 
   if (watchersBound) return
   watchersBound = true
   sharedScope?.run(() => {
-    watch(() => filePathGetter?.() ?? null, (path) => restoreForPath(path))
+    watch([() => filePathGetter?.() ?? null, () => fileViewVersion(filePathGetter?.() ?? null)] as const, ([path]) => restoreForPath(path))
   })
 }
 

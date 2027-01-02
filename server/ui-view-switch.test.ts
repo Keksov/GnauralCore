@@ -16,6 +16,8 @@ const SCROLL = { left: 12 }
 const TARGET = { name: "Студия", values: { "follow-viewport": "off" } }
 const PREVIOUS = { "follow-viewport": "on" }
 const ALL: UiViewSwitchRequest = { scope: "all", target: TARGET, previous: PREVIOUS }
+const OWN = { "panel-layout": "{}", "tracks-waveform": "{}" }
+const one = (aId: string): UiViewSwitchRequest => ({ scope: "project", projectId: aId, ownView: OWN, target: TARGET, previous: PREVIOUS })
 
 let root = ""
 let projects: ProjectStore
@@ -66,10 +68,10 @@ describe("применение", () => {
     expect(begun.skipped).toBe(0)
     expect([a, b, c].map(sectionsOf)).toEqual([{ scroll: SCROLL }, {}, { scroll: SCROLL }])
     expect([a, b, c].map((aId) => readProject(aId).updatedAt)).toEqual(before.map((aProject) => aProject.updatedAt))
-    expect(await view.state()).toEqual({ state: "unfinished", takenAt: begun.takenAt, target: TARGET, previous: PREVIOUS })
+    expect(await view.state()).toEqual({ state: "unfinished", takenAt: begun.takenAt, target: TARGET, previous: PREVIOUS, commonKept: false })
 
     await view.settle("applied", begun.takenAt)
-    expect(await view.state()).toEqual({ state: "finished", takenAt: begun.takenAt, target: TARGET, previous: PREVIOUS })
+    expect(await view.state()).toEqual({ state: "finished", takenAt: begun.takenAt, target: TARGET, previous: PREVIOUS, commonKept: false })
 
     expect(await view.giveBack()).toEqual({ takenAt: begun.takenAt, skipped: 0 })
     expect([a, b, c].map(readProject)).toEqual(before)
@@ -78,15 +80,40 @@ describe("применение", () => {
     expect(await view.state()).toEqual({ state: "none" })
   })
 
-  test("у одного — остальные не тронуты; «none» не трогает никого", async () => {
+  test("«none» не трогает никого", async () => {
     const a = await open("a", { waveform: WAVE })
     const b = await open("b", { waveform: WAVE })
     const none = await view.begin({ scope: "none", target: TARGET, previous: PREVIOUS })
     expect([a, b].map(sectionsOf)).toEqual([{ waveform: WAVE }, { waveform: WAVE }])
     await view.settle("applied", none.takenAt)
+  })
 
-    await view.begin({ scope: "project", projectId: b, target: TARGET, previous: PREVIOUS })
-    expect([a, b].map(sectionsOf)).toEqual([{ waveform: WAVE }, {}])
+  test("к одному (UIP-D15): его вид — из профиля, остальные не тронуты; возврат отдаёт прежний, и свой тоже", async () => {
+    const a = await open("a", { waveform: WAVE })
+    const b = await open("b", { waveform: WAVE, panelLayout: LAYOUT, scroll: SCROLL })
+    const first = await view.begin(one(b))
+    expect([a, b].map(sectionsOf)).toEqual([{ waveform: WAVE }, { scroll: SCROLL, ownView: OWN }])
+    expect(await view.state()).toMatchObject({ state: "unfinished", commonKept: true })
+    await view.settle("applied", first.takenAt)
+    expect((await projects.openProject(sourceOf("b"))).ownView).toEqual(OWN)
+    expect(Object.keys(await projects.openProject(sourceOf("a")))).not.toContain("ownView")
+
+    await Bun.sleep(2)
+    const second = await view.begin({ ...one(b), ownView: {} } as UiViewSwitchRequest)
+    expect(sectionsOf(b)).toEqual({ scroll: SCROLL, ownView: {} })
+    await view.giveBack()
+    await view.settle("returned", second.takenAt)
+    expect([a, b].map(sectionsOf)).toEqual([{ waveform: WAVE }, { scroll: SCROLL, ownView: OWN }])
+    await view.giveBack()
+    expect(sectionsOf(b)).toEqual({ scroll: SCROLL, waveform: WAVE, panelLayout: LAYOUT })
+  })
+
+  test("«ко всем» снимает и свой вид", async () => {
+    const a = await open("a", { ownView: OWN, scroll: SCROLL })
+    await view.begin(ALL)
+    expect(sectionsOf(a)).toEqual({ scroll: SCROLL })
+    await view.giveBack()
+    expect(sectionsOf(a)).toEqual({ ownView: OWN, scroll: SCROLL })
   })
 
   test("вид, закреплённый за проектом после применения, возврат снимает", async () => {
@@ -111,7 +138,52 @@ describe("проект, которому отказано, сосчитан и �
     await view.giveBack()
     await projects.deleteProject(good)
     await view.settle("returned", (await view.state() as { takenAt: string }).takenAt)
-    expect((await view.begin({ scope: "project", projectId: good, target: TARGET, previous: PREVIOUS })).skipped).toBe(1)
+    // Единственному, к кому применяли, отказ — не «применено, один пропущен»; следов нет, причина не 409.
+    expect(await refusal(view.begin(one(good)))).toBe(503)
+    expect(await refusal(view.begin(one(broken)))).toBe(503)
+    expect(await view.state()).toEqual({ state: "none" })
+  })
+
+  test.if(process.platform === "win32")("к одному: не записалось — отказ без копии; при возврате копия ждёт следующей попытки", async () => {
+    const held = await open("a", { waveform: WAVE })
+    const locked = async (aJob: () => Promise<unknown>): Promise<number> => {
+      chmodSync(projectFile(held), 0o444)
+      try {
+        return await refusal(aJob())
+      } finally {
+        chmodSync(projectFile(held), 0o666)
+      }
+    }
+    expect(await locked(() => view.begin(one(held)))).toBe(503)
+    expect(await view.state()).toEqual({ state: "none" })
+    expect(sectionsOf(held)).toEqual({ waveform: WAVE })
+
+    await view.begin(one(held))
+    expect(await locked(() => view.giveBack())).toBe(503)
+    expect((await view.state()).state).toBe("unfinished")
+    expect(sectionsOf(held)).toEqual({ ownView: OWN })
+    expect((await view.giveBack()).skipped).toBe(0)
+    expect(sectionsOf(held)).toEqual({ waveform: WAVE })
+  })
+
+  test("к одному: оборвано — доводится с тем же видом; удалённый проект копию не запирает", async () => {
+    const a = await open("a", { waveform: WAVE })
+    await view.begin(one(a))
+    await projects.swapSections(a, { ownView: null, waveform: WAVE })
+    expect((await view.resume()).skipped).toBe(0)
+    expect(sectionsOf(a)).toEqual({ ownView: OWN })
+    await projects.deleteProject(a)
+    expect((await view.resume()).skipped).toBe(1)
+    expect((await view.giveBack()).skipped).toBe(1)
+  })
+
+  test("копия прежней программы, без сведений о своём виде, читается: общий вид был заменён", async () => {
+    const a = await open("a", { waveform: WAVE })
+    const { takenAt } = await view.begin(one(a))
+    const copy = JSON.parse(readFileSync(copyPath(UNFINISHED_COPY_NAME), "utf8")) as Record<string, unknown>
+    delete copy.ownView
+    writeFileSync(copyPath(UNFINISHED_COPY_NAME), JSON.stringify(copy))
+    expect(await view.state()).toMatchObject({ takenAt, commonKept: false })
   })
 
   test.if(process.platform === "win32")("занятый на запись", async () => {

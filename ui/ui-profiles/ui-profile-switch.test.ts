@@ -238,6 +238,27 @@ describe('записи своего вида', () => {
     expect([...sections]).toEqual([[`${idOf(B)}/${OWN}`, 'b']])
   })
 
+  // UIP-D15, случай владельца: «к текущему» менял вид у всех проектов.
+  test('«для текущего»: проекту — его часть профиля, общий вид и отметка прежние; возврат — тоже', async () => {
+    const values = { 'follow-viewport': 'false', 'tracks-waveform': '{"m":1}', 'panel-track-list-open': '1', 'fs-browser-view': 'list' }
+    const before = { 'uip33-follow-viewport': 'true', 'uip33-tracks-waveform': '{}', 'uip33-panel-track-list-open': '0' }
+    for (const [name, value] of Object.entries(before)) local.set(name, value)
+    await runUiProfileSwitch({ kind: 'apply', target: { name: 'Дом', values }, scope: { projectId: idOf(A) } }, page)
+    expect(bodies[0]).toMatchObject({ scope: 'project', projectId: idOf(A), ownView: { 'tracks-waveform': '{"m":1}', 'panel-track-list-open': '1' } })
+    expect(Object.keys(bodies[0]!.ownView as object)).toHaveLength(2)
+    await loadStartUiProfile(hostKey)
+    expect(Object.fromEntries(local)).toEqual(before)
+    expect(takeArrivedView()).toMatchObject({ outcome: 'applied', name: 'Дом' })
+
+    const copy = { state: 'unfinished', takenAt: 'T1', target: { name: 'Дом', values }, previous: {}, commonKept: true } as const
+    for (const kind of ['carry-on', 'return'] as const) {
+      await runUiProfileSwitch({ kind, copy }, page)
+      await loadStartUiProfile(hostKey)
+      expect(Object.fromEntries(local)).toEqual(before)
+      expect(takeArrivedView()?.outcome).toBe(kind === 'return' ? 'returned' : 'applied')
+    }
+  })
+
   test('применение не состоялось: задержанное уходит', async () => {
     refuse = (aWhat) => {
       if (aWhat !== 'switch') return null
@@ -331,7 +352,7 @@ describe('ещё одно окно программы', () => {
 })
 
 // ── вопросы и сообщения ──────────────────────────────────────────────────────────────────────────
-const COPY = { takenAt: 'T1', target: TARGET, previous: { 'follow-viewport': 'true' } } as const
+const COPY = { takenAt: 'T1', target: TARGET, previous: { 'follow-viewport': 'true' }, commonKept: false } as const
 describe('разговор с человеком', () => {
   let told: string[]
   let asked: string[]
@@ -365,7 +386,7 @@ describe('разговор с человеком', () => {
     await ui().apply(TARGET)
     project = null
     await ui().apply(TARGET)
-    expect(asked[0]).toBe('Применить «Дом»: Для текущего проекта (a.gnaural); остальные сохранят свой вид | Для всех проектов')
+    expect(asked[0]).toBe('Применить «Дом»: Только для текущего проекта (a.gnaural) | Для всех проектов')
     expect(asked[2]).toBe('Применить «Дом»: Для новых проектов и проектов без своего вида | Для всех проектов')
     answers = ['this']
     await ui().apply(TARGET)

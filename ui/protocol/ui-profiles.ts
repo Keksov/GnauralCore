@@ -67,7 +67,8 @@ export type UiViewSwitchRequest = {
   /** The common view in force now, to come back to. */
   readonly previous: UiViewValues
 } & (
-  | { readonly scope: 'project'; readonly projectId: string }
+  /** UIP-D15: the project gets `ownView` as its own view, the common one stays. A project that refuses is an error. */
+  | { readonly scope: 'project'; readonly projectId: string; readonly ownView: UiViewValues }
   | { readonly scope: 'all' | 'none' }
 )
 
@@ -88,6 +89,8 @@ export type UiViewSwitchState =
     readonly takenAt: string
     readonly target: UiViewSwitchTarget
     readonly previous: UiViewValues
+    /** UIP-D15: it was applied to one project; the common view has not changed and there is nothing of it to put back. */
+    readonly commonKept: boolean
   }
 
 /** POST /api/ui-profiles/switch/settle — the page has come up with the new view or with the previous one. */

@@ -5,9 +5,11 @@
 //
 // Порядок старшинства прежний (PR-D13): секция файла → умолчание редактора (localStorage). Правка владельца
 // пишет оба адреса; показ файла умолчания редактора не трогает (UIP-D13 плана ui-profiles) — иначе открытый файл
-// со своими настройками становился видом всех файлов без своих.
+// со своими настройками становился видом всех файлов без своих. У проекта со своим видом (UIP-D15) умолчание — его
+// собственное; вид, заменённый извне, читается заново вместе с секцией.
 import { getCurrentScope, onScopeDispose, watch, type WatchSource } from 'vue'
 
+import { fileViewVersion } from './file-view'
 import { followProjectSection, writeProjectSectionFor, type SectionFollow } from './use-project'
 
 const SECTION_NAME = 'waveform'
@@ -28,7 +30,7 @@ export function bindProjectWaveformPrefs(aOptions: WaveformPrefsBinding): void {
   /** Настройки, показанные файлом: пока они те же, правки не было. `unread` — умолчание вместо непрочитанной секции. */
   let shown: { readonly prefs: string; readonly unread: boolean } | null = null
 
-  watch(aOptions.filePath, (path) => {
+  watch([aOptions.filePath, () => fileViewVersion(aOptions.filePath())] as const, ([path]) => {
     follow?.stop()
     follow = null
     shown = null

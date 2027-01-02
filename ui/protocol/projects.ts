@@ -30,6 +30,8 @@ export interface ProjectInfo {
    *  the render working copies that now live in its `tmp/`. The caches keyed by the same source live
    *  elsewhere and are added by the caller, which already holds the cache summary. */
   readonly projectBytes: number
+  /** ui-profiles UIP-D15: the project's own view (section `ownView`), key name → stored string. Absent — it has none. */
+  readonly ownView?: Readonly<Record<string, string>>
 }
 
 export interface ProjectOpenRequest {

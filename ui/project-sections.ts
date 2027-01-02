@@ -33,6 +33,7 @@ export const PROJECT_SECTIONS = {
   laneSpectrumRange: 'per-lane manual spectrum bounds (composables/lane-settings-store.ts)',
   laneSpectrumWindow: 'per-lane seed of the automatic spectrum window (composables/lane-settings-store.ts)',
   graphLayout: 'drag-bar orders of blocks, channels and lane graphs (composables/use-graph-layout.ts)',
+  ownView: 'the view keys the project has for itself, after a profile was applied to it alone (composables/file-view.ts)',
   overallGraphs: 'the overall wave/spectrum blocks folded and hidden (composables/use-overall-graphs.ts)',
 } as const
 

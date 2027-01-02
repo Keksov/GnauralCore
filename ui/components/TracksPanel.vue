@@ -1256,6 +1256,8 @@ import WaveformSettingsView from './WaveformSettingsView.vue'
 import ViewModeDropdown from './ViewModeDropdown.vue'
 import { AUDIO_VIEW_MODES, type AudioViewMode } from '../composables/audio-view-mode'
 import { syncChannelHeights } from '../composables/channel-heights'
+import { useFileViewValue } from '../composables/file-view-value'
+import { readFileView, writeFileView } from '../composables/file-view'
 import { LANE_NEUTRAL_STRIPE, laneAccentColor as laneAccentRule, laneStripeColor as laneStripeRule, voiceDotColor, voiceOwnColor, voicePaletteColor } from '../composables/gtrack-voice-color'
 import GTrackView from './GTrackView.vue'
 import ClipStripView from './ClipStripView.vue'
@@ -1537,8 +1539,8 @@ function handleSeek(aSec: number): void {
 }
 
 // GT-D10: OWN storage keys — never shared with the frozen Spectrogram tab.
-// GCY4.3: every key of this panel is named by the host (view-keys.ts), here in setup.
-const STORAGE_TRACKS_SPECTROGRAM_TRACK_HEIGHTS = viewKey('tracks-spectrogram-track-heights')
+// GCY4.3: every key of this panel is named by the host (view-keys.ts), here in setup. What a project may have for
+// itself (ui-profiles UIP-D15) goes through file-view.ts / file-view-value.ts instead of localStorage.
 // Audacity-like default spectrogram track height (per channel), in px (SF5.1).
 const SPECTROGRAM_TRACK_HEIGHT_DEFAULT = 260
 const SPECTROGRAM_TRACK_HEIGHT_MIN = 120
@@ -1552,23 +1554,13 @@ function clampTrackHeight(aValue: number): number {
   return Math.max(SPECTROGRAM_TRACK_HEIGHT_MIN, Math.min(SPECTROGRAM_TRACK_HEIGHT_MAX, Math.round(aValue)))
 }
 
-function loadStoredSpectrogramTrackHeights(): number[] {
+function parseTrackHeights(aStored: string | null, aClamp: (aValue: number) => number): number[] {
   try {
-    const raw = localStorage.getItem(STORAGE_TRACKS_SPECTROGRAM_TRACK_HEIGHTS)
-    if (raw === null) return []
-    const parsed = JSON.parse(raw) as unknown
+    const parsed = aStored === null ? null : JSON.parse(aStored) as unknown
     if (!Array.isArray(parsed)) return []
-    return parsed.filter((v): v is number => typeof v === 'number' && Number.isFinite(v)).map(clampTrackHeight)
+    return parsed.filter((v): v is number => typeof v === 'number' && Number.isFinite(v)).map(aClamp)
   } catch {
     return []
-  }
-}
-
-function persistSpectrogramTrackHeights(aHeights: readonly number[]): void {
-  try {
-    localStorage.setItem(STORAGE_TRACKS_SPECTROGRAM_TRACK_HEIGHTS, JSON.stringify(aHeights))
-  } catch {
-    // Ignore storage failures and keep the in-memory heights working.
   }
 }
 
@@ -2164,7 +2156,13 @@ watch(renderPending, (pending) => {
 })
 // SF9.2: independent per-track heights; length is kept in sync with the track count
 // (1 mono / 2 stereo) by a watch below. Resized by the divider + bottom handle.
-const spectrogramTrackHeights = ref<number[]>(loadStoredSpectrogramTrackHeights())
+const { value: spectrogramTrackHeights, adjustTo: adjustSpectrogramTrackHeights } = useFileViewValue<number[]>({
+  name: 'tracks-spectrogram-track-heights',
+  filePath: () => panelFilePath.value,
+  parse: (aStored) => parseTrackHeights(aStored, clampTrackHeight),
+  format: (aHeights) => JSON.stringify(aHeights),
+  adjust: (aHeights) => syncChannelHeights(aHeights, overallChannelCount.value, SPECTROGRAM_TRACK_HEIGHT_DEFAULT, clampTrackHeight),
+})
 // SF10.1: the shared time window (provide/inject) is driven from the common header above
 // the stack. Duration comes from the decoded buffer (~ worker durationSec); good enough
 // for zoom/fit view math (SpectrogramView clamps to the analysis anyway).
@@ -2264,10 +2262,6 @@ watch(() => spectrogramShared.axisSec.value, (aNext, aPrev) => {
   spectrogramShared.view.value = freeHandToggleView(spectrogramShared.view.value, aPrev, aNext)
 })
 
-watch(spectrogramTrackHeights, (value) => {
-  persistSpectrogramTrackHeights(value)
-}, { deep: true })
-
 // GT2.6: the Треки tab auto-renders a gnaural for its spectrum (no playback), so it never shows
 // the "press play to render" hint — a tracks-neutral message is used for every kind.
 const noSpectrogramLabel = computed(() => t('audio.tracksNoData'))
@@ -2297,7 +2291,6 @@ const overallChannelCount = computed(() => (isSpectrogramStereo.value ? 2 : 1))
 // SF22 + SF23: audio view prefs — Audacity-style view mode + waveform scale/colour/opacity.
 // VH-D5: AudioViewMode + AUDIO_VIEW_MODES moved to ../composables/audio-view-mode (shared with
 // ViewModeDropdown.vue).
-const STORAGE_TRACKS_WAVEFORM = viewKey('tracks-waveform')
 function loadWaveformPrefs(): {
   mode?: string
   scale?: string // legacy scalar (pre-SF27) — migrated to scales[0]
@@ -2311,7 +2304,7 @@ function loadWaveformPrefs(): {
   both?: unknown // WS1.4 (WS-D9): the «Оба канала» group's OWN settings; absent -> seeded from ch 0
 } {
   try {
-    const raw = localStorage.getItem(STORAGE_TRACKS_WAVEFORM)
+    const raw = readFileView(panelFilePath.value, 'tracks-waveform')
     const parsed = raw === null ? null : (JSON.parse(raw) as unknown)
     return typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, never>) : {}
   } catch {
@@ -2498,10 +2491,8 @@ const minimapSettingsOpen = ref(false)
 // independently for the waveform and the spectrogram. `viewMode` stays a coarse visibility preset
 // (which KINDS show); this layer decides order + which channels are hidden within a shown kind.
 type TrackKind = 'waveform' | 'spectrogram'
-const STORAGE_TRACKS_TRACK_LAYOUT = viewKey('tracks-track-layout')
-function loadTrackLayout(): { order?: Record<string, unknown>; hidden?: unknown } {
+function parseTrackLayout(raw: string | null): { order?: Record<string, unknown>; hidden?: unknown } {
   try {
-    const raw = localStorage.getItem(STORAGE_TRACKS_TRACK_LAYOUT)
     const parsed = raw === null ? null : (JSON.parse(raw) as unknown)
     return typeof parsed === 'object' && parsed !== null ? (parsed as { order?: Record<string, unknown>; hidden?: unknown }) : {}
   } catch {
@@ -2511,7 +2502,6 @@ function loadTrackLayout(): { order?: Record<string, unknown>; hidden?: unknown 
 function numArr(v: unknown, fallback: number[]): number[] {
   return Array.isArray(v) ? v.filter((x): x is number => typeof x === 'number' && Number.isFinite(x)) : fallback
 }
-const savedLayout = loadTrackLayout()
 // graph-dragbars GD4.2 (GD-D2, owner: «настройки файла»): the L/R order is per FILE now, in the
 // graphLayout project section — it is a layout choice about one project, like every other order the
 // drag bars set. The `hidden` flags stay in localStorage below: visibility is not order.
@@ -2521,9 +2511,19 @@ const trackOrder = computed<Record<TrackKind, number[]>>(() => ({
   waveform: graphLayout.layout.value.channels.waveform?.slice() ?? [0, 1],
   spectrogram: graphLayout.layout.value.channels.spectrogram?.slice() ?? [0, 1],
 }))
-const hiddenTracks = ref<Set<string>>(
-  new Set(Array.isArray(savedLayout.hidden) ? savedLayout.hidden.filter((x): x is string => typeof x === 'string') : []),
-)
+// GD4.2: only `hidden` is written here now — the order moved into the file. The stored `order` key
+// of older installs is left untouched and simply ignored on read.
+const { value: hiddenTracks } = useFileViewValue<Set<string>>({
+  name: 'tracks-track-layout',
+  filePath: () => panelFilePath.value,
+  parse: (aStored) => {
+    const { hidden } = parseTrackLayout(aStored)
+    return new Set(Array.isArray(hidden) ? hidden.filter((x): x is string => typeof x === 'string') : [])
+  },
+  format: (aHidden) => JSON.stringify({
+    order: parseTrackLayout(readFileView(panelFilePath.value, 'tracks-track-layout')).order, hidden: Array.from(aHidden),
+  }),
+})
 function trackKey(kind: TrackKind, ch: number): string {
   return `${kind}:${ch}`
 }
@@ -2537,18 +2537,6 @@ function orderedChannels(kind: TrackKind, count: number): number[] {
   for (let c = 0; c < count; c++) if (!ord.includes(c)) ord.push(c)
   return ord.filter((c) => !isTrackHidden(kind, c))
 }
-// GD4.2: only `hidden` is written here now — the order moved into the file. The stored `order` key
-// of older installs is left untouched and simply ignored on read.
-watch(hiddenTracks, () => {
-  try {
-    localStorage.setItem(
-      STORAGE_TRACKS_TRACK_LAYOUT,
-      JSON.stringify({ order: savedLayout.order, hidden: Array.from(hiddenTracks.value) }),
-    )
-  } catch {
-    // ignore
-  }
-}, { deep: true })
 // SF28.2: hide/show a single track (independent per kind + channel). Reassign the Set so the
 // persistence watch + computeds react.
 function hideTrack(kind: TrackKind, ch: number): void {
@@ -3098,13 +3086,7 @@ bindProjectWaveformPrefs({
     waveformBothScale, waveformBothColor, waveformBothOpacity],
   snapshot: currentWaveformPrefsObject,
   apply: (stored) => applyWaveformPrefsObject((stored as ReturnType<typeof loadWaveformPrefs> | null) ?? loadWaveformPrefs()),
-  saveEditorDefault: (prefs) => {
-    try {
-      localStorage.setItem(STORAGE_TRACKS_WAVEFORM, JSON.stringify(prefs))
-    } catch {
-      // ignore
-    }
-  },
+  saveEditorDefault: (prefs) => { writeFileView(panelFilePath.value, 'tracks-waveform', JSON.stringify(prefs)) },
 })
 // ui-profiles UIP3.2: сохраняемый профиль берёт волну, которую видно, — активной вкладки.
 watch(panelActive, (aActive) => {
@@ -3132,25 +3114,16 @@ const waveformTracks = computed<WaveformTrack[]>(() => {
 const WAVEFORM_TRACK_HEIGHT_DEFAULT = 110
 const WAVEFORM_TRACK_HEIGHT_MIN = 48
 const WAVEFORM_TRACK_HEIGHT_MAX = 800
-const STORAGE_TRACKS_WAVEFORM_TRACK_HEIGHTS = viewKey('tracks-waveform-track-heights')
 function clampWaveformHeight(aValue: number): number {
   return Math.max(WAVEFORM_TRACK_HEIGHT_MIN, Math.min(WAVEFORM_TRACK_HEIGHT_MAX, Math.round(aValue)))
 }
-function loadStoredWaveformTrackHeights(): number[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_TRACKS_WAVEFORM_TRACK_HEIGHTS)
-    if (raw === null) return []
-    const parsed = JSON.parse(raw) as unknown
-    if (!Array.isArray(parsed)) return []
-    return parsed.filter((v): v is number => typeof v === 'number' && Number.isFinite(v)).map(clampWaveformHeight)
-  } catch {
-    return []
-  }
-}
-const waveformTrackHeights = ref<number[]>(loadStoredWaveformTrackHeights())
-watch(waveformTrackHeights, (v) => {
-  try { localStorage.setItem(STORAGE_TRACKS_WAVEFORM_TRACK_HEIGHTS, JSON.stringify(v)) } catch { /* ignore */ }
-}, { deep: true })
+const { value: waveformTrackHeights, adjustTo: adjustWaveformTrackHeights } = useFileViewValue<number[]>({
+  name: 'tracks-waveform-track-heights',
+  filePath: () => panelFilePath.value,
+  parse: (aStored) => parseTrackHeights(aStored, clampWaveformHeight),
+  format: (aHeights) => JSON.stringify(aHeights),
+  adjust: (aHeights) => syncChannelHeights(aHeights, overallChannelCount.value, WAVEFORM_TRACK_HEIGHT_DEFAULT, clampWaveformHeight),
+})
 // LS5.4 (owner 2026-08-14: «после hide/show высота графика становится дефолтной»). The array is
 // keyed by CHANNEL, never by visible position. It used to follow waveformTracks — the list with
 // hidden channels filtered OUT — so hiding L truncated the array to one entry: R started rendering
@@ -3159,11 +3132,11 @@ watch(waveformTrackHeights, (v) => {
 // F-0028: …and on the START transient — overallChannelCount is 1 until the backend analysis
 // arrives, so this immediate watch used to TRIM the stored [170,110] to [170] before topping it
 // back up to [170,170]. syncChannelHeights never shortens the array and returns the SAME reference
-// when there is nothing to add, so the deep-watch above writes nothing during startup.
+// when there is nothing to add. A height added here is the program's, not a person's: it is not written.
 watch(overallChannelCount, (aCount) => {
-  waveformTrackHeights.value = syncChannelHeights(
+  adjustWaveformTrackHeights(syncChannelHeights(
     waveformTrackHeights.value, aCount, WAVEFORM_TRACK_HEIGHT_DEFAULT, clampWaveformHeight,
-  )
+  ))
 }, { immediate: true })
 
 // Waveform resize handlers (mirror the spectrogram: mutual divider + uniform bottom handle).
@@ -3340,14 +3313,11 @@ function setTimeFormat(fmt: TimeFormat): void {
 
 // SB2.7 (feedback): show/hide the status-bar minimap (global UI pref, like the fold states). Hiding
 // drops the minimap row so the status bar shrinks by its height.
-const STORAGE_MINIMAP_HIDDEN = viewKey('tracks-minimap-hidden')
-const minimapVisible = ref<boolean>(localStorage.getItem(STORAGE_MINIMAP_HIDDEN) !== 'true')
-watch(minimapVisible, (v) => {
-  try {
-    localStorage.setItem(STORAGE_MINIMAP_HIDDEN, v ? 'false' : 'true')
-  } catch {
-    // Ignore storage failures; the in-memory toggle still applies for this session.
-  }
+const { value: minimapVisible } = useFileViewValue<boolean>({
+  name: 'tracks-minimap-hidden',
+  filePath: () => panelFilePath.value,
+  parse: (aStored) => aStored !== 'true',
+  format: (aVisible) => (aVisible ? 'false' : 'true'),
 })
 
 // SF17.3: high-zoom analysis profile. Above `highZoomThreshold` (with hysteresis to avoid
@@ -3574,9 +3544,9 @@ const spectrogramTracks = computed<SpectrogramTrack[]>(() => {
 // F-0028: same start-transient trim as the waveform watch above — syncChannelHeights never
 // shortens the array and keeps the reference when there is nothing to add.
 watch(overallChannelCount, (aCount) => {
-  spectrogramTrackHeights.value = syncChannelHeights(
+  adjustSpectrogramTrackHeights(syncChannelHeights(
     spectrogramTrackHeights.value, aCount, SPECTROGRAM_TRACK_HEIGHT_DEFAULT, clampTrackHeight,
-  )
+  ))
 }, { immediate: true })
 
 // GT11.7: the waveform + spectrogram channel resize bars are handled by the unified onOverallResize*

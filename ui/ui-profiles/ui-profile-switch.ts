@@ -4,21 +4,22 @@
 //   1. no other window of the program; input is closed, detached panels come back into the window;
 //   2. every tab is written out — a file, a journal or a busy project that is not, calls the whole thing off;
 //   3. the writes of the projects' own view are held, those on their way are waited for, and the server takes that view
-//      away, having kept a copy. It refused — nothing has changed, the held writes go; no answer — the outcome is
+//      away, having kept a copy — or, for one project, puts the profile's in its place (UIP-D15). It refused — nothing has changed, the held writes go; no answer — the outcome is
 //      unknown, the page stays, and the server's mark «not finished» tells the person later;
 //   4. the held writes are dropped, also those the page would send on leaving;
-//   5. the values are handed over to the page that comes up (pending-view.ts), and the page reloads.
+//   5. the values are handed over to the page that comes up (pending-view.ts), and the page reloads. Applied to one
+//      project, they are already in it, and the common view is left alone.
 import type { UiViewSwitchState, UiViewSwitchTarget } from '../protocol'
 import { describeProjectApiFailure, ProjectApiError } from '../project-api'
 import type { WriteFailureCause } from '../composables/write-retry'
 import { holdOwnView, unwrittenBeforeReload, type OwnViewHold } from '../composables/use-project'
 import { isOtherMainPageOpen } from './main-page'
 import { handOverView, readCommonView, type ArrivedView } from './pending-view'
-import type { UiProfileValues } from './ui-profile'
+import { ownViewValues, type UiProfileValues } from './ui-profile'
 import { uiProfilesApi } from './ui-profiles-api'
 
 /** The sections that are a project's own view: the same list as the server's (ui-view-switch.ts, OWN_VIEW_SECTIONS). */
-export const OWN_VIEW_SECTIONS = ['panelLayout', 'waveform', 'overallGraphs'] as const
+export const OWN_VIEW_SECTIONS = ['ownView', 'panelLayout', 'waveform', 'overallGraphs'] as const
 
 export type CopiedSwitch = Exclude<UiViewSwitchState, { readonly state: 'none' }>
 
@@ -53,19 +54,19 @@ export interface UiProfileSwitchPorts {
 }
 
 /** What the server is asked for, and what goes to the page that comes up. */
-async function askServer(aJob: UiProfileSwitchJob): Promise<{ readonly arrived: ArrivedView; readonly values: UiProfileValues }> {
+async function askServer(aJob: UiProfileSwitchJob): Promise<{ readonly arrived: ArrivedView; readonly values: UiProfileValues | null }> {
   if (aJob.kind === 'apply') {
     const { target, scope } = aJob
     const answer = await uiProfilesApi.beginUiViewSwitch({
       target, previous: readCommonView(),
-      ...(typeof scope === 'string' ? { scope } : { scope: 'project', projectId: scope.projectId }),
+      ...(typeof scope === 'string' ? { scope } : { scope: 'project', projectId: scope.projectId, ownView: ownViewValues(target.values) }),
     })
-    return { arrived: { outcome: 'applied', name: target.name, ...answer }, values: target.values }
+    return { arrived: { outcome: 'applied', name: target.name, ...answer }, values: typeof scope === 'string' ? target.values : null }
   }
-  const { target, previous } = aJob.copy
+  const { target, previous, commonKept } = aJob.copy
   return aJob.kind === 'carry-on'
-    ? { arrived: { outcome: 'applied', name: target.name, ...await uiProfilesApi.resumeUiViewSwitch() }, values: target.values }
-    : { arrived: { outcome: 'returned', name: target.name, ...await uiProfilesApi.giveBackUiView() }, values: previous }
+    ? { arrived: { outcome: 'applied', name: target.name, ...await uiProfilesApi.resumeUiViewSwitch() }, values: commonKept ? null : target.values }
+    : { arrived: { outcome: 'returned', name: target.name, ...await uiProfilesApi.giveBackUiView() }, values: commonKept ? null : previous }
 }
 
 export async function runUiProfileSwitch(aJob: UiProfileSwitchJob, aPorts: UiProfileSwitchPorts): Promise<UiProfileSwitchOutcome> {

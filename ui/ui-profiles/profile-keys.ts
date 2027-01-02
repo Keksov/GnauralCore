@@ -11,6 +11,7 @@ import {
   UNDO_JOURNAL_VIEW_SETTINGS,
   VIEW_KEY_CLASSES,
   VIEW_KEY_NAMES,
+  type ViewKeyName,
 } from '../view-keys'
 
 const FIELDS = (Object.keys(PANEL_FIELD_CLASSES) as (keyof typeof PANEL_FIELD_CLASSES)[])
@@ -32,10 +33,29 @@ function panelNames(aId: GnauralPanelId): string[] {
     .map((aField) => panelFieldName(aId, aField))
 }
 
+const PANEL_NAMES: readonly string[] = GNAURAL_PANEL_IDS.flatMap(panelNames)
+
 export const PROFILE_KEY_NAMES: readonly string[] = [
   ...VIEW_KEY_NAMES.filter((aName) => VIEW_KEY_CLASSES[aName] === 'view'),
   ...UNDO_JOURNAL_SOURCE_IDS.flatMap((aId) =>
     UNDO_JOURNAL_VIEW_SETTINGS.map((aSetting) => aId === MAIN_UNDO_JOURNAL_SOURCE_ID ? aSetting : `${aSetting}-${aId}`)),
   PANEL_LAYOUT_NAME,
-  ...GNAURAL_PANEL_IDS.flatMap(panelNames),
+  ...PANEL_NAMES,
 ]
+
+/** UIP-D15: a project's own view is a part of the profile — the editor without the spectrum, the file list and the journals. */
+const OWN_EDITOR_NAMES = [
+  'tracks-waveform', 'tracks-overall-folded', 'tracks-spectrogram-track-heights', 'tracks-waveform-track-heights',
+  'tracks-track-layout', 'tracks-minimap-hidden',
+] as const satisfies readonly ViewKeyName[]
+
+/** The names a project may have for itself (`ownView`); every other name is common to all files, whatever is applied to one. */
+export const OWN_VIEW_NAMES: ReadonlySet<string> = new Set([
+  ...OWN_EDITOR_NAMES,
+  PANEL_LAYOUT_NAME,
+  ...PANEL_NAMES,
+  ...Object.values(FILE_OPEN_OWN_KEYS).filter((aName) => VIEW_KEY_CLASSES[aName] === 'view'),
+])
+
+/** The names that hold a panel's mode: «detached» is never kept in a project (UIP-D15). */
+export const PANEL_MODE_NAMES: ReadonlySet<string> = new Set(GNAURAL_PANEL_IDS.map((aId) => profilePanelFieldName(aId, 'mode')))

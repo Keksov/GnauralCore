@@ -119,7 +119,11 @@ watch(
   () => [panel.mode, historyPanel.open] as const,
   ([mode, historyOpen]) => {
     if (mode === 'detached' && historyOpen) {
-      if (historyPanel.mode !== 'detached') historyPanel.setMode('detached')
+      if (historyPanel.mode !== 'detached') {
+        // UIP-D15: the editor's window has outlived a change of the view — the history in it belongs to no view either.
+        historyPanel.carried = panel.carried
+        historyPanel.setMode('detached')
+      }
     } else if (historyPanel.mode === 'detached') {
       historyPanel.setMode(historyPanel.prevMode !== 'detached' ? historyPanel.prevMode : 'docked')
     }

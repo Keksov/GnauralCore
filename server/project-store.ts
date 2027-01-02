@@ -2009,9 +2009,14 @@ class ProjectStoreImpl implements ProjectStore {
       sections: Object.keys(aData.sections),
       undoJournalBytes,
       projectBytes,
+      // ui-profiles UIP-D15: вид проекта нужен странице раньше любой его секции, поэтому едет вместе с ответом.
+      ...(isOwnView(aData.sections.ownView) ? { ownView: aData.sections.ownView } : {}),
     }
   }
 }
+
+const isOwnView = (aValue: unknown): aValue is Readonly<Record<string, string>> =>
+  isRecordValue(aValue) && Object.values(aValue).every((aItem) => typeof aItem === "string")
 
 export const createProjectStore = (aOptions: ProjectStoreOptions): ProjectStore => {
   return new ProjectStoreImpl(aOptions)

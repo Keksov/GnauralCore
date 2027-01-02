@@ -63,6 +63,48 @@ export const UNDO_PUT_DEBOUNCE_MS = 250
 
 const currentProject = ref<ProjectInfo | null>(null)
 
+// --- ui-profiles UIP3.8 (UIP-D15): свой вид проекта приходит вместе с ответом открытия ---------------------------
+//
+// Вид файла нужен странице раньше любой его секции, поэтому его хранилище (file-view.ts) слушает здесь каждый ответ о
+// проекте. Ответ мог быть снят раньше последней записи вида с этой страницы — тогда правда у страницы: значение,
+// которое ждёт дебаунса или повтора, ещё в пути или записано уже после того, как открытие было послано.
+
+const OWN_VIEW_SECTION = 'ownView'
+/** `info` null — проект файла не открылся, и сейчас этого не повторяют: вид остаётся неизвестным. */
+export type ProjectSeenListener = (aPath: string, aInfo: ProjectInfo | null) => void
+const projectSeenListeners = new Set<ProjectSeenListener>()
+export function onProjectSeen(aListener: ProjectSeenListener): () => void {
+  projectSeenListeners.add(aListener)
+  return () => projectSeenListeners.delete(aListener)
+}
+
+let ownViewClock = 0
+/** По id проекта — последняя отправка вида: когда кончилась (null — в пути) и что несла. */
+const ownViewSent = new Map<string, { endedAt: number | null; readonly value: unknown }>()
+
+/** Рассказать об ответе сервера. `aAskedAt` — показание ownViewClock, когда запрос ушёл. */
+function announceProject(aPath: string, aInfo: ProjectInfo | null, aAskedAt: number): void {
+  let info = aInfo
+  if (info !== null) {
+    const waiting = unwrittenSectionValue(sectionKey(info.id, OWN_VIEW_SECTION))
+    const sent = ownViewSent.get(info.id)
+    const newer = waiting !== undefined && 'value' in waiting
+      ? waiting
+      : sent !== undefined && (sent.endedAt === null || sent.endedAt > aAskedAt) ? sent : null
+    if (newer !== null) {
+      const { ownView: _answered, ...rest } = info
+      info = newer.value === null ? rest : { ...rest, ownView: newer.value as NonNullable<ProjectInfo['ownView']> }
+    }
+  }
+  for (const listener of projectSeenListeners) {
+    try {
+      listener(aPath, info)
+    } catch (error) {
+      console.error('[use-project] слушатель ответа о проекте отказал:', error)
+    }
+  }
+}
+
 const openError = ref<string | null>(null)
 
 /** Открытие проекта ТЕКУЩЕГО файла (openProjectForFile или переоткрытие после «проект исчез»). */
@@ -654,13 +696,18 @@ function sendSection(aTarget: SectionTarget, aValue: unknown, aKeepalive = false
     retry.target = aTarget
     handToReaders(retry, aValue)
   }
+  const viewSent = aTarget.name === OWN_VIEW_SECTION ? { endedAt: null as number | null, value: aValue } : null
+  if (viewSent !== null) ownViewSent.set(aTarget.projectId, viewSent)
   const flight = projectApi.putSection({ id: aTarget.projectId, name: aTarget.name, value: aValue }, undefined, aKeepalive, SECTION_SERIES).then(
     () => {
       noteSectionWritten(aReg, key, seq)
       return null
     },
     (error: unknown) => noteSectionFailure(aReg, aTarget, aValue, seq, error),
-  ).finally(() => { sectionsInFlight.delete(flight) })
+  ).finally(() => {
+    sectionsInFlight.delete(flight)
+    if (viewSent !== null) viewSent.endedAt = ownViewClock += 1
+  })
   sectionsInFlight.set(flight, aTarget)
   return flight
 }
@@ -867,6 +914,7 @@ export interface UnwrittenSectionsMove {
 
 /** Выбросить недописанное проекта: его больше нет таким, каким его видели эти значения. */
 function discardSectionWritesFor(aProjectId: string, aWhy: string): void {
+  ownViewSent.delete(aProjectId)
   for (const [key, pending] of [...pendingWrites]) {
     if (pending.target.projectId !== aProjectId) continue
     clearTimeout(pending.timer)
@@ -931,6 +979,7 @@ onProjectLifecycle((aEvent) => {
       if (aEvent.project !== null) {
         const resetKey = projectKeyOf(aEvent.project)
         if (resetKey !== null && knownProjects.has(resetKey)) knownProjects.set(resetKey, aEvent.project)
+        if (resetKey !== null) announceProject(aEvent.project.source.path, aEvent.project, ownViewClock)
       } else if (aEvent.outcomeUnknown === true && typeof aEvent.path === 'string') {
         knownProjects.delete(pathKey(aEvent.path))
         projectDeathEpoch += 1
@@ -971,6 +1020,7 @@ onProjectLifecycle((aEvent) => {
       noteCurrentDied(aEvent.fromId)
       dropKnownProjectsWithId(aEvent.fromId)
       if (!isCurrentPathKey(pathKey(aEvent.path))) knownProjects.set(pathKey(aEvent.path), aEvent.project)
+      announceProject(aEvent.path, aEvent.project, ownViewClock)
   }
 })
 
@@ -1597,9 +1647,11 @@ function startCurrentOpen(path: string): Promise<ProjectInfo | null> {
         try {
           // QF9 (замечание 2 критика): об отказе говорит не тост обёртки, а своё сообщение ниже.
           const epoch = projectDeathEpoch
+          const askedAt = ownViewClock
           const info = await projectApi.openProject(path, undefined, CALLER_TELLS)
           // QF8 (F-0081): каким id разрешилось — по нему «проект исчез» узнаёт, чьё это открытие.
           entry.resolvedId = info.id
+          if (isLatest() || epoch === projectDeathEpoch) announceProject(path, info, askedAt)
           if (isLatest()) {
             setCurrentProject(info, path)
             openError.value = null
@@ -1634,6 +1686,7 @@ function startCurrentOpen(path: string): Promise<ProjectInfo | null> {
             // каждой выброшенной записи. Устаревшее открытие молчит: его записи больше никому не нужны, а
             // сообщение назвало бы файл, которого на экране нет.
             reportProjectOpenFailure({ path, failure: describeProjectApiFailure(error) })
+            announceProject(path, null, ownViewClock)
             dropWaiting('проект файла не открылся (сообщено)', false)
             return null
           }
@@ -1709,11 +1762,15 @@ export async function getProjectForPath(path: string, aResilience: ResilientRequ
   if (flying !== undefined && flying.edit === wantsEdit) return flying.promise
 
   const epoch = projectDeathEpoch
+  const askedAt = ownViewClock
   const promise = (async (): Promise<ProjectInfo | null> => {
     try {
       const info = await projectApi.openProject(path, undefined, aResilience)
       // Проект умер за время открытия (404, удаление, переименование) или путь стал текущим — в карту не кладём.
-      if (epoch === projectDeathEpoch && !isCurrentPathKey(key)) knownProjects.set(key, info)
+      if (epoch === projectDeathEpoch && !isCurrentPathKey(key)) {
+        knownProjects.set(key, info)
+        announceProject(path, info, askedAt)
+      }
       return info
     } catch (error) {
       console.warn('[use-project] openProject failed:', error instanceof Error ? error.message : error)

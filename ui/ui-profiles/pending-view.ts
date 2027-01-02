@@ -35,13 +35,20 @@ function markOf(aArrived: ArrivedView, aValues: UiProfileValues): string {
   return aArrived.name === null ? 'declined' satisfies UiProfileMark : 'applied' satisfies UiProfileMark
 }
 
-/** Hand `aValues` over to the page that comes up. Throws when the browser's storage refuses. */
-export function handOverView(aArrived: ArrivedView, aValues: UiProfileValues): void {
+function planOf(aArrived: ArrivedView, aValues: UiProfileValues): (readonly [string, string | null])[] {
   const plan = layOutUiProfile(
     cleanUiProfileValues(aValues), localStorage.getItem(viewKey('spectrogram-user-presets')), () => crypto.randomUUID(),
   )
+  return [...plan, [UI_PROFILE_MARK_NAME, markOf(aArrived, aValues)]]
+}
+
+/**
+ * Hand `aValues` over to the page that comes up. Null (UIP-D15) — the common view and its mark stay as they are: it was
+ * all about one project, and the server has done it. Throws when the browser's storage refuses.
+ */
+export function handOverView(aArrived: ArrivedView, aValues: UiProfileValues | null): void {
   sessionStorage.setItem(viewKey(PENDING_NAME), JSON.stringify({
-    arrived: aArrived, plan: [...plan, [UI_PROFILE_MARK_NAME, markOf(aArrived, aValues)]],
+    arrived: aArrived, plan: aValues === null ? [] : planOf(aArrived, aValues),
   }))
 }
 

@@ -5,7 +5,7 @@ import { describe, expect, test } from 'bun:test'
 import { gnauralModule } from '../module'
 import { GNAURAL_PANEL_IDS, PANEL_PROFILE_PARTS } from '../panel-ids'
 import { VIEW_KEY_CLASSES, type ViewKeyName } from '../view-keys'
-import { PROFILE_KEY_NAMES } from './profile-keys'
+import { OWN_VIEW_NAMES, PROFILE_KEY_NAMES } from './profile-keys'
 
 const EDITOR_NAMES = [
   'editor-background-mode', 'follow-viewport',
@@ -49,6 +49,16 @@ describe('состав профиля', () => {
       'point-table-tail-ask', 'point-table-tail-mode', 'tracks-timeformat', 'ui-profile-mark', 'ui-profile-switch', 'undo-journal-settings',
     ] satisfies ViewKeyName[])
     expect(PROFILE_KEY_NAMES.filter((aName) => others.includes(aName as ViewKeyName))).toEqual([])
+  })
+
+  // UIP-D15: слово владельца 2027-01-02 — «всё про редактор, кроме спектра»; список панелей файла, журналы и выбор
+  // файла общие. Прочее применение к одному проекту не трогает, и об этом человеку сказано в окне.
+  test('проекту своими бывают ровно эти имена, и все они — из профиля', () => {
+    const common = EDITOR_NAMES.filter((aName) => !['tracks-minimap-hidden', 'tracks-overall-folded',
+      'tracks-spectrogram-track-heights', 'tracks-track-layout', 'tracks-waveform', 'tracks-waveform-track-heights',
+      'fs-browser-win-mode', 'fs-browser-dock-size', 'fs-browser-float'].includes(aName))
+    expect(PROFILE_KEY_NAMES.filter((aName) => !OWN_VIEW_NAMES.has(aName)).sort()).toEqual(common.sort())
+    expect([...OWN_VIEW_NAMES].filter((aName) => !PROFILE_KEY_NAMES.includes(aName))).toEqual([])
   })
 
   test('каждая панель, которую модуль показывает в отдельном окне, есть в списке панелей', () => {

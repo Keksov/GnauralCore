@@ -360,6 +360,7 @@ import { GNAURAL_HOST_MENU_ITEMS_KEY } from '../plugin'
 import GnauralTransportControls from '../components/GnauralTransportControls.vue'
 import FileOpenDialog from '../components/FileOpenDialog.vue'
 import { bindProjectPanelLayout } from '../composables/use-project-panel-layout'
+import { bindPanelsToFileView } from '../composables/use-panels-file-view'
 import { bindOverallGraphsToProject } from '../composables/use-overall-graphs'
 import { clearProjectUndoLogFor, discardPendingUndoLogFor, flushPendingProjectWrites, hasUnwrittenProjectChanges, useProject } from '../composables/use-project'
 import { useUndoJournalSettings } from '../composables/use-undo-journal-settings'
@@ -592,7 +593,7 @@ const fileSelection = useAudioFileSelection({
 // за запуск программы (стор `editor-tabs-restore`): повторное монтирование — не старт.
 const startupProject = useStartupProjectStore()
 const editorTabsRestore = useEditorTabsRestoreStore()
-void editorTabsRestore
+const programStarted = editorTabsRestore
   .restoreTabsAtStartup({ openPath: fileSelection.selectExternalPath })
   .then((restored) => {
     if (restored.kind === 'restored' && restored.missing.length > 0) {
@@ -1112,12 +1113,7 @@ onBeforeUnmount(() => { window.removeEventListener('beforeunload', warnBeforeUnl
 const switchingView = useUiProfileSwitchOnPage({
   closeDetachedPanels: async () => {
     const detached = allDockablePanels.filter((aPanel) => aPanel.mode === 'detached' && aPanel.open)
-    for (const panel of detached) panel.open = false // окно закрывает сама панель, наблюдатель её `open`
-    await nextTick()
-    for (const panel of detached) {
-      panel.setMode(panel.prevMode === 'detached' ? 'floating' : panel.prevMode)
-      panel.open = true
-    }
+    await Promise.all(detached.map((aPanel) => aPanel.recall()))
     await nextTick()
   },
   reload: () => {
@@ -1584,6 +1580,8 @@ const spectrogramLoadingLabel = computed(() => {
 
 // PL6.1 (PL-D6, owner: «Автоматически»): раскладка панелей — тоже per-file секция проекта;
 // файл без своей раскладки наследует текущую (глобальную).
+// UIP-D15: чьи режимы, места и «открыта ли» показывают панели — общие или проекта активной вкладки.
+bindPanelsToFileView({ filePath: () => audio.activeTab?.path ?? null, started: programStarted })
 bindProjectPanelLayout({ filePath: () => audio.activeTab?.path ?? null })
 // new-project NP5.4 (NP-D9): свёрнутость общих блоков — тоже per-file секция проекта
 // (`overallGraphs`), а общий ключ localStorage остался умолчанием редактора. Правило «какое из

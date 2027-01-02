@@ -591,6 +591,7 @@ describe('GAF1.1: порядок блоков, окно вида, настрой
     inScope(() => bindPanelLayoutToTab({
       shown: tree,
       common: shallowRef({ root: 'global' }),
+      onEdit: () => () => undefined,
       show: (aTree: { root: string }) => { tree.value = aTree },
       filePath: () => filePath.value,
       // Как в use-project-panel-layout.ts (его сам юнит не поднимает: псевдоним @panel — хоста); `read` — его
