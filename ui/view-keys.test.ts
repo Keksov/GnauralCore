@@ -22,6 +22,8 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 
+import { FILE_OPEN_OWN_KEYS } from './panel-ids'
+import { OWN_VIEW_NAMES } from './ui-profiles/profile-keys'
 import {
   configureViewKeys,
   HOST_INDEPENDENT_VIEW_KEYS,
@@ -260,6 +262,8 @@ const LITERAL_MINDWAVE = /["'`]mindwave[-.]/i
 const LITERAL_STORAGE_KEY = /(?:localStorage|sessionStorage)\s*\.\s*(?:getItem|setItem|removeItem)\(\s*["'`]/
 const TOUCHES_STORAGE = /\b(?:localStorage|sessionStorage)\b/
 const NAMES_A_KEY = /\b(?:viewKey|scheduleViewKey|undoJournalViewKey)\(/
+/** Транспилятор пишет строки в двойных кавычках. */
+const OWN_KEY_BUILT = /\bviewKey\(["']([^"']+)["']\)/g
 
 describe('ключ не строится мимо view-keys.ts', () => {
   test('в коде модуля нет литерала mindwave-…, у вызовов хранилища — литерального ключа; кто трогает хранилище, берёт имена из view-keys.ts', () => {
@@ -276,6 +280,11 @@ describe('ключ не строится мимо view-keys.ts', () => {
       if (LITERAL_STORAGE_KEY.test(code)) offenders.push(`${rel(file)}: литеральный ключ у вызова localStorage/sessionStorage`)
       if (TOUCHES_STORAGE.test(code) && !IMPORTS_VIEW_KEYS.test(raw)) offenders.push(`${rel(file)}: трогает хранилище, но имён из view-keys.ts не берёт`)
       if (/\busePanelWindowState\(/.test(code) && rel(file) !== PANEL_STATE_FILE) offenders.push(`${rel(file)}: состояние панели мимо ${PANEL_STATE_FILE}`)
+      // UIP-D15: у проекта бывает свой вид, и ключ, построенный в обход file-view.ts, покажет и запишет чужой.
+      // Имена панели «Открыть файл» страница отдаёт каркасу панелей: он читает их через panel-storage.ts.
+      for (const [, name] of code.matchAll(OWN_KEY_BUILT)) {
+        if (OWN_VIEW_NAMES.has(name!) && !Object.values<string>(FILE_OPEN_OWN_KEYS).includes(name!)) offenders.push(`${rel(file)}: '${name}' читается мимо composables/file-view.ts`)
+      }
       // Обычный <script> у .vue — уровень модуля, он вычисляется при импорте, до префикса хоста.
       if (blocks.some((b) => !b.setup && file.endsWith('.vue') && NAMES_A_KEY.test(b.code))) {
         offenders.push(`${rel(file)}: имя ключа строится в <script> без setup — при импорте`)
