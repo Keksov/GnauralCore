@@ -1,15 +1,15 @@
 <template>
-  <!-- ui-profiles UIP3.2 (UIP-D4, UIP-D9): «Внешний вид → Профили». The list has the form of the projects' list. -->
+  <!-- ui-profiles UIP3.2, UIP3.6 (UIP-D4, UIP-D9, UIP-D14): «Настройки → Профили». The list has the form of the projects' list. -->
   <div class="ui-profiles-section" data-settings-subsection="profiles">
     <div>
-      <div class="row items-center no-wrap">
-        <div class="text-h6">{{ t('settings.profilesTitle') }}</div>
+      <div class="gnaural-band-header gnaural-band-header--row row items-center no-wrap">
+        <span>{{ t('settings.profilesTitle') }}</span>
         <q-space />
         <q-btn flat dense no-caps icon="save" :label="t('settings.profilesSaveCurrent')" data-ui-profiles="save" @click="form.saveCurrent" />
         <q-btn flat dense no-caps icon="upload_file" :label="t('settings.profilesImport')" data-ui-profiles="import" @click="importInput?.click()" />
         <input ref="importInput" type="file" accept="application/json,.json" class="hidden" @change="onImportPicked">
       </div>
-      <div class="text-caption text-grey-7">{{ t('settings.profilesSubtitle') }}</div>
+      <div class="text-caption text-grey-7 gnaural-band-body ui-profiles-section__caption">{{ t('settings.profilesSubtitle') }}</div>
     </div>
 
     <q-banner v-if="copy?.state === 'unfinished'" dense rounded class="bg-amber-2 text-amber-10" data-ui-profiles="unfinished">
@@ -176,4 +176,10 @@ onMounted(() => {
   flex-direction: column;
   gap: 8px;
 }
+
+.ui-profiles-section__caption {
+  margin-top: 4px;
+}
 </style>
+
+<style src="../styles/band-header.css"></style>

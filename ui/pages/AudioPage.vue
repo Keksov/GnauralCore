@@ -68,6 +68,7 @@
             <SpectrogramSettingsTab v-if="settingsSubsystem === 'spectrogram'" />
             <NewProjectSettingsTab v-if="settingsSubsystem === 'new-project'" />
             <GnauralSettingsTab v-if="settingsSubsystem === 'appearance'" section="appearance" />
+            <UiProfilesSection v-if="settingsSubsystem === 'profiles'" />
           </div>
         </div>
         <q-separator />
@@ -1938,6 +1939,8 @@ const settingsSubsystems = [
   { id: 'new-project' as const, icon: 'note_add', labelKey: 'audio.settingsSubsystemNewProject' },
   // editor-tabs ET5.4 (ET-D28, владелец п. 26): «Внешний вид», подраздел «Вкладки» — режим фоновых вкладок.
   { id: 'appearance' as const, icon: 'palette', labelKey: 'audio.settingsSubsystemAppearance' },
+  // ui-profiles UIP3.6 (UIP-D14, владелец 2027-01-02): «Профили» — свой раздел, по-английски Layouts.
+  { id: 'profiles' as const, icon: 'dashboard', labelKey: 'audio.settingsSubsystemProfiles' },
 ]
 const settingsSubsystem = ref<(typeof settingsSubsystems)[number]['id']>('projects')
 // SG1.1 (SG-D1 rev): the spectrogram subsystem pane, lazy so the 18-field form + preset manager
@@ -1945,6 +1948,7 @@ const settingsSubsystem = ref<(typeof settingsSubsystems)[number]['id']>('projec
 const SpectrogramSettingsTab = defineAsyncComponent(() => import('../components/SpectrogramSettingsTab.vue'))
 // NP3.1: та же причина, что у соседа выше — форма из шести полей не нужна в жадном чанке страницы.
 const NewProjectSettingsTab = defineAsyncComponent(() => import('../settings/NewProjectSettingsTab.vue'))
+const UiProfilesSection = defineAsyncComponent(() => import('../settings/UiProfilesSection.vue'))
 function goToSettings() {
   settingsDialogOpen.value = true
 }

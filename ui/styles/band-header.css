@@ -16,3 +16,17 @@
 .gnaural-band-header--static {
   padding: 7px 12px;
 }
+
+/* Бар с кнопками справа: высота как у простого бара, кнопкам — меньше отступа. Буквы кнопок — обычные, не как у бара. */
+.gnaural-band-header--row {
+  min-height: 32px;
+  padding: 2px 4px 2px 12px;
+}
+.gnaural-band-header--row .q-btn {
+  letter-spacing: normal;
+}
+
+/* Содержимое под баром — с отступом от его левого края, вровень с текстом бара. */
+.gnaural-band-body {
+  padding-left: 15px;
+}

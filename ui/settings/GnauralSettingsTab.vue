@@ -96,14 +96,14 @@
     </template>
 
     <template v-else-if="section === 'appearance'">
-      <ui-profiles-section />
-      <div class="text-h6" data-settings-subsection="tabs">{{ $t('settings.appearanceTabsTitle') }}</div>
+      <!-- ui-profiles UIP3.6 (UIP-D14, владелец 2027-01-02): заголовки подразделов — баром, как в «Аудио-кэше». -->
+      <div class="gnaural-band-header gnaural-band-header--static" data-settings-subsection="tabs">{{ $t('settings.appearanceTabsTitle') }}</div>
       <!-- editor-tabs ET5.4 (ET-D28, владелец п. 26): раздел «Внешний вид», подраздел «Вкладки» — сюда перенесён
            выбор режима фоновой вкладки (был в «Проектах»).
            ET4.2 (ET-D4, owner req. 4): what a background editor tab keeps. Three modes, the default
            «Модель и картинка»; a change applies at once to every background tab (the layer registry watches
            the ref). Same radio form as the neighbouring settings, a one-line hint per option. -->
-      <div class="gnaural-settings-tab__background-mode" data-background-mode>
+      <div class="gnaural-band-body" data-background-mode>
         <div class="text-subtitle2">{{ $t('settings.backgroundModeTitle') }}</div>
         <div class="text-caption text-grey-7">{{ $t('settings.backgroundModeSubtitle') }}</div>
         <div v-for="option in backgroundModeOptions" :key="option.mode" class="gnaural-settings-tab__background-mode-option">
@@ -120,8 +120,8 @@
       <!-- lane-panel LNP1.1 (LNP-D6, LNP-D7; владелец пп. 5–6): подраздел «Дорожки» — два флага программы,
            модульные синглтоны composables/lane-view-settings.ts (хранение по view key, чтение лениво).
            Потребители: выпадашка «Скрытые» — LNP2.3 (LNP-D13), клик по имени — LNP3.1. -->
-      <div class="text-h6" data-settings-subsection="lanes">{{ $t('settings.appearanceLanesTitle') }}</div>
-      <div class="gnaural-settings-tab__lane-flags">
+      <div class="gnaural-band-header gnaural-band-header--static gnaural-settings-tab__next-band" data-settings-subsection="lanes">{{ $t('settings.appearanceLanesTitle') }}</div>
+      <div class="gnaural-settings-tab__lane-flags gnaural-band-body">
         <div data-lane-flag="hidden-toolbar-dropdown">
           <q-toggle v-model="hiddenLanesToolbarDropdown" dense :label="$t('settings.lanesHiddenToolbarDropdown')" />
           <div class="text-caption text-grey-7 gnaural-settings-tab__background-mode-hint">{{ $t('settings.lanesHiddenToolbarDropdownHint') }}</div>
@@ -217,7 +217,7 @@
       <!-- GT6.2 (owner req. 13, GT-D11): audio cache management. Заголовок — баром (владелец 2026-11-23), кнопка
            «Обновить» — в его правом краю. -->
       <div>
-        <div class="gnaural-band-header gnaural-settings-tab__band-row row items-center no-wrap" data-settings-band="cache">
+        <div class="gnaural-band-header gnaural-band-header--row row items-center no-wrap" data-settings-band="cache">
           <span>{{ $t('settings.cacheTitle') }}</span>
           <q-space />
           <q-btn flat dense round size="sm" icon="refresh" :loading="cacheLoading" :aria-label="$t('settings.cacheRefresh')" @click="loadCache" />
@@ -294,7 +294,6 @@ import { useHiddenLanesToolbarDropdown, useLaneNameClickOpensPanel } from '../co
 import { isSameProjectPath } from '../composables/project-name-rules'
 import { pathIdentityKey } from '../composables/server-platform'
 import { useAudioStore } from '../stores/audio'
-import UiProfilesSection from './UiProfilesSection.vue'
 import type { ProjectInfo, ProjectSettingsResponse } from '../protocol'
 
 /** Раздел диалога настроек, который показывает вкладка (владелец 2026-10-22). */
@@ -824,10 +823,9 @@ onMounted(() => {
   margin-left: 28px;
 }
 
-/* Бар с кнопкой справа: высота как у простого бара (7px сверху и снизу), кнопке — меньше отступа. */
-.gnaural-settings-tab__band-row {
-  padding: 2px 4px 2px 12px;
-  min-height: 32px;
+/* Второй бар раздела — дальше от содержимого первого, чем строки внутри него. */
+.gnaural-settings-tab__next-band {
+  margin-top: 12px;
 }
 
 /* Пояснение под баром — с отступом от его левого края, как текст внутри. */
