@@ -986,6 +986,7 @@
     "profilesReplaceTitle": "Профиль уже есть",
     "profilesReplaceConfirm": "Профиль «{name}» уже есть. Заменить его?",
     "profilesReplace": "Заменить",
+    "profilesSaveInto": "Сохранить текущий вид в этот профиль",
     "profilesRename": "Переименовать профиль",
     "profilesRenameOk": "Переименовать",
     "profilesRenameFailed": "Профиль «{name}» не переименован: {reason}",

@@ -986,6 +986,7 @@
     "profilesReplaceTitle": "The layout already exists",
     "profilesReplaceConfirm": "The layout \"{name}\" already exists. Replace it?",
     "profilesReplace": "Replace",
+    "profilesSaveInto": "Save the current view into this layout",
     "profilesRename": "Rename the layout",
     "profilesRenameOk": "Rename",
     "profilesRenameFailed": "The layout \"{name}\" was not renamed: {reason}",

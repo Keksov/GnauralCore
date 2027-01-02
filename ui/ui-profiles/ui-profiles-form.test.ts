@@ -157,6 +157,25 @@ describe('сохранение', () => {
 })
 
 describe('строка профиля', () => {
+  // UIP-D16
+  test('дискета: вид с экрана — в этот профиль, без вопросов; соседний прежний; отказ назван, файл цел', async () => {
+    files.set('дом', profile('Дом'))
+    files.set('студия', profile('Студия'))
+    const f = form()
+    await f.saveInto('Дом')
+    expect(files.get('дом')?.values).toEqual({ 'follow-viewport': 'true' })
+    expect(files.get('дом')?.savedAt).not.toBe(AT)
+    expect(f.profiles.value.find((aProfile) => aProfile.name === 'Дом')?.savedAt).toBe(files.get('дом')!.savedAt)
+    expect(files.get('студия')).toEqual(profile('Студия'))
+    expect([asked, told]).toEqual([[], ['positive: Профиль «Дом» сохранён']])
+
+    told = []
+    refuse = (_, aPath) => aPath === '/save' ? refusal(500, 'ENOSPC: no space left') : null
+    await f.saveInto('Студия')
+    expect(files.get('студия')).toEqual(profile('Студия'))
+    expect(told).toEqual(['negative: Профиль «Студия» не сохранён: на диске не хватает места'])
+  })
+
   test('переименование: новое имя в списке; прежнее или занятое — без потерь', async () => {
     files.set('дом', profile('Дом'))
     files.set('студия', profile('Студия', 'true'))

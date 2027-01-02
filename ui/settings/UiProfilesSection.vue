@@ -55,6 +55,9 @@
                 flat dense no-caps color="primary" :disable="!canApply" :label="t('settings.profilesApply')"
                 data-ui-profile-action="apply" @click="applyProfile(profile.name)"
               />
+              <q-btn flat dense round size="sm" icon="save" :aria-label="t('settings.profilesSaveInto')" data-ui-profile-action="save" @click="form.saveInto(profile.name)">
+                <app-tooltip>{{ t('settings.profilesSaveInto') }}</app-tooltip>
+              </q-btn>
               <q-btn flat dense round size="sm" icon="edit" :aria-label="t('settings.profilesRename')" data-ui-profile-action="rename" @click="form.rename(profile.name)">
                 <app-tooltip>{{ t('settings.profilesRename') }}</app-tooltip>
               </q-btn>

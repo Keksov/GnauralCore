@@ -37,6 +37,8 @@ export interface UiProfilesForm {
   readonly loading: Ref<boolean>
   readonly load: () => Promise<void>
   readonly saveCurrent: () => Promise<void>
+  /** The view on screen into a profile of the list, without a question: the button stands at that very profile (UIP-D16). */
+  readonly saveInto: (aName: string) => Promise<void>
   readonly rename: (aName: string) => Promise<void>
   readonly remove: (aName: string) => Promise<void>
   /** A profile to apply, null — the default one; the answer is null when it could not be read, and that has been said. */
@@ -138,6 +140,17 @@ export function useUiProfilesForm(aPorts: UiProfilesFormPorts): UiProfilesForm {
     }
   }
 
+  async function saveInto(aName: string): Promise<void> {
+    try {
+      await uiProfilesApi.saveUiProfile({ name: aName, savedAt: new Date().toISOString(), values: aPorts.collect() }, true)
+    } catch (error) {
+      await refused('save into', error, 'settings.profilesSaveFailed', aName)
+      return
+    }
+    aPorts.tell('positive', t('settings.profilesSaved', { name: aName }))
+    await load()
+  }
+
   async function rename(aName: string): Promise<void> {
     const newName = await aPorts.askName({ title: t('settings.profilesRename'), ok: t('settings.profilesRenameOk') }, aName)
     if (newName === null || newName === aName) return
@@ -202,5 +215,5 @@ export function useUiProfilesForm(aPorts: UiProfilesFormPorts): UiProfilesForm {
     }
   }
 
-  return { profiles, defaultState, listError, loading, load, saveCurrent, rename, remove, fetchToApply, exportProfile, importFile }
+  return { profiles, defaultState, listError, loading, load, saveCurrent, saveInto, rename, remove, fetchToApply, exportProfile, importFile }
 }
