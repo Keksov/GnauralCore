@@ -342,6 +342,7 @@ import { QSpinnerHourglass, useQuasar, type QBtnDropdown } from 'quasar'
 import type { AudioFileKind, SpectrogramAnalysisParams } from '../protocol'
 import { useI18n } from 'vue-i18n'
 import { closeHostWindow, exitInBrowser, hasHostWindow } from '@hostkit/shell/browser-exit'
+import { setWindowTitle, windowTitle } from '@hostkit/shell/window-title'
 import { audioApi } from '../audio-api'
 import { useDetailedTrail } from '../composables/use-detailed-trail'
 import { activeGtrackLanes, flushAllGtrackLanesBeforeExit, liveGtrackLanes, mountedGtrackLanes, useSharedGtrackLanes, type GtrackLanes } from '../composables/use-gtrack-lanes'
@@ -419,6 +420,7 @@ import { useProjectNamePanelState } from '../stores/project-name-panel'
 import { projectNameViewCarriedText, useProjectNameStore } from '../stores/project-name'
 import {
   describeProjectClearFailure,
+  projectBaseName,
   projectDirectory,
   projectFileName,
   projectNameProblemKey,
@@ -1408,6 +1410,15 @@ const detailedTrail = useDetailedTrail({
   $q.notify({ type, message: t(key, { path }), timeout: 15_000, actions: [{ icon: 'close', color: 'white', round: true, dense: true }] })
 })
 onMounted(() => { void detailedTrail.load() })
+
+// Заголовок окна программы называет проект активной вкладки (владелец 2027-01-02). Играющий в фоне файл его не меняет.
+// Ушли со страницы (в MindWave есть другие) — в заголовке снова одно имя продукта.
+watch(
+  () => windowTitle(audio.activeTab === null ? null : projectBaseName(audio.activeTab.path), t('app.title')),
+  setWindowTitle,
+  { immediate: true },
+)
+onBeforeUnmount(() => { setWindowTitle(t('app.title')) })
 
 const menuModel = computed<MenuNode[]>(() => buildMenuModel(
   editorCommands.value,
