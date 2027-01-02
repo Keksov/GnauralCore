@@ -120,6 +120,12 @@ const UI_PROFILE_CASES: Readonly<Record<keyof UiProfilesApi, readonly [Voice, (a
   saveUiProfile: ['silent', (a) => a.saveUiProfile(PROFILE, true)],
   renameUiProfile: ['silent', (a) => a.renameUiProfile('qf9', 'qf9-2')],
   deleteUiProfile: ['silent', (a) => a.deleteUiProfile('qf9')],
+  // UIP3.3: о замене вида говорит ui-profiles/use-ui-profile-switch.ts.
+  fetchUiViewSwitch: ['silent', (a) => a.fetchUiViewSwitch()],
+  beginUiViewSwitch: ['silent', (a) => a.beginUiViewSwitch({ target: { name: null, values: {} }, previous: {}, scope: 'all' })],
+  resumeUiViewSwitch: ['silent', (a) => a.resumeUiViewSwitch()],
+  giveBackUiView: ['silent', (a) => a.giveBackUiView()],
+  settleUiViewSwitch: ['silent', (a) => a.settleUiViewSwitch({ outcome: 'applied', takenAt: 'qf9' })],
 }
 
 /** QF1: место вызова выключает свидетеля у записи документа — правило QF9 этого не отменяет. */
@@ -268,9 +274,19 @@ const PROFILE_SITES: readonly CallerSite[] = ([
 ] as const).map(([method, voice, title]) => ({
   site: `ui-profiles/ui-profiles-form.ts:${method}`, voice, guard: ['ui-profiles/ui-profiles-form.test.ts', title],
 }))
+const SWITCH_SITES: readonly CallerSite[] = ([
+  ['ui-profile-switch', 'beginUiViewSwitch', 'сообщение «Вид не изменён» / «исход неизвестен»', 'сервер отказал'],
+  ['ui-profile-switch', 'resumeUiViewSwitch', 'то же', 'прерванное применение'],
+  ['ui-profile-switch', 'giveBackUiView', 'то же', 'возврат'],
+  ['ui-profile-switch', 'fetchUiViewSwitch', 'нет ответа — нет и строки «Вернуть прежний вид»; применение при незаконченном отказывает сервер', 'сервер прежней сборки'],
+  ['use-ui-profile-switch', 'settleUiViewSwitch', 'пометка «не закончено» остаётся, спросит следующий старт', 'сервер не принял окончание'],
+] as const).map(([file, method, voice, title]) => ({
+  site: `ui-profiles/${file}.ts:${method}`, voice, guard: ['ui-profiles/ui-profile-switch.test.ts', title],
+}))
 
 const CALLER_SITES: readonly CallerSite[] = [
   ...PROFILE_SITES,
+  ...SWITCH_SITES,
   {
     site: 'pages/AudioPage.vue:fetchDetailedTrail',
     voice: 'нет пункта меню: с сервером, который выключателя не знает, переключать нечего',

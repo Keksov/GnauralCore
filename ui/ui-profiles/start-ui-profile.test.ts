@@ -6,7 +6,8 @@ import { FAST_CLOCK_TEST_MS, installFastClock } from '../../../HostKitCore/ui/ap
 import { PROFILE_KEY_NAMES } from './profile-keys'
 import { loadStartUiProfile, startUiProfileOffer } from './start-ui-profile'
 
-const globals = globalThis as { localStorage?: unknown }
+const globals = globalThis as { localStorage?: unknown, sessionStorage?: unknown }
+const realSession = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage')
 const realStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
 const realFetch = globalThis.fetch
 
@@ -29,6 +30,7 @@ const json = (aBody: unknown, aStatus = 200) => async (): Promise<Response> => R
 beforeEach(() => {
   stored = new Map()
   requests = []
+  globals.sessionStorage = { getItem: () => null } // прошлая страница ничего не передавала (UIP3.3, ui-profile-switch.test.ts)
   globals.localStorage = {
     getItem: (aKey: string) => stored.get(aKey) ?? null,
     setItem: (aKey: string, aValue: string) => { stored.set(aKey, aValue) },
@@ -39,6 +41,8 @@ afterEach(() => {
   globalThis.fetch = realFetch
   if (realStorage === undefined) delete globals.localStorage
   else Object.defineProperty(globalThis, 'localStorage', realStorage)
+  if (realSession === undefined) delete globals.sessionStorage
+  else Object.defineProperty(globalThis, 'sessionStorage', realSession)
 })
 
 describe('чистое хранилище', () => {

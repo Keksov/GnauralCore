@@ -151,6 +151,14 @@ const UI_PROFILE_CASES: Readonly<Record<string, Case>> = {
   'saveUiProfile@over': c('repeat', 'файл пишется целиком', () => uiProfilesApi.saveUiProfile(PROFILE, true)),
   renameUiProfile: c('once', 'повтор → 404: прежнего имени уже нет', () => uiProfilesApi.renameUiProfile('qf12', 'qf12-2')),
   deleteUiProfile: c('repeat', 'повтор → 404, его узнают как удаление', () => uiProfilesApi.deleteUiProfile('qf12')),
+  // UIP3.3: сверено с GnauralCore/server/ui-view-switch.ts.
+  fetchUiViewSwitch: c('repeat', 'чтение', () => uiProfilesApi.fetchUiViewSwitch()),
+  beginUiViewSwitch: c('once', 'повтор → 409 о собственной копии: «прошлое применение не закончено»', () =>
+    uiProfilesApi.beginUiViewSwitch({ target: { name: null, values: {} }, previous: {}, scope: 'all' })),
+  resumeUiViewSwitch: c('long', 'убирает то же самое; работа длиной во все проекты', () => uiProfilesApi.resumeUiViewSwitch()),
+  giveBackUiView: c('long', 'возвращает то же самое; работа длиной во все проекты', () => uiProfilesApi.giveBackUiView()),
+  settleUiViewSwitch: c('repeat', 'копия названа своим временем: вторая просьба чужую не тронет', () =>
+    uiProfilesApi.settleUiViewSwitch({ outcome: 'applied', takenAt: 'qf12' })),
 }
 
 const ALL_CASES: Readonly<Record<string, Case>> = { ...PROJECT_CASES, ...AUDIO_CASES, ...UI_PROFILE_CASES }

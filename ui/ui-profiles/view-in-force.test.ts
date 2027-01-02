@@ -21,7 +21,9 @@ test('показанное старше сохранённого; последн
     'follow-viewport': 'без префикса',
   }
   globals.localStorage = { getItem: (aKey: string) => stored[aKey] ?? null }
-  expect(collectViewInForce()).toEqual({ 'tracks-waveform': '{"minimap":"overlay"}', 'follow-viewport': 'false' })
+  // В общем прогоне стор сводных блоков уже мог назвать свой вид (bun делит модули между файлами) — он здесь не предмет.
+  const { 'tracks-overall-folded': _foreign, ...values } = collectViewInForce()
+  expect(values).toEqual({ 'tracks-waveform': '{"minimap":"overlay"}', 'follow-viewport': 'false' })
   provideViewInForce('tracks-waveform', () => '{"minimap":"none"}')
   let live = '{"minimap":"waveform"}'
   provideViewInForce('tracks-waveform', () => live)

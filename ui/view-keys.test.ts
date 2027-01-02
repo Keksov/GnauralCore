@@ -112,6 +112,7 @@ const KEYS_ADDED_AFTER_4BB93A2 = [
   'mindwave-lane-hidden-toolbar-dropdown',
   'mindwave-lane-name-click-opens-panel',
   'mindwave-ui-profile-mark',
+  'mindwave-ui-profile-switch',
 ]
 
 // Семейства с частью времени исполнения — шаблоны 4bb93a2 ДОСЛОВНО:

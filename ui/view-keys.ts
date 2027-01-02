@@ -96,6 +96,9 @@ export const VIEW_KEY_CLASSES = {
   // ui-profiles/start-ui-profile.ts — what is remembered of view profiles here: applied, to be offered, declined
   // (ui-profiles UIP3.1, UIP-D10). Added after 4bb93a2 — see view-keys.test.ts
   'ui-profile-mark': 'personal',
+  // ui-profiles/pending-view.ts — the view to lay out at the next start of this very page; in sessionStorage
+  // (ui-profiles UIP3.3, UIP-D5)
+  'ui-profile-switch': 'personal',
   // composables/menu-mru.ts
   'menu-mru': 'personal',
   // composables/use-follow-viewport.ts

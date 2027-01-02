@@ -8,6 +8,7 @@ import { installEditWaitNotice, installProjectOpenFailureNotice, installRequestF
 import { installWriteRetryNotice } from './composables/write-retry-notice'
 import { installClipSummaryRouteMissingNotice } from './composables/clip-summary-notice'
 import { useAudioStore } from './stores/audio'
+import { holdMainPageLock } from './ui-profiles/main-page'
 import { configureViewKeys, type HostKeyFunction } from './view-keys'
 import {
   GNAURAL_ANSWERED_MESSAGE_TYPES,
@@ -128,6 +129,8 @@ export function createGnauralPlugin(options: GnauralPluginOptions): Plugin {
       app.provide(GNAURAL_WS_KEY, gnauralWs)
       // F-0186: последняя закрытая страница уносит звук с собой. Юниты ставят плагин без окна.
       if (typeof window !== 'undefined') announcePageClosing(window, (aMessage) => ws.send(aMessage))
+      // ui-profiles UIP-D5: замена вида спрашивает, не открыта ли программа ещё в одном окне.
+      holdMainPageLock()
       app.provide(GNAURAL_HOST_MENU_ITEMS_KEY, options.menuItems ?? [])
       // Переводчик приложения (vue-i18n ставится загрузкой `i18n` раньше этого плагина) берётся в
       // момент показа — язык мог смениться. Общий у обоих признаков ниже.

@@ -77,6 +77,16 @@
       </q-card>
     </q-dialog>
 
+    <!-- ui-profiles UIP3.3 (UIP-D5): пока вид заменяется, ввод закрыт; страница затем перезагружается. -->
+    <q-dialog :model-value="switchingView" persistent no-shake>
+      <q-card data-ui-profiles="switching">
+        <q-card-section class="row items-center no-wrap">
+          <q-spinner size="sm" class="q-mr-md" />
+          <div>{{ t('settings.profilesSwitching') }}</div>
+        </q-card-section>
+      </q-card>
+    </q-dialog>
+
     <!-- MR2.1 (menu-redesign): export dialog (Меню → Файл → Экспорт) — pick the file type + name. -->
     <q-dialog v-model="exportDialog.open">
       <q-card class="audio-page__export-dialog">
@@ -373,6 +383,7 @@ import { useAudioStore } from '../stores/audio'
 import { useNewProjectDefaultsStore } from '../stores/new-project-defaults'
 import { useStartupProjectStore } from '../stores/startup-project'
 import { useEditorTabsRestoreStore } from '../stores/editor-tabs-restore'
+import { useUiProfileSwitchOnPage } from '../ui-profiles/ui-profile-switch-page'
 import { describeMissingTabs } from '../composables/editor-tabs-persist'
 import { startupFailureMessage } from '../composables/startup-failure-notice'
 import PanelDock from '@panel/PanelDock.vue'
@@ -1094,6 +1105,26 @@ function warnBeforeUnload(aEvent: BeforeUnloadEvent): void {
 }
 onMounted(() => { window.addEventListener('beforeunload', warnBeforeUnload) })
 onBeforeUnmount(() => { window.removeEventListener('beforeunload', warnBeforeUnload) })
+
+// ui-profiles UIP3.3 (UIP-D5): профили вида применяются перезагрузкой страницы — всё записано, вкладки закрыты штатно,
+// их журналы остаются (в отличие от «Выхода» с «очищать журнал при закрытии»).
+const switchingView = useUiProfileSwitchOnPage({
+  closeDetachedPanels: async () => {
+    const detached = allDockablePanels.filter((aPanel) => aPanel.mode === 'detached' && aPanel.open)
+    for (const panel of detached) panel.open = false // окно закрывает сама панель, наблюдатель её `open`
+    await nextTick()
+    for (const panel of detached) {
+      panel.setMode(panel.prevMode === 'detached' ? 'floating' : panel.prevMode)
+      panel.open = true
+    }
+    await nextTick()
+  },
+  reload: () => {
+    exiting.value = true
+    editorTabsRestore.markCleanExit()
+    window.location.reload()
+  },
+})
 
 // new-project NP4.1 (NP-D10/NP-D12): меню строится из РЕЕСТРА команд, а не из литерального дерева.
 // Здесь остаётся только то, что принадлежит странице: панели, предикаты и обработчики. Порядок

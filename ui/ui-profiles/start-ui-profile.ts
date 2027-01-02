@@ -10,19 +10,12 @@
 import { startPatientTimer } from '../../../HostKitCore/ui/app/patient-timer'
 
 import type { UiProfile, UiProfileDefaultResponse } from '../protocol'
-import type { HostKeyFunction, ViewKeyName } from '../view-keys'
+import type { HostKeyFunction } from '../view-keys'
+import { takeOverView } from './pending-view'
 import { checkUiProfileBody } from './profile-file'
 import { PROFILE_KEY_NAMES } from './profile-keys'
 import { cleanUiProfileValues, layOutUiProfile } from './ui-profile'
-
-/**
- * What the program remembers of profiles in this browser; no mark — a profile has never been considered.
- * - `applied` — the view in force came from a profile (UIP-D12);
- * - `offer` — the default profile could not be read at the first start, it is to be offered until the person answers;
- * - `declined` — the person answered «no».
- */
-export type UiProfileMark = 'applied' | 'offer' | 'declined'
-export const UI_PROFILE_MARK_NAME = 'ui-profile-mark' satisfies ViewKeyName
+import { UI_PROFILE_MARK_NAME, type UiProfileMark } from './ui-profile-mark'
 
 /** How long the first frame may wait: the page has just come from the same server. */
 const LOAD_TIMEOUT_MS = 5_000
@@ -53,6 +46,12 @@ async function fetchDefault(): Promise<UiProfileDefaultResponse> {
 /** See the head of the file. A profile that could not be had is no error: the program opens with its own view. */
 export async function loadStartUiProfile(aHostKey: HostKeyFunction): Promise<void> {
   offered = null
+  try {
+    if (takeOverView(aHostKey)) return
+  } catch (error) {
+    // The server's copy is still marked unfinished: the person is asked whether to carry on or to go back.
+    console.warn('[ui-profiles] the view handed over by the previous page was not laid out', error)
+  }
   const markKey = aHostKey(UI_PROFILE_MARK_NAME)
   const mark = localStorage.getItem(markKey)
   const isNew = mark === null && PROFILE_KEY_NAMES.every((aName) => localStorage.getItem(aHostKey(aName)) === null)

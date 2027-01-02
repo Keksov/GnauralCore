@@ -469,6 +469,59 @@ describe('NP7.15 (NP-D44) — заготовка в секцию докумен�
   })
 })
 
+// ui-profiles UIP-D12: применённый профиль старше заготовки NP-D9 — во всех трёх её входах. Без отметки (и при отказе от
+// профиля) заготовка прежняя; её замки — выше, хранилище в них отметки не знает.
+describe('UIP-D12 — после применения профиля документ из заготовки открывается общим видом', () => {
+  const MARK = 'mindwave-ui-profile-mark'
+  beforeEach(() => {
+    storage.set(STORAGE_KEY, JSON.stringify(OWNER_SPECTRUM_FOLDED))
+    storage.set(MARK, 'applied')
+  })
+
+  test('на экране («Очистить»): путь не меняется, вид — общий', async () => {
+    sections[idForPath(NONAME)] = { [SECTION]: snap(true, true) }
+    await open(NONAME)
+    sections = {}
+    applyOverallGraphsTemplate(NONAME)
+    await settle()
+    expect([shown(), sectionOf(NONAME)]).toEqual([OWNER_SPECTRUM_FOLDED, OWNER_SPECTRUM_FOLDED])
+  })
+
+  test('восстановление раньше записи секции — общий вид, а не заготовка', async () => {
+    holdOpens = true
+    heldOpens.length = 0
+    applyOverallGraphsTemplate(NONAME)
+    openPath.value = NONAME
+    await drain()
+    expect(heldOpens.length).toBe(2)
+    heldOpens[1]!()
+    await drain()
+    expect(shown()).toEqual(OWNER_SPECTRUM_FOLDED)
+    heldOpens[0]!()
+    holdOpens = false
+    await settle()
+    expect([shown(), sectionOf(NONAME)]).toEqual([OWNER_SPECTRUM_FOLDED, OWNER_SPECTRUM_FOLDED])
+  })
+
+  test('документа нет на экране: в секцию идёт общий вид, а без него — умолчание редактора', async () => {
+    storeOverallGraphsTemplate(NONAME)
+    await settle()
+    expect(sectionOf(NONAME)).toEqual(OWNER_SPECTRUM_FOLDED)
+
+    storage.delete(STORAGE_KEY)
+    storeOverallGraphsTemplate(NONAME)
+    await settle()
+    expect(sectionOf(NONAME)).toEqual(snap(false, false))
+  })
+
+  test('от профиля отказались — заготовка прежняя', async () => {
+    storage.set(MARK, 'declined')
+    storeOverallGraphsTemplate(NONAME)
+    await settle()
+    expect(sectionOf(NONAME)).toEqual(snap(true, false))
+  })
+})
+
 // QF13 (замечание 5 критика QF13): пока восстановление ждёт ответа открытия (с QF13 открытие по «занят»
 // повторяется секунды), переключение владельца выбрасывалось — писать нельзя, — а позднее восстановление
 // накладывало записанное прежде поверх: скачок назад. Теперь поле владельца остаётся его, прочие

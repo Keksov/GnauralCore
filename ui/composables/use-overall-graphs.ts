@@ -26,6 +26,7 @@ import {
   type OverallGraphsSnapshot,
 } from './overall-graphs-state'
 import { overallGraphById, overallGraphFlags, withOverallGraphFlags } from './overall-graph-registry'
+import { isUiProfileApplied } from '../ui-profiles/ui-profile-mark'
 import { provideViewInForce } from '../ui-profiles/view-in-force'
 import { viewKey } from '../view-keys'
 
@@ -120,6 +121,14 @@ function writeStored(aSnapshot: OverallGraphsSnapshot): void {
   } catch {
     /* ignore */
   }
+}
+
+/**
+ * ui-profiles UIP-D12: чем открывается документ, родившийся из заготовки. Без профиля — NP-D9 (волна свёрнута);
+ * после применения профиля — общим видом: человек выбрал его для всего, что ещё не имеет своего.
+ */
+function templateState(): OverallGraphsSnapshot {
+  return isUiProfileApplied() ? readStored() ?? OVERALL_GRAPHS_DEFAULT : OVERALL_GRAPHS_TEMPLATE
 }
 
 export function useOverallGraphs(): OverallGraphsState {
@@ -250,7 +259,7 @@ function restoreForPath(aPath: string | null): void {
   follow = null
   sectionUnread = false
   // Метку снимаем СРАЗУ и безусловно: она живёт одно восстановление, чьим бы файлом оно ни было.
-  const template = isSameProjectPath(pendingTemplatePath, aPath) ? OVERALL_GRAPHS_TEMPLATE : null
+  const template = isSameProjectPath(pendingTemplatePath, aPath) ? templateState() : null
   pendingTemplatePath = null
   if (aPath === null) {
     restorePending = false
@@ -352,7 +361,7 @@ export function applyOverallGraphsTemplate(aPath: string): void {
     restorePending = false
     ownerEditsDuringRestore = {}
     pendingTemplatePath = aPath
-    core?.apply(OVERALL_GRAPHS_TEMPLATE)
+    core?.apply(templateState())
     storeOverallGraphsTemplate(aPath)
   } catch (error) {
     console.warn('[overall-graphs] раскладка заготовки не поставлена:', error)
@@ -371,7 +380,7 @@ export function applyOverallGraphsTemplate(aPath: string): void {
  */
 export function storeOverallGraphsTemplate(aPath: string): void {
   try {
-    writeProjectSectionFor(aPath, OVERALL_GRAPHS_SECTION, OVERALL_GRAPHS_TEMPLATE)
+    writeProjectSectionFor(aPath, OVERALL_GRAPHS_SECTION, templateState())
   } catch (error) {
     console.warn('[overall-graphs] раскладка заготовки не записана:', error)
   }

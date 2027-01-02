@@ -39,6 +39,8 @@ export interface UiProfilesForm {
   readonly saveCurrent: () => Promise<void>
   readonly rename: (aName: string) => Promise<void>
   readonly remove: (aName: string) => Promise<void>
+  /** A profile to apply, null — the default one; the answer is null when it could not be read, and that has been said. */
+  readonly fetchToApply: (aName: string | null) => Promise<UiProfile | null>
   /** null — the default profile. */
   readonly exportProfile: (aName: string | null) => Promise<void>
   readonly importFile: (aText: string) => Promise<void>
@@ -164,22 +166,23 @@ export function useUiProfilesForm(aPorts: UiProfilesFormPorts): UiProfilesForm {
     await load()
   }
 
-  async function exportProfile(aName: string | null): Promise<void> {
-    const shownName = aName ?? t('settings.profilesDefault')
-    let profile: UiProfile
+  async function read(aName: string | null, aFailedKey: string): Promise<UiProfile | null> {
     try {
-      if (aName === null) {
-        const answer = await uiProfilesApi.fetchDefaultUiProfile()
-        if (answer.state !== 'ready') throw new ProjectApiError(`the default profile is ${answer.state}`, 422)
-        profile = answer.profile
-      } else {
-        profile = await uiProfilesApi.fetchUiProfile(aName)
-      }
+      if (aName !== null) return await uiProfilesApi.fetchUiProfile(aName)
+      const answer = await uiProfilesApi.fetchDefaultUiProfile()
+      if (answer.state !== 'ready') throw new ProjectApiError(`the default profile is ${answer.state}`, 422)
+      return answer.profile
     } catch (error) {
-      await refused('export', error, 'settings.profilesExportFailed', shownName)
-      return
+      await refused('read', error, aFailedKey, aName ?? t('settings.profilesDefault'))
+      return null
     }
-    aPorts.saveFile(`${profile.name}.json`, serializeUiProfile(profile))
+  }
+
+  const fetchToApply = (aName: string | null): Promise<UiProfile | null> => read(aName, 'settings.profilesSwitchRefused')
+
+  async function exportProfile(aName: string | null): Promise<void> {
+    const profile = await read(aName, 'settings.profilesExportFailed')
+    if (profile !== null) aPorts.saveFile(`${profile.name}.json`, serializeUiProfile(profile))
   }
 
   async function importFile(aText: string): Promise<void> {
@@ -199,5 +202,5 @@ export function useUiProfilesForm(aPorts: UiProfilesFormPorts): UiProfilesForm {
     }
   }
 
-  return { profiles, defaultState, listError, loading, load, saveCurrent, rename, remove, exportProfile, importFile }
+  return { profiles, defaultState, listError, loading, load, saveCurrent, rename, remove, fetchToApply, exportProfile, importFile }
 }

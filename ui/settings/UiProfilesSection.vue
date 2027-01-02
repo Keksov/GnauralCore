@@ -12,6 +12,13 @@
       <div class="text-caption text-grey-7">{{ t('settings.profilesSubtitle') }}</div>
     </div>
 
+    <q-banner v-if="copy?.state === 'unfinished'" dense rounded class="bg-amber-2 text-amber-10" data-ui-profiles="unfinished">
+      {{ t('settings.profilesUnfinished', { name: copiedName }) }}
+      <template #action>
+        <q-btn flat dense no-caps :label="t('settings.profilesCarryOn')" @click="profileSwitch?.carryOn()" />
+        <q-btn flat dense no-caps :label="t('settings.profilesReturn')" @click="profileSwitch?.goBack()" />
+      </template>
+    </q-banner>
     <q-banner v-if="form.listError.value !== null" dense rounded class="bg-red-1 text-red-10" data-ui-profiles="list-error">{{ form.listError.value }}</q-banner>
     <q-list v-else bordered separator class="rounded-borders ui-profiles-section__list">
       <q-item dense data-ui-profile-default>
@@ -20,12 +27,18 @@
           <q-item-label caption>{{ defaultCaption }}</q-item-label>
         </q-item-section>
         <q-item-section side>
-          <q-btn
-            v-if="form.defaultState.value === 'ready'" flat dense round size="sm" icon="download"
-            :aria-label="t('settings.profilesExport')" data-ui-profile-action="export" @click="form.exportProfile(null)"
-          >
-            <app-tooltip>{{ t('settings.profilesExport') }}</app-tooltip>
-          </q-btn>
+          <div class="row no-wrap items-center">
+            <q-btn
+              v-if="form.defaultState.value !== 'unreadable'" flat dense no-caps color="primary" :disable="!canApply"
+              :label="t('settings.profilesApply')" data-ui-profile-action="apply" @click="applyProfile(null)"
+            />
+            <q-btn
+              v-if="form.defaultState.value === 'ready'" flat dense round size="sm" icon="download"
+              :aria-label="t('settings.profilesExport')" data-ui-profile-action="export" @click="form.exportProfile(null)"
+            >
+              <app-tooltip>{{ t('settings.profilesExport') }}</app-tooltip>
+            </q-btn>
+          </div>
         </q-item-section>
       </q-item>
       <q-item v-for="profile in form.profiles.value" :key="profile.name" dense :data-ui-profile="profile.name">
@@ -38,6 +51,10 @@
         <q-item-section side>
           <div class="row no-wrap items-center">
             <template v-if="profile.problem === null">
+              <q-btn
+                flat dense no-caps color="primary" :disable="!canApply" :label="t('settings.profilesApply')"
+                data-ui-profile-action="apply" @click="applyProfile(profile.name)"
+              />
               <q-btn flat dense round size="sm" icon="edit" :aria-label="t('settings.profilesRename')" data-ui-profile-action="rename" @click="form.rename(profile.name)">
                 <app-tooltip>{{ t('settings.profilesRename') }}</app-tooltip>
               </q-btn>
@@ -52,15 +69,20 @@
         </q-item-section>
       </q-item>
     </q-list>
+    <div v-if="copy?.state === 'finished'" class="row items-center no-wrap" data-ui-profiles="return">
+      <q-btn flat dense no-caps icon="restore" :label="t('settings.profilesReturn')" @click="profileSwitch?.goBack()" />
+      <div class="text-caption text-grey-7 q-ml-sm ellipsis">{{ t('settings.profilesReturnHint', { name: copiedName }) }}</div>
+    </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, inject, onMounted, ref } from 'vue'
 import { useQuasar } from 'quasar'
 import { useI18n } from 'vue-i18n'
 import AppTooltip from '@tooltip/AppTooltip.vue'
 
+import { UI_PROFILE_SWITCH_KEY } from '../ui-profiles/use-ui-profile-switch'
 import { uiProfileNameProblem } from '../ui-profiles/ui-profile-name'
 import { uiProfileProblemText, useUiProfilesForm } from '../ui-profiles/ui-profiles-form'
 import { collectViewInForce } from '../ui-profiles/view-in-force'
@@ -107,6 +129,21 @@ const form = useUiProfilesForm({
   collect: collectViewInForce,
 })
 
+const profileSwitch = inject(UI_PROFILE_SWITCH_KEY, null)
+const copy = computed(() => profileSwitch?.copy.value ?? null)
+const copiedName = computed(() => copy.value?.target.name ?? t('settings.profilesOriginal'))
+// An application that was interrupted is answered first (UIP-D7).
+const canApply = computed(() => profileSwitch !== null && copy.value?.state !== 'unfinished')
+
+async function applyProfile(aName: string | null): Promise<void> {
+  if (aName === null && form.defaultState.value === 'none') {
+    await profileSwitch?.apply({ name: null, values: {} })
+    return
+  }
+  const profile = await form.fetchToApply(aName)
+  if (profile !== null) await profileSwitch?.apply(profile)
+}
+
 // A host without a default profile has the program's own view in its place (UIP-D9).
 const hasDefault = computed(() => form.defaultState.value !== 'none')
 const defaultCaption = computed(() => {
@@ -127,7 +164,10 @@ async function onImportPicked(aEvent: Event): Promise<void> {
   if (file !== undefined) await form.importFile(await file.text())
 }
 
-onMounted(() => { void form.load() })
+onMounted(() => {
+  void form.load()
+  void profileSwitch?.refresh()
+})
 </script>
 
 <style scoped>

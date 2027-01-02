@@ -45,6 +45,7 @@ import {
   type WriteFailure,
   type WriteRetryClock,
   type WriteRetryNotice,
+  type WriteFailureCause,
 } from './write-retry'
 
 /** QF9 (замечание 2 критика): открытие проекта на пути ЗАПИСИ журнала или секций. Не открылся —
@@ -632,6 +633,14 @@ async function settleSectionUpdates(aReg: SectionRegistry, aRetry: SectionRetry)
  *  флаша на уходе страницы (UC-D4). null — записано (или исход решит более поздняя отправка). */
 function sendSection(aTarget: SectionTarget, aValue: unknown, aKeepalive = false, aReg: SectionRegistry = sections): Promise<WriteFailure | null> {
   const key = sectionKey(aTarget.projectId, aTarget.name)
+  const hold = ownViewHold
+  if (hold !== null && hold.covers(aTarget)) {
+    hold.parked.set(key, { target: aTarget, value: aValue })
+    const waiting = aReg.retries.get(key)
+    if (waiting !== undefined) handToReaders(waiting, aValue)
+    endSectionRetry(aReg, key)
+    return Promise.resolve(null)
+  }
   const seq = (aReg.sendSeq.get(key) ?? 0) + 1
   aReg.sendSeq.set(key, seq)
   const retry = aReg.retries.get(key)
@@ -645,13 +654,76 @@ function sendSection(aTarget: SectionTarget, aValue: unknown, aKeepalive = false
     retry.target = aTarget
     handToReaders(retry, aValue)
   }
-  return projectApi.putSection({ id: aTarget.projectId, name: aTarget.name, value: aValue }, undefined, aKeepalive, SECTION_SERIES).then(
+  const flight = projectApi.putSection({ id: aTarget.projectId, name: aTarget.name, value: aValue }, undefined, aKeepalive, SECTION_SERIES).then(
     () => {
       noteSectionWritten(aReg, key, seq)
       return null
     },
     (error: unknown) => noteSectionFailure(aReg, aTarget, aValue, seq, error),
-  )
+  ).finally(() => { sectionsInFlight.delete(flight) })
+  sectionsInFlight.set(flight, aTarget)
+  return flight
+}
+
+// --- ui-profiles UIP3.3 (UIP-D5): записи своего вида проекта на время применения профиля -----------
+//
+// Применение убирает у проекта секции его вида на сервере, а страница в это время ещё жива и перед
+// перезагрузкой шлёт всё недописанное (flushPendingProjectWrites на pagehide). Запись вида, ушедшая раньше, но
+// принятая позже, или посланная при уходе, вернула бы убранное — проект остался бы со старым видом. Все записи
+// секций уходят через sendSection, там они и задерживаются; прочих секций это не касается.
+
+interface ActiveOwnViewHold {
+  readonly covers: (aTarget: SectionTarget) => boolean
+  /** Последнее значение каждой задержанной записи. */
+  readonly parked: Map<string, { readonly target: SectionTarget; readonly value: unknown }>
+}
+
+let ownViewHold: ActiveOwnViewHold | null = null
+const sectionsInFlight = new Map<Promise<WriteFailure | null>, SectionTarget>()
+
+export interface OwnViewHold {
+  /** Записи этих секций, ушедшие до задержки, получили ответ. */
+  readonly settled: () => Promise<void>
+  /** Применение не состоялось: задержанное уходит, дальше — как обычно. */
+  readonly release: () => void
+  /** Вид убран: задержанное выброшено; без release() эти секции не пишутся до конца жизни страницы. */
+  readonly drop: () => void
+}
+
+/** Задержать записи секций `aNames` у проекта `aProjectId`; null — у всех проектов. */
+export function holdOwnView(aNames: readonly string[], aProjectId: string | null): OwnViewHold {
+  const hold: ActiveOwnViewHold = {
+    covers: (aTarget) => aNames.includes(aTarget.name) && (aProjectId === null || aTarget.projectId === aProjectId),
+    parked: new Map(),
+  }
+  ownViewHold = hold
+  return {
+    settled: async () => {
+      await Promise.all([...sectionsInFlight].filter(([, aTarget]) => hold.covers(aTarget)).map(([aFlight]) => aFlight))
+    },
+    release: () => {
+      if (ownViewHold !== hold) return
+      ownViewHold = null
+      for (const { target, value } of hold.parked.values()) void sendSection(target, value)
+    },
+    drop: () => { hold.parked.clear() },
+  }
+}
+
+/**
+ * Что пропало бы с перезагрузкой, хотя ещё может записаться: журнал, который сервер не принял, и секция файла,
+ * который сейчас занят. Зовётся после флаша. Секция с отказом, который сам не проходит (файл только для чтения), и
+ * записи задержанного вида сюда не входят: ждать их бесполезно. null — всё на диске.
+ */
+export function unwrittenBeforeReload(): { readonly path: string | null; readonly cause: WriteFailureCause } | null {
+  for (const state of pendingUndoLog.values()) {
+    if (state.commits.length > 0) return { path: state.path, cause: 'offline' }
+  }
+  for (const retry of sections.retries.values()) {
+    if (onlyReads(retry) || retry.failure.kind !== 'busy' || ownViewHold?.covers(retry.target) === true) continue
+    return { path: retry.target.path, cause: retry.failure.cause }
+  }
+  return null
 }
 
 /**
